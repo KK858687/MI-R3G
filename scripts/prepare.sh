@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# Prepare the reviewed LEDE snapshot on Ubuntu 22.04/24.04 as a NORMAL user.
+# Usage: bash scripts/prepare.sh [build-directory]
+# No reset, clean, forced checkout, directory deletion, or floating feed update.
+# Reuse is intentionally conservative: edited inputs/configuration require a new
+# build directory. Keep the old directory for inspection instead of wiping it.
+# R3G_FETCH_ATTEMPTS=0 (also in CI): retry transient fetch errors until Ctrl+C/TERM.
+# Build/workflow deadlines can cancel retries. Permanent errors stop immediately.
+set -Eeuo pipefail
+export LC_ALL=C TZ=UTC GIT_TERMINAL_PROMPT=0
+PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+[[ $# -le 1 ]] || { echo 'Usage: prepare.sh [build-directory]' >&2; exit 2; }
+[[ $EUID -ne 0 ]] || { echo 'Do not build OpenWrt as root.' >&2; exit 1; }
+[[ -f /etc/os-release ]] || { echo 'Ubuntu 22.04/24.04 is required.' >&2; exit 1; }
+# shellcheck source=/dev/null
+. /etc/os-release
+[[ ${ID:-} == ubuntu && ${VERSION_ID:-} =~ ^(22\.04|24\.04)$ ]] || {
+    echo 'Supported build hosts: Ubuntu 22.04 or 24.04 (non-root).' >&2; exit 1;
+}
+for tool in git make python3 timeout flock gcc g++ perl rsync sha256sum realpath; do
+    command -v "$tool" >/dev/null || { echo "Missing host dependency: $tool" >&2; exit 1; }
+done
+BUILD_DIR=$(realpath -m -- "${1:-$PROJECT_ROOT/build/lede}")
+[[ $BUILD_DIR != / && $BUILD_DIR != "$PROJECT_ROOT" && $BUILD_DIR != "$HOME" ]] || {
+    echo 'Choose a dedicated build directory.' >&2; exit 1;
+}
+[[ $PROJECT_ROOT != "$BUILD_DIR/"* ]] || {
+    echo 'The build directory must not contain the project itself.' >&2; exit 1;
+}
+case "$BUILD_DIR/" in
+    "$PROJECT_ROOT/package/"*|"$PROJECT_ROOT/config/"*|"$PROJECT_ROOT/scripts/"*|"$PROJECT_ROOT/.github/"*)
+        echo 'Do not place the build tree inside source/configuration directories.' >&2; exit 1 ;;
+esac
+[[ ! $BUILD_DIR =~ [[:space:]] && ! $PROJECT_ROOT =~ [[:space:]] ]] || {
+    echo 'OpenWrt build and project paths must not contain whitespace.' >&2; exit 1;
+}
+[[ -f "$PROJECT_ROOT/package/r3g-ui/Makefile" ]] || {
+    echo 'Missing package/r3g-ui/Makefile; finish the custom package first.' >&2; exit 1;
+}
+LOCK="$PROJECT_ROOT/config/sources.lock.json"
+VERIFY="$PROJECT_ROOT/scripts/verify-config.py"
+RETRY="$PROJECT_ROOT/scripts/network-retry.py"
+FETCH_ATTEMPTS=${R3G_FETCH_ATTEMPTS:-0}
+[[ $FETCH_ATTEMPTS =~ ^(0|[1-9][0-9]{0,5})$ ]] || {
+    echo 'R3G_FETCH_ATTEMPTS must be 0 (unlimited) or a positive integer <= 999999.' >&2; exit 2;
+}
+mapfile -t SOURCES < <(python3 - "$VERIFY" "$LOCK" <<'PY'
+import runpy, sys
+m = runpy.run_path(sys.argv[1])
+lock = m['load_lock'](sys.argv[2])
+for source in (lock['lede'], lock['feeds'][0]):
+    print(source['url'])
+    print(source['commit'])
+PY
+)
+[[ ${#SOURCES[@]} -eq 4 ]] || { echo 'Invalid source lock.' >&2; exit 1; }
+mkdir -p -- "$(dirname -- "$BUILD_DIR")"
+exec 9>"$BUILD_DIR.r3g.lock"
+flock -n 9 || { echo 'Another prepare/build owns this directory.' >&2; exit 1; }
+
+checkout_locked() {
+    local dir=$1 url=$2 commit=$3 head
+    if [[ -e $dir && ! -d $dir/.git ]]; then
+        [[ -d $dir && ! -L $dir && -z $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit) ]] || {
+            echo "Refusing nonempty/non-Git directory: $dir. Choose another build directory." >&2; return 1;
+        }
+    fi
+    [[ ! -L $dir && ! -L $dir/.git ]] || { echo "Refusing symlink checkout: $dir" >&2; return 1; }
+    if [[ ! -d $dir/.git ]]; then
+        git init --quiet "$dir"
+        git -C "$dir" remote add origin "$url"
+    fi
+    [[ $(git -C "$dir" rev-parse --show-toplevel) == "$dir" &&
+       $(git -C "$dir" remote get-url origin) == "$url" ]] || {
+        echo "Existing Git directory/origin does not match: $dir" >&2; return 1;
+    }
+    git -C "$dir" diff --quiet && git -C "$dir" diff --cached --quiet || {
+        echo "Tracked changes in $dir. Preserve them; use a new build directory." >&2; return 1;
+    }
+    if head=$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null); then
+        [[ $head == "$commit" ]] || {
+            echo "Existing HEAD $head != locked $commit. No reset performed; choose another directory." >&2; return 1;
+        }
+    else
+        [[ -z $(git -C "$dir" ls-files --others --exclude-standard) ]] || {
+            echo "Unexpected files in uninitialized checkout $dir; refusing checkout." >&2; return 1;
+        }
+        # Only fetch is retried; checkout/provenance failures never enter a loop.
+        python3 "$RETRY" --attempts "$FETCH_ATTEMPTS" fetch "$dir" "$commit"
+        # Initial checkout only, never a forced move of an existing HEAD.
+        git -C "$dir" -c advice.detachedHead=false checkout --detach "$commit"
+    fi
+    [[ $(git -C "$dir" rev-parse HEAD) == "$commit" ]] || return 1
+}
+
+checkout_locked "$BUILD_DIR" "${SOURCES[0]}" "${SOURCES[1]}"
+STATE="$BUILD_DIR/.r3g-build"
+
+# Check ownership of every file this script might replace. A matching source
+# SHA alone is not enough: ignored .config, feed config, UI and overlay may be
+# valuable user work. Never merge/delete a different custom package silently.
+python3 - "$PROJECT_ROOT" "$BUILD_DIR" <<'PY'
+import hashlib, json, pathlib, subprocess, sys
+project, build = map(pathlib.Path, sys.argv[1:])
+for root in (build / '.r3g-build', build / 'feeds', build / 'package/feeds',
+             build / 'target/linux/feeds', project / 'package/r3g-ui'):
+    if root.is_symlink(): raise SystemExit(f'Refusing symlink-managed directory: {root}')
+state = build / '.r3g-build/prepared.json'
+previous = json.loads(state.read_text()) if state.is_file() else None
+def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+def inventory(root):
+    result = {}
+    for p in sorted(root.rglob('*')):
+        if p.is_symlink(): raise SystemExit(f'Refusing symlink in managed tree: {p}')
+        if p.is_file(): result[p.relative_to(root).as_posix()] = digest(p)
+    return result
+if previous:
+    for name, expected in previous['project_inputs'].items():
+        path = project / name
+        if not path.is_file() or digest(path) != expected:
+            raise SystemExit(f'Input changed: {name}. Use a NEW build directory; old work is preserved.')
+    if previous['ui_files'] != inventory(project / 'package/r3g-ui'):
+        raise SystemExit('UI source changed; use a new build directory.')
+else:
+    for generated in ('build_dir', 'staging_dir', 'bin', 'tmp', '.r3g-build'):
+        if (build / generated).exists():
+            raise SystemExit(f'Existing unowned {generated}/; use a fresh build directory. Nothing was removed.')
+config = build / '.config'
+if config.exists() and (config.is_symlink() or not previous or digest(config) != previous['config_sha256']):
+    raise SystemExit('Existing .config is not the recorded configuration; no overwrite performed.')
+ui = build / 'package/r3g-ui'
+if ui.exists() and (ui.is_symlink() or inventory(ui) != inventory(project / 'package/r3g-ui')):
+    raise SystemExit('Existing LEDE package/r3g-ui differs; no overwrite performed.')
+if previous:
+    for path in (build / 'package/feeds/packages').glob('*'):
+        if not path.is_symlink() or not path.resolve().is_relative_to((build / 'feeds/packages').resolve()):
+            raise SystemExit(f'Unowned installed package definition {path}; use a fresh build directory.')
+expected_feed = ('src-git packages https://github.com/coolsnowwolf/packages.git^'
+                 '96f770111db45309b676bfb672a780ec95ef7091\n')
+feeds = build / 'feeds.conf'
+if feeds.is_symlink() or (feeds.exists() and feeds.read_text() != expected_feed):
+    raise SystemExit('Existing feeds.conf differs; no overwrite performed.')
+overlay = build / 'files'
+if overlay.exists():
+    if not previous or inventory(overlay) != previous['overlay_files']:
+        raise SystemExit('Existing files/ overlay is not the recorded managed overlay; refusing to replace it.')
+for path in (build / 'package/feeds').glob('*'):
+    if path.name != 'packages':
+        raise SystemExit(f'Unexpected installed feed definitions: {path}. Use a fresh build directory.')
+for path in (build / 'feeds').glob('*'):
+    if path.name != 'packages' and not path.name.startswith('packages.'):
+        raise SystemExit(f'Unexpected cached feed: {path}. Use a fresh build directory.')
+if any((build / 'target/linux/feeds').glob('*')):
+    raise SystemExit('External target feeds are not permitted.')
+allowed = ('package/r3g-ui/', '.r3g-build/', 'files/')
+untracked = subprocess.check_output(['git', '-C', str(build), 'ls-files', '--others',
+                                     '--exclude-standard', '-z']).decode().split('\0')
+for path in filter(None, untracked):
+    if path != 'feeds.conf' and not path.startswith(allowed):
+        raise SystemExit(f'Untracked user file {path}; keep it and choose a new build directory.')
+PY
+mkdir -p -- "$STATE/logs"
+# tee must not inherit fd 9: otherwise its asynchronous shutdown can briefly
+# retain the lock after prepare.sh returns to build.sh.
+exec > >(exec 9>&-; tee -a "$STATE/logs/prepare.log") 2>&1
+echo 'Preparing a fixed LEDE release snapshot, not an official stable guarantee.'
+checkout_locked "$BUILD_DIR/feeds/packages" "${SOURCES[2]}" "${SOURCES[3]}"
+[[ -z $(git -C "$BUILD_DIR/feeds/packages" status --porcelain --untracked-files=all) ]] || {
+    echo 'The packages feed contains user changes; refusing to continue.' >&2; exit 1;
+}
+python3 - "$PROJECT_ROOT" "$BUILD_DIR" <<'PY'
+import pathlib, shutil, sys
+project, build = map(pathlib.Path, sys.argv[1:])
+feed = ('src-git packages https://github.com/coolsnowwolf/packages.git^'
+        '96f770111db45309b676bfb672a780ec95ef7091\n')
+(build / 'feeds.conf').write_bytes(feed.encode())
+dest = build / 'package/r3g-ui'
+if not dest.exists(): shutil.copytree(project / 'package/r3g-ui', dest)
+overlay = build / 'files/etc/uci-defaults/99-r3g-build-offload'
+overlay.parent.mkdir(parents=True, exist_ok=True)
+overlay.write_bytes(b'''#!/bin/sh
+# Hardware forwarding is opt-in only after testing this exact device/layout.
+uci -q get 'firewall.@defaults[0]' >/dev/null || exit 1
+uci -q set 'firewall.@defaults[0].flow_offloading=0' || exit 1
+uci -q set 'firewall.@defaults[0].flow_offloading_hw=0' || exit 1
+uci -q commit firewall || exit 1
+exit 0
+''')
+overlay.chmod(0o755)
+# The pinned LEDE tree defaults OPKG to an unrelated public release repository.
+# Keep OPKG and signature checks, but do not offer ABI-incompatible packages for
+# this custom kernel/image. Users must supply their exact matching signed repo.
+repositories = build / 'files/etc/opkg/distfeeds.conf'
+repositories.parent.mkdir(parents=True, exist_ok=True)
+repositories.write_bytes(b'''# No public feeds are enabled for this custom R3G Lite build.
+# Use only a signed repository produced by the exact same build/ABI.
+# Official OpenWrt, ImmortalWrt and unrelated LEDE kernel packages do not match.
+''')
+repositories.chmod(0o644)
+PY
+cd -- "$BUILD_DIR"
+# -i is essential: it does not invoke feeds' clone/pull/submodule code. Installing
+# package definitions does not install them in firmware; all defaults below are n.
+timeout --kill-after=15s 20m ./scripts/feeds update -i packages
+timeout --kill-after=15s 20m ./scripts/feeds install -a -p packages
+timeout --kill-after=15s 15m make -j1 prepare-tmpinfo
+python3 "$VERIFY" .config --initialize --package-info tmp/.packageinfo --lock "$LOCK"
+timeout --kill-after=15s 15m make -j1 defconfig
+python3 "$VERIFY" .config --prune --package-info tmp/.packageinfo --lock "$LOCK"
+timeout --kill-after=15s 15m make -j1 defconfig
+python3 "$VERIFY" .config --package-info tmp/.packageinfo --lock "$LOCK" \
+    --report "$STATE/config-verification.json"
+
+# These are actual checked-out SHAs and actual copied input hashes, not claims
+# inferred from a release tag. build.sh ships them with the verified images.
+python3 - "$PROJECT_ROOT" "$BUILD_DIR" <<'PY'
+import datetime, hashlib, json, pathlib, subprocess, sys
+project, build = map(pathlib.Path, sys.argv[1:])
+def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+def git(root, *args):
+    return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+def inventory(root):
+    return {p.relative_to(root).as_posix(): digest(p) for p in sorted(root.rglob('*')) if p.is_file()}
+inputs = ['config/r3g.config', 'config/sources.lock.json', 'scripts/prepare.sh',
+           'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
+           'scripts/network-retry.py',
+           '.github/workflows/build.yml']
+state = build / '.r3g-build'
+record = {
+    'schema_version': 1, 'prepared_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    'lede': {'url': git(build, 'remote', 'get-url', 'origin'), 'commit': git(build, 'rev-parse', 'HEAD')},
+    'feeds': [{'name': 'packages', 'url': git(build / 'feeds/packages', 'remote', 'get-url', 'origin'),
+               'commit': git(build / 'feeds/packages', 'rev-parse', 'HEAD')}],
+    'source_date_epoch': int(git(build, 'show', '-s', '--format=%ct', 'HEAD')),
+    'config_sha256': digest(build / '.config'),
+    'project_inputs': {name: digest(project / name) for name in inputs},
+    'ui_files': inventory(build / 'package/r3g-ui'), 'overlay_files': inventory(build / 'files'),
+    'vendor_hnat_selected': False, 'runtime_tested': False,
+    'warning': 'Pinned LEDE release snapshot; not an official OpenWrt stable or hardware-test guarantee.'
+}
+(state / 'prepared.json').write_text(json.dumps(record, indent=2) + '\n')
+(state / 'source-revision.txt').write_text(record['lede']['commit'] + '\n')
+(state / 'feeds.actual.buildinfo').write_text(
+    f"src-git packages {record['feeds'][0]['url']}^{record['feeds'][0]['commit']}\n")
+print('Prepared verified configuration at', build)
+PY
