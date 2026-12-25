@@ -1,0 +1,46 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Recovery MUST precede network (START=20) and uhttpd (START=50).
+START=18
+STOP=89
+USE_PROCD=1
+
+# rcS runs S* scripts serially, but it does not treat a non-zero script exit as
+# a boot abort.  Keep the failed-recovery retry interval explicit so the boot
+# barrier remains easy to exercise without touching the network stack.
+RECOVERY_RETRY_SECONDS=1
+
+wait_for_recovery() {
+	while :; do
+		if /usr/sbin/r3g-api --recover; then
+			logger -t r3g-ui 'NOTICE: boot recovery succeeded; releasing boot barrier'
+			return 0
+		fi
+		sleep "$RECOVERY_RETRY_SECONDS"
+	done
+}
+
+boot() {
+	if /usr/sbin/r3g-api --recover; then
+		start "$@"
+		return $?
+	fi
+
+	# rcS is serial and does not treat a non-zero exit as a boot barrier.  Keep
+	# this script running in the recover-only path; do not start the runtime
+	# watchdog here because it can reload network while recovery is incomplete.
+	logger -t r3g-ui 'CRITICAL: pending configuration recovery failed; network startup is blocked by the boot barrier'
+	wait_for_recovery
+	start "$@"
+}
+
+start_service() {
+	# A manual restart is not a boot: its pending runtime transaction must be
+	# completed/restored WITH service reloads by the watchdog, not silently erased.
+	procd_open_instance watchdog
+	procd_set_param command /usr/sbin/r3g-api --watchdog
+	procd_set_param respawn 3600 2 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
