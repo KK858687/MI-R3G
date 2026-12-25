@@ -1,0 +1,119 @@
+name: R3G v1 checks and manual firmware build
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'make jobs (1-4; further capped by available RAM/CPU)'
+        required: true
+        default: '2'
+        type: choice
+        options: ['1', '2', '3', '4']
+  push:
+    paths:
+      - 'config/**'
+      - 'scripts/**'
+      - 'package/r3g-ui/**'
+      - 'tests/test_build.py'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - 'config/**'
+      - 'scripts/**'
+      - 'package/r3g-ui/**'
+      - 'tests/test_build.py'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r3g-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Static checks (no firmware compilation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Syntax, LF and verifier regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/prepare.sh
+          bash -n scripts/build.sh
+          python3 - <<'PY'
+          import ast, json, pathlib, re
+           files = ['config/r3g.config', 'config/sources.lock.json', 'scripts/prepare.sh',
+                    'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
+                    'scripts/network-retry.py', 'scripts/package-source.py',
+                    'tests/test_build.py', 'tests/test_package_source.py',
+                   '.github/workflows/build.yml']
+          for name in files:
+              data = pathlib.Path(name).read_bytes()
+              assert b'\r' not in data and not data.startswith(b'\xef\xbb\xbf'), name + ': require LF/UTF-8'
+              if name.endswith('.py'): ast.parse(data.decode(), filename=name)
+              if name.endswith('.sh'):
+                  for index, code in enumerate(re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", data.decode(), re.S)):
+                      ast.parse(code, filename=name + ':embedded-python-' + str(index))
+          json.loads(pathlib.Path('config/sources.lock.json').read_text())
+          PY
+          python3 scripts/verify-config.py --self-test
+          python3 scripts/verify-artifacts.py --self-test
+          python3 -m unittest discover -s tests -p 'test_build.py' -v
+
+  firmware:
+    name: Pinned LEDE R3G v1 (not an official stable guarantee)
+    if: github.event_name == 'workflow_dispatch'
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 275
+    env:
+      R3G_OUTPUT_DIR: ${{ github.workspace }}/artifacts/run
+      R3G_FETCH_ATTEMPTS: '0'
+      R3G_DOWNLOAD_ATTEMPTS: '0'
+      R3G_BUILD_TIMEOUT_MINUTES: '240'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Host dependencies (no broad system cleanup)
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --kill-after=15s 10m sudo apt-get -o Acquire::Retries=3 update
+          timeout --kill-after=15s 20m sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential clang flex bison gawk gcc-multilib g++-multilib gettext git \
+            libncurses-dev libssl-dev python3 python3-dev python3-pyelftools rsync unzip \
+            zlib1g-dev file wget ca-certificates curl subversion swig time xsltproc zstd \
+            libelf-dev bc autoconf automake libtool pkgconf patch bzip2
+          df -h "$GITHUB_WORKSPACE"
+          free -h
+      - name: Prepare, build and verify (240 minute script deadline)
+        id: build
+        timeout-minutes: 242
+        shell: bash
+        env:
+          REQUESTED_JOBS: ${{ inputs.jobs }}
+        run: bash scripts/build.sh build/lede "$REQUESTED_JOBS"
+      - name: Upload diagnostics even on failure (not flashable firmware)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r3g-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/run/diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload only verified firmware and reproducibility metadata
+        if: success() && steps.build.outputs.verified == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r3g-v1-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/run/firmware/
+          if-no-files-found: error
+          retention-days: 30
