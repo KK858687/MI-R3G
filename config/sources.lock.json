@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "checked_at_utc": "2026-12-25",
+  "device": {
+    "profile": "xiaomi_mi-router-3g",
+    "compatible": "xiaomi,mi-router-3g",
+    "target": "ramips/mt7621",
+    "hardware_revision": "R3G v1, not R3G v2",
+    "nand_bytes": 134217728,
+    "ram_bytes": 268435456,
+    "kernel_partition_bytes": 4194304,
+    "ubi_partition_bytes": 123207680,
+    "kernel_offset": "0x600000",
+    "ubi_offset": "0xa00000"
+  },
+  "lede": {
+    "url": "https://github.com/coolsnowwolf/lede.git",
+    "commit": "02072f4752abbdcea6276c79f284fc016b529fc6",
+    "release_tag": "ramips-mt7621-2026.12.19-4.1",
+    "release_url": "https://github.com/coolsnowwolf/lede/releases/tag/ramips-mt7621-2026.12.19-4.1",
+    "source_revision_url": "https://github.com/coolsnowwolf/lede/releases/download/ramips-mt7621-2026.12.19-4.1/source-revision.txt",
+    "feeds_buildinfo_url": "https://github.com/coolsnowwolf/lede/releases/download/ramips-mt7621-2026.12.19-4.1/feeds.buildinfo",
+    "profiles_url": "https://github.com/coolsnowwolf/lede/releases/download/ramips-mt7621-2026.12.19-4.1/profiles.json",
+    "kernel_version": "6.18.68"
+  },
+  "feeds": [
+    {
+      "name": "packages",
+      "type": "src-git",
+      "url": "https://github.com/coolsnowwolf/packages.git",
+      "commit": "96f770111db45309b676bfb672a780ec95ef7091",
+      "enabled": true,
+      "reason": "Only permitted external feed. Package definitions are indexed, but only the selected dependency closure is built. SmartDNS 47.1 (GPL-3.0-or-later) is selected as a separate disabled-by-default package; ddns-scripts 2.8.2-58 and curl 8.15.0-1 are selected from this same pinned feed. The reviewed DDNS services are Cloudflare (separate extension), IPv4-only 3322.org and oray.com (Peanut Shell), DNSPod (separate extension), and the core custom URL mode; no Aliyun provider is present in this commit's ddns-scripts package. curl/libcurl are feed packages; dnsmasq, json-c, jansson, libmd and the existing OpenSSL/uhttpd packages are in base in this snapshot."
+    }
+  ],
+  "feed_syntax": "src-git packages https://github.com/coolsnowwolf/packages.git^96f770111db45309b676bfb672a780ec95ef7091",
+  "feed_strategy": "Fetch the exact commit with cancellable transient-only backoff (R3G_FETCH_ATTEMPTS=0 means unlimited locally and in CI, bounded by each attempt timeout and any overall job/build deadline), then scripts/feeds update -i packages (index only). Never run scripts/feeds update -a or its unbounded init_commit clone path. Missing commits, checksum/configuration errors and unknown failures stop immediately.",
+  "tls": {
+    "implementation": "OpenSSL",
+    "packages": ["wpad-openssl", "libustream-openssl", "openssl-util"],
+    "certificate_generation": "Established uhttpd init script invoking openssl req; UI package configures key_type=ec, ec_curve=P-256. No generated private keys are stored in source or build metadata."
+  },
+  "ddns": {
+    "checked_at_utc": "2026-12-25",
+    "recipe": "net/ddns-scripts/Makefile",
+    "version": "2.8.2-58",
+    "repository": "packages",
+    "packages": ["ddns-scripts", "ddns-scripts-services", "ddns-scripts-cloudflare", "ddns-scripts-dnspod"],
+    "runtime_dependencies": {
+      "ddns-scripts": ["ddns-scripts-services"],
+      "ddns-scripts-cloudflare": ["ddns-scripts", "curl"],
+      "ddns-scripts-dnspod": ["ddns-scripts", "curl"],
+      "curl": ["libcurl"],
+      "libcurl": ["libopenssl (CONFIG_LIBCURL_OPENSSL=y)", "ca-bundle"]
+    },
+    "providers": {
+      "3322.org": {"package": "ddns-scripts-services", "legacy_package": "ddns-scripts", "families": ["ipv4"], "pinned_url_scheme": "http", "https_verified": false},
+      "oray.com": {"package": "ddns-scripts-services", "legacy_package": "ddns-scripts", "families": ["ipv4"], "pinned_url_scheme": "http", "https_verified": false},
+      "cloudflare.com-v4": {"package": "ddns-scripts-cloudflare", "families": ["ipv4", "ipv6"]},
+      "dnspod.cn": {"package": "ddns-scripts-dnspod", "families": ["ipv4", "ipv6"]}
+    },
+    "unavailable": "Aliyun has no provider JSON, updater script or package stanza in this pinned ddns-scripts recipe.",
+    "curl": {
+      "recipe": "net/curl/Makefile",
+      "version": "8.15.0-1",
+      "required_features": ["LIBCURL_OPENSSL", "LIBCURL_HTTP", "LIBCURL_PROXY"],
+      "proxy_reason": "update_dnspod_cn.sh rejects curl without compiled-in proxy support even when no proxy is configured."
+    },
+    "verification_boundary": "Read-only review of pinned recipes and service definitions, not target builds, provider connectivity or successful DDNS updates. Package selection does not establish runtime availability: 3322.org/oray.com must remain unavailable under an HTTPS-only policy until their HTTPS endpoints are independently verified."
+  },
+  "offload": {
+    "kmod_ipt_offload": "Retained as requested; xtables interface, not firewall4's nft offload implementation.",
+    "kmod_nft_offload": "Required by this snapshot's firewall4 and retained explicitly.",
+    "vendor_hnat": "Disabled. This snapshot has a target default, not a mandatory select. If defconfig reselects it, verification fails rather than silently enabling hardware forwarding.",
+    "runtime_defaults": "Generated first-boot UCI script sets both flow_offloading and flow_offloading_hw to 0. Enable only after on-device testing."
+  },
+  "release_semantics": {
+    "selection": "Latest observed published MT7621-specific release on the check date; immutable commit is the build input, not a floating latest alias.",
+    "not_official_stable": true,
+    "warning": "A LEDE release and prerelease=false do not provide an official OpenWrt stable guarantee, a security-support promise, or R3G runtime test evidence. This is a fixed historical snapshot, not an automatic security updater.",
+    "latest_endpoint_warning": "GitHub /releases/latest was ZTE-specific on the check date and must not select R3G source.",
+    "stable_ref_observation": "No latest* or stable* tag aliases and only master branch were observed. Real dated tags and platform releases do exist.",
+    "observed_master_commit": "daf8010c3274ad52bd1e83b51cf9d16ed0860451",
+    "observed_official_openwrt_stable": "v25.12.7",
+    "observed_official_openwrt_commit": "9b2171e9c4934faed2e074f9075c26686b55b505"
+  },
+  "verification_boundary": "Source/package/configuration and image-structure checks only. No local complete firmware build, flash test, radio stress test, or bootloader-layout validation is claimed.",
+  "runtime_package_repository_warning": "OPKG is retained with signature checks, but generated etc/opkg/distfeeds.conf deliberately enables no public repositories: this pinned tree otherwise defaults to an unrelated ImmortalWrt release feed. Supply only a signed repository from the exact matching build/ABI. Do not install official OpenWrt, ImmortalWrt or unrelated LEDE kernel modules; the firmware upload is not a complete IPK repository.",
+  "references": [
+    "https://api.github.com/repos/coolsnowwolf/lede/releases/tags/ramips-mt7621-2026.12.19-4.1",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/scripts/feeds",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/target/linux/ramips/image/mt7621.mk",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/target/linux/ramips/dts/mt7621_xiaomi_nand_128m.dtsi",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/target/linux/ramips/mt7621/target.mk",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/config/firewall4/Makefile",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/config/netifd/Makefile",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/config/netifd/files/etc/init.d/network",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/dnsmasq/Makefile",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/odhcpd/Makefile",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/system/procd/Makefile",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/libs/ustream-ssl/Makefile",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/uhttpd/files/uhttpd.init",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/libs/openssl/Makefile",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/scripts/getver.sh",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/include/version.mk",
+    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/include/image-commands.mk",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/Makefile",
+    "https://github.com/coolsnowwolf/packages/tree/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/services",
+    "https://github.com/coolsnowwolf/packages/tree/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/usr/share/ddns/default",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/usr/share/ddns/default/3322.org.json",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/usr/share/ddns/default/oray.com.json",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/usr/share/ddns/default/cloudflare.com-v4.json",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/usr/share/ddns/default/dnspod.cn.json",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/usr/lib/ddns/update_dnspod_cn.sh",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/curl/Makefile",
+    "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/curl/Config.in",
+    "https://github.com/openwrt/fwtool/blob/04cd252e4e9394ffacd51f56f1f124abc534f715/fwimage.h",
+    "https://github.com/openwrt/fwtool/blob/04cd252e4e9394ffacd51f56f1f124abc534f715/fwtool.c",
+    "https://github.com/openwrt/opkg-lede/blob/80503d94e356476250adaf1f669ee955ec26de76/libopkg/pkg.c",
+    "https://github.com/openwrt/openwrt/issues/19831"
+  ]
+}
