@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""Offline build-gate regressions, NOT a LEDE/make or firmware test.
+
+Only Python's standard library and temporary synthetic data are used. Importing
+this module does not fetch sources, start a process, or touch device state.
+"""
+
+import ast
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import re
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location("r3g_test_" + name.replace("-", "_"), ROOT / "scripts" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    # No __pycache__ is left in the source tree, including when tests discover us.
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        spec.loader.exec_module(module)
+    return module
+
+
+def uimage(data=b"synthetic MIPS loader", arch=5, kind=2, compression=0):
+    header = struct.pack(">7I4B32s", 0x27051956, 0, 1, len(data), 0x80001000, 0x80001000,
+                         zlib.crc32(data), 5, arch, kind, compression, b"synthetic fixture")
+    return header[:4] + struct.pack(">I", zlib.crc32(header)) + header[8:] + data
+
+
+def fwtool_chunk(data, payload, kind=1):
+    content = data + payload
+    # Independent bitwise implementation of the upstream fwtool CRC accumulator
+    # (initial ~0, reflected polynomial, no final xor), not the verifier's zlib.
+    crc = 0xFFFFFFFF
+    for byte in content:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xEDB88320 if crc & 1 else 0)
+    return content + struct.pack(">IIB3xI", 0x46577830, crc,
+                                 kind, len(payload) + 16)
+
+
+def metadata(board="xiaomi_mi-router-3g", devices=None):
+    return {
+        "metadata_version": "1.1", "compat_version": "1.1",
+        "new_supported_devices": devices if devices is not None else ["xiaomi,mi-router-3g"],
+        "supported_devices": ["synthetic legacy migration warning"],
+        "version": {"target": "ramips/mt7621", "board": board, "revision": "r8441-02072f475"},
+    }
+
+
+def sysupgrade(kernel, info=None, root=b"hsqs-synthetic-not-a-filesystem", extra=None):
+    archive_data = io.BytesIO()
+    with tarfile.open(fileobj=archive_data, mode="w") as archive:
+        entries = {"CONTROL": b"BOARD=xiaomi_mi-router-3g\n", "kernel": kernel, "root": root}
+        entries.update(extra or {})
+        for name, data in entries.items():
+            member = tarfile.TarInfo("sysupgrade-xiaomi_mi-router-3g/" + name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    return fwtool_chunk(archive_data.getvalue(), b"\0" * 8 + json.dumps(info or metadata()).encode())
+
+
+class BuildPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.policy = load_script("verify-config")
+
+    def test_repository_seed_satisfies_package_policy(self):
+        seed = self.policy.parse_config(ROOT / "config/r3g.config")
+        # Kconfig, NOT this fixture, must still establish the actual dependency
+        # closure on Linux. Here we test the literal reviewed seed contract only.
+        report = self.policy.verify({**self.policy.REQUIRED_FLAGS,
+                                     **{"CONFIG_PACKAGE_" + p: "y" for p in self.policy.REQUIRED_PACKAGES}, **seed}, seed=seed)
+        self.assertTrue(report["ok"], report["errors"])
+
+    def test_permanent_configuration_conflicts_are_rejected(self):
+        good = {**self.policy.REQUIRED_FLAGS,
+                **{"CONFIG_PACKAGE_" + p: "y" for p in self.policy.REQUIRED_PACKAGES}}
+        for key, value in [("CONFIG_USE_APK", "y"), ("CONFIG_SIGNATURE_CHECK", "n"),
+                           ("CONFIG_PACKAGE_luci-base", "m"), ("CONFIG_PACKAGE_rpcd", "y"),
+                           ("CONFIG_PACKAGE_kmod-mediatek-hnat", "y"),
+                           ("CONFIG_PACKAGE_firewall4", "m"), ("CONFIG_PACKAGE_kmod-nft-offload", "n"),
+                           ("CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-3g-v2", "y")]:
+            with self.subTest(key=key):
+                self.assertFalse(self.policy.verify({**good, key: value})["ok"])
+
+    def test_lock_pins_flash_layout_kernel_and_feed_syntax(self):
+        lock = self.policy.load_lock(ROOT / "config/sources.lock.json")
+        for section, key, value in [("device", "target", "ramips/mt7620"),
+                                    ("device", "ubi_partition_bytes", 128 * 1024**2),
+                                    ("device", "kernel_offset", "0x200000"),
+                                    ("lede", "kernel_version", "7.0"),
+                                    (None, "feed_syntax", lock["feed_syntax"] + "bad")]:
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as temporary:
+                changed = copy.deepcopy(lock)
+                (changed[section] if section else changed)[key] = value
+                path = Path(temporary) / "lock.json"
+                path.write_text(json.dumps(changed), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    self.policy.load_lock(path)
+
+    def test_description_text_cannot_replace_package_dependency_or_origin(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".packageinfo"
+            path.write_text("Source-Makefile: package/test/Makefile\nPackage: test\n"
+                            "Depends: +libc\nRepository: base\nDescription: sample\n"
+                            "Repository: untrusted\nDepends: +wrong\nPackage: not-real\n@@\n"
+                            "Package: next\nDepends: +test\n@@\n", encoding="utf-8")
+            parsed = self.policy.parse_packageinfo(path)
+            self.assertEqual(set(parsed), {"test", "next"})
+            self.assertEqual(parsed["test"]["Depends"], "+libc")
+            self.assertEqual(parsed["test"]["Repository"], "base")
+
+    def test_virtual_conditional_dependency_closure(self):
+        config = {"CONFIG_PACKAGE_consumer": "y", "CONFIG_PACKAGE_provider": "y", "CONFIG_IPV6": "y"}
+        packages = {"consumer": {"Depends": "+(IPV6&&!USE_APK):virtual +!IPV6:unused +@PCI_SUPPORT"},
+                    "provider": {"Provides": "@virtual"}}
+        self.assertEqual(self.policy.audit_dependencies(config, packages), (1, []))
+        self.assertTrue(self.policy.audit_dependencies({**config, "CONFIG_PACKAGE_provider": "m"}, packages)[1])
+
+    def test_unknown_dependency_syntax_fails_closed(self):
+        for expression in ("IPV6=1", "IPV6 || USE_APK", "(IPV6", "IPV6||"):
+            with self.subTest(expression=expression), self.assertRaises(ValueError):
+                self.policy.condition_value(expression, {})
+
+
+class NetworkRetryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.retry = load_script("network-retry")
+
+    def test_transient_transport_diagnostics(self):
+        for message in ["fatal: unable to access 'https://example.invalid': Connection timed out",
+                        "fatal: unable to access 'https://example.invalid': The requested URL returned error: 503",
+                        "error: RPC failed; curl 56 Recv failure: Connection was reset",
+                        "curl: (28) Operation timed out after 30000 milliseconds",
+                        "wget: unable to resolve host address: Temporary failure in name resolution",
+                        "ERROR 429: Too Many Requests."]:
+            with self.subTest(message=message):
+                self.assertTrue(self.retry.retryable([message], "fetch"))
+
+    def test_permanent_or_unknown_errors_never_retry(self):
+        errors = ["fatal: remote error: upload-pack: not our ref 0123",
+                  "fatal: couldn't find remote ref 0123", "fatal: invalid refspec 'bad'",
+                  "Hash of the downloaded file does not match (file: bad, requested: good)",
+                  "Hash of the local file x does not match", "Checksum mismatch",
+                  "Could not generate file hash", "Failed to generate hash for file.tar.xz",
+                  "fatal: unable to access url: The requested URL returned error: 404",
+                  "fatal: Authentication failed", "SSL certificate problem: certificate has expired",
+                  "src/test.c:9:2: error: unknown type name 'foo'", "cc1: fatal error: header.h: No such file or directory",
+                  "make: *** No rule to make target 'download'. Stop.", "No space left on device"]
+        for error in errors:
+            with self.subTest(error=error):
+                # A parallel timeout must not hide a permanent error.
+                self.assertFalse(self.retry.retryable(["Connection timed out", error], "download"))
+                self.assertFalse(self.retry.retryable([error], "fetch"))
+        self.assertFalse(self.retry.retryable(["An unclassified local failure"], "download"))
+
+    def test_deadline_only_proves_transport_failure_for_git_fetch(self):
+        self.assertTrue(self.retry.retryable([], "fetch", timed_out=True))
+        self.assertFalse(self.retry.retryable([], "download", timed_out=True))
+        self.assertFalse(self.retry.retryable(["Hash mismatch"], "fetch", timed_out=True))
+
+    def exercise(self, sequence, attempts=0, sleeper=None):
+        invocations, delays = [], []
+
+        def runner(command, log, timeout):
+            rc, text = sequence[len(invocations)]
+            invocations.append(tuple(command))
+            log.write_text(text, encoding="utf-8")
+            return rc, False
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = self.retry.run_retry(["read-only-fixture"], "download", attempts=attempts,
+                                      runner=runner, sleeper=sleeper or delays.append)
+        return rc, invocations, delays
+
+    def test_unlimited_default_outlasts_old_six_attempt_cap(self):
+        rc, calls, delays = self.exercise([(2, "Connection timed out")] * 12 + [(0, "fixture success")])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 13)
+        self.assertEqual(delays, [5, 10, 20, 40, 80] + [120] * 7)
+
+    def test_explicit_finite_override_remains_supported(self):
+        rc, calls, delays = self.exercise([(2, "Connection timed out")] * 6, attempts=3)
+        self.assertEqual((rc, len(calls), delays), (2, 3, [5, 10]))
+
+    def test_unlimited_mode_stops_on_authentication_compilation_and_unknown_failures(self):
+        for error in ("fatal: Authentication failed", "Checksum mismatch", "configuration invalid",
+                      "src/test.c:9:2: error: unknown type name 'foo'", "An unclassified local failure"):
+            with self.subTest(error=error):
+                rc, calls, delays = self.exercise([(2, error), (0, "must not run")])
+                self.assertEqual((rc, len(calls), delays), (2, 1, []))
+
+    def test_hash_failure_does_not_reach_a_later_success(self):
+        rc, calls, delays = self.exercise([(2, "Connection timed out\nHash mismatch"), (0, "must not run")])
+        self.assertEqual((rc, len(calls), delays), (2, 1, []))
+
+    def test_upstream_zero_exit_cannot_hide_a_checksum_failure(self):
+        rc, calls, delays = self.exercise([(0, "Hash of the downloaded file does not match\nlater mirror success")])
+        self.assertEqual((rc, len(calls), delays), (1, 1, []))
+
+    def test_cancellation_during_backoff_does_not_retry(self):
+        def cancel(_delay):
+            raise self.retry.Cancelled()
+
+        with self.assertRaises(self.retry.Cancelled):
+            self.exercise([(2, "Connection timed out"), (0, "must not run")], sleeper=cancel)
+
+    def test_signal_exit_codes_are_never_retried(self):
+        for code in (-15, 130, 137, 143):
+            with self.subTest(code=code):
+                rc, calls, delays = self.exercise([(code, "Connection timed out")])
+                self.assertIn(rc, (130, 137, 143))
+                self.assertEqual((len(calls), delays), (1, []))
+
+    def test_posix_cancel_finishes_the_group_even_if_direct_child_exited(self):
+        process = mock.Mock(pid=12345)
+        process.poll.return_value = 0
+        process.wait.return_value = 0
+        # Calls are mocked on Windows; real Linux signal/process-group behavior
+        # remains a CI execution item, not a claim made by this contract test.
+        with mock.patch.object(self.retry.os, "name", "posix"), \
+                mock.patch.object(self.retry.os, "killpg", create=True) as killpg, \
+                mock.patch.object(self.retry.signal, "SIGKILL", 9, create=True):
+            self.retry.stop_process(process)
+        self.assertEqual(killpg.call_args_list, [mock.call(12345, self.retry.signal.SIGTERM), mock.call(12345, 9)])
+
+    def test_cli_allows_only_locked_fetch_and_download(self):
+        sha = "0" * 40
+        with mock.patch.object(self.retry.signal, "signal"), \
+                mock.patch.object(sys, "argv", ["retry", "--attempts", "6", "fetch", "fixture", sha]), \
+                mock.patch.object(self.retry, "run_retry", return_value=0) as run:
+            self.assertEqual(self.retry.main(), 0)
+            command, mode, attempts, timeout, _log = run.call_args.args
+            self.assertEqual(command[-6:], ["fixture", "fetch", "--depth=1", "--no-tags", "origin", sha])
+            self.assertEqual((mode, attempts, timeout), ("fetch", 6, 300))
+        for args in (["compile", "fixture"], ["exec", "fixture"], ["fetch", "fixture", "master"],
+                     ["--attempts", "-1", "download", "fixture", "2"]):
+            with self.subTest(args=args), mock.patch.object(sys, "argv", ["retry", *args]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+                self.retry.main()
+            self.assertEqual(failure.exception.code, 2)
+
+    def test_cli_defaults_and_explicit_zero_keep_attempt_deadlines_in_ci(self):
+        sha = "0" * 40
+        for attempt_args in ([], ["--attempts", "0"]):
+            for arguments, mode, timeout in ((["fetch", "fixture", sha], "fetch", 300),
+                                             (["download", "fixture", "2"], "download", 1200)):
+                with self.subTest(attempt_args=attempt_args, mode=mode), \
+                        mock.patch.dict(self.retry.os.environ, {"CI": "true"}), \
+                        mock.patch.object(self.retry.signal, "signal"), \
+                        mock.patch.object(sys, "argv", ["retry", *attempt_args, *arguments]), \
+                        mock.patch.object(self.retry, "run_retry", return_value=0) as run:
+                    self.assertEqual(self.retry.main(), 0)
+                    command, actual_mode, attempts, actual_timeout, _log = run.call_args.args
+                    self.assertEqual((actual_mode, attempts, actual_timeout), (mode, 0, timeout))
+                    if mode == "fetch":
+                        self.assertEqual(command[-6:], ["fixture", "fetch", "--depth=1", "--no-tags", "origin", sha])
+                        self.assertIn("credential.helper=", command)
+                    else:
+                        self.assertEqual(command, ["make", "-C", "fixture", "-j2", "download", "V=s"])
+
+    def test_runner_times_out_a_safe_local_child(self):
+        # This is only a private Python child waiting on an event, not Git, make,
+        # any device command or a timing-sensitive network test.
+        with tempfile.TemporaryDirectory() as temporary:
+            result = self.retry.run_attempt([sys.executable, "-c", "import threading; threading.Event().wait()"],
+                                            Path(temporary) / "attempt.log", 0.1)
+            self.assertEqual(result, (124, True))
+
+    def test_runner_copies_all_safe_child_output_to_the_attempt_log(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "attempt.log"
+            console = io.BytesIO()
+            with mock.patch.object(self.retry.sys, "stdout", mock.Mock(buffer=console)):
+                rc, timed_out = self.retry.run_attempt([sys.executable, "-c", "print('safe fixture output')"], log, 10)
+            self.assertEqual((rc, timed_out), (0, False))
+            self.assertEqual(log.read_bytes(), console.getvalue())
+            self.assertIn(b"safe fixture output", log.read_bytes())
+
+
+class ArtifactGateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.artifacts = load_script("verify-artifacts")
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.kernel = self.root / "kernel1.bin"
+        self.kernel.write_bytes(uimage())
+        self.image = self.root / "sysupgrade.bin"
+
+    def test_actual_uimage_header_and_payload_crc(self):
+        self.artifacts.check_uimage(self.kernel)
+        for offset in (4, 17, 64):
+            with self.subTest(offset=offset):
+                data = bytearray(uimage())
+                data[offset] ^= 1
+                self.kernel.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    self.artifacts.check_uimage(self.kernel)
+
+    def test_wrong_uimage_arch_or_compression_is_not_published(self):
+        for params in ({"arch": 2}, {"kind": 3}, {"compression": 3}):
+            with self.subTest(params=params):
+                self.kernel.write_bytes(uimage(**params))
+                with self.assertRaises(ValueError):
+                    self.artifacts.check_uimage(self.kernel)
+
+    def test_uimage_payload_length_and_4mib_partition_limit(self):
+        self.kernel.write_bytes(uimage() + b"trailing junk")
+        with self.assertRaises(ValueError):
+            self.artifacts.check_uimage(self.kernel)
+        self.kernel.write_bytes(uimage(b"x" * (self.artifacts.LIMIT - 63)))
+        with self.assertRaises(ValueError):
+            self.artifacts.check_uimage(self.kernel)
+
+    def test_sysupgrade_fwtool_metadata_and_embedded_kernel_agree(self):
+        self.image.write_bytes(sysupgrade(self.kernel.read_bytes()))
+        self.assertEqual(self.artifacts.check_sysupgrade(self.image, self.kernel), self.kernel.stat().st_size)
+
+    def test_tar_control_alone_is_not_an_upgrade_compatibility_check(self):
+        self.image.write_bytes(sysupgrade(self.kernel.read_bytes(), metadata(board="xiaomi_mi-router-3g-v2")))
+        with self.assertRaisesRegex(ValueError, "target/board"):
+            self.artifacts.check_sysupgrade(self.image, self.kernel)
+
+    def test_metadata_revision_target_and_compatibility_version(self):
+        for change in ({"compat_version": "1.0"}, {"version": {"target": "ramips/mt7620"}},
+                       {"version": {**metadata()["version"], "revision": "r8441-deadbeef0"}},
+                       {"new_supported_devices": ["xiaomi,mi-router-3g-v2"]}):
+            with self.subTest(change=change):
+                info = {**metadata(), **change}
+                self.image.write_bytes(sysupgrade(self.kernel.read_bytes(), info))
+                with self.assertRaises(ValueError):
+                    self.artifacts.check_sysupgrade(self.image, self.kernel)
+
+    def test_fwtool_metadata_cannot_be_missing_or_corrupted(self):
+        good = sysupgrade(self.kernel.read_bytes())
+        for data in (good[:10240], good[:-1], good[:-20] + b"bad!" + good[-16:], good + b"trailing junk"):
+            with self.subTest(length=len(data)):
+                self.image.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    self.artifacts.check_sysupgrade(self.image, self.kernel)
+
+    def test_optional_signature_container_is_not_claimed_authenticated(self):
+        self.image.write_bytes(fwtool_chunk(sysupgrade(self.kernel.read_bytes()), b"synthetic NOT a signature", kind=0))
+        self.assertEqual(self.artifacts.check_sysupgrade(self.image, self.kernel), self.kernel.stat().st_size)
+
+    def test_profile_and_fwtool_compatible_lists_must_agree(self):
+        self.image.write_bytes(sysupgrade(self.kernel.read_bytes()))
+        with self.assertRaisesRegex(ValueError, "profile/fwtool"):
+            self.artifacts.check_sysupgrade(self.image, self.kernel, ["xiaomi,mi-router-3g", "mir3g"])
+
+    def test_wrong_embedded_kernel_root_or_archive_path_rejected(self):
+        for params in ({"kernel": b"wrong"}, {"root": b"not squashfs"},
+                       {"extra": {"../unsafe": b"no"}}):
+            with self.subTest(params=params):
+                self.image.write_bytes(sysupgrade(**{"kernel": self.kernel.read_bytes(), **params}))
+                with self.assertRaises(ValueError):
+                    self.artifacts.check_sysupgrade(self.image, self.kernel)
+
+    def test_revision_must_be_an_actual_locked_git_version_not_a_substring(self):
+        for good in ("r0-02072f4", "r0-02072f475", "r0+8441-02072f475", "r8441-" + self.artifacts.POLICY.COMMIT):
+            self.assertTrue(self.artifacts.revision_matches(good))
+        for bad in ("garbage02072f475", "r8441-02072f475-dirty", "r0-02072f475ffff", "r0-02072f"):
+            self.assertFalse(self.artifacts.revision_matches(bad))
+
+    def test_unrelated_runtime_repository_fails_publication(self):
+        repository = self.root / "etc/opkg/distfeeds.conf"
+        repository.parent.mkdir(parents=True)
+        repository.write_text("# Public package feeds intentionally disabled.\n", encoding="utf-8")
+        self.artifacts.check_runtime_repositories(self.root)
+        repository.write_text("src/gz unrelated http://repo.invalid/packages\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "runtime OPKG"):
+            self.artifacts.check_runtime_repositories(self.root)
+        repository.write_text("# Public package feeds intentionally disabled.\n", encoding="utf-8")
+        custom = repository.with_name("customfeeds.conf")
+        custom.write_text("src/gz custom http://repo.invalid/custom\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "runtime OPKG"):
+            self.artifacts.check_runtime_repositories(self.root)
+        custom.unlink()
+
+    def test_full_synthetic_publication_gate(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.artifacts.self_test()
+
+
+class BuildScriptContractTests(unittest.TestCase):
+    def test_actual_prepare_generator_disables_offload_and_public_runtime_feeds(self):
+        source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
+        snippets = [code for code in re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", source, re.S)
+                    if "# Hardware forwarding is opt-in" in code]
+        self.assertEqual(len(snippets), 1)
+        with tempfile.TemporaryDirectory() as temporary:
+            project, build = Path(temporary) / "project", Path(temporary) / "build"
+            package = project / "package/r3g-ui"
+            package.mkdir(parents=True)
+            (package / "Makefile").write_text("# Synthetic package fixture only\n", encoding="utf-8")
+            build.mkdir()
+            # Execute only this file-generation snippet against private fixtures;
+            # it does not invoke shell/UCI, make, Git or any router/development /etc.
+            with mock.patch.object(sys, "argv", ["fixture", str(project), str(build)]):
+                exec(compile(snippets[0], "prepare.sh:overlay-fixture", "exec"), {})
+            defaults = (build / "files/etc/uci-defaults/99-r3g-build-offload").read_bytes()
+            self.assertIn(b".flow_offloading=0", defaults)
+            self.assertIn(b".flow_offloading_hw=0", defaults)
+            repository = (build / "files/etc/opkg/distfeeds.conf").read_text(encoding="utf-8")
+            self.assertTrue(repository)
+            self.assertTrue(all(not line.strip() or line.startswith("#") for line in repository.splitlines()))
+            self.assertTrue((build / "package/r3g-ui/Makefile").is_file())
+
+    def test_python_shell_heredocs_and_lf_are_parseable(self):
+        names = ["scripts/prepare.sh", "scripts/build.sh", "tests/host.sh", "scripts/network-retry.py",
+                 "scripts/package-source.py", "scripts/verify-config.py", "scripts/verify-artifacts.py",
+                 "tests/test_build.py", "tests/test_package_source.py",
+                  "config/r3g.config", "config/sources.lock.json", ".github/workflows/build.yml",
+                  ".github/workflows/test.yml"]
+        for name in names:
+            with self.subTest(name=name):
+                data = (ROOT / name).read_bytes()
+                self.assertNotIn(b"\r", data)
+                self.assertFalse(data.startswith(b"\xef\xbb\xbf"))
+                text = data.decode("utf-8")
+                if name.endswith(".py"):
+                    ast.parse(text, filename=name)
+                for index, code in enumerate(re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", text, re.S)):
+                    ast.parse(code, filename=name + ":python-" + str(index))
+
+    def test_local_and_ci_use_unlimited_read_only_retries_with_overall_deadlines(self):
+        workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        for variable, value in [("R3G_FETCH_ATTEMPTS", "0"), ("R3G_DOWNLOAD_ATTEMPTS", "0"),
+                                ("R3G_BUILD_TIMEOUT_MINUTES", "240")]:
+            self.assertRegex(workflow, variable + r": '" + value + "'")
+        prepare = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
+        build = (ROOT / "scripts/build.sh").read_text(encoding="utf-8")
+        host = (ROOT / "tests/host.sh").read_text(encoding="utf-8")
+        host_workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
+        self.assertIn("${R3G_FETCH_ATTEMPTS:-0}", prepare)
+        self.assertIn("${R3G_DOWNLOAD_ATTEMPTS:-0}", build)
+        strategy = json.loads((ROOT / "config/sources.lock.json").read_text(encoding="utf-8"))["feed_strategy"]
+        self.assertIn("R3G_FETCH_ATTEMPTS=0 means unlimited locally and in CI", strategy)
+        self.assertIn("overall job/build deadline", strategy)
+        self.assertNotIn("CI requires an explicit finite R3G_FETCH_ATTEMPTS", prepare)
+        self.assertNotIn("CI requires an explicit finite R3G_DOWNLOAD_ATTEMPTS", build)
+        self.assertEqual(re.findall(r"--attempts\s+(\d+)", host), ["0"])
+        self.assertIn("CI requires an explicit finite R3G_BUILD_TIMEOUT_MINUTES", build)
+        self.assertIn('exec timeout --signal=TERM --kill-after=30s "${deadline}m"', build)
+        self.assertRegex(workflow, r"(?m)^    timeout-minutes: 275$")
+        self.assertRegex(workflow, r"(?m)^        timeout-minutes: 242$")
+        self.assertRegex(host_workflow, r"(?m)^    timeout-minutes: 20$")
+        self.assertNotIn("compile-serial.log", build)
+        self.assertEqual(build.count('make -C "$BUILD_DIR"'), 1, "Compilation must not have an automatic retry")
+
+
+if __name__ == "__main__":
+    unittest.main()
