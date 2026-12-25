@@ -1,0 +1,98 @@
+# 本次开发验证记录
+
+日期：2026-12-25。开发主机：Windows x86-64，无可用 WSL；没有连接 R3G v1 真机，没有用户 GitHub 仓库可执行 Actions。
+
+> **当前 Windows 收尾验证已完成，仍不是设备验收。** 当前源码快照的 Node 全套回归为 **160/160**，Python discovery 为 **126/126**；两个 verifier self-test、JavaScript/PowerShell/JSON 语法检查和完整 MIPS 静态链接均已重新执行。Linux native/sanitizer/chroot、真实 procd、完整固件、DDNS/服务运行和 R3G v1 硬件门槛仍未关闭。续作状态见 [PROGRESS.md](PROGRESS.md)。
+
+## 当前重跑结果（2026-12-25，Windows 开发主机）
+
+- `node tests/run.mjs`：**160/160 通过，无 skip**。这是静态、source-derived 和 mock 合同测试；虚拟文件/UCI/服务调用不代表目标运行。
+- `python3 -m unittest discover -s tests -p 'test_*.py' -v`：**126/126 通过**。包括 build-policy、sandbox-driver 和源码归档工具的离线测试；Linux chroot 集成没有在 Windows 执行。
+- `scripts/verify-config.py --self-test`：通过；`scripts/verify-artifacts.py --self-test`：通过。两者使用 synthetic fixtures，不是 LEDE 构建或镜像验收。
+- JavaScript 语法：**14 个文件通过**；PowerShell AST：**2 个文件通过**；JSON 语法：**2 个文件通过**。
+- `tests/mips.ps1`：完整 8 个后端 C 源文件以现有真实静态 libuci/json-c 链接成功，MIPS32r2/o32/soft-float ELF **516584 字节**，SHA-256 `70ea489b6d7fef11a0c7d9139282777a91cd56806157ce86098a30a5c1424f81`；报告为 `build/mips-link-check/20261224T224834218-ae6ed442/result.json`。二进制未运行，这不是 SDK/LEDE 固件构建。
+- `scripts/package-source.py` 的归档单元测试：**7/7 通过**；最终 ZIP 在停止源码编辑后生成并单独核验。ZIP 是开发源码包，不是固件。
+
+## 当前合同与验证边界
+
+- `network`、`wifi`、`dhcp`、`vlan`、`ipv6`、`routes`、`dns`、`nat` 及其它可写配置 action 均采用直接保存：后端校验后直接执行受限 UCI 写入和有界 service apply/reload；**不创建设备侧 pending、90 秒确认窗口、持久回滚快照或自动恢复**。旧 `apply.status` / `apply.confirm` / `apply.revert` 为 legacy / not applicable，新页面不得调用。
+- 页面编辑与客户端快捷操作先保留草稿，破坏性行删除须确认，普通离开页面丢弃未保存草稿；点击“保存”才提交。表格状态文字按已读取配置基线仅切换目标行并立即 POST，不捎带其它草稿，也不创建 pending。
+- 保存超时、断网、服务失败、重启或掉电不触发自动回滚，失败响应不保证没有部分写入；不得自动重试配置写入。改变 LAN IP 后在新地址重新认证并读取配置/服务状态，不再进行旧式人工确认。
+- 当前合同不等于 Linux、procd、真实目标服务或硬件行为已验证。Node/Python 回归和 MIPS 链接结果只对应上方列出的源码快照；输入哈希不代替库来源核验。
+- 静态/mock/source 检查只证明所检查的合同；Windows 主机执行不证明 Linux/POSIX；真实库 MIPS 静态链接不代表目标程序已执行；完整 LEDE 固件构建与 R3G v1 硬件验收还须各自提供独立证据。目前未构建完整固件，也不能称镜像安全可刷。
+
+### DDNS 页面与服务商能力
+
+- 独立 DDNS 页面与 `ddns` action 按 [DESIGN.md](DESIGN.md) 合同整合，显示 Cloudflare、3322、花生壳、DNSPod、阿里云、自定义六类服务商；页面或选项存在不证明目标运行可用。
+- 固定 packages feed 的 ddns-scripts 2.8.2-58 源码证据包含 base `3322.org` 和 `oray.com`，但两者 provider JSON 使用 HTTP；在 HTTPS 传输兼容性独立核实前，生产能力应标为 unavailable。Cloudflare 与 DNSPod 分别需要 `ddns-scripts-cloudflare`、`ddns-scripts-dnspod` 扩展包；各服务商仍须按固定 provider JSON、脚本、curl/CA 与 init 契约 fail-closed 核验。
+- **阿里云当前缺少固定 feed 的包/服务证据，在目标包能力证明前必须保持 unavailable 并拒绝写入（409）。** 不得从服务商名称、相近脚本或 UI 推断支持，也不得伪造更新成功。
+- 凭据只写不读；更新结果只能来自真实 DDNS 服务状态或明确 unavailable/error。目前没有 DDNS 目标服务执行、真实服务商更新或 R3G v1 硬件结果。
+
+## 此前 UI 中间快照（非当前最终重跑）
+
+- 浏览器 `127.0.0.1:8089/?demo=1`、800px 视口复现并修正 DHCP静态分配错列：6 个真实表头与 6 个动态单元格一一对应，均为标准 table-row/table-cell，列宽为 76/112/140/112/145/70px；`::before/::after` 不再生成表头。该检查是浏览器演示布局，不是 DHCP 设备行为验证。
+- 中间动态样式注入方案已移除，改为静态 `app.css`；该快照的分项 Node 为前端 20/20、行为 34/34、配置提取 7/7，无 skip。当时 DNS 新 action 使旧功能 inventory 需更新；这些结果不表示当前 inventory 或直接保存合同通过。
+- DHCP服务分组、客户端元数据/快捷操作、路由目标/掩码分列、表格表头与数据整体居中已有工作区实现；黑名单设备名称列、客户端黑名单切换/固定操作列、状态即时切换及 DDNS 仍须随最终合并一起复核，不列作最终通过。原七项主线以及 NAT/UPnP/DNS/DDNS 的服务、Linux、完整固件、硬件均未因这些 UI 检查得到验收。
+
+## 此前辅助重跑（2026-12-25，中间源码快照）
+
+- Windows Python discovery：**118/118 通过**。此前 SmartDNS synthetic artifact fixture 的 pinned `packages` feed ownership 已补齐；真实依赖归属检查仍 fail-closed。该结果不代表 Linux/固件/SmartDNS 服务运行。
+- `tests/test_backend_contract.mjs`：**6/6 通过**，内存 C harness **1131** 断言，客户端元数据 **762** 断言，边界解析 **72** 断言。真实 json-c/Zig 编译，文件/UCI/系统调用为 double；不代表 libuci/POSIX/CGI/目标运行。
+- DHCP telemetry 代理的 MIPS 静态链接报告：`build/mips-link-check/20261224T194752784-a9fe4191/result.json`，494516 字节；DNS 后端代理随后重跑报告为 **494628 字节**，目标二进制未运行。当前前端/配置源码仍有后续编辑，最终必须重新链接并记录新报告，不能复用这两个中间快照。
+
+## 2026-12-25 历史网络功能合同快照（旧 guarded-save，非当前结果）
+
+- **历史旧快照：**使用现有 Node.js 22.24.0 执行 `tests/run.mjs`：**96/96 通过，无 skip**。包括当时的新 C action handler/字段合同、DHCP reversible `config_set` 编排、MAC clone、R3G v1 VLAN 端口、独立 IPv6、路由 GET/POST、WAN → LAN1 → LAN2 路由接口选择、共享 VID 的 LAN2 省略、独立 LAN2 防火墙/活动 DHCP 安全条件、DHCP server/blacklist 前端回归，以及固定 dnsmasq 2.93 源码机制证据。C 提取函数中的 UCI、文件、锁、时钟和服务均使用测试 double；这不是当前直接保存结果，也不是目标 UCI、swconfig、fw4、Linux route table、真实 DHCP 客户端、procd 或硬件结果。
+- 新文档/API 合同检查通过；路由 `interface` 字段未改名，接口选择顺序固定为 WAN、LAN 1、独立 LAN 2；共享 LAN1/LAN2 VID 不暴露独立 `r3g_lan2` 端点。租约空 `dns` 继承服务 DNS，非空值使用每主机 dnsmasq option 6 tag；黑名单两族均为 `{mac,disabled}`，停用项保留 firewall 规则但关闭 enforcement，**不提供 DUID denylist**。这些是 JS/静态 mock/source checks，不是 libuci、swconfig、fw4、Linux route table、真实客户端或硬件结果。
+- 该次全量回归也覆盖设计字段、WAN/LAN MAC clone、R3G v1 VLAN、路由/DHCP 子页面、两族 MAC blacklist 和 DNS 源码合同；状态左置、删除右置与确认删除按当时可见 UI 渲染逻辑记录。上述结果只代表静态/mock/source 检查。
+- 当时 SmartDNS DNS 加速与 NAT/UPnP 尚在并行集成；该快照不能用于判断后续字段或包状态。后续 DNS/NAT 已有后端及 DNS 页面代码，仍须目标构建、服务检查和 R3G v1 硬件验收。miniupnpd 目前未打包，UPnP 返回 unsupported，写入返回 409；不能由菜单或本地 Node 结果推断运行时可用。
+- 当时已更正两族黑名单按 MAC 表示，当前完整条目合同为 `{mac,disabled}`；IPv6 机制为 firewall4 DHCPv6 UDP source-MAC，不声称 DUID denylist。当时 DHCP 可回滚确认及 demo pending 处理为 **legacy / not applicable**，不是当前保存流程。
+- 该次只运行 Windows 主机 Node 测试，未运行 Python、Linux native/chroot、真实 procd、完整固件或设备测试；其它历史 Python 结果另列，不补作本次直接保存证据。
+
+## 较早的辅助证据（不作为当前测试总数）
+
+- 较早日志、Python discovery 和 Windows 纯核心检查均按各自源码快照解释；它们不更新当前 Node 总数，也不执行生产 CGI、Linux native/chroot 或设备命令。
+- 这些辅助检查使用 mock 或真实 Windows json-c 的受限边界；不能推出 Linux/POSIX/CGI/真实 procd 或真实 libuci 运行证据。
+- 两个 verifier 的 `--self-test` 曾实际通过；使用合成产物，不代表真实 LEDE 依赖或镜像构建。
+- 完整 MIPS 静态链接：`tests/mips.ps1` 实际通过，产物 **384432 字节**，SHA-256 `a1c143e195bfac0de89ac11055ad75cbac5ea0ac1afadc11c142e052f9d273ac`；已核对 ELF32 little-endian / MIPS32r2 / o32 / soft-float / 无动态解释器，目标程序未执行。输入库为现有真实静态 libuci/json-c；这不是 LEDE SDK、完整固件或运行结果。报告在 `build/mips-link-check/20261223T133708075-afc40979/result.json`，含编译前后核对的源码/库/头/编译器哈希；哈希不代替来源核验。
+- 该旧快照最终 **59** 个源码/文档文本通过严格 UTF-8/LF/无 BOM、NUL；**6** 个 Python、**11** 段嵌入 Python、**10** 个 JS、**7** 个 Shell（**3** 个另过 Dash）、**2** 个 JSON、**2** 个工作流及其 **8** 段 run、**6** 段 Shell 夹具均解析通过。两个 PowerShell runner 另通过 AST parse；**11** 份 Markdown 的围栏及 **27** 个本地链接路径有效。工作流使用已有 PyYAML 6.0.2 并拒绝重复键；stdin 传精确 LF 字节避免 Windows CRLF 干扰。报告：`build/validation/20261223T-final-gates/syntax.json`。只解析，不执行部署或工作流，**不是 Actions 通过**。
+
+### 此前浏览器演示记录（旧 guarded-save，本轮未重做）
+
+- Chrome 158、本地显式 `?demo=1`：DHCP 添加保存、旧网络 LAN 人工确认/撤销、改密、模拟重启、登录和首次设密保持“本页内存、非设备”提示，密码输入清空，无横向溢出；演示交互无设备 fetch。此前非 demo 根页一次预期 CGI 404 仍留在该 tab 日志。人工确认/撤销属于 legacy；此记录不是当前直接保存、设备、TLS 或当前后端的验证。
+
+各项仅对应其运行时源码；后续相关源码更改必须重跑，不沿用旧二进制或断言数。
+
+## 尚未执行，不能宣称通过
+
+- Ubuntu `tests/host.sh` 的 native Linux 完整后端链接及 ASan/UBSan/泄漏检测（本地 Windows 未执行）。
+- 固定 Linux sandbox/chroot 的 shadow 认证、实际 libuci 直接写入、服务 apply/reload 成功/失败/响应丢失、并发锁及无副作用拒绝路径（含 FIFO、Host/Origin）；不得在开发主机真实 `/etc` 执行生产 CGI/recovery/watchdog。
+- Linux `fcntl` lease、SIGSTOP/CONT、全局锁屏障及真实 rc.common/procd 服务编排。旧 pending/expiry/confirm/revert 用例须标记 legacy / not applicable；旧 **21** 个心跳故障场景也未执行，须按新合同辨明适用范围，不能直接沿用。
+- LEDE 完整 `make defconfig`、依赖闭包、固件构建、最终 manifest/镜像大小检查。
+- 实际 uhttpd TLS 握手、Cookie/自定义头转发、LAN 跨 IP 重新认证。
+- R3G v1 引导、交换机端口、双频 Wi-Fi、PPPoE、IPv6、卸载性能及连续运行。
+- 网络变更各阶段的真实断电/闪存故障及实际配置状态；直接保存不承诺自动恢复。
+- DDNS 实际目标包/provider capability、secret 脱敏、服务更新结果及 unavailable/error 路径；DNS/SmartDNS、NAT/firewall 与其它服务的真实目标行为。
+
+## 旧恢复与心跳证据的适用范围
+
+- **历史 guarded-save 实现：**init `boot()` 恢复失败时同步停留在每秒 recover-only 重试，成功后才注册 runtime watchdog。固定 procd `60fdbf00e924fff0a510c4ec31c520d35e69bfe1/rcS.c` 的串行 boot 队列、boot task 无 timeout 曾只读核对；夹具编排测试也曾通过。**真实 rc.common/procd 尚未执行**，该静态依据仅针对后续串行启动脚本，不阻止任意异步配置读者，也不证明当前保存会自动恢复。
+- **历史 guarded-save 实现：**`network`/`wifi` 曾以五键严格心跳、独立 POSIX `fcntl` lease PID、3 秒新鲜度及 2.5 秒推进探测作为保存前门槛，并测试令牌/快照前的健康复核及拒绝路径。令牌、快照、pending 优先级和恢复编排属于 legacy；不能作为当前直接保存的通过证据。watchdog 心跳本身仅描述进程健康；**真实 Linux 文件、record lock、调度及暂停/恢复故障尚未验收**。
+
+七项主线实现存在不等于发布阻断已经关闭；仍需 Linux/procd 故障验收、完整固定 LEDE 构建与 R3G v1 真机结果。DNS 加速、NAT/UPnP 与 DDNS 是追加集成范围，未完成目标构建/服务/硬件验收前不能宣称运行可用。
+
+## 历史源码修正（各自快照，不代表当前验收）
+
+- LEDE 默认 APK 与用户要求 OPKG 不同，配置显式切换；fw4 使用 nft-offload，不能用 ipt-offload 冒充。
+- FreshTomato 部分 GUI 文件有额外使用限制，改为原创实现。
+- 原始 json-c 宽松数字、重复字段、NUL 和 Unicode 边界不能直接交给默认 parser：请求先经有界语法/Unicode/重复键扫描，再构造 JSON 对象。
+- json-c 0.18 的 STRICT 在本地 signed-char 平台对有效非 ASCII 文本发生拒绝；由先行严格扫描负责校验，避免把有效中文 SSID 当作非法 JSON。
+- 跨 LAN IP 不能继承 host-only Cookie，须在新地址重新登录，不在 URL 携带凭据；当前直接保存不再追加人工确认。
+- 系统空口令初始化与 Wi-Fi 密钥长度必须分别校验，不能共用“8 字符密码”提示。
+- 同样复现并修正 ubus 合法中文/emoji 被 json-c STRICT 误拒，保持 64 KiB/32 层预算和严格先行校验。
+- **legacy：**旧配置确认决定先持久标记，避免清理中断、丢失 runtime 后误回滚；曾加入虚拟故障断言，真实文件系统集成未跑，不适用于当前直接保存。
+- 构建只重试已识别瞬态网络错误，本地和 CI 的固定 fetch/download 默认 `attempts=0` 可取消持续重试，保留单次及总 job/build 时限；不自动重编译，禁用无关运行时 OPKG 公共源，新增产物 CRC/元数据检查（CRC 不是签名认证）。
+- 历史心跳 C 故障/`config_set` 编排回归覆盖时钟毫秒溢出；**legacy：**令牌生成之后的最终健康检查和持久快照门槛不再作为当前保存合同。
+- **legacy：**隔离驱动曾修复 pending 时暂停/恢复误等 ready 心跳、expiry 恢复启动无条件等 idle 的竞态。暂停使用全局配置锁屏障后释放锁再做单次 POST，避免冻结锁持有者导致误报 busy；不触碰 watchdog 的独立 POSIX lease。曾新增严格协议适配与 21 个单次 POST 故障场景，动态发布器先停止/join 再恢复夹具；上述真实 Linux 场景未跑，须按当前合同重新判定适用范围。
+
+完整验收计划见 [TESTING.md](TESTING.md)。在完整构建与真机验收完成前，本项目定位为**可继续构建验证的开发工程，不是可直接刷写的稳定成品**。
