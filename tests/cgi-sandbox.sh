@@ -1,0 +1,443 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Ubuntu-only filesystem-isolated CGI integration. Never run a CGI on the host.
+# Use a disposable development checkout: sudo bash tests/cgi-sandbox.sh
+# chroot is not a security boundary for a deliberately malicious root binary.
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+unset LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME BASH_ENV ENV CDPATH
+
+die() { printf 'cgi-sandbox: %s\n' "$*" >&2; exit 1; }
+[[ "$#" == 0 ]] || die 'No arguments or alternate root paths are accepted.'
+[[ "$EUID" == 0 && "${SUDO_UID:-}" =~ ^[1-9][0-9]*$ ]] ||
+    die 'Use sudo bash tests/cgi-sandbox.sh after the ordinary-user host build.'
+[[ "$(uname -s)" == Linux ]] || die 'A native Linux development runner is required.'
+[[ ! -e /etc/openwrt_release && ! -e /etc/openwrt_version ]] ||
+    die 'Refusing to run on OpenWrt or a router.'
+if [[ -r /etc/os-release ]] && grep -Eiq '^ID=("?)(openwrt|lede|immortalwrt)("?)$' /etc/os-release; then
+    die 'Refusing to run on an OpenWrt-derived system.'
+fi
+for tool in python3 readelf ldd sudo mkdir mknod stat readlink chroot; do
+    command -v "$tool" >/dev/null || die "Missing host preparation tool: $tool"
+done
+[[ ! -L "${BASH_SOURCE[0]}" ]] || die 'The wrapper must not be a symlink.'
+ROOT="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+[[ "$ROOT" != / && "$ROOT" != *$'\n'* && "$ROOT" != *:* ]] || die 'Unsafe checkout path.'
+BUILD="$ROOT/build"
+NATIVE="$BUILD/host-tests/r3g-api"
+PREFIX="$BUILD/host-tests/stage"
+SANDBOX="$BUILD/cgi-sandbox"
+MARKER=.created-by-r3g-cgi-sandbox-v1
+
+# Check every ancestor, not just the leaf. /tmp may be a root-owned sticky parent
+# of a private checkout, but arbitrary group/world-writable parents are refused.
+check_chain() {
+    local path="$1" owner mode
+    while :; do
+        [[ -d "$path" && ! -L "$path" ]] || die "Non-directory/symlink ancestor: $path"
+        owner="$(stat -c %u -- "$path")"
+        mode="$(stat -c %a -- "$path")"
+        [[ "$owner" == 0 || "$owner" == "$SUDO_UID" ]] || die "Unexpected directory owner: $path"
+        if (( (8#$mode & 0022) != 0 )); then
+            [[ "$owner" == 0 && ( "$path" == /tmp || "$path" == /var/tmp ) ]] &&
+                (( (8#$mode & 01000) != 0 )) || die "Writable directory ancestor: $path"
+        fi
+        [[ "$path" != / ]] || break
+        path="${path%/*}"
+        [[ -n "$path" ]] || path=/
+    done
+}
+check_regular() {
+    local path="$1" owner mode
+    [[ -f "$path" && ! -L "$path" ]] || die "Not a regular, non-symlink file: $path"
+    owner="$(stat -c %u -- "$path")"
+    mode="$(stat -c %a -- "$path")"
+    [[ "$owner" == 0 || "$owner" == "$SUDO_UID" ]] || die "Unexpected file owner: $path"
+    [[ "$(stat -c %h -- "$path")" == 1 ]] || die "Hard-linked input refused: $path"
+    (( (8#$mode & 0022) == 0 )) || die "Group/world-writable input: $path"
+}
+check_chain "$ROOT/tests"
+check_chain "$BUILD/host-tests"
+check_chain "$PREFIX/lib"
+check_regular "$ROOT/tests/test_cgi.py"
+check_regular "$NATIVE"
+[[ -x "$NATIVE" && "$(stat -c %u -- "$NATIVE")" == "$SUDO_UID" ]] ||
+    die 'Expected the ordinary-user native artifact from tests/host.sh.'
+
+if [[ -e "$SANDBOX" || -L "$SANDBOX" ]]; then
+    [[ -d "$SANDBOX" && ! -L "$SANDBOX" ]] || die 'Existing sandbox root is unsafe.'
+    [[ "$(stat -c %u:%a -- "$SANDBOX")" == 0:700 ]] || die 'Existing root has unexpected owner/mode.'
+    check_regular "$SANDBOX/$MARKER"
+    [[ "$(stat -c %u:%a -- "$SANDBOX/$MARKER")" == 0:600 ]] || die 'Existing creation marker is unsafe.'
+    [[ "$(<"$SANDBOX/$MARKER")" == "$(printf 'r3g-cgi-sandbox-v1\n%s' "$ROOT")" ]] ||
+        die 'Refusing a directory not created by this wrapper.'
+    die 'A previous sandbox is retained for diagnostics. Use a fresh checkout/build directory; no automatic deletion is performed.'
+fi
+mkdir -m 0700 -- "$SANDBOX"
+( set -o noclobber; printf 'r3g-cgi-sandbox-v1\n%s\n' "$ROOT" > "$SANDBOX/$MARKER" )
+trap 'printf "cgi-sandbox: retained diagnostics at %s (exit %s)\n" "$SANDBOX" "$?" >&2' EXIT
+
+# Check ELF architecture and the standard interpreter BEFORE ldd. ldd is then
+# run as the original unprivileged builder, never as host root. No --version or
+# other backend entry point is executed during preparation.
+SH_REAL="$(readlink -f -- /bin/sh)"
+python3 -I -B - "$NATIVE" "$SH_REAL" <<'PY'
+import pathlib
+import re
+import stat
+import subprocess
+import sys
+
+binary, shell = map(pathlib.Path, sys.argv[1:])
+def elf(path):
+    data = path.read_bytes()[:64]
+    if len(data) < 52 or data[:4] != b'\x7fELF' or data[4] not in (1, 2) or data[5] not in (1, 2):
+        raise SystemExit(f'Not a native dynamic ELF: {path}')
+    byteorder = 'little' if data[5] == 1 else 'big'
+    if int.from_bytes(data[16:18], byteorder) not in (2, 3):
+        raise SystemExit(f'Unexpected ELF type: {path}')
+    result = subprocess.run(['/usr/bin/readelf', '-lW', str(path)], check=True,
+                            capture_output=True, text=True, env={'LC_ALL': 'C'})
+    match = re.search(r'\[Requesting program interpreter: ([^\]]+)\]', result.stdout)
+    if not match:
+        raise SystemExit(f'Missing dynamic ELF interpreter: {path}')
+    return (data[4:6], data[18:20]), pathlib.Path(match.group(1))
+
+native, interpreter = elf(binary)
+shell_native, shell_interpreter = elf(shell)
+if native != shell_native or interpreter != shell_interpreter:
+    raise SystemExit('Backend is not the host-native build using the system shell interpreter.')
+resolved = interpreter.resolve(strict=True)
+info = resolved.stat()
+if not interpreter.is_absolute() or not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+    raise SystemExit('Unsafe system ELF interpreter.')
+PY
+
+sudo -u "#$SUDO_UID" -- /usr/bin/env -i PATH="$PATH" LC_ALL=C \
+    /usr/bin/ldd "$NATIVE" > "$SANDBOX/.ldd-cgi.txt"
+sudo -u "#$SUDO_UID" -- /usr/bin/env -i PATH="$PATH" LC_ALL=C \
+    /usr/bin/ldd "$SH_REAL" > "$SANDBOX/.ldd-sh.txt"
+
+# Parse and validate the complete dependency list before copying anything. Copy
+# dereferenced, real regular files at the EXACT absolute paths reported by ldd;
+# this preserves the native binary's stage/lib RUNPATH, including libuci/ubox.
+# No host /etc, /proc, /sys, sockets, mounts or service executables are imported.
+python3 -I -B - "$ROOT" "$SANDBOX" "$NATIVE" "$SH_REAL" "$PREFIX" "$SUDO_UID" <<'PY'
+import json
+import os
+import pathlib
+import re
+import stat
+import sys
+
+project, root, native, shell, prefix = map(pathlib.Path, sys.argv[1:6])
+builder = int(sys.argv[6])
+copies = {'/www/cgi-bin/r3g-api': native, '/bin/sh': shell}
+dependencies = []
+system = tuple(pathlib.Path(p) for p in ('/lib', '/lib64', '/usr/lib', '/usr/lib64'))
+def beneath(path, directory):
+    return path == directory or directory in path.parents
+def validate_source(path, library=False):
+    if not path.is_absolute() or '..' in path.parts or any(c in str(path) for c in '\n\r\t\x00'):
+        raise SystemExit(f'Invalid absolute dependency path: {path}')
+    real = path.resolve(strict=True)
+    info = real.stat()
+    staged = beneath(real, prefix)
+    if library and not (staged or any(beneath(real, d) for d in system)):
+        raise SystemExit(f'Dependency outside system/stage libraries: {path}')
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, builder) or info.st_mode & 0o022:
+        raise SystemExit(f'Unsafe dependency/input owner or file type: {path}')
+    if library and not staged and info.st_uid != 0:
+        raise SystemExit(f'System dependency is not root-owned: {path}')
+    return real
+
+for listing in ('.ldd-cgi.txt', '.ldd-sh.txt'):
+    for line in (root / listing).read_text().splitlines():
+        if not line.strip():
+            continue
+        if re.fullmatch(r'\s*linux-vdso[^\s]*\s+\(0x[0-9a-fA-F]+\)\s*', line):
+            continue
+        match = re.fullmatch(r'\s*(?:\S+\s+=>\s+)?(/.*?)\s+\(0x[0-9a-fA-F]+\)\s*', line)
+        if not match:
+            raise SystemExit(f'Unresolved/unrecognised ldd dependency: {line}')
+        source = pathlib.Path(match.group(1))
+        validate_source(source, library=True)
+        copies[str(source)] = source
+        dependencies.append(str(source))
+for name in ('libuci', 'libubox'):
+    if not any(pathlib.Path(p).name.startswith(name + '.so') and
+               beneath(pathlib.Path(p).resolve(strict=True), prefix) for p in dependencies):
+        raise SystemExit(f'ldd did not resolve real staged {name}; run tests/host.sh first.')
+for source in copies.values():
+    validate_source(source)
+
+def directory(relative, mode=0o755):
+    relative = pathlib.PurePosixPath(relative)
+    if relative.is_absolute():
+        raise SystemExit('Destination directory must be relative to the new root.')
+    current = root
+    for part in relative.parts:
+        if part in ('.', '..'):
+            raise SystemExit('Unsafe destination directory.')
+        current /= part
+        try:
+            current.mkdir(mode=mode)
+        except FileExistsError:
+            pass
+        info = current.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise SystemExit(f'Unsafe destination directory: {current}')
+    return current
+
+for absolute, source in copies.items():
+    destination = root / absolute.lstrip('/')
+    directory(str(pathlib.PurePosixPath(absolute.lstrip('/')).parent))
+    real = validate_source(source)
+    read_fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(read_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, builder) or info.st_mode & 0o022:
+            raise SystemExit(f'Source changed type: {source}')
+        write_fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755)
+        with os.fdopen(write_fd, 'wb') as out, os.fdopen(os.dup(read_fd), 'rb') as inp:
+            while chunk := inp.read(1024 * 1024):
+                out.write(chunk)
+    finally:
+        os.close(read_fd)
+for relative in ('etc/config', 'etc/init.d', 'etc/r3g-ui/rollback', 'var/lock',
+                 'sbin', 'usr/bin', 'root', 'dev', 'proc/net', 'proc/sys/net/netfilter',
+                 'sys/class/net/eth0.2/statistics', 'sys/class/net/br-lan/statistics'):
+    directory(relative)
+for relative in ('tmp', 'etc/r3g-ui', 'etc/r3g-ui/rollback', 'root'):
+    directory(relative).chmod(0o700)
+with (root / '.dependencies.json').open('x') as out:
+    json.dump({'project': str(project), 'dependencies': dependencies}, out, indent=2)
+PY
+
+# Only these two device nodes exist, both under the newly created chroot.
+mknod -m 0600 -- "$SANDBOX/dev/urandom" c 1 9
+mknod -m 0600 -- "$SANDBOX/dev/null" c 1 3
+printf 'root:x:0:0:root:/root:/bin/sh\n' > "$SANDBOX/etc/passwd"
+printf 'root:x:0:\n' > "$SANDBOX/etc/group"
+printf 'root::0:0:99999:7:::\n' > "$SANDBOX/etc/shadow"
+chmod 0600 "$SANDBOX/etc/shadow"
+
+cat > "$SANDBOX/etc/config/network" <<'EOF'
+config interface 'loopback'
+ option device 'lo'
+ option proto 'static'
+ option ipaddr '127.0.0.1'
+ option netmask '255.0.0.0'
+config interface 'lan'
+ option device 'br-lan'
+ option proto 'static'
+ option ipaddr '192.168.8.1'
+ option netmask '255.255.255.0'
+config device 'br_lan'
+ option name 'br-lan'
+ option type 'bridge'
+ list ports 'eth0.1'
+config interface 'wan'
+   option device 'eth0.2'
+   option proto 'dhcp'
+   option peerdns '1'
+   option username 'fixture-user'
+   option password 'FixturePppSecret'
+config interface 'r3g_legacy'
+ option device 'eth0.30'
+ option proto 'static'
+ option ipaddr '192.168.10.1'
+ option netmask '255.255.255.0'
+config switch_vlan 'fixture_lan_vlan'
+ option device 'switch0'
+ option vlan '1'
+ option ports '2 3 6t'
+config switch_vlan 'fixture_wan_vlan'
+ option device 'switch0'
+ option vlan '2'
+ option ports '1 6t'
+config interface 'wan6'
+ option device '@wan'
+ option proto 'dhcpv6'
+ option disabled '0'
+EOF
+cat > "$SANDBOX/etc/config/wireless" <<'EOF'
+config wifi-device 'radio0'
+ option type 'mac80211'
+ option band '2g'
+ option channel '6'
+ option htmode 'HT20'
+ option country 'US'
+ option disabled '1'
+config wifi-iface 'default_radio0'
+ option device 'radio0'
+ option mode 'ap'
+ option network 'lan'
+ option ssid 'Fixture-2G'
+ option encryption 'psk2'
+ option key 'FixtureWifi0Secret'
+ option disabled '1'
+config wifi-device 'radio1'
+ option type 'mac80211'
+ option band '5g'
+ option channel '36'
+ option htmode 'VHT80'
+ option country 'US'
+ option disabled '1'
+config wifi-iface 'default_radio1'
+ option device 'radio1'
+ option mode 'ap'
+ option network 'lan'
+ option ssid 'Fixture-5G'
+ option encryption 'psk2'
+ option key 'FixtureWifi1Secret'
+ option disabled '1'
+EOF
+cat > "$SANDBOX/etc/config/dhcp" <<'EOF'
+config dnsmasq
+ option domain 'lan'
+config dhcp 'lan'
+ option interface 'lan'
+ option start '100'
+ option limit '100'
+ option leasetime '12h'
+ option ignore '0'
+config dhcp 'legacy_pool'
+ option interface 'r3g_legacy'
+ option start '100'
+ option limit '50'
+ option leasetime '12h'
+EOF
+cat > "$SANDBOX/etc/config/firewall" <<'EOF'
+config defaults
+ option input 'REJECT'
+ option output 'ACCEPT'
+ option forward 'REJECT'
+ option flow_offloading '0'
+ option flow_offloading_hw '0'
+config zone 'lan'
+ option name 'lan'
+ list network 'lan'
+ list network 'r3g_lan2'
+ option input 'ACCEPT'
+ option output 'ACCEPT'
+ option forward 'ACCEPT'
+config zone 'wan'
+ option name 'wan'
+ list network 'wan'
+ list network 'wan6'
+ option input 'DROP'
+ option output 'ACCEPT'
+ option forward 'REJECT'
+config rule 'r3g4_020000000031_0'
+ option name 'r3g4_020000000031_0'
+ option r3g_managed '1'
+ option r3g_kind 'dhcp4-blacklist'
+ option r3g_zone 'lan'
+ option src 'lan'
+ option family 'ipv4'
+ option proto 'udp'
+ option dest_port '67'
+ option target 'REJECT'
+ option enabled '1'
+ list src_mac '02:00:00:00:00:31'
+config rule 'r3g6_020000000032_0'
+ option name 'r3g6_020000000032_0'
+ option r3g_managed '1'
+ option r3g_kind 'dhcp6-blacklist'
+ option r3g_zone 'lan'
+ option src 'lan'
+ option family 'ipv6'
+ option proto 'udp'
+ option dest_port '547'
+ option target 'REJECT'
+ option enabled '1'
+ list src_mac '02:00:00:00:00:32'
+EOF
+cat > "$SANDBOX/etc/config/uhttpd" <<'EOF'
+config uhttpd 'main'
+ list listen_https '192.168.8.1:443'
+ option home '/www'
+ option cgi_prefix '/cgi-bin'
+ option max_requests '2'
+EOF
+cat > "$SANDBOX/etc/config/system" <<'EOF'
+config system
+ option hostname 'R3G'
+ option timezone 'UTC0'
+ option zonename 'UTC'
+ option description 'Isolated CGI test fixture'
+EOF
+
+# Fixed shell stubs: no host commands, eval, network access, or external tools.
+for service in network uhttpd dnsmasq firewall system odhcpd; do
+    cat > "$SANDBOX/etc/init.d/$service" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log
+case "$0:$*" in
+ /etc/init.d/network:reload|/etc/init.d/uhttpd:restart|/etc/init.d/dnsmasq:reload|/etc/init.d/firewall:reload|/etc/init.d/firewall:enabled|/etc/init.d/system:reload|/etc/init.d/odhcpd:reload) exit 0 ;;
+ *) exit 64 ;;
+esac
+EOF
+    chmod 0755 "$SANDBOX/etc/init.d/$service"
+done
+cat > "$SANDBOX/sbin/wifi" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log
+case "$*" in reload) exit 0 ;; *) exit 64 ;; esac
+EOF
+cat > "$SANDBOX/sbin/reboot" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log
+exit 0
+EOF
+cat > "$SANDBOX/usr/bin/logger" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log
+exit 0
+EOF
+cat > "$SANDBOX/sbin/logread" <<'EOF'
+#!/bin/sh
+case "$*" in
+ '-l 150') printf '%s\n' 'CGI fixture log: no host syslog was read.' 'CGI fixture log: synthetic line 2.' ;;
+ *) exit 64 ;;
+esac
+EOF
+cat > "$SANDBOX/bin/ubus" <<'EOF'
+#!/bin/sh
+case "$*" in
+ '-t 3 call system board {}') printf '%s\n' '{"hostname":"R3G","model":"CGI fixture R3G","board_name":"xiaomi,mi-router-3g","kernel":"fixture","release":{"description":"isolated CGI fixture"}}' ;;
+ '-t 3 call system info {}') printf '%s\n' '{"uptime":1234,"localtime":1700000000,"load":[65536,32768,0],"memory":{"total":268435456,"free":134217728}}' ;;
+ '-t 3 call network.interface.lan status {}') printf '%s\n' '{"up":true,"proto":"static","l3_device":"br-lan","uptime":1200,"ipv4-address":[{"address":"192.168.8.1","mask":24}],"ipv6-address":[]}' ;;
+ '-t 3 call network.interface.wan status {}') printf '%s\n' '{"up":true,"proto":"dhcp","l3_device":"eth0.2","uptime":1100,"ipv4-address":[{"address":"203.0.113.2","mask":24}],"ipv6-address":[]}' ;;
+ '-t 3 call network.interface.wan6 status {}') printf '%s\n' '{"up":true,"proto":"dhcpv6","l3_device":"eth0.2","ipv4-address":[],"ipv6-address":[{"address":"2001:db8::2","mask":64}]}' ;;
+ *) exit 64 ;;
+esac
+EOF
+chmod 0755 "$SANDBOX/sbin/wifi" "$SANDBOX/sbin/reboot" "$SANDBOX/sbin/logread" \
+    "$SANDBOX/usr/bin/logger" "$SANDBOX/bin/ubus"
+printf 'MemAvailable:     196608 kB\n' > "$SANDBOX/proc/meminfo"
+cat > "$SANDBOX/proc/net/arp" <<'EOF'
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.8.10     0x1         0x2         02:ab:cd:ef:01:10     *        br-lan
+EOF
+cat > "$SANDBOX/proc/net/route" <<'EOF'
+Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
+eth0.2 007100CB 00000000 0001 0 0 0 00FFFFFF 0 0 0
+eth0.2 00000000 017100CB 0003 0 0 10 00000000 0 0 0
+EOF
+cat > "$SANDBOX/proc/net/ipv6_route" <<'EOF'
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 00000001 00000000 00000000 00000001 eth0.2
+EOF
+printf '10\n' > "$SANDBOX/proc/sys/net/netfilter/nf_conntrack_count"
+printf '16384\n' > "$SANDBOX/proc/sys/net/netfilter/nf_conntrack_max"
+for device in eth0.2 br-lan; do
+    printf '100000\n' > "$SANDBOX/sys/class/net/$device/statistics/rx_bytes"
+    printf '200000\n' > "$SANDBOX/sys/class/net/$device/statistics/tx_bytes"
+done
+printf '0 02:00:00:00:00:10 192.168.8.10 fixture-client *\n' > "$SANDBOX/tmp/dhcp.leases"
+printf 'ready\n' > "$SANDBOX/.fixture-ready"
+
+printf '%s\n' 'Running application-layer CGI tests in chroot; TLS, uhttpd, real services and actual power-loss durability are NOT tested.'
+/usr/bin/env -i PATH="$PATH" LC_ALL=C /usr/bin/python3 -I -B "$ROOT/tests/test_cgi.py" "$SANDBOX"
