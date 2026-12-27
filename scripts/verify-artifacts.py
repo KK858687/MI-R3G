@@ -30,6 +30,10 @@ POLICY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(POLICY)
 PROFILE = POLICY.PROFILE
 LIMIT = 4 * 1024 * 1024
+ODHCPD_RECIPE_FIELDS = (
+    "source_date", "source_revision", "recipe_sha256", "source_mirror_hash",
+    "selected_variant",
+)
 INPUT_NAMES = {
     "config/r3g.config", "config/sources.lock.json", "scripts/prepare.sh",
     "scripts/build.sh", "scripts/verify-config.py", "scripts/verify-artifacts.py",
@@ -64,6 +68,41 @@ def git(root, *args):
                                    stderr=subprocess.PIPE, timeout=30).strip()
 
 
+def check_odhcpd_provenance(build, lock, state):
+    """Verify pinned odhcpd recipe provenance and preserve deferred PD status."""
+    metadata = lock["odhcpd"]
+    record = state.get("odhcpd")
+    require(isinstance(record, dict), "missing odhcpd source preparation record")
+    require(set(record) == set(ODHCPD_RECIPE_FIELDS),
+            "odhcpd preparation record must contain source provenance fields only")
+    require(all(isinstance(metadata.get(key), str) and metadata[key]
+                for key in ODHCPD_RECIPE_FIELDS),
+            "incomplete pinned odhcpd source recipe metadata")
+    require(all(record.get(key) == metadata[key] for key in ODHCPD_RECIPE_FIELDS),
+            "odhcpd source recipe preparation mismatch")
+    static_pd = metadata.get("static_pd")
+    require(isinstance(static_pd, dict) and static_pd.get("status") == "deferred" and
+            isinstance(static_pd.get("reason"), str) and bool(static_pd["reason"].strip()),
+            "pinned static-PD status must remain deferred/unavailable")
+    require(state.get("static_pd") == static_pd,
+            "prepared static-PD status mismatch")
+
+    recipe = PurePosixPath(metadata["recipe"])
+    require(not recipe.is_absolute() and ".." not in recipe.parts and
+            recipe.name == "Makefile", "unsafe pinned odhcpd recipe path")
+    package_dir = build
+    for part in recipe.parts[:-1]:
+        package_dir = package_dir / part
+        require(package_dir.is_dir() and not package_dir.is_symlink(),
+                "missing/symlink odhcpd source directory")
+    source = POLICY.verify_odhcpd_source(package_dir)
+    require(all(metadata.get(key) == value and record.get(key) == value
+                for key, value in source.items()),
+            "odhcpd source recipe preparation mismatch")
+    require("static_pd" not in record, "static-PD status must be recorded at the preparation top level")
+    return {key: record[key] for key in ODHCPD_RECIPE_FIELDS}
+
+
 def check_provenance(build, project, lock):
     state = json.loads(regular(build / ".r3g-build/prepared.json").read_text())
     require(state.get("schema_version") == 1, "unrecognized preparation record")
@@ -86,6 +125,7 @@ def check_provenance(build, project, lock):
         require(PurePosixPath(name).is_absolute() is False and ".." not in PurePosixPath(name).parts,
                 "unsafe project input path in preparation record")
         require(POLICY.sha256(regular(project / name)) == digest, f"project input changed: {name}")
+    check_odhcpd_provenance(build, lock, state)
     require(inventory(project / "package/r3g-ui") == state["ui_files"] == inventory(build / "package/r3g-ui"),
             "UI inputs changed since preparation")
     require(inventory(build / "files") == state["overlay_files"], "rootfs overlay changed since preparation")
@@ -115,9 +155,17 @@ def parse_manifest(path):
 
 
 def parse_status(path):
-    """OPKG preserves ABIVersion, but its status writer drops SourceName."""
+    """OPKG preserves ABIVersion, but its status writer drops SourceName.
+
+    Description/maintainer text from package metadata is not guaranteed to be
+    UTF-8.  Decode replacement text for paragraph parsing, then validate every
+    field that participates in publication against the ASCII manifest and
+    package-name grammar below.  A bad byte in irrelevant prose must not abort
+    an otherwise valid image check; a bad byte in package identity/version
+    still fails closed.
+    """
     result = {}
-    text = regular(path, 16 * 1024 * 1024).read_text()
+    text = regular(path, 16 * 1024 * 1024).read_bytes().decode("utf-8", errors="replace")
     for paragraph in re.split(r"\n\s*\n", text):
         fields = {}
         for line in paragraph.splitlines():
@@ -128,7 +176,17 @@ def parse_status(path):
         if not fields or "installed" not in fields.get("Status", "").split():
             continue
         name = fields.get("Package", "")
-        require(name and name not in result, "invalid/duplicate installed package")
+        require(re.fullmatch(r"[A-Za-z0-9_+.-]+", name) is not None and name not in result,
+                "invalid/duplicate installed package")
+        # errors="replace" is intentional for prose, but never let a damaged
+        # status Version become U+FFFD and later compare equal to a manifest
+        # that happens to contain the literal replacement character.
+        version = fields.get("Version", "")
+        require(bool(version) and "\ufffd" not in version,
+                f"invalid installed package version: {name}")
+        abi_version = fields.get("ABIVersion", "")
+        require("\ufffd" not in abi_version,
+                f"invalid installed package ABI version: {name}")
         result[name] = fields
     require(bool(result), "no installed opkg status entries")
     return result
@@ -138,7 +196,11 @@ def check_installed(manifest, status):
     require(set(manifest) == set(status), "manifest package set differs from installed rootfs status")
     sources, provides = set(), set(status)
     for name, fields in status.items():
-        require(fields.get("Version") == manifest[name], f"manifest/rootfs version mismatch: {name}")
+        version = fields.get("Version", "")
+        expected_version = manifest[name]
+        require("\ufffd" not in version and "\ufffd" not in expected_version and
+                version == expected_version,
+                f"manifest/rootfs version mismatch: {name}")
         # include/feeds.mk FormatABISuffix is written verbatim as ABIVersion in
         # IPK control and retained by this pinned OPKG's pkg_print_status().
         # Remove only that exact suffix; do not guess using startswith(lib...).
@@ -398,6 +460,8 @@ def verify_build(build, project, lock_path):
     report = {
         "ok": True, "profile": PROFILE, "target": "ramips/mt7621",
         "lede_commit": provenance["lede"]["commit"], "feeds": provenance["feeds"],
+        "odhcpd": provenance["odhcpd"],
+        "static_pd": provenance["static_pd"],
         "kernel_partition_limit_bytes": LIMIT, "kernel1_bytes": kernel_size,
         "sysupgrade_embedded_kernel_bytes": embedded_size,
         "ubi_partition_limit_bytes": 0x7580000,
@@ -517,6 +581,11 @@ def self_test():
         state_dir.mkdir()
         lock = POLICY.load_lock(project / "config/sources.lock.json")
         (build / "feeds.conf").write_text(lock["feed_syntax"] + "\n")
+        odhcpd_dir = build / PurePosixPath(lock["odhcpd"]["recipe"]).parent
+        odhcpd_dir.mkdir(parents=True)
+        shutil.copyfile(ROOT / "tests/fixtures/odhcpd-pinned.Makefile",
+                        odhcpd_dir / "Makefile")
+        odhcpd_source = POLICY.verify_odhcpd_source(odhcpd_dir)
         state = {
             "schema_version": 1,
             "lede": {"url": lock["lede"]["url"], "commit": POLICY.COMMIT},
@@ -525,6 +594,14 @@ def self_test():
             "project_inputs": {name: POLICY.sha256(project / name) for name in input_names},
             "ui_files": inventory(project / "package/r3g-ui"),
             "overlay_files": inventory(build / "files"), "source_date_epoch": 1,
+            "odhcpd": {
+                **{key: lock["odhcpd"][key] for key in (
+                    "source_date", "source_revision", "recipe_sha256",
+                    "source_mirror_hash", "selected_variant",
+                )},
+                **odhcpd_source,
+            },
+            "static_pd": lock["odhcpd"]["static_pd"],
         }
         (state_dir / "prepared.json").write_text(json.dumps(state))
         (state_dir / "source-revision.txt").write_text(POLICY.COMMIT + "\n")
@@ -585,6 +662,8 @@ def self_test():
         try:
             report, files = verify_build(build, project, project / "config/sources.lock.json")
             assert report["ok"] and report["runtime_tested"] is False
+            assert report["static_pd"] == lock["odhcpd"]["static_pd"]
+            assert "static_pd" not in report["odhcpd"]
             published = root / "published"
             stage(published, report, files)
             assert (published / "SHA256SUMS").is_file()

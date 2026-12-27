@@ -37,6 +37,16 @@ esac
 [[ -f "$PROJECT_ROOT/package/r3g-ui/Makefile" ]] || {
     echo 'Missing package/r3g-ui/Makefile; finish the custom package first.' >&2; exit 1;
 }
+PROJECT_INPUTS=(
+    config/r3g.config
+    config/sources.lock.json
+    scripts/prepare.sh
+    scripts/build.sh
+    scripts/verify-config.py
+    scripts/verify-artifacts.py
+    scripts/network-retry.py
+    .github/workflows/build.yml
+)
 LOCK="$PROJECT_ROOT/config/sources.lock.json"
 VERIFY="$PROJECT_ROOT/scripts/verify-config.py"
 RETRY="$PROJECT_ROOT/scripts/network-retry.py"
@@ -99,14 +109,20 @@ STATE="$BUILD_DIR/.r3g-build"
 # Check ownership of every file this script might replace. A matching source
 # SHA alone is not enough: ignored .config, feed config, UI and overlay may be
 # valuable user work. Never merge/delete a different custom package silently.
-python3 - "$PROJECT_ROOT" "$BUILD_DIR" <<'PY'
+python3 - "$PROJECT_ROOT" "$BUILD_DIR" "${PROJECT_INPUTS[@]}" <<'PY'
 import hashlib, json, pathlib, subprocess, sys
-project, build = map(pathlib.Path, sys.argv[1:])
+project, build = map(pathlib.Path, sys.argv[1:3])
+expected_inputs = set(sys.argv[3:])
 for root in (build / '.r3g-build', build / 'feeds', build / 'package/feeds',
              build / 'target/linux/feeds', project / 'package/r3g-ui'):
     if root.is_symlink(): raise SystemExit(f'Refusing symlink-managed directory: {root}')
 state = build / '.r3g-build/prepared.json'
 previous = json.loads(state.read_text()) if state.is_file() else None
+if any(not (project / name).is_file() or (project / name).is_symlink()
+       for name in expected_inputs):
+    raise SystemExit('A required project build input is missing or a symlink.')
+if previous and set(previous.get('project_inputs', {})) != expected_inputs:
+    raise SystemExit('Prepared build input set changed. Preserve it and choose a NEW build directory.')
 def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 def inventory(root):
     result = {}
@@ -153,10 +169,11 @@ for path in (build / 'feeds').glob('*'):
 if any((build / 'target/linux/feeds').glob('*')):
     raise SystemExit('External target feeds are not permitted.')
 allowed = ('package/r3g-ui/', '.r3g-build/', 'files/')
+allowed_exact = {'feeds.conf'}
 untracked = subprocess.check_output(['git', '-C', str(build), 'ls-files', '--others',
-                                     '--exclude-standard', '-z']).decode().split('\0')
+                                      '--exclude-standard', '-z']).decode().split('\0')
 for path in filter(None, untracked):
-    if path != 'feeds.conf' and not path.startswith(allowed):
+    if path not in allowed_exact and not path.startswith(allowed):
         raise SystemExit(f'Untracked user file {path}; keep it and choose a new build directory.')
 PY
 mkdir -p -- "$STATE/logs"
@@ -168,6 +185,10 @@ checkout_locked "$BUILD_DIR/feeds/packages" "${SOURCES[2]}" "${SOURCES[3]}"
 [[ -z $(git -C "$BUILD_DIR/feeds/packages" status --porcelain --untracked-files=all) ]] || {
     echo 'The packages feed contains user changes; refusing to continue.' >&2; exit 1;
 }
+python3 - "$VERIFY" "$BUILD_DIR/package/network/services/odhcpd" <<'PY'
+import runpy, sys
+runpy.run_path(sys.argv[1])['verify_odhcpd_source'](sys.argv[2])
+PY
 python3 - "$PROJECT_ROOT" "$BUILD_DIR" <<'PY'
 import pathlib, shutil, sys
 project, build = map(pathlib.Path, sys.argv[1:])
@@ -213,18 +234,18 @@ python3 "$VERIFY" .config --package-info tmp/.packageinfo --lock "$LOCK" \
 
 # These are actual checked-out SHAs and actual copied input hashes, not claims
 # inferred from a release tag. build.sh ships them with the verified images.
-python3 - "$PROJECT_ROOT" "$BUILD_DIR" <<'PY'
-import datetime, hashlib, json, pathlib, subprocess, sys
-project, build = map(pathlib.Path, sys.argv[1:])
+python3 - "$PROJECT_ROOT" "$BUILD_DIR" "${PROJECT_INPUTS[@]}" <<'PY'
+import datetime, hashlib, json, pathlib, runpy, subprocess, sys
+project, build = map(pathlib.Path, sys.argv[1:3])
+inputs = sys.argv[3:]
 def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 def inventory(root):
     return {p.relative_to(root).as_posix(): digest(p) for p in sorted(root.rglob('*')) if p.is_file()}
-inputs = ['config/r3g.config', 'config/sources.lock.json', 'scripts/prepare.sh',
-           'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
-           'scripts/network-retry.py',
-           '.github/workflows/build.yml']
+policy = runpy.run_path(str(project / 'scripts/verify-config.py'))
+odhcpd = policy['verify_odhcpd_source'](build / 'package/network/services/odhcpd')
+locked_odhcpd = policy['load_lock'](project / 'config/sources.lock.json')['odhcpd']
 state = build / '.r3g-build'
 record = {
     'schema_version': 1, 'prepared_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -235,6 +256,12 @@ record = {
     'config_sha256': digest(build / '.config'),
     'project_inputs': {name: digest(project / name) for name in inputs},
     'ui_files': inventory(build / 'package/r3g-ui'), 'overlay_files': inventory(build / 'files'),
+    'odhcpd': {
+        **odhcpd,
+        'source_date': locked_odhcpd['source_date'],
+        'selected_variant': locked_odhcpd['selected_variant'],
+    },
+    'static_pd': locked_odhcpd['static_pd'],
     'vendor_hnat_selected': False, 'runtime_tested': False,
     'warning': 'Pinned LEDE release snapshot; not an official OpenWrt stable or hardware-test guarantee.'
 }

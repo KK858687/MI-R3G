@@ -5,6 +5,9 @@
 seed. --prune is a second pass after defconfig, not a substitute for defconfig.
 The default mode never edits the configuration. Dependency auditing uses LEDE's
 generated .packageinfo, including virtual providers and conditional Depends.
+The pinned BusyBox baseline supplies sysntpd; its DEFAULT_NTPD and
+DEFAULT_FEATURE_NTPD_SERVER symbols are required, while a separate ntpd
+package is rejected.
 """
 
 import argparse
@@ -20,6 +23,14 @@ ROOT = Path(__file__).resolve().parent.parent
 PROFILE = "xiaomi_mi-router-3g"
 COMMIT = "02072f4752abbdcea6276c79f284fc016b529fc6"
 FEED_COMMIT = "96f770111db45309b676bfb672a780ec95ef7091"
+ODHCPD_COMMIT = "68f382690bfaec56d5b1f31c3c31c48bcb642e3a"
+ODHCPD_RECIPE_SHA256 = "3ff02d1591f355ee23064a2f78c8242ab14245d21e9e98bc98425940f7859cbe"
+ODHCPD_MIRROR_HASH = "a9b94e0214226e5d9a4870df72e0a5ee4686c2738622f3aa9b8730af8e6fb89e"
+STATIC_PD_REASON = (
+    "No verified path prevents reserved-prefix collisions or skips reserved subnet slots "
+    "in dynamic IA_PD allocation."
+)
+BLOCKED_PACKAGES = {"kmod-nf-conncount", "kmod-nft-connlimit"}
 USER_PACKAGES = set("""
 base-files busybox dropbear uci netifd opkg fstools mtd libc libgcc dnsmasq
 smartdns firewall4 odhcpd-ipv6only odhcp6c ppp ppp-mod-pppoe kmod-ipt-offload
@@ -63,6 +74,10 @@ REQUIRED_FLAGS = {
     "CONFIG_TARGET_ramips": "y",
     "CONFIG_TARGET_ramips_mt7621": "y",
     "CONFIG_TARGET_ramips_mt7621_DEVICE_" + PROFILE: "y",
+    # The fixed LEDE package maps these DEFAULT symbols to BusyBox's
+    # CONFIG_NTPD and CONFIG_FEATURE_NTPD_SERVER when CUSTOM is disabled.
+    "CONFIG_BUSYBOX_DEFAULT_NTPD": "y",
+    "CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER": "y",
     "CONFIG_IPV6": "y",
     "CONFIG_NAND_SUPPORT": "y",
     "CONFIG_TARGET_ROOTFS_SQUASHFS": "y",
@@ -78,12 +93,13 @@ OFF_FLAGS = set("""
 CONFIG_USE_APK CONFIG_ALL CONFIG_ALL_KMODS CONFIG_ALL_NONSHARED CONFIG_BUILDBOT
 CONFIG_SDK CONFIG_IB CONFIG_TARGET_MULTI_PROFILE CONFIG_TARGET_ALL_PROFILES
 CONFIG_TARGET_PER_DEVICE_ROOTFS CONFIG_CLEAN_IPKG
+CONFIG_BUSYBOX_CUSTOM
 CONFIG_LIBCURL_MBEDTLS CONFIG_LIBCURL_WOLFSSL CONFIG_LIBCURL_GNUTLS CONFIG_LIBCURL_NOSSL
 """.split())
 # Broad denied families. Exact DDNS exceptions belong only to
 # forbidden_package(), shared by config normalization and artifact checks.
 FORBIDDEN = re.compile(
-    r"^(luci|rpcd|apk|libapk|default-settings|ddns|miniupnp|upnpd|ttyd|"
+    r"^(luci|rpcd|apk|libapk|default-settings|ddns|miniupnp|upnpd|ntpd|ntpclient|ttyd|"
     r"adblock|adguard|simple-adblock|https-dns-proxy|"
     r"turboacc|nlbwmon|arpbind|vlmcsd|vsftpd|"
     r"openvpn|wireguard|kmod-wireguard|tailscale|zerotier|"
@@ -96,8 +112,8 @@ UNSET = re.compile(r"^# (CONFIG_[A-Za-z0-9_+.-]+) is not set$")
 
 
 def forbidden_package(name):
-    """One exact DDNS allowlist for normalization, config and installed gates."""
-    return name == "firewall" or (
+    """Shared DDNS allowlist and blocked-package policy for all build gates."""
+    return name in BLOCKED_PACKAGES or name == "firewall" or (
         name not in ALLOWED_PINNED_DDNS_PACKAGES and bool(FORBIDDEN.match(name)))
 
 
@@ -126,6 +142,21 @@ def parse_config(path):
             raise ValueError(f"{path}:{number}: duplicate {key}")
         result[key] = value
     return result
+
+
+def verify_odhcpd_source(package_dir):
+    """Check exact pinned upstream recipe bytes before accepting its provenance."""
+    package_dir = Path(package_dir)
+    recipe = package_dir / "Makefile"
+    if (package_dir.is_symlink() or not package_dir.is_dir() or
+            recipe.is_symlink() or not recipe.is_file() or
+            sha256(recipe) != ODHCPD_RECIPE_SHA256):
+        raise ValueError("odhcpd source recipe differs from the exact pinned LEDE Makefile")
+    return {
+        "source_revision": ODHCPD_COMMIT,
+        "recipe_sha256": ODHCPD_RECIPE_SHA256,
+        "source_mirror_hash": ODHCPD_MIRROR_HASH,
+    }
 
 
 def load_lock(path):
@@ -163,6 +194,32 @@ def load_lock(path):
         raise ValueError("TLS policy must use the single OpenSSL combination")
     if lock.get("release_semantics", {}).get("not_official_stable") is not True:
         raise ValueError("source lock must not claim official stable guarantees")
+    odhcpd = lock.get("odhcpd")
+    if (not isinstance(odhcpd, dict) or
+            odhcpd.get("recipe") != "package/network/services/odhcpd/Makefile" or
+            odhcpd.get("source_date") != "2026-06-28" or
+            odhcpd.get("source_revision") != ODHCPD_COMMIT or
+            odhcpd.get("recipe_sha256") != ODHCPD_RECIPE_SHA256 or
+            odhcpd.get("source_mirror_hash") != ODHCPD_MIRROR_HASH or
+            odhcpd.get("selected_variant") != "odhcpd-ipv6only"):
+        raise ValueError("odhcpd metadata must match its exact pinned upstream package source")
+    static_pd = odhcpd.get("static_pd")
+    if (not isinstance(static_pd, dict) or
+            set(static_pd) != {"status", "reason"} or
+            static_pd.get("status") != "deferred" or
+            not isinstance(static_pd.get("reason"), str) or
+            not static_pd["reason"].strip()):
+        raise ValueError("static-PD metadata must contain only deferred status and a nonempty reason")
+    connlimit = lock.get("connlimit")
+    if (not isinstance(connlimit, dict) or
+            connlimit.get("feature") != "nft ct count connection limit" or
+            connlimit.get("status") != "blocked" or
+            connlimit.get("candidate_package") != "kmod-nft-connlimit" or
+            connlimit.get("required_package") != "kmod-nf-conncount" or
+            connlimit.get("reviewed_files") != [
+                "package/kernel/linux/modules/netfilter.mk", "include/netfilter.mk"] or
+            not isinstance(connlimit.get("blocker"), str) or not connlimit["blocker"].strip()):
+        raise ValueError("ct count must remain explicitly blocked pending pinned Kconfig/module closure")
     datetime.date.fromisoformat(lock["checked_at_utc"])
     return lock
 
@@ -361,14 +418,20 @@ def normalize(path, seed_path, packageinfo, initialize):
 def self_test():
     good = {**REQUIRED_FLAGS, **{"CONFIG_PACKAGE_" + p: "y" for p in REQUIRED_PACKAGES}}
     assert verify(good)["ok"]
-    for key, value in [("CONFIG_PACKAGE_luci-base", "m"),
+    for key, value in [("CONFIG_BUSYBOX_CUSTOM", "y"),
+                       ("CONFIG_BUSYBOX_DEFAULT_NTPD", "n"),
+                       ("CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER", "n"),
+                       ("CONFIG_PACKAGE_ntpd", "y"),
+                       ("CONFIG_PACKAGE_luci-base", "m"),
                        ("CONFIG_PACKAGE_rpcd", "y"), ("CONFIG_USE_APK", "y"),
                        ("CONFIG_PACKAGE_kmod-mediatek-hnat", "y"),
                        ("CONFIG_PACKAGE_dnsmasq", "m"),
                        ("CONFIG_PACKAGE_ddns-tools", "y"),
                        ("CONFIG_PACKAGE_ddns-scripts-dnspod-v3", "y"),
-                       ("CONFIG_PACKAGE_ddns-scripts-aliyun", "y"),
-                       ("CONFIG_PACKAGE_ddns-scripts-cloudflare-extra", "y"),
+                        ("CONFIG_PACKAGE_ddns-scripts-aliyun", "y"),
+                        ("CONFIG_PACKAGE_ddns-scripts-cloudflare-extra", "y"),
+                        ("CONFIG_PACKAGE_kmod-nf-conncount", "y"),
+                        ("CONFIG_PACKAGE_kmod-nft-connlimit", "y"),
                        ("CONFIG_LIBCURL_OPENSSL", "n"),
                        ("CONFIG_LIBCURL_PROXY", "n"),
                        ("CONFIG_LIBCURL_NOSSL", "y"),
@@ -377,10 +440,16 @@ def self_test():
     assert all(not forbidden_package(name) for name in ALLOWED_PINNED_DDNS_PACKAGES)
     assert all(FORBIDDEN.match(name) for name in ALLOWED_PINNED_DDNS_PACKAGES)
     assert all(forbidden_package(name) for name in (
-        "ddns", "ddns-scripts-utils", "ddns-scripts-dnspod-v3",
+        "ddns", "ddns-scripts-utils", "ddns-scripts-dnspod-v3", "ntpd",
         "ddns-scripts-cloudflare-extra", "ddns-scripts-aliyun",
+        "kmod-nf-conncount", "kmod-nft-connlimit",
         "miniupnpd", "miniupnpd-nftables", "luci-app-ddns", "firewall"))
     seed = parse_config(ROOT / "config/r3g.config")
+    assert all(seed.get(key) == "y" for key in (
+        "CONFIG_BUSYBOX_DEFAULT_NTPD",
+        "CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER"))
+    assert seed.get("CONFIG_BUSYBOX_CUSTOM", "n") == "n"
+    assert all(seed.get("CONFIG_PACKAGE_" + name) == "n" for name in BLOCKED_PACKAGES)
     ui_depends = REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"]
     assert ui_depends <= REQUIRED_PACKAGES
     assert all(seed.get("CONFIG_PACKAGE_" + name) == "y" for name in ui_depends)
@@ -389,6 +458,8 @@ def self_test():
     assert stanza, "r3g-ui package definition missing"
     declaration = re.search(r"^\s*DEPENDS:=(.*)$", stanza[1].replace("\\\n", " "), re.M)
     assert declaration and set(declaration[1].split()) == {"+" + name for name in ui_depends}
+    assert not any(token.lstrip("+").startswith(("ntpd", "ntpclient"))
+                   for token in declaration[1].split())
     packages = {
         name: {"Repository": "packages" if name in FEED_PACKAGES else "base",
                "Depends": " ".join("+" + dep for dep in sorted(REQUIRED_RUNTIME_DEPENDENCIES.get(name, set())))}
@@ -428,6 +499,16 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "config"
         metadata = Path(tmp) / ".packageinfo"
+        untrusted_odhcpd = Path(tmp) / "odhcpd"
+        untrusted_odhcpd.mkdir()
+        (untrusted_odhcpd / "Makefile").write_text(
+            "PKG_SOURCE_VERSION:=" + ODHCPD_COMMIT + "\n", encoding="utf-8")
+        try:
+            verify_odhcpd_source(untrusted_odhcpd)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("revision text without exact pinned recipe bytes accepted")
         metadata.write_bytes(b"Source-Makefile: package/test/Makefile\n\n"
                              b"Package: test\nDepends: +libc +@PCI_SUPPORT\nProvides: virtual-test\n@@\n"
                              b"Package: luci-app-test\nDepends: +test\n@@\n")
@@ -452,7 +533,34 @@ def self_test():
             pass
         else:
             raise AssertionError("CRLF accepted")
-    load_lock(ROOT / "config/sources.lock.json")
+    lock = load_lock(ROOT / "config/sources.lock.json")
+    assert lock["odhcpd"]["source_revision"] == ODHCPD_COMMIT
+    assert lock["connlimit"]["status"] == "blocked"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "sources.lock.json"
+        for section, key, value in [
+                ("odhcpd", "source_date", "2026-06-29"),
+                ("odhcpd", "source_revision", "0" * 40),
+                ("odhcpd", "recipe_sha256", "0" * 64),
+                ("odhcpd", "source_mirror_hash", "0" * 64),
+                ("odhcpd", "selected_variant", "odhcpd"),
+                ("odhcpd.static_pd", "status", "supported"),
+                ("odhcpd.static_pd", "reason", ""),
+                ("odhcpd.static_pd", "availability", "available"),
+                ("connlimit", "status", "supported"),
+                ("connlimit", "blocker", "")]:
+            changed = json.loads(json.dumps(lock))
+            target = changed
+            for part in section.split("."):
+                target = target[part]
+            target[key] = value
+            path.write_text(json.dumps(changed), encoding="utf-8")
+            try:
+                load_lock(path)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"unreviewed {section}.{key} accepted")
     print("verify-config: self-tests passed (not a firmware build)")
 
 
