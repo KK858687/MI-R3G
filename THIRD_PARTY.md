@@ -64,6 +64,7 @@ R3G Lite 的原创 C CGI、原生 HTML/CSS/JS、集成脚本和文档采用 **GN
 - 锁定树包定义：[JSON-C](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/libs/libjson-c/Makefile)、[UCI](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/system/uci/Makefile)、[uhttpd](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/uhttpd/Makefile)、[musl](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/toolchain/musl/common.mk)、[OpenSSL](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/libs/openssl/Makefile)。
 - 上游许可核对：[JSON-C COPYING](https://github.com/json-c/json-c/blob/json-c-0.18-20240915/COPYING)、[UCI 库文件](https://github.com/openwrt/uci/blob/66127cd76c5d0bd46d5a90302cc6110f53a4e2f8/uci.h)、[UCI CLI 文件](https://github.com/openwrt/uci/blob/66127cd76c5d0bd46d5a90302cc6110f53a4e2f8/cli.c)、[musl COPYRIGHT](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT?h=v1.2.5)。
 - 固定 packages feed `96f770111db45309b676bfb672a780ec95ef7091` 的包声明：[SmartDNS](https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/smartdns/Makefile)、[ddns-scripts](https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/Makefile)、[curl](https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/curl/Makefile)。这些是源包元数据证据，不是固件 manifest 或完整许可证验收。
+- 离线校验夹具 [`tests/fixtures/odhcpd-pinned.Makefile`](tests/fixtures/odhcpd-pinned.Makefile) 是上述锁定 LEDE 提交的 [odhcpd 包定义](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/odhcpd/Makefile) 原样副本，保留 OpenWrt.org 版权与 GPLv2 声明。仅供测试精确配方哈希，不执行此 Makefile；该夹具不是 odhcpd 源码、目标库或固件构建结果。
 
 第三方代码不因动态链接而失去许可证义务；独立进程与镜像聚合也不自动成为本项目的原创代码。尤其不能将 Apache-2.0 的 OpenSSL 代码直接并入或直接链接至没有相应例外的 GPL-2.0-only CGI；当前架构由独立 uhttpd 使用 TLS，CGI 直接链接项限于 libuci、JSON-C 和平台 crypt/libc。
 
@@ -76,3 +77,8 @@ R3G Lite 的原创 C CGI、原生 HTML/CSS/JS、集成脚本和文档采用 **GN
 - 关于/帮助说明保留独立实现、版权、许可证和上游致谢。致谢不授予商标使用权，也不构成上游对本项目的质量或安全背书。
 
 本文为工程合规记录，不替代对具体发行方式的法律审查。
+
+## 5. 只用于行为核对的厂商文档
+
+- [iKuai 路由页面 3.0：NAT规则](https://ikuai8.com/support/ymgn/lyym/wlsz/nat.html)仅作为用户截图中动作命名和厂商文档解释的事实参考；其中“过滤”描述为匹配 IP / 网段不进行 NAT 转发。本项目未复制其页面源码、图像或界面资产，也不据此声称锁定 firewall4 能完整复刻其地址组、接口选择或全部 NAT 作用阶段。
+- [iKuai 路由页面 3.0：IP分组](https://ikuai8.com/support/ymgn/lyym/wlsz/cswq/ip.html)仅用于理解截图的“IP分组”指预先建立的地址集合；不表示本项目已经有兼容的地址组管理/API。
