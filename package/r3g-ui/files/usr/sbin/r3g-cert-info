@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Run over a separately trusted SSH/serial connection; compare with the browser.
+set -eu
+[ -r /etc/uhttpd.crt ] || { echo 'HTTPS certificate not created yet' >&2; exit 1; }
+exec /usr/bin/openssl x509 -inform DER -in /etc/uhttpd.crt -noout -sha256 -fingerprint -dates -subject
