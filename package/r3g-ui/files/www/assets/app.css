@@ -12,7 +12,7 @@
 /* All editable column tables remain real tables; narrow panels scroll horizontally. */
 .data-table{width:100%;min-width:560px;table-layout:fixed}.route-editor-table{width:100%;min-width:980px;table-layout:fixed;white-space:normal}.route-editor-table>thead>tr,.route-editor-table>tbody>tr{display:table-row}.route-editor-table>thead>tr>th,.route-editor-table>tbody>tr>td{display:table-cell;vertical-align:middle;padding:8px 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}.route-editor-table>thead>tr>th,.route-editor-table>tbody>tr>td{min-width:0;max-width:none}.route-editor-table>thead>tr>th:nth-child(1),.route-editor-table>tbody>tr>td:nth-child(1){width:76px}.route-editor-table>thead>tr>th:nth-child(8),.route-editor-table>tbody>tr>td:nth-child(8){width:70px}.route-editor-table td>input,.route-editor-table td>select{display:block;width:100%;min-width:0;max-width:100%;min-height:32px;padding:5px 7px;font-size:11px;text-align:center;box-sizing:border-box}.route-editor-table .remove-route{display:inline-flex;align-items:center;justify-content:center;width:100%;min-width:0;white-space:normal}.route-editor-table .route-empty{display:table-row}
 #view-dhcp-static .lease-table,.blacklist-section .lease-table{display:table;width:100%;table-layout:fixed;white-space:nowrap}.blacklist-section .lease-table{min-width:580px}#view-dhcp-static .lease-table>thead>tr,#view-dhcp-static .lease-table>tbody>tr,.blacklist-section .lease-table>thead>tr,.blacklist-section .lease-table>tbody>tr{display:table-row}#view-dhcp-static .lease-table>thead>tr>th,#view-dhcp-static .lease-table>tbody>tr>td,.blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{display:table-cell;vertical-align:middle;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center!important}.blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{padding:8px 7px}.blacklist-section .lease-table>thead>tr>th:nth-child(1),.blacklist-section .lease-table>tbody>tr>td:nth-child(1){width:76px}.blacklist-section .lease-table>thead>tr>th:nth-child(2),.blacklist-section .lease-table>tbody>tr>td:nth-child(2){width:auto;min-width:170px}.blacklist-section .lease-table>thead>tr>th:nth-child(3),.blacklist-section .lease-table>tbody>tr>td:nth-child(3){width:220px}.blacklist-section .lease-table>thead>tr>th:nth-child(4),.blacklist-section .lease-table>tbody>tr>td:nth-child(4){width:70px}.blacklist-section .lease-table td>input,.blacklist-section .lease-table td>select{display:block;width:100%;min-width:0;max-width:100%;min-height:32px;padding:5px 7px;font-size:11px;text-align:center;box-sizing:border-box}.blacklist-section .lease-table .remove-lease{display:inline-flex;align-items:center;justify-content:center;width:100%;min-width:0}.blacklist-enabled{display:block;width:100%;min-width:0;min-height:32px;padding:5px 7px;font-size:11px;text-align:center}
-#view-dhcp-static .lease-table{min-width:655px}#view-dhcp-static .lease-table>thead>tr>th,#view-dhcp-static .lease-table>tbody>tr>td{padding:8px 7px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(1),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(1){width:76px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(2),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(2){width:112px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(3),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(3){width:140px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(4),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(4){width:112px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(5),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(5){width:145px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(6),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(6){width:70px}#view-dhcp-static .lease-table td>input,#view-dhcp-static .lease-table td>select{display:block;width:100%;min-width:0;max-width:100%;text-align:center;box-sizing:border-box}
+#view-dhcp-static .lease-table{min-width:1120px}#view-dhcp-static .lease-table>thead>tr>th,#view-dhcp-static .lease-table>tbody>tr>td{padding:8px 7px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(1),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(1){width:76px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(2),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(2){width:112px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(3),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(3){width:140px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(4),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(4){width:112px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(5),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(5){width:145px}#view-dhcp-static .lease-table>thead>tr>th:nth-child(6),#view-dhcp-static .lease-table>tbody>tr>td:nth-child(6){width:70px}#view-dhcp-static .lease-table td>input,#view-dhcp-static .lease-table td>select{display:block;width:100%;min-width:0;max-width:100%;text-align:center;box-sizing:border-box}
 .data-table thead th,.data-table tbody td{text-align:center!important}.route-editor-table>thead>tr>th{text-align:center!important;vertical-align:middle}#view-dhcp-static .lease-table>thead>tr>th{text-align:center!important;vertical-align:middle}.blacklist-section .lease-table>thead>tr>th{text-align:center!important;vertical-align:middle}.data-table tbody td>input,.data-table tbody td>select,.data-table tbody td>textarea{text-align:center}.data-table tbody td>.button,.data-table tbody td>.text-button,.data-table tbody td>.client-quick-actions{margin-inline:auto}
 @media(max-width:1150px){.dhcp-server-panel .form-row{grid-template-columns:95px minmax(0,1fr);gap:4px 10px;padding:12px}.dhcp-server-panel .form-row>.field-help{grid-column:2}}@media(max-width:700px){.mac-control{align-items:stretch;flex-wrap:wrap}.mac-control input{flex-basis:100%}.mac-control .button{align-self:flex-start}.mac-conflict{margin:8px 13px 13px}.blacklist-heading{padding:10px 13px}.dhcp-server-panel{margin:10px}.blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{padding:6px 5px}.blacklist-section .lease-table td>input,.blacklist-section .lease-table td>select{min-height:30px;padding:4px 5px;font-size:10px}.route-editor-table>thead>tr>th,.route-editor-table>tbody>tr>td{padding:6px 5px;font-size:10px}.route-editor-table td>input,.route-editor-table td>select{min-height:30px;padding:4px 5px;font-size:10px}}
 /* DNS page only: keep SmartDNS rule fields compact without changing DHCP tables. */
@@ -21,15 +21,24 @@
 .dns-rule-table th:nth-child(1),.dns-rule-table td:nth-child(1){width:36%}
 .dns-rule-table th:nth-child(2),.dns-rule-table td:nth-child(2){width:23%}
 .dns-rule-table th:nth-child(3),.dns-rule-table td:nth-child(3){width:29%}
-.dns-rule-table th:nth-child(4),.dns-rule-table td:nth-child(4){width:12%;text-align:right}
+.dns-rule-table th:nth-child(4),.dns-rule-table td:nth-child(4){width:106px;padding-inline:8px;text-align:center}
 .dns-rule-table input,.dns-rule-table select{display:block;width:100%;min-width:0;min-height:32px;padding:5px 7px;font-size:11px}
 .dns-rule-table .text-button{margin-left:auto}
+.dns-override-notice{margin:0;border-left-width:0;border-top:1px solid #c6d9e4;border-bottom:1px solid #c6d9e4}
+.dns-override-table{min-width:680px;white-space:normal;table-layout:fixed}
+.dns-override-table th,.dns-override-table td{overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.dns-override-table th:nth-child(1),.dns-override-table td:nth-child(1){width:30%}
+.dns-override-table th:nth-child(2),.dns-override-table td:nth-child(2){width:50%}
+.dns-override-table th:nth-child(3),.dns-override-table td:nth-child(3){width:20%}
+.dns-override-table input{display:block;width:100%;min-width:0;min-height:32px;padding:5px 7px;font-size:11px}
+.dns-override-table .text-button{margin-inline:auto}
 @media(max-width:700px){
   .dns-rule-table th,.dns-rule-table td{padding:8px 6px}
   .dns-rule-table th:nth-child(1),.dns-rule-table td:nth-child(1){width:35%}
   .dns-rule-table th:nth-child(2),.dns-rule-table td:nth-child(2){width:25%}
   .dns-rule-table th:nth-child(3),.dns-rule-table td:nth-child(3){width:25%}
-  .dns-rule-table th:nth-child(4),.dns-rule-table td:nth-child(4){width:15%}
+  .dns-rule-table th:nth-child(4),.dns-rule-table td:nth-child(4){width:106px;padding-inline:8px}
+  .dns-override-table th,.dns-override-table td{padding:8px 6px}
 }
 /* DHCP navigation is a real group; its children retain their working views. */
 .nav-group{margin:8px 0;padding:0 0 7px;border-top:1px solid #ffffff0b;border-bottom:1px solid #ffffff0b;background:#ffffff02}
@@ -43,14 +52,15 @@
   .nav-group-items .nav-item{padding-left:12px;min-height:39px;font-size:12px}
 }
 
-.dhcp-clients-table{min-width:1020px}
+.dhcp-clients-table{min-width:1120px}
 .dhcp-clients-table th:first-child{width:68px}
 .dhcp-clients-table .client-device{min-width:140px;max-width:240px;white-space:normal;overflow-wrap:anywhere}
-.dhcp-clients-table .client-actions-column,.dhcp-clients-table .client-actions{width:294px;min-width:294px;max-width:294px;padding-inline:14px;overflow:visible}
-.client-quick-actions{display:grid;grid-template-columns:132px 112px;align-items:center;justify-content:center;gap:8px}
-.client-quick-actions .button{width:100%;min-width:0;min-height:34px;padding:5px 7px;font-size:11px;line-height:1.35;white-space:normal}
-.client-static-button,.client-static-remove{width:132px!important}
-.client-blacklist-button,.client-blacklist-remove{width:112px!important}
+.dhcp-clients-table .client-actions-column,.dhcp-clients-table .client-actions{width:382px;min-width:382px;max-width:382px;padding-inline:14px;overflow:visible}
+.client-quick-actions{display:grid;grid-template-columns:118px 104px 118px;align-items:center;justify-content:center;gap:5px;white-space:nowrap}
+.client-quick-actions .button{width:100%;min-width:0;min-height:32px;padding:5px 3px;font-size:10.5px;line-height:1.3;white-space:nowrap}
+.client-static-button,.client-static-remove{width:118px!important}
+.client-blacklist-button,.client-blacklist-remove{width:104px!important}
+.client-arp-button{width:118px!important}
 .client-static-remove,.client-blacklist-remove{color:var(--red)!important}
 .client-static-remove:hover:not(:disabled),.client-blacklist-remove:hover:not(:disabled),
 .client-static-remove:focus-visible,.client-blacklist-remove:focus-visible{color:var(--red-dark)!important}
@@ -77,20 +87,23 @@
 .dns-rule-table{min-width:620px}
 .route-editor-scroll{overflow-x:auto}
 .route-editor-table{min-width:980px}
-.dhcp-clients-table{min-width:1020px}
+.dhcp-clients-table{min-width:1120px}
 .data-table .table-empty{text-align:center!important}
 
 /* Status and destructive text controls share geometry, not behavior. */
-.table-status-toggle,.table-delete-toggle{display:inline-flex;align-items:center;justify-content:center;min-width:54px;min-height:32px;padding:5px 6px;border:1px solid transparent;border-radius:3px;background:none;color:inherit;font-size:12px;font-weight:400;line-height:20px;white-space:nowrap;text-align:center;text-decoration:none;vertical-align:middle;flex-shrink:0}
+.table-status-toggle,.table-delete-toggle{display:inline-flex;align-items:center;justify-content:center;min-width:54px;min-height:29px;padding:4px 10px;border:1px solid #cdd2d7;border-radius:3px;background:linear-gradient(#fff,#f6f7f8);color:inherit;font-size:12px;font-weight:500;line-height:1.4;white-space:nowrap;text-align:center;text-decoration:none;vertical-align:middle;flex-shrink:0;box-shadow:0 1px 1px #1c273008}
 .table-status-toggle{width:54px}
 .table-status-toggle.is-disabled{color:var(--blue)}
 .table-delete-toggle{color:var(--red)}
 .table-status-toggle:hover:not(:disabled),.table-delete-toggle:hover:not(:disabled){border-color:#dce1e6;background:#f1f3f5;text-decoration:none}
 .table-delete-toggle:hover:not(:disabled){color:var(--red-dark)}
 .table-status-toggle:focus-visible,.table-delete-toggle:focus-visible{outline:2px solid currentColor;outline-offset:-2px;text-decoration:none}
-.table-status-toggle:disabled,.table-delete-toggle:disabled{border-color:transparent;background:none;cursor:not-allowed;opacity:.5;text-decoration:none}
-.route-editor-table .table-delete-toggle,.blacklist-section .lease-table .table-delete-toggle{width:54px;min-width:54px;white-space:nowrap}
+.table-status-toggle:disabled,.table-delete-toggle:disabled{border-color:#d8dde2;background:#f8f9fa;cursor:not-allowed;opacity:.58;text-decoration:none}
+.route-editor-table .table-delete-toggle,.blacklist-section .lease-table .table-delete-toggle{width:72px;min-width:72px;white-space:nowrap}
 .data-table tbody td>.table-status-toggle,.data-table tbody td>.table-delete-toggle{margin-inline:auto}
+.arp-row-actions,.nat-row-actions{display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
+.ddns-row-actions{gap:7px}
+.client-quick-actions{gap:5px}
 .blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{min-width:0}
 .blacklist-section .lease-table>thead>tr>th:nth-child(2),.blacklist-section .lease-table>tbody>tr>td:nth-child(2){width:220px;min-width:0}
 .blacklist-section .lease-table>thead>tr>th:nth-child(3),.blacklist-section .lease-table>tbody>tr>td:nth-child(3){width:auto;min-width:0}
@@ -100,7 +113,7 @@
 .ddns-capabilities{padding:12px 17px;border-bottom:1px solid var(--line);background:#fafbfc;color:#687580;font-size:11px;line-height:1.7}
 .ddns-capabilities strong{font-weight:600;color:#596671}
 .ddns-capabilities ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 24px;margin:6px 0 0;padding-left:18px;color:#7d8790}
-.ddns-table{min-width:1440px}
+.ddns-table{min-width:1520px}
 .ddns-table th,.ddns-table td{padding:9px 8px;vertical-align:middle}
 .ddns-table th:nth-child(1){width:50px}
 .ddns-table th:nth-child(2){width:56px}
@@ -110,7 +123,7 @@
 .ddns-table th:nth-child(6){width:130px}
 .ddns-table th:nth-child(7){width:130px}
 .ddns-table th:nth-child(8){width:156px}
-.ddns-table th:nth-child(10){width:190px}
+.ddns-table th:nth-child(10){width:250px}
 .ddns-table td:nth-child(3),.ddns-table td:nth-child(4),.ddns-table td:nth-child(5),.ddns-table td:nth-child(9){white-space:normal;overflow-wrap:anywhere}
 .ddns-row-actions{display:flex;align-items:center;justify-content:center;gap:6px;min-width:174px}
 .ddns-row-actions .text-button:not(.table-status-toggle):not(.table-delete-toggle){min-width:42px}
@@ -123,4 +136,224 @@
   .ddns-table th,.ddns-table td{padding:8px 7px}
   #view-ddns .panel-heading{flex-wrap:wrap}
   .ddns-capabilities ul{grid-template-columns:1fr}
+}
+
+/* Traffic views separate IPv4, IPv6 and interface sampling into scrollable tabs. */
+.traffic-tabs{overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;white-space:nowrap}
+.traffic-tabs .tab{flex:0 0 auto;min-width:150px;text-align:center}
+.traffic-tabpanel{min-width:0}
+.traffic-devices-notice{margin:0;border-left-width:0;border-top:1px solid #c6d9e4;border-bottom:1px solid #c6d9e4}
+.traffic-family-table{width:100%;min-width:1120px;table-layout:fixed}
+.traffic-family-table th,.traffic-family-table td{vertical-align:middle;text-align:center!important}
+.traffic-family-table th,.traffic-family-table td{padding-inline:8px}
+.traffic-family-table th:nth-child(1),.traffic-family-table td:nth-child(1){width:15%}
+.traffic-family-table th:nth-child(2),.traffic-family-table td:nth-child(2){width:14%}
+.traffic-family-table th:nth-child(3),.traffic-family-table td:nth-child(3){width:16%}
+.traffic-family-table th:nth-child(4),.traffic-family-table td:nth-child(4),
+.traffic-family-table th:nth-child(5),.traffic-family-table td:nth-child(5){width:10%}
+.traffic-family-table th:nth-child(6),.traffic-family-table td:nth-child(6){width:13%}
+.traffic-family-table th:nth-child(7),.traffic-family-table td:nth-child(7){width:9%}
+.traffic-family-table th:nth-child(8),.traffic-family-table td:nth-child(8){width:13%;white-space:normal;overflow-wrap:anywhere;line-height:1.6}
+.traffic-family-table td{max-width:none}
+.traffic-family-table .table-empty{white-space:normal}
+@media(max-width:700px){
+  .traffic-tabs .tab{min-width:145px;padding-inline:14px}
+  .traffic-family-table{min-width:1120px}
+  .traffic-family-table th,.traffic-family-table td{padding-inline:8px}
+}
+
+/* NTP and Wake-on-LAN pages: controls stay explicit until device capability is read. */
+.ntp-mode-panel{border-top:1px solid #edf0f2}
+.ntp-subheading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 21px;background:#fcfcfd;color:#65717d;font-size:11px}
+.ntp-sync-control{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ntp-interface-row select{margin-top:10px}
+.wol-devices-table{min-width:760px}
+.wol-devices-table th,.wol-devices-table td{vertical-align:middle;text-align:center!important}
+.wol-devices-table th:nth-child(1),.wol-devices-table td:nth-child(1){width:25%}
+.wol-devices-table th:nth-child(2),.wol-devices-table td:nth-child(2){width:24%}
+.wol-devices-table th:nth-child(3),.wol-devices-table td:nth-child(3){width:17%}
+.wol-devices-table th:nth-child(4),.wol-devices-table td:nth-child(4){width:16%}
+.wol-devices-table th:nth-child(5),.wol-devices-table td:nth-child(5){width:18%}
+.wol-online-state{display:inline-block;min-width:48px;padding:2px 7px;border:1px solid #dfe4e8;border-radius:3px;background:#f4f6f8;color:#7e8892;font-size:10px;line-height:1.5}
+.wol-online-state.is-online{background:#f0f7f2;border-color:#d5e5da;color:#47775a}
+.wol-online-state.is-offline{background:#fbf0f0;border-color:#ecd2d4;color:#aa5156}
+.wol-online-state.is-unknown{background:#f4f6f8;border-color:#dfe4e8;color:#7e8892}
+#wol-result{margin:0 21px 17px}
+@media(max-width:700px){
+  .ntp-interface-row select{margin-top:9px}
+  .ntp-subheading{padding:10px 13px}
+  #wol-result{margin:0 13px 13px}
+  .wol-devices-table{min-width:720px}
+}
+
+/* ARP bindings use the same centered, full-width data-table treatment as other status tables. */
+.arp-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.arp-table{min-width:1040px;table-layout:fixed}
+.arp-table th,.arp-table td{vertical-align:middle;text-align:center!important;padding-inline:8px}
+.arp-table th:nth-child(2),.arp-table td:nth-child(2){width:148px}
+.arp-table th:nth-child(3),.arp-table td:nth-child(3){width:168px}
+.arp-table th:nth-child(4),.arp-table td:nth-child(4){width:172px}
+.arp-table th:nth-child(5),.arp-table td:nth-child(5){width:104px}
+.arp-table th:nth-child(6),.arp-table td:nth-child(6){width:254px;padding-inline:8px}
+.arp-row-actions{display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;min-width:230px}
+.arp-entry-editor{overflow:visible}
+.arp-entry-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;padding:12px 21px;border-top:1px solid var(--line);background:#fafbfc}
+.arp-entry-actions .button{min-width:105px}
+#arp-delete-confirmation{margin-top:0}
+@media(max-width:700px){
+  .arp-toolbar{justify-content:flex-start;gap:8px}
+  .arp-table{min-width:1040px}
+  .arp-entry-actions{padding:10px 13px}
+  .arp-entry-actions .button{min-width:95px;font-size:11px}
+}
+
+/* Keep long IPv6 literals readable; narrow screens scroll rather than clipping the address. */
+.device-traffic-table[data-device-traffic-table="ipv6"]{min-width:1180px;table-layout:fixed}
+.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(1),
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(1){width:13%}
+.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(2),
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(2){width:30%}
+.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(3),
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(3){width:11%}
+.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(4),
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(4),
+.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(5),
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(5){width:9%}
+.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(6),
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(6){width:12%}
+.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(7),
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(7){width:9%}
+.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(8),
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(8){width:7%}
+.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(2){white-space:normal;overflow:visible;overflow-wrap:anywhere;word-break:break-all;text-overflow:clip}
+.ddns-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:7px;flex-wrap:wrap}
+.table-scroll{min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain}
+.nat-rule-table{min-width:1100px;table-layout:fixed}
+.nat-rule-table th,.nat-rule-table td{padding-inline:8px}
+.nat-rule-table th:nth-child(1),.nat-rule-table td:nth-child(1){width:92px}
+.nat-rule-table th:nth-child(3),.nat-rule-table td:nth-child(3){width:110px}
+.nat-rule-table th:nth-child(4),.nat-rule-table td:nth-child(4),
+.nat-rule-table th:nth-child(6),.nat-rule-table td:nth-child(6){width:136px}
+.nat-rule-table th:nth-child(5),.nat-rule-table td:nth-child(5){width:164px}
+.nat-rule-table th:nth-child(7),.nat-rule-table td:nth-child(7){width:116px}
+.nat-rule-table th:nth-child(8),.nat-rule-table td:nth-child(8){width:108px;padding-inline:8px}
+.nat-rule-table input:not([type=checkbox]),.nat-rule-table select{display:block;min-width:0;width:100%}
+.nat-rule-table input[type=checkbox]{display:inline-block;width:15px;min-width:15px;height:15px;min-height:15px;margin:0;padding:0}
+.nat-rule-table .check-line{display:inline-flex;justify-content:center;align-items:center;gap:7px;width:100%;min-width:0;white-space:nowrap}
+.nat-rule-table td{vertical-align:middle}
+@media(max-width:700px){
+  .ddns-toolbar{justify-content:flex-start}
+  .device-traffic-table[data-device-traffic-table="ipv6"]{min-width:1120px}
+  .device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(2),
+  .device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(2){width:30%}
+}
+
+/* All row actions use one bordered geometry.  Delete/status controls do not
+ * carry .button, so make their box identical to edit/add controls explicitly;
+ * labels such as 加入/移除 must never change the row layout. */
+.table-action-button,.table-status-toggle,.table-delete-toggle{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-width:72px;width:72px;height:34px;min-height:34px;
+  padding:7px 10px;border:1px solid #cdd2d7;border-radius:3px;
+  background:linear-gradient(#fff,#f6f7f8);color:#4c555f;
+  font-size:12px;font-weight:500;line-height:1.4;white-space:nowrap;
+  text-align:center;text-decoration:none;vertical-align:middle;
+  flex-shrink:0;box-shadow:0 1px 1px #1c273008;box-sizing:border-box
+}
+.route-editor-table>thead>tr>th:nth-child(8),.route-editor-table>tbody>tr>td:nth-child(8){width:92px}
+#view-dhcp-static .lease-table>thead>tr>th:nth-child(6),
+#view-dhcp-static .lease-table>tbody>tr>td:nth-child(6){width:92px}
+.blacklist-section .lease-table>thead>tr>th:nth-child(4),
+.blacklist-section .lease-table>tbody>tr>td:nth-child(4){width:92px}
+.table-status-toggle.is-disabled{color:var(--blue)}
+.table-delete-toggle{color:var(--red)}
+.table-action-button:hover:not(:disabled),.table-status-toggle:hover:not(:disabled),
+.table-delete-toggle:hover:not(:disabled){border-color:#aeb6be;background:#f1f3f5;text-decoration:none}
+.table-delete-toggle:hover:not(:disabled){color:var(--red-dark)}
+.table-action-button:focus-visible,.table-status-toggle:focus-visible,
+.table-delete-toggle:focus-visible{outline:2px solid currentColor;outline-offset:-2px;text-decoration:none}
+.table-action-button:disabled,.table-status-toggle:disabled,.table-delete-toggle:disabled{
+  border-color:#d8dde2;background:#f8f9fa;cursor:not-allowed;opacity:.58;text-decoration:none
+}
+.client-quick-actions{display:grid;grid-template-columns:118px 104px 118px;
+  align-items:center;justify-content:center;gap:7px;white-space:nowrap}
+.client-quick-actions .table-action-button{
+  width:100%;min-width:0!important;height:34px;min-height:34px;
+  padding:7px 3px;font-size:10.5px;line-height:1.3;white-space:nowrap
+}
+.client-static-button,.client-blacklist-button,.client-arp-button{box-sizing:border-box}
+.arp-row-actions,.nat-row-actions,.ddns-row-actions{gap:7px}
+.ddns-row-actions .table-action-button{min-width:72px;width:72px}
+.nav-group-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;
+  padding:12px 21px 10px 24px;border:0;border-top:1px solid #ffffff0b;border-bottom:1px solid #ffffff0b;
+  background:#ffffff02;color:#d0d5db;text-align:left;font-size:12px;font-weight:600;letter-spacing:.6px}
+.nav-group-toggle:hover{background:#ffffff08;color:#fff}
+.nav-group-chevron{font-size:16px;transition:transform .12s}
+.nav-group-toggle[aria-expanded=true] .nav-group-chevron{transform:rotate(90deg)}
+.nav-group-collapsible .nav-group-items{padding-bottom:7px}
+@media(max-width:700px){
+  .nav-group-toggle{grid-column:1/-1;min-height:39px;padding:10px 12px;font-size:11px}
+  .nav-group-collapsible .nav-group-items{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px}
+}
+.wifi-band-tabs{overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin}
+.wifi-band-tabs .tab{flex:0 0 auto;min-width:145px;text-align:center}
+.wifi-band-panel{min-width:0}
+.wifi-combined-panel .panel-heading{gap:12px;flex-wrap:wrap}
+.wifi-combined-panel .check-line{white-space:nowrap}
+.wifi-combined-entry{border-top:1px solid #edf0f2}
+.wifi-paired-note{font-size:11px;color:var(--blue)}
+@media(max-width:700px){
+  .wifi-combined-panel .panel-heading{align-items:flex-start;flex-direction:column}
+  .wifi-combined-panel .panel-heading h2{width:100%}
+  .wifi-combined-panel .panel-heading .button{max-width:100%;white-space:normal}
+}
+.route-editor-table{min-width:980px}
+.route-editor-table>thead>tr>th:nth-child(7),.route-editor-table>tbody>tr>td:nth-child(7){width:170px}
+.config-row-actions{display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
+.route-row-actions{min-width:154px}
+.route-row-actions .remove-route{width:72px;min-width:72px}
+.route-row-actions .table-status-toggle{width:72px;min-width:72px}
+.lease-row-actions,.blacklist-row-actions{min-width:154px}
+.dhcp-static-lease-table{min-width:1120px!important;table-layout:fixed}
+#view-dhcp-static .dhcp-static-lease-table>thead>tr>th,
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td{padding:8px 7px}
+#view-dhcp-static .dhcp-static-lease-table>thead>tr>th:nth-child(1),
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td:nth-child(1){width:155px}
+#view-dhcp-static .dhcp-static-lease-table>thead>tr>th:nth-child(2),
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td:nth-child(2){width:170px}
+#view-dhcp-static .dhcp-static-lease-table>thead>tr>th:nth-child(3),
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td:nth-child(3){width:140px}
+#view-dhcp-static .dhcp-static-lease-table>thead>tr>th:nth-child(4),
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td:nth-child(4){width:150px}
+#view-dhcp-static .dhcp-static-lease-table>thead>tr>th:nth-child(5),
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td:nth-child(5){width:150px}
+#view-dhcp-static .dhcp-static-lease-table>thead>tr>th:nth-child(6),
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td:nth-child(6){width:195px}
+#view-dhcp-static .dhcp-static-lease-table>thead>tr>th:nth-child(7),
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td:nth-child(7){width:170px}
+#view-dhcp-static .dhcp-static-lease-table td>input{display:block;width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+.dhcp-blacklist-table{min-width:560px;table-layout:fixed}
+.dhcp-blacklist-table th,.dhcp-blacklist-table td{padding:8px 7px;vertical-align:middle;text-align:center}
+.dhcp-blacklist-table th:nth-child(1),.dhcp-blacklist-table td:nth-child(1){width:220px}
+.dhcp-blacklist-table th:nth-child(2),.dhcp-blacklist-table td:nth-child(2){width:170px}
+.dhcp-blacklist-table th:nth-child(3),.dhcp-blacklist-table td:nth-child(3){width:170px}
+.dhcp-blacklist-table td>input{display:block;width:100%;min-width:0;box-sizing:border-box}
+.dhcp-blacklist-table .blacklist-row-actions{justify-content:center}
+.arp-table th:nth-child(1),.arp-table td:nth-child(1){width:160px;max-width:160px;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+.arp-device-name{white-space:normal!important;overflow-wrap:anywhere;text-overflow:clip}
+.arp-table th:nth-child(2),.arp-table td:nth-child(2){width:130px}
+.arp-table th:nth-child(3),.arp-table td:nth-child(3){width:160px}
+.arp-table th:nth-child(4),.arp-table td:nth-child(4){width:150px}
+.arp-table th:nth-child(5),.arp-table td:nth-child(5){width:100px}
+.arp-table th:nth-child(6),.arp-table td:nth-child(6){width:254px}
+.nat-rule-table{min-width:1050px}
+.nat-rule-table th:nth-child(7),.nat-rule-table td:nth-child(7){width:180px;padding-inline:8px}
+.nat-row-actions .table-status-toggle,.nat-row-actions .table-delete-toggle{width:72px;min-width:72px}
+.wifi-ap-remove{min-width:72px}
+.wifi-ap-remove:disabled{color:#7b838c;border-color:#d8dde2}
+.wifi-combined-slot[aria-label*="独立频段设置已隐藏"] .wifi-combined-entry{min-width:0}
+@media(max-width:700px){
+  .dhcp-static-lease-table{min-width:1120px!important}
+  .dhcp-blacklist-table{min-width:560px}
+  .arp-table{min-width:1040px}
 }
