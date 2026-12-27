@@ -3663,7 +3663,11 @@ static bool ddns_domain_host(const char *domain, bool zone_format,
     memcpy(record, domain, length); record[length] = 0;
     if (length && !dns_rule_domain(record)) return false;
     if (length + (length ? 1U : 0U) + strlen(at + 1) > 253) return false;
-    snprintf(host, 254, "%s%s%s", record, length ? "." : "", at + 1);
+    if (length) {
+        memcpy(host, record, length);
+        host[length] = '.';
+    }
+    memcpy(host + (length ? length + 1U : 0U), at + 1, strlen(at + 1) + 1U);
     return true;
 }
 
@@ -6688,7 +6692,7 @@ static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *f
         for (size_t j = 0; mac[j]; j++) if (mac[j] != ':') compact[n++] = (char)tolower((unsigned char)mac[j]);
         compact[n] = 0;
         for (size_t zi = 0; zi < zone_count; zi++) {
-            char id[32];
+            char id[64];
             struct uci_section *rule;
             struct uci_element *existing;
             struct uci_ptr rename;
@@ -6756,7 +6760,7 @@ static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *f
             strcmp(option(ctx, rule, "r3g_kind", ""), kind)) continue;
         for (size_t zi = 0; zi < zone_count && !keep; zi++) {
             for (size_t i = 0; i < json_object_array_length(array); i++) {
-                char id[32];
+                char id[64];
                 const char *mac = jstr(json_object_array_get_idx(array, i), "mac");
                 char compact[13];
                 size_t n = 0;
