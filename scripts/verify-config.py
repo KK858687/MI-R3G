@@ -227,7 +227,11 @@ def load_lock(path):
 def parse_packageinfo(path):
     """Ignore source-level sections and description continuations deliberately."""
     packages, current, description = {}, None, False
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    # Package descriptions are upstream unstructured text and can contain legacy
+    # non-UTF-8 bytes. They are deliberately ignored; replacing invalid bytes
+    # keeps the structured Package/Depends fields parseable.
+    text = Path(path).read_bytes().decode("utf-8", errors="replace")
+    for line in text.splitlines():
         # Descriptions are unstructured text in dumpinfo and can contain strings
         # such as "Depends:" or "Repository:". Only @@ ends that section.
         if line == "@@" or line.startswith("Source-Makefile:"):
@@ -402,7 +406,7 @@ def normalize(path, seed_path, packageinfo, initialize):
         generated = Path(packageinfo).parent / ".config-package.in"
         if generated.is_file():
             for name in re.findall(r"^\s*config\s+(PACKAGE_[A-Za-z0-9_+.-]+)\s*$",
-                                   generated.read_text(encoding="utf-8"), re.M):
+                                   generated.read_bytes().decode("utf-8", errors="replace"), re.M):
                 config["CONFIG_" + name] = "n"
     for name in packages:
         if forbidden_package(name):
@@ -511,7 +515,8 @@ def self_test():
             raise AssertionError("revision text without exact pinned recipe bytes accepted")
         metadata.write_bytes(b"Source-Makefile: package/test/Makefile\n\n"
                              b"Package: test\nDepends: +libc +@PCI_SUPPORT\nProvides: virtual-test\n@@\n"
-                             b"Package: luci-app-test\nDepends: +test\n@@\n")
+                             b"Package: luci-app-test\nDepends: +test\n"
+                             b"Description: legacy byte \\xa1 in upstream text\n@@\n")
         parsed = parse_packageinfo(metadata)
         assert parsed["test"]["Provides"] == "virtual-test"
         normalize(path, ROOT / "config/r3g.config", metadata, True)
