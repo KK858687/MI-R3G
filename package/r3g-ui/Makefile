@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-2.0-only
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=r3g-ui
+PKG_VERSION:=0.1.0
+PKG_RELEASE:=1
+PKG_LICENSE:=GPL-2.0-only
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
+PKG_BUILD_PARALLEL:=1
+PKG_ASLR_PIE_REGULAR:=1
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/r3g-ui
+  SECTION:=admin
+  CATEGORY:=Administration
+  TITLE:=R3G Lite native management interface (without LuCI)
+  DEPENDS:=+uhttpd +libustream-openssl +openssl-util +libuci +libjson-c +ubus +uci \
+           +netifd +dnsmasq +firewall4 +odhcpd-ipv6only +procd \
+           +ddns-scripts +ddns-scripts-services +ddns-scripts-cloudflare +ddns-scripts-dnspod
+endef
+
+define Package/r3g-ui/description
+  Original Tomato-inspired static interface with a small C CGI backend,
+  HTTPS-only LAN management and explicit direct UCI/service configuration apply.
+endef
+
+define Build/Prepare
+	$(INSTALL_DIR) $(PKG_BUILD_DIR)
+	$(CP) ./src/* $(PKG_BUILD_DIR)/
+endef
+
+define Build/Compile
+	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) \
+		-std=c99 -Wall -Wextra -Wformat=2 -Wshadow \
+		-ffunction-sections -fdata-sections -fstack-protector-strong \
+		-o $(PKG_BUILD_DIR)/r3g-api $(PKG_BUILD_DIR)/*.c \
+		$(TARGET_LDFLAGS) -Wl,--gc-sections,-z,relro,-z,now \
+		-luci -ljson-c -lcrypt
+endef
+
+define Package/r3g-ui/install
+	$(INSTALL_DIR) $(1)/www/cgi-bin $(1)/www/assets
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/r3g-api $(1)/www/cgi-bin/r3g-api
+	$(INSTALL_DATA) ./files/www/index.html $(1)/www/index.html
+	$(INSTALL_DATA) ./files/www/assets/* $(1)/www/assets/
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/init.d $(1)/etc/uci-defaults $(1)/etc/r3g-ui
+	ln -s /www/cgi-bin/r3g-api $(1)/usr/sbin/r3g-api
+	$(INSTALL_BIN) ./files/etc/init.d/r3g-ui $(1)/etc/init.d/r3g-ui
+	$(INSTALL_BIN) ./files/etc/uci-defaults/95-r3g-ui $(1)/etc/uci-defaults/95-r3g-ui
+	$(INSTALL_DATA) ./files/etc/r3g-ui/headers.json $(1)/etc/r3g-ui/headers.json
+	$(INSTALL_BIN) ./files/usr/sbin/r3g-cert-info $(1)/usr/sbin/r3g-cert-info
+endef
+
+$(eval $(call BuildPackage,r3g-ui))
