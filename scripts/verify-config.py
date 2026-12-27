@@ -227,24 +227,37 @@ def load_lock(path):
 def parse_packageinfo(path):
     """Ignore source-level sections and description continuations deliberately."""
     packages, current, description = {}, None, False
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for raw_line in Path(path).read_bytes().splitlines():
         # Descriptions are unstructured text in dumpinfo and can contain strings
         # such as "Depends:" or "Repository:". Only @@ ends that section.
-        if line == "@@" or line.startswith("Source-Makefile:"):
+        if raw_line == b"@@" or raw_line.startswith(b"Source-Makefile:"):
             current, description = None, False
         elif description:
             continue
-        elif line.startswith("Package: "):
+        elif raw_line.startswith(b"Package: "):
             current = {}
-            name = line.partition(": ")[2].strip()
+            name_bytes = raw_line.partition(b": ")[2].strip()
+            try:
+                name = name_bytes.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(f"{path}: invalid UTF-8 in package name") from error
             if name in packages:
                 raise ValueError(f"duplicate package metadata: {name}")
             packages[name] = current
-        elif current is not None and line.startswith("Description:"):
+        elif current is not None and raw_line.startswith(b"Description:"):
             description = True
-        elif current is not None and re.match(r"^[A-Za-z][A-Za-z/-]*:", line):
-            key, _, value = line.partition(":")
-            current[key] = value.strip()
+        elif current is not None:
+            match = re.match(rb"^([A-Za-z][A-Za-z/-]*):", raw_line)
+            if match:
+                key = match.group(1).decode("ascii")
+                value_bytes = raw_line.partition(b":")[2].strip()
+                try:
+                    value = value_bytes.decode("utf-8")
+                except UnicodeDecodeError as error:
+                    raise ValueError(
+                        f"{path}: invalid UTF-8 in {key} metadata"
+                    ) from error
+                current[key] = value
     if not packages:
         raise ValueError(f"empty package metadata: {path}")
     return packages

@@ -149,6 +149,21 @@ class BuildPolicyTests(unittest.TestCase):
             self.assertEqual(parsed["test"]["Depends"], "+libc")
             self.assertEqual(parsed["test"]["Repository"], "base")
 
+    def test_package_description_may_contain_non_utf8_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".packageinfo"
+            path.write_bytes(
+                b"Source-Makefile: package/test/Makefile\n"
+                b"Package: test\n"
+                b"Depends: +libc\n"
+                b"Description: upstream text with legacy byte \xa1\n"
+                b"continuation \xa1\n"
+                b"@@\n"
+            )
+            parsed = self.policy.parse_packageinfo(path)
+            self.assertEqual(set(parsed), {"test"})
+            self.assertEqual(parsed["test"]["Depends"], "+libc")
+
     def test_virtual_conditional_dependency_closure(self):
         config = {"CONFIG_PACKAGE_consumer": "y", "CONFIG_PACKAGE_provider": "y", "CONFIG_IPV6": "y"}
         packages = {"consumer": {"Depends": "+(IPV6&&!USE_APK):virtual +!IPV6:unused +@PCI_SUPPORT"},
