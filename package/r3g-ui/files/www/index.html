@@ -53,27 +53,40 @@
         <button class="nav-item" type="button" data-view="traffic"><span class="nav-index">02</span><span>实时流量</span><span class="nav-chevron">›</span></button>
         <div class="nav-section-label">网络与连接</div>
          <button class="nav-item" type="button" data-view="network"><span class="nav-index">03</span><span>网络设置</span><span class="nav-chevron">›</span></button>
-         <button class="nav-item" type="button" data-view="dns"><span class="nav-index">04</span><span>DNS 加速</span><span class="nav-chevron">›</span></button>
-         <button class="nav-item" type="button" data-view="ddns"><span class="nav-index">05</span><span>动态 DNS</span><span class="nav-chevron">›</span></button>
-          <button class="nav-item" type="button" data-view="vlan"><span class="nav-index">06</span><span>端口VLAN</span><span class="nav-chevron">›</span></button>
-          <button class="nav-item" type="button" data-view="ipv6"><span class="nav-index">07</span><span>IPv6设置</span><span class="nav-chevron">›</span></button>
-          <button class="nav-item" type="button" data-view="routes"><span class="nav-index">08</span><span>IPv4/IPv6路由表</span><span class="nav-chevron">›</span></button>
-         <button class="nav-item" type="button" data-view="static-routes"><span class="nav-index">09</span><span>静态路由</span><span class="nav-chevron">›</span></button>
-         <button class="nav-item" type="button" data-view="wifi"><span class="nav-index">10</span><span>无线网络</span><span class="nav-chevron">›</span></button>
-         <div class="nav-group" role="group" aria-labelledby="dhcp-nav-label">
-           <div id="dhcp-nav-label" class="nav-group-label">DHCP服务</div>
-           <div class="nav-group-items">
-             <button class="nav-item" type="button" data-view="dhcp"><span class="nav-index">11</span><span>DHCP服务器</span><span class="nav-chevron">›</span></button>
-             <button class="nav-item" type="button" data-view="dhcp-static"><span class="nav-index">12</span><span>DHCP静态分配</span><span class="nav-chevron">›</span></button>
-             <button class="nav-item" type="button" data-view="dhcp-blacklist"><span class="nav-index">13</span><span>DHCP黑名单</span><span class="nav-chevron">›</span></button>
-             <button class="nav-item" type="button" data-view="dhcp-clients"><span class="nav-index">14</span><span>DHCP客户端</span><span class="nav-chevron">›</span></button>
+         <button class="nav-item" type="button" data-view="arp"><span class="nav-index">04</span><span>ARP绑定</span><span class="nav-chevron">›</span></button>
+         <button class="nav-item" type="button" data-view="wol"><span class="nav-index">05</span><span>网络唤醒</span><span class="nav-chevron">›</span></button>
+         <button class="nav-item" type="button" data-view="dns"><span class="nav-index">06</span><span>DNS 加速</span><span class="nav-chevron">›</span></button>
+          <button class="nav-item" type="button" data-view="ddns"><span class="nav-index">07</span><span>动态 DNS</span><span class="nav-chevron">›</span></button>
+           <button class="nav-item" type="button" data-view="vlan"><span class="nav-index">08</span><span>端口VLAN</span><span class="nav-chevron">›</span></button>
+           <button class="nav-item" type="button" data-view="ipv6"><span class="nav-index">09</span><span>IPv6设置</span><span class="nav-chevron">›</span></button>
+           <button class="nav-item" type="button" data-view="routes"><span class="nav-index">10</span><span>IPv4/IPv6路由表</span><span class="nav-chevron">›</span></button>
+          <button class="nav-item" type="button" data-view="static-routes"><span class="nav-index">11</span><span>静态路由</span><span class="nav-chevron">›</span></button>
+           <button class="nav-item" type="button" data-view="wifi"><span class="nav-index">12</span><span>WIFI设置</span><span class="nav-chevron">›</span></button>
+          <div class="nav-group" role="group" aria-labelledby="dhcp-nav-label">
+            <div id="dhcp-nav-label" class="nav-group-label">DHCP服务</div>
+            <div class="nav-group-items">
+              <button class="nav-item" type="button" data-view="dhcp"><span class="nav-index">13</span><span>DHCP服务器</span><span class="nav-chevron">›</span></button>
+              <button class="nav-item" type="button" data-view="dhcp-static"><span class="nav-index">14</span><span>DHCP静态分配</span><span class="nav-chevron">›</span></button>
+              <button class="nav-item" type="button" data-view="dhcp-blacklist"><span class="nav-index">15</span><span>DHCP黑名单</span><span class="nav-chevron">›</span></button>
+              <button class="nav-item" type="button" data-view="dhcp-clients"><span class="nav-index">16</span><span>DHCP客户端</span><span class="nav-chevron">›</span></button>
+            </div>
            </div>
-         </div>
-          <button class="nav-item" type="button" data-view="firewall"><span class="nav-index">15</span><span>防火墙与加速</span><span class="nav-chevron">›</span></button>
-        <div class="nav-section-label">系统维护</div>
-          <button class="nav-item" type="button" data-view="system"><span class="nav-index">16</span><span>系统设置</span><span class="nav-chevron">›</span></button>
-          <button class="nav-item" type="button" data-view="logs"><span class="nav-index">17</span><span>系统日志</span><span class="nav-chevron">›</span></button>
-          <button class="nav-item" type="button" data-view="reboot"><span class="nav-index">18</span><span>重启设备</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="firewall"><span class="nav-index">17</span><span>防火墙与加速</span><span class="nav-chevron">›</span></button>
+            <div class="nav-group nav-group-collapsible" role="group" aria-labelledby="nat-nav-label">
+              <button id="nat-nav-toggle" class="nav-group-toggle" type="button" aria-expanded="false" aria-controls="nat-nav-items">
+                <span id="nat-nav-label">NAT设置</span><span class="nav-group-chevron" aria-hidden="true">›</span>
+              </button>
+              <div id="nat-nav-items" class="nav-group-items" hidden>
+                <button id="nat-nav-rules" class="nav-item" type="button" data-view="nat" data-nat-subview="rules"><span class="nav-index">18</span><span>NAT规则</span><span class="nav-chevron">›</span></button>
+                <button id="nat-nav-port-mapping" class="nav-item" type="button" data-view="nat" data-nat-subview="ports"><span class="nav-index">19</span><span>端口映射</span><span class="nav-chevron">›</span></button>
+                <button id="nat-nav-dmz" class="nav-item" type="button" data-view="nat" data-nat-subview="dmz"><span class="nav-index">20</span><span>DMZ主机</span><span class="nav-chevron">›</span></button>
+                <button id="nat-nav-upnp" class="nav-item" type="button" data-view="nat" data-nat-subview="upnp"><span class="nav-index">21</span><span>UPnP</span><span class="nav-chevron">›</span></button>
+              </div>
+           </div>
+          <div class="nav-section-label">系统维护</div>
+            <button class="nav-item" type="button" data-view="system"><span class="nav-index">23</span><span>系统设置</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="logs"><span class="nav-index">24</span><span>系统日志</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="reboot"><span class="nav-index">25</span><span>重启设备</span><span class="nav-chevron">›</span></button>
       </nav>
       <div class="sidebar-note"><strong>少一点负担，多一点稳定。</strong><span>原生界面 · 本地控制</span><span id="sidebar-firmware">R3G Lite</span></div>
     </aside>
@@ -99,10 +112,31 @@
           <article class="panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>客户端租约</h2><span id="clients-count" class="count-badge">—</span></div><button type="button" class="text-button" data-go="dhcp-static">管理静态租约 →</button></div><div class="table-scroll"><table class="data-table overview-clients-table"><thead><tr><th scope="col">设备名称</th><th scope="col">IPv4 地址</th><th scope="col">MAC 地址</th><th scope="col">租约剩余</th></tr></thead><tbody id="clients-body"><tr><td colspan="4" class="table-empty">尚未读取客户端数据</td></tr></tbody></table></div></article>
       </section>
 
-      <section id="view-traffic" class="view" aria-label="实时流量" hidden>
-        <div class="notice notice-info">流量速率由设备接口计数的相邻两次采样计算。页面隐藏或浏览器离线时暂停采样；长时间间隔不会补造数据。</div>
-        <article class="panel traffic-panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>WAN 实时速率</h2><span class="panel-note">每 5 秒采样</span></div><div class="traffic-legend"><span><i class="legend-dot rx-dot"></i>下载 <b data-rate="rx">—</b></span><span><i class="legend-dot tx-dot"></i>上传 <b data-rate="tx">—</b></span></div></div><div class="traffic-chart" data-traffic-chart></div><div class="panel-foot"><span data-chart-note>正在等待连续采样，不会填充历史数据。</span><span>计量单位：bit/s</span></div></article>
-        <article class="panel"><div class="panel-heading"><h2>接口计数</h2><span class="panel-note">累计值自接口启动计算，不同接口可能重复计量同一数据。</span></div><div class="table-scroll"><table class="data-table interfaces-table"><thead><tr><th scope="col">接口</th><th scope="col">接收总量</th><th scope="col">发送总量</th><th scope="col">接收速率</th><th scope="col">发送速率</th></tr></thead><tbody id="interfaces-body"><tr><td colspan="5" class="table-empty">等待设备数据</td></tr></tbody></table></div></article>
+       <section id="view-traffic" class="view" aria-label="实时流量" hidden>
+        <div id="traffic-tabs" class="tabs traffic-tabs" role="tablist" aria-label="流量视图" aria-orientation="horizontal">
+          <button id="traffic-tab-ipv4" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="traffic-ipv4-panel" data-traffic-tab="ipv4">IPV4流量</button>
+          <button id="traffic-tab-ipv6" class="tab" type="button" role="tab" aria-selected="false" aria-controls="traffic-ipv6-panel" data-traffic-tab="ipv6" tabindex="-1">IPV6流量</button>
+           <button id="traffic-tab-interfaces" class="tab" type="button" role="tab" aria-selected="false" aria-controls="traffic-interfaces-panel" data-traffic-tab="interfaces" tabindex="-1">接口流量 / 曲线</button>
+        </div>
+        <section id="traffic-ipv4-panel" class="traffic-tabpanel" role="tabpanel" aria-labelledby="traffic-tab-ipv4" aria-describedby="traffic-ipv4-notice" data-traffic-tabpanel="ipv4">
+          <article class="panel">
+            <div class="panel-heading"><div class="panel-title-with-note"><h2>IPV4流量</h2><span class="panel-note">仅当前在线设备</span></div><span id="traffic-ipv4-count" class="count-badge" data-traffic-count="ipv4" aria-label="当前在线 IPV4 设备数量">—</span></div>
+            <div id="traffic-ipv4-notice" class="notice notice-info traffic-devices-notice" role="status" aria-live="polite" data-traffic-notice="ipv4" data-traffic-scope="online" data-empty-message="当前没有在线 IPv4 设备。" data-unavailable-message="设备未提供在线设备状态，暂时无法显示 IPv4 实时流量。">尚未读取在线设备状态；仅显示当前在线设备，不包含离线 DHCP 租约。</div>
+            <div class="table-scroll"><table id="traffic-ipv4-table" class="data-table traffic-family-table" data-traffic-table="ipv4" data-traffic-scope="online" data-online-only="true" aria-label="IPV4设备实时流量" aria-describedby="traffic-ipv4-notice"><thead><tr><th scope="col">设备名称</th><th scope="col">IPV4地址</th><th scope="col">MAC地址</th><th scope="col">上行速度</th><th scope="col">下行速度</th><th scope="col">TCP/UDP连接数</th><th scope="col">今日流量</th><th scope="col">在线时长</th></tr></thead><tbody id="traffic-ipv4-body" data-traffic-tbody="ipv4" data-traffic-scope="online" data-empty-message="当前没有在线 IPV4 设备。" data-unavailable-message="设备未提供在线设备状态，暂时无法显示 IPV4 实时流量。"><tr><td colspan="8" class="table-empty">尚未读取在线 IPV4 设备数据</td></tr></tbody></table></div>
+          </article>
+        </section>
+        <section id="traffic-ipv6-panel" class="traffic-tabpanel" role="tabpanel" aria-labelledby="traffic-tab-ipv6" aria-describedby="traffic-ipv6-notice" data-traffic-tabpanel="ipv6" hidden>
+          <article class="panel">
+            <div class="panel-heading"><div class="panel-title-with-note"><h2>IPV6流量</h2><span class="panel-note">仅当前在线设备</span></div><span id="traffic-ipv6-count" class="count-badge" data-traffic-count="ipv6" aria-label="当前在线 IPV6 设备数量">—</span></div>
+            <div id="traffic-ipv6-notice" class="notice notice-info traffic-devices-notice" role="status" aria-live="polite" data-traffic-notice="ipv6" data-traffic-scope="online" data-empty-message="当前没有在线 IPv6 设备。" data-unavailable-message="设备未提供在线设备状态，暂时无法显示 IPv6 实时流量。">尚未读取在线设备状态；仅显示当前在线设备，不包含离线 DHCP 租约。</div>
+            <div class="table-scroll"><table id="traffic-ipv6-table" class="data-table traffic-family-table" data-traffic-table="ipv6" data-traffic-scope="online" data-online-only="true" aria-label="IPV6设备实时流量" aria-describedby="traffic-ipv6-notice"><thead><tr><th scope="col">设备名称</th><th scope="col">IPV6地址</th><th scope="col">MAC地址</th><th scope="col">上行速度</th><th scope="col">下行速度</th><th scope="col">TCP/UDP连接数</th><th scope="col">今日流量</th><th scope="col">在线时长</th></tr></thead><tbody id="traffic-ipv6-body" data-traffic-tbody="ipv6" data-traffic-scope="online" data-empty-message="当前没有在线 IPV6 设备。" data-unavailable-message="设备未提供在线设备状态，暂时无法显示 IPV6 实时流量。"><tr><td colspan="8" class="table-empty">尚未读取在线 IPV6 设备数据</td></tr></tbody></table></div>
+          </article>
+        </section>
+        <section id="traffic-interfaces-panel" class="traffic-tabpanel" role="tabpanel" aria-labelledby="traffic-tab-interfaces" data-traffic-tabpanel="interfaces" hidden>
+          <div class="notice notice-info">流量速率由设备接口计数的相邻两次采样计算。页面隐藏或浏览器离线时暂停采样；长时间间隔不会补造数据。</div>
+          <article class="panel traffic-panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>WAN 实时速率</h2><span class="panel-note">每 5 秒采样</span></div><div class="traffic-legend"><span><i class="legend-dot rx-dot"></i>下载 <b data-rate="rx">—</b></span><span><i class="legend-dot tx-dot"></i>上传 <b data-rate="tx">—</b></span></div></div><div class="traffic-chart" data-traffic-chart></div><div class="panel-foot"><span data-chart-note>正在等待连续采样，不会填充历史数据。</span><span>计量单位：bit/s</span></div></article>
+          <article class="panel"><div class="panel-heading"><h2>接口计数</h2><span class="panel-note">累计值自接口启动计算，不同接口可能重复计量同一数据。</span></div><div class="table-scroll"><table class="data-table interfaces-table"><thead><tr><th scope="col">接口</th><th scope="col">接收总量</th><th scope="col">发送总量</th><th scope="col">接收速率</th><th scope="col">发送速率</th></tr></thead><tbody id="interfaces-body"><tr><td colspan="5" class="table-empty">等待设备数据</td></tr></tbody></table></div></article>
+        </section>
       </section>
 
       <section id="view-network" class="view" aria-label="网络设置" hidden>
@@ -115,25 +149,74 @@
         </form>
       </section>
 
+      <section id="view-arp" class="view" aria-label="ARP绑定" data-page="arp" hidden>
+        <div id="arp-capability-notice" class="notice notice-info" role="status" aria-live="polite" data-capability-state="unavailable">ARP 绑定能力：尚未读取。页面不会根据客户端租约猜测绑定，也不会在能力未确认时发送或保存配置。</div>
+        <form id="arp-form" data-arp-form="true" aria-describedby="arp-capability-notice arp-table-help arp-delete-confirmation">
+          <article class="panel">
+            <div class="panel-heading"><div class="panel-title-with-note"><h2>ARP绑定</h2><span id="arp-bindings-state" class="read-only" data-state="unavailable">未读取</span></div><div class="arp-toolbar"><span id="arp-bindings-count" class="count-badge">—</span><button id="arp-add-binding" class="button button-small" type="button" data-arp-action="add" disabled>＋ 添加条目</button></div></div>
+            <div class="table-scroll"><table id="arp-bindings-table" class="data-table arp-table" data-arp-table data-delete-confirm="action-dialog" aria-label="ARP绑定条目"><thead><tr><th scope="col">设备名称</th><th scope="col">IP地址</th><th scope="col">MAC地址</th><th scope="col">接口</th><th scope="col">绑定类型</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="arp-bindings-body" data-arp-bindings data-empty-colspan="6"><tr><td colspan="6" class="table-empty">尚未读取 ARP 绑定条目</td></tr></tbody></table></div>
+             <div id="arp-table-help" class="panel-foot">每个设备条目可独立选择 LAN1 或 LAN2，接口来自端口VLAN与 ARP 能力的交集；只有独立 LAN2 可验证时才显示，WAN 不可选。“启用/停用”表示可执行的绑定配置操作，只改页面草稿，点击保存后生效，不代表邻居可达或在线状态。删除须先确认，不会立即写入设备。</div>
+          </article>
+           <article id="arp-entry-editor" class="panel arp-entry-editor" aria-describedby="arp-type-help" hidden>
+            <div class="panel-heading"><h2>添加 / 编辑绑定</h2><span id="arp-entry-state" class="read-only" data-state="unavailable">等待能力</span></div>
+            <div class="form-row"><label for="arp-entry-name">设备名称</label><div class="field-control"><input id="arp-entry-name" name="name" type="text" maxlength="63" autocomplete="off" disabled></div><p class="field-help">仅用于识别条目；不会从未知设备名称推测 MAC 或 IP。</p></div>
+            <div class="form-row"><label for="arp-entry-ip">IP地址</label><div class="field-control"><input id="arp-entry-ip" name="ip" type="text" inputmode="decimal" maxlength="39" autocomplete="off" spellcheck="false" placeholder="例如 192.168.1.20" disabled></div><p class="field-help">填写与设备配置相符的 IPv4 地址；后端负责最终格式和冲突校验。</p></div>
+            <div class="form-row"><label for="arp-entry-mac">MAC地址</label><div class="field-control"><input id="arp-entry-mac" name="mac" type="text" inputmode="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="例如 AA:BB:CC:DD:EE:FF" disabled></div><p class="field-help">填写目标设备的 MAC 地址；不会使用客户端上报值替代未填写的值。</p></div>
+             <div class="form-row"><label for="arp-entry-interface">接口</label><div class="field-control"><select id="arp-entry-interface" name="interface" data-arp-interface-source="port-vlan" aria-describedby="arp-interface-help" disabled><option value="">请先配置端口VLAN接口</option></select></div><p id="arp-interface-help" class="field-help">每条绑定分别选择 LAN1（lan）或可用的独立 LAN2（r3g_lan2），不同条目可选择不同接口。共享 VLAN 不呈现为独立 LAN2；WAN 不可选。</p></div>
+            <div class="form-row"><label for="arp-binding-type">绑定类型</label><div class="field-control"><select id="arp-binding-type" name="type" disabled><option value="unique">唯一（一对一）</option><option value="normal">普通（允许同 MAC 多 IP）</option></select></div><p id="arp-type-help" class="field-help">唯一模式只是一对一配置策略，不等同于 ARP 防欺骗，也不是全网 ARP 防欺骗；普通模式允许同 MAC 多 IP。</p></div>
+            <div class="arp-entry-actions"><button id="arp-entry-cancel" class="button" type="button" data-arp-action="cancel" disabled>取消编辑</button><button id="arp-entry-save" class="button button-primary" type="button" data-arp-action="stage" disabled>加入列表</button></div>
+          </article>
+          <div id="arp-delete-confirmation" class="inset-note">删除条目需要用户确认；页面应复用通用确认对话框，不会因为点击表格操作而直接提交删除。</div>
+          <div class="save-bar"><p id="arp-save-help">ARP 绑定能力尚未读取；保存按钮保持不可用，不会写入设备。</p><button id="arp-save" class="button button-primary" type="submit" data-arp-action="save" disabled>保存 ARP 绑定</button></div>
+        </form>
+      </section>
+
+      <section id="view-wol" class="view" aria-label="网络唤醒" data-page="wol" hidden>
+        <div id="wol-capability-notice" class="notice notice-warning" data-wol-unavailable role="status" aria-live="polite" data-capability-state="unavailable">网络唤醒能力：尚未读取。设备未确认支持前不会发送唤醒请求，也不会显示虚构的发送成功状态。</div>
+        <article id="wol-known-devices-panel" class="panel">
+          <div class="panel-heading"><div class="panel-title-with-note"><h2>DHCP 静态分配设备</h2><span id="wol-known-devices-state" class="read-only" data-state="unavailable">未读取</span></div><span id="wol-known-devices-count" class="count-badge">—</span></div>
+          <div id="wol-static-empty-notice" class="notice notice-info wol-empty-notice" role="status" aria-live="polite">尚未读取 DHCP 静态分配列表。普通 DHCP 租约不会列入网络唤醒目标；静态租约本身也不代表设备在线，在线状态未读取时显示“未知”。</div>
+          <div class="table-scroll"><table id="wol-devices-table" class="data-table wol-devices-table" data-wol-source="dhcp-static" data-row-template="wol-static-device-row-template" aria-label="DHCP静态分配网络唤醒设备" aria-describedby="wol-capability-notice wol-static-empty-notice"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC地址</th><th scope="col">接口</th><th scope="col">在线状态</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="wol-devices-body" data-wol-devices data-wol-static-targets data-empty-colspan="5"><tr><td colspan="5" class="table-empty">尚未读取 DHCP 静态分配设备</td></tr></tbody></table></div>
+          <template id="wol-static-device-row-template"><tr data-wol-static-device><td data-wol-field="name">—</td><td data-wol-field="mac" class="mono">—</td><td data-wol-field="interface">—</td><td data-wol-field="online-status" data-wol-online="unknown" data-wol-status="unknown"><span class="wol-online-state is-unknown">未知</span></td><td data-wol-field="action"><button class="button button-small wol-row-wake" type="button" data-wol-action="wake" aria-label="立即唤醒此静态分配设备">立即唤醒</button></td></tr></template>
+          <div id="wol-devices-empty-help" class="panel-foot">仅显示设备实际返回的 DHCP 静态分配条目；不会把普通租约、实时在线列表或推测出的设备加入目标表。静态租约 IP 仅用于设备关联，不在此表显示；静态租约不等于在线，未取得独立在线证据时保持“未知”。每行可单独立即唤醒。</div>
+        </article>
+        <form id="wol-form" data-action="wol" aria-describedby="wol-capability-notice wol-mac-help wol-result">
+          <article class="panel">
+            <div class="panel-heading"><h2>发送网络唤醒</h2><span id="wol-send-state" class="read-only" data-state="unavailable">未读取能力</span></div>
+             <div class="form-row"><label for="wol-mac">目标 MAC 地址</label><div class="field-control"><input id="wol-mac" name="mac" type="text" inputmode="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="例如 AA:BB:CC:DD:EE:FF" pattern="[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}" data-wol-target aria-describedby="wol-mac-help"></div><p id="wol-mac-help" class="field-help">只能唤醒上方设备返回的已启用 LAN DHCP 静态分配 MAC；普通租约或未返回的 MAC 不会作为唤醒目标。格式错误或设备能力未确认时，唤醒按钮不会发送请求。</p></div>
+            <div id="wol-result" class="notice notice-info" role="status" aria-live="polite">尚未发送唤醒请求。</div>
+          </article>
+          <div class="save-bar"><p id="wol-send-help">设备能力尚未读取；发送按钮保持不可用。</p><button id="wol-send" class="button button-primary" type="submit" data-action="send-wol" disabled>发送唤醒</button></div>
+        </form>
+      </section>
+
       <section id="view-dns" class="view" aria-label="DNS 加速" hidden>
         <div class="notice notice-info" data-demo-text="本地演示：DNS 设置只保存在本页内存，不会修改设备或客户端。">DNS 解析配置会影响所有局域网客户端。UDP 模式使用设备原生 dnsmasq；多上游、DoH、代理、过期缓存与域名规则需要固件内已安装且默认停用的 SmartDNS。保存后请重新读取并核对连接状态。</div>
         <form id="dns-form" data-config="dns">
           <article class="panel">
             <div class="panel-heading"><h2>DNS 服务</h2><span class="panel-kicker">DNS ACCELERATION</span></div>
             <div class="form-row"><label for="dns-enabled">DNS 加速</label><div class="field-control"><label class="check-line"><input id="dns-enabled" type="checkbox">启用 DNS 自定义配置</label></div><p class="field-help">关闭后恢复 dnsmasq 原生解析，不会声称 SmartDNS 仍在代理。</p></div>
-            <div class="form-row"><label for="dns-primary">主 DNS</label><div class="field-control"><input id="dns-primary" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5"></div><p class="field-help">UDP / 多上游 / 代理模式填写 IPv4 或 IPv6；DoH 模式填写 HTTPS 地址。</p></div>
-            <div class="form-row"><label for="dns-secondary">备用 DNS</label><div class="field-control"><input id="dns-secondary" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p class="field-help">可留空；必须与主 DNS 不同。</p></div>
+            <div id="dns-primary-row" class="form-row"><label id="dns-primary-label" for="dns-primary">首选DNS</label><div class="field-control"><input id="dns-primary" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5"></div><p id="dns-primary-help" class="field-help">UDP / 多上游 / 代理模式填写 IPv4 或 IPv6；DoH 模式填写 HTTPS 地址。</p></div>
+            <div id="dns-secondary-row" class="form-row"><label id="dns-secondary-label" for="dns-secondary">备用DNS</label><div class="field-control"><input id="dns-secondary" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-secondary-help" class="field-help">可留空；必须与首选DNS不同。</p></div>
+            <div id="dns-upstream-3-row" class="form-row" hidden><label id="dns-upstream-3-label" for="dns-upstream-3">上游DNS3</label><div class="field-control"><input id="dns-upstream-3" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-upstream-3-help" class="field-help">仅多上游 / DoH 模式；留空不提交。</p></div>
+            <div id="dns-upstream-4-row" class="form-row" hidden><label id="dns-upstream-4-label" for="dns-upstream-4">上游DNS4</label><div class="field-control"><input id="dns-upstream-4" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-upstream-4-help" class="field-help">仅多上游 / DoH 模式；留空不提交。</p></div>
             <div class="form-row"><label for="dns-block-aaaa">AAAA 过滤</label><div class="field-control"><label class="check-line"><input id="dns-block-aaaa" type="checkbox">过滤 AAAA / IPv6 地址结果</label></div><p class="field-help">仅修改 DNS 应答行为，不关闭路由器 IPv6 网络。</p></div>
-            <div class="form-row"><label for="dns-mode">解析模式</label><div class="field-control"><select id="dns-mode"><option value="udp">原生 UDP（dnsmasq）</option><option value="multi">SmartDNS 多上游</option><option value="doh">SmartDNS DoH 上游</option><option value="proxy">SmartDNS 代理上游</option></select></div><p class="field-help">SmartDNS 模式不可用时后端返回 409，不会伪装成已启用。</p></div>
-            <div class="form-row"><label for="dns-force-proxy">强制代理</label><div class="field-control"><label class="check-line"><input id="dns-force-proxy" type="checkbox">所有 SmartDNS 上游使用代理</label></div><p class="field-help">只在代理模式使用；设备必须已有 SmartDNS proxy_server 配置。</p></div>
-            <div class="form-row"><label for="dns-serve-expired">过期缓存</label><div class="field-control"><label class="check-line"><input id="dns-serve-expired" type="checkbox">允许返回过期缓存并后台刷新</label></div><p class="field-help">资源受限设备默认关闭；只适用于 SmartDNS 模式。</p></div>
-            <div class="form-row"><label for="dns-upstream-port">SmartDNS 端口</label><div class="field-control"><input id="dns-upstream-port" type="number" min="1024" max="65535" step="1"></div><p class="field-help">SmartDNS 本地监听端口；dnsmasq 将只转发到此端口。</p></div>
+            <div class="form-row"><label for="dns-mode">解析模式</label><div class="field-control"><select id="dns-mode"><option value="udp">原生 UDP（dnsmasq）</option><option value="multi">SmartDNS 多上游</option><option value="doh">SmartDNS DoH 上游</option><option value="proxy">SmartDNS 代理上游</option></select></div><p class="field-help">选择模式后显示该模式适用的输入项；SmartDNS 包能力未知时保存仍由设备后端校验，不会伪称已应用。</p></div>
+            <div id="dns-mode-help" class="inset-note">尚未读取解析模式。</div>
+            <div id="dns-force-proxy-row" class="form-row"><label for="dns-force-proxy">强制代理</label><div class="field-control"><label class="check-line"><input id="dns-force-proxy" type="checkbox">所有 SmartDNS 上游使用代理</label></div><p class="field-help">只适用于 DoH 可选代理或代理模式必需设置；设备必须已有 SmartDNS proxy_server 配置。</p></div>
+            <div id="dns-serve-expired-row" class="form-row"><label for="dns-serve-expired">过期缓存</label><div class="field-control"><label class="check-line"><input id="dns-serve-expired" type="checkbox">允许返回过期缓存并后台刷新</label></div><p class="field-help">资源受限设备默认关闭；只适用于 SmartDNS 模式。</p></div>
+            <div id="dns-upstream-port-row" class="form-row"><label for="dns-upstream-port">SmartDNS 端口</label><div class="field-control"><input id="dns-upstream-port" type="number" min="1024" max="65535" step="1"></div><p class="field-help">SmartDNS 本地监听端口；dnsmasq 将只转发到此端口。</p></div>
             <div class="form-row"><label for="dns-cache-size">缓存大小</label><div class="field-control"><input id="dns-cache-size" type="number" min="0" max="65535" step="1"></div><p class="field-help">域名缓存条数；0 表示关闭缓存，默认使用 150 条。</p></div>
+          </article>
+          <article class="panel">
+            <div class="panel-heading"><h2>DNS 覆盖</h2><button id="dns-add-override" class="button button-small" type="button">＋ 添加覆盖</button></div>
+            <div class="notice notice-info dns-override-notice">DNS 覆盖只改变域名的 DNS 解析结果，不是 HTTP 反向代理，也不会转发或代理 Web 请求。</div>
+            <div class="table-scroll"><table class="data-table dns-override-table"><thead><tr><th scope="col">域名</th><th scope="col">自定义解析地址</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="dns-overrides-body"><tr><td colspan="3" class="table-empty">尚未读取 DNS 覆盖</td></tr></tbody></table></div>
           </article>
           <article class="panel">
             <div class="panel-heading"><h2>域名转发规则</h2><button id="dns-add-rule" class="button button-small" type="button">＋ 添加规则</button></div>
             <div class="table-scroll"><table class="data-table dns-rule-table"><thead><tr><th scope="col">域名</th><th scope="col">规则类型</th><th scope="col">SmartDNS 组</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="dns-rules-body"></tbody></table></div>
-            <div class="panel-foot">只显示实际保存的规则。组名支持 default（全部上游）、primary（主 DNS）和 secondary（备用 DNS）；代理规则须与上游代理选项一致。不下载云端规则，不生成虚构状态。</div>
+            <div id="dns-rules-mode-note" class="panel-foot">只显示实际保存的规则。组名支持 default（全部上游）、primary（首选DNS）和 secondary（备用DNS）；代理规则须与上游代理选项一致。不下载云端规则，不生成虚构状态。</div>
           </article>
           <div class="save-bar"><p data-demo-text="本地演示：DNS 设置只保存在本页内存，不会写入设备。">DNS 会影响所有客户端；保存后请重新读取并核对设备结果。</p><button class="button button-primary" type="submit">保存</button></div>
         </form>
@@ -143,9 +226,10 @@
         <div id="ddns-unavailable" class="notice notice-warning" hidden>设备未提供可安全管理的 DDNS 契约；保存、导入和导出已禁用。不会生成虚构的更新结果。</div>
         <form id="ddns-form" data-config="ddns">
           <article class="panel">
-            <div class="panel-heading"><h2>动态 DNS</h2><div class="ddns-toolbar"><button id="ddns-add" class="button button-small" type="button" disabled>添加</button></div></div>
+            <div class="panel-heading"><h2>动态 DNS</h2><div class="ddns-toolbar"><button id="ddns-add" class="button button-small" type="button" disabled>添加</button><button id="ddns-import" class="button button-small" type="button" disabled>导入</button><button id="ddns-export" class="button button-small" type="button" disabled>导出</button><input id="ddns-import-file" type="file" accept="application/json,.json" hidden></div></div>
             <div class="ddns-capabilities"><strong>设备服务商能力</strong><ul id="ddns-providers"><li>Cloudflare：尚未读取设备能力</li><li>3322：尚未读取设备能力</li><li>花生壳：尚未读取设备能力</li><li>DNSPod：尚未读取设备能力</li><li>阿里云：尚未读取设备能力</li><li>自定义：尚未读取设备能力</li></ul></div>
-             <div class="table-scroll"><table class="data-table ddns-table" aria-label="动态 DNS 条目"><thead><tr><th scope="col">选择</th><th scope="col">序号</th><th scope="col">名称</th><th scope="col">服务商</th><th scope="col">域名</th><th scope="col">解析设置</th><th scope="col">解析网卡</th><th scope="col">MAC</th><th scope="col">更新结果</th><th scope="col">操作</th></tr></thead><tbody id="ddns-body"><tr><td colspan="10" class="table-empty">尚未读取动态 DNS 条目</td></tr></tbody></table></div>
+              <div class="table-scroll"><table class="data-table ddns-table" aria-label="动态 DNS 条目"><thead><tr><th scope="col">选择</th><th scope="col">序号</th><th scope="col">名称</th><th scope="col">服务商</th><th scope="col">域名</th><th scope="col">解析设置</th><th scope="col">解析网卡</th><th scope="col">MAC</th><th scope="col">更新结果</th><th scope="col">操作</th></tr></thead><tbody id="ddns-body"><tr><td colspan="10" class="table-empty">尚未读取动态 DNS 条目</td></tr></tbody></table></div>
+              <div id="ddns-selection-help" class="panel-foot">勾选条目后只导出所选项；没有勾选时导出全部本地草稿。导出文件不含设备 ID、账户、密码、Token 或自定义更新 URL。</div>
           </article>
           <article id="ddns-editor" class="panel ddns-editor" hidden></article>
           <div class="save-bar"><p data-demo-text="本地演示：设备未提供 DDNS 契约时保存会被安全禁用，不会伪造更新成功。">仅保存设备明确支持且已校验的 DDNS 字段；密钥不会读取或回填。</p><button id="ddns-save" class="button button-primary" type="submit" disabled>保存</button></div>
@@ -164,7 +248,12 @@
       <section id="view-ipv6" class="view" aria-label="IPv6设置" hidden>
         <div class="notice notice-info">此页单独管理 WAN 与 LAN 的 IPv6 参数。上游委派、RA 与客户端实际连通性取决于设备和网络环境，不会由页面推测。IPv6 是否可用取决于运营商、上级网络与固件支持；本页不会修改防火墙的默认安全策略。</div>
         <form id="ipv6-form" data-config="ipv6">
-          <article class="panel"><div class="panel-heading"><h2>WAN IPv6</h2><span class="panel-kicker">WAN6</span></div>
+          <div id="ipv6-config-tabs" class="tabs" role="tablist" aria-label="IPv6 配置区域" aria-orientation="horizontal">
+            <button id="ipv6-tab-wan" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="ipv6-wan-panel" data-ipv6-tab="wan">WAN IPv6</button>
+            <button id="ipv6-tab-lan" class="tab" type="button" role="tab" aria-selected="false" aria-controls="ipv6-lan-panel" data-ipv6-tab="lan" tabindex="-1">LAN IPv6/RA</button>
+          </div>
+          <section id="ipv6-wan-panel" class="panel" role="tabpanel" aria-labelledby="ipv6-tab-wan">
+            <div class="panel-heading"><h2>WAN IPv6</h2><span class="panel-kicker">WAN6</span></div>
             <div class="form-row"><label for="ipv6-wan-enabled">WAN IPv6</label><div class="field-control"><label class="check-line"><input id="ipv6-wan-enabled" type="checkbox">启用 WAN IPv6</label></div><p class="field-help">仅在更改时提交；需要设备已有 wan6 接口，由设备验证是否支持。</p></div>
             <div class="inset-note">此开关仅控制 WAN 上游 IPv6 连接；LAN 客户端 IPv6 与 RA 由下方独立设置。</div>
             <div class="form-row"><label for="ipv6-wan-interface">逻辑接口</label><div class="field-control"><input id="ipv6-wan-interface" type="text" maxlength="15" autocomplete="off" spellcheck="false"></div><p class="field-help">设备上的接口名称；不会自动创建或探测接口。</p></div>
@@ -175,8 +264,10 @@
             <div class="form-row ipv6-wan-static"><label for="ipv6-wan-prefixlen">前缀长度</label><div class="field-control"><input id="ipv6-wan-prefixlen" type="number" min="1" max="128" step="1"></div><p class="field-help">静态 WAN 地址的 1–128 前缀长度。</p></div>
             <div class="form-row ipv6-wan-static"><label for="ipv6-wan-gateway">网关</label><div class="field-control"><input id="ipv6-wan-gateway" type="text" maxlength="39" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p class="field-help">可填写全局或链路本地 IPv6 网关。</p></div>
             <div class="form-row"><label for="ipv6-wan-dns">DNS 服务器</label><div class="field-control"><input id="ipv6-wan-dns" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="例如 2001:4860:4860::8888"></div><p class="field-help">IPv6 地址，以逗号或空格分隔，最多 3 个。</p></div>
-          </article>
-          <article class="panel"><div class="panel-heading"><h2>LAN IPv6 / RA</h2><span class="panel-kicker">LAN</span></div>
+          </section>
+          <section id="ipv6-lan-panel" class="panel" role="tabpanel" aria-labelledby="ipv6-tab-lan" hidden>
+            <div class="panel-heading"><h2>LAN IPv6/RA</h2><span class="panel-kicker">LAN</span></div>
+            <div id="ipv6-static-pd-unavailable" class="notice notice-info">按客户端固定 DHCPv6 委派前缀尚不可用：等待 odhcpd 补丁与已确认的 DUID/IAID、LAN 接口、WAN6 来源和子网序号 API。这里的静态 LAN 前缀不是客户端委派，未提供假控件。</div>
             <div class="form-row"><label for="ipv6-lan-enabled">LAN IPv6</label><div class="field-control"><label class="check-line"><input id="ipv6-lan-enabled" type="checkbox">启用 LAN IPv6</label></div><p class="field-help">独立控制局域网客户端的 IPv6 与 RA 通告；不会启用或停用 WAN 上游 IPv6。</p></div>
             <div class="inset-note">此开关影响 LAN 客户端 IPv6、RA 与地址分配；WAN 上游 IPv6 由上方独立设置。</div>
             <div class="form-row"><label for="ipv6-lan-mode">地址分配模式</label><div class="field-control"><select id="ipv6-lan-mode"><option value="stateful">有状态</option><option value="stateless">无状态</option><option value="both">有状态与无状态</option></select></div><p class="field-help">依据客户端能力与局域网方案选择。</p></div>
@@ -186,7 +277,7 @@
             <div class="form-row"><label for="ipv6-lan-prefix">前缀长度</label><div class="field-control"><select id="ipv6-lan-prefix"><option value="auto">自动</option><option value="60">/60</option><option value="62">/62</option><option value="64">/64</option></select></div><p class="field-help">自动或明确配置的 /60、/62、/64。</p></div>
             <div class="form-row"><label for="ipv6-lan-ra-bind">RA 绑定接口</label><div class="field-control"><input id="ipv6-lan-ra-bind" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p class="field-help">可留空；填写时使用设备接口名称。</p></div>
             <div class="form-row"><label for="ipv6-lan-dns">LAN 通告 DNS</label><div class="field-control"><input id="ipv6-lan-dns" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="例如 2001:4860:4860::8888"></div><p class="field-help">IPv6 地址，以逗号或空格分隔，最多 3 个。</p></div>
-          </article>
+          </section>
           <div class="save-bar"><p data-demo-text="本地演示：IPv6 设置只保存在本页内存，不会修改设备。">IPv6 网络变更可中断连接；保存后请重新读取并核对设备结果。</p><button class="button button-primary" type="submit">保存</button></div>
         </form>
       </section>
@@ -217,7 +308,7 @@
 
       <section id="view-wifi" class="view" aria-label="无线网络" hidden>
         <div class="notice notice-warning" data-demo-text="本地演示：仅在本页内存中模拟无线变更，不会操作设备、断开 Wi-Fi 或读取设备密码。请勿输入真实密码。">无线变更会短暂断开 Wi-Fi。请优先使用有线连接操作，保存后重新读取并核对连接状态。已有无线密码不会读取或回填。</div>
-        <form id="wifi-form" data-config="wifi"><div id="wifi-radios"></div><div class="save-bar"><p>密码留空保留原值；开放网络不提供连接加密。</p><button id="wifi-save" class="button button-primary" type="submit">保存</button></div></form>
+        <form id="wifi-form" data-config="wifi"><div id="wifi-combined-slot"></div><div id="wifi-radios"></div><div class="save-bar"><p>密码留空保留原值；开放网络不提供连接加密。</p><button id="wifi-save" class="button button-primary" type="submit">保存</button></div></form>
       </section>
 
       <section id="view-dhcp" class="view" aria-label="DHCP服务器" hidden>
@@ -231,7 +322,7 @@
 
       <section id="view-dhcp-static" class="view" aria-label="DHCP静态分配" hidden>
         <form id="dhcp-static-form" data-config="dhcp">
-           <article class="panel"><div class="panel-heading"><h2>静态租约</h2><button id="add-lease" class="button button-small" type="button">＋ 添加租约</button></div><div class="table-scroll"><table class="data-table lease-table"><thead><tr><th scope="col">状态</th><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">IPv4 地址</th><th scope="col">DNS 覆盖</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="leases-body"><tr class="lease-empty"><td colspan="6" class="table-empty">尚无静态租约。点击“添加租约”为设备固定地址。</td></tr></tbody></table></div><div class="panel-foot">最多 64 条。名称可留空或填写英文主机名；请避免与网关或其他设备地址冲突。</div></article>
+           <article class="panel"><div class="panel-heading"><h2>静态租约</h2><button id="add-lease" class="button button-small" type="button">＋ 添加租约</button></div><div class="table-scroll"><table class="data-table lease-table dhcp-static-lease-table"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">IPv4 地址</th><th scope="col">子网掩码</th><th scope="col">首选DNS</th><th scope="col">备选DNS</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="leases-body"><tr class="lease-empty"><td colspan="7" class="table-empty">尚无静态租约。点击“添加租约”为设备固定地址。</td></tr></tbody></table></div><div class="panel-foot">最多 64 条。子网掩码留空时继承 LAN1 DHCP 服务掩码；单独掩码必须与服务同网段且不可比服务掩码更宽，不会改变路由器接口或其他 DHCP 服务。首选DNS对应 dns[0]；备选DNS最多两个，按顺序映射 dns[1..2]。</div></article>
           <div class="save-bar"><p data-demo-text="本地演示：静态租约只保存在本页内存，不会改变设备客户端租约。">保存后静态分配设置生效；客户端可能需要续租。</p><button class="button button-primary" type="submit">保存</button></div>
         </form>
       </section>
@@ -248,11 +339,11 @@
             </div>
             <section id="dhcp-blacklist-ipv4-panel" class="blacklist-section" role="tabpanel" aria-labelledby="dhcp-blacklist-tab-ipv4" aria-describedby="dhcp-blacklist-scope">
               <div class="blacklist-heading"><strong>IPv4 DHCP</strong><button id="add-blacklist-ipv4" class="button button-small" type="button" aria-label="添加 IPv4 DHCP黑名单 MAC 地址">＋ 添加 MAC</button></div>
-               <div class="table-scroll"><table class="data-table lease-table" aria-label="IPv4 DHCP黑名单"><thead><tr><th scope="col">状态</th><th scope="col">客户端 MAC 地址</th><th scope="col">设备名称</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv4-body"><tr class="blacklist-empty"><td colspan="4" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
+                <div class="table-scroll"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv4 DHCP黑名单"><thead><tr><th scope="col">客户端 MAC 地址</th><th scope="col">设备名称</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv4-body"><tr class="blacklist-empty"><td colspan="3" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
             </section>
             <section id="dhcp-blacklist-ipv6-panel" class="blacklist-section" role="tabpanel" aria-labelledby="dhcp-blacklist-tab-ipv6" aria-describedby="dhcp-blacklist-scope" hidden>
               <div class="blacklist-heading"><strong>IPv6 DHCPv6</strong><button id="add-blacklist-ipv6" class="button button-small" type="button" aria-label="添加 IPv6 DHCPv6 黑名单 MAC 地址">＋ 添加 MAC</button></div>
-               <div class="table-scroll"><table class="data-table lease-table" aria-label="IPv6 DHCPv6 黑名单"><thead><tr><th scope="col">状态</th><th scope="col">客户端 MAC 地址</th><th scope="col">设备名称</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv6-body"><tr class="blacklist-empty"><td colspan="4" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
+                <div class="table-scroll"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv6 DHCPv6 黑名单"><thead><tr><th scope="col">客户端 MAC 地址</th><th scope="col">设备名称</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv6-body"><tr class="blacklist-empty"><td colspan="3" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
             </section>
           </article>
           <div class="save-bar"><p id="dhcp-blacklist-refresh-help" data-demo-text="本地演示：仅保存本页内存中的两组 MAC 黑名单，不会改变真实设备或客户端；本地保存结果核对也仅在本页模拟。">两组 MAC 黑名单一并提交。重新读取请使用页面上方“刷新数据”；保存后请重新读取并核对设备结果。</p><button id="dhcp-blacklist-save" class="button button-primary" type="submit">保存</button></div>
@@ -274,7 +365,35 @@
 
       <section id="view-firewall" class="view" aria-label="防火墙与加速" hidden>
         <article class="panel"><div class="panel-heading"><h2>基本安全策略</h2><span class="read-only">只读状态</span></div><table class="detail-table"><tbody><tr><th scope="row">防火墙服务</th><td id="firewall-enabled">—</td></tr><tr><th scope="row">WAN 入站策略</th><td id="firewall-input" class="mono">—</td></tr><tr><th scope="row">WAN 转发策略</th><td id="firewall-forward" class="mono">—</td></tr></tbody></table><div class="panel-foot">仅显示设备当前状态；本界面不提供关闭防火墙或放宽 WAN 安全策略的操作。</div></article>
+        <div id="connection-limit-unavailable" class="notice notice-info">连接数上限仅在概览中作为设备运行状态只读展示；当前 UI/API 没有已核验的配置动作，未提供连接数限制控件。</div>
         <form id="firewall-form" data-config="firewall"><article class="panel"><div class="panel-heading"><h2>流量卸载</h2><span class="panel-note">FLOW OFFLOADING</span></div><div class="form-row"><label for="flow-software">软件流量卸载</label><div class="field-control"><label class="check-line"><input id="flow-software" type="checkbox">启用软件加速</label></div><p class="field-help">减少转发开销；可能与部分流量统计或服务质量功能冲突。</p></div><div class="form-row"><label for="flow-hardware">硬件流量卸载</label><div class="field-control"><label class="check-line"><input id="flow-hardware" type="checkbox">启用硬件加速</label></div><p class="field-help">需要同时启用软件卸载，并由设备驱动支持。</p></div><div class="inset-note">启用卸载后，某些接口计数可能不能反映全部转发流量。是否支持及最终生效状态由设备决定。</div></article><div class="save-bar"><p>仅提交上述两项卸载配置，不修改安全策略。</p><button class="button button-primary" type="submit">保存</button></div></form>
+      </section>
+
+      <section id="view-nat" class="view" aria-label="NAT设置" hidden>
+        <div id="nat-capability-notice" class="notice notice-info" role="status" aria-live="polite">NAT 配置能力尚未读取。</div>
+        <form id="nat-form" data-config="nat">
+          <article id="nat-rules-panel" class="panel" data-nat-panel="rules">
+            <div class="panel-heading"><h2>NAT规则</h2><span class="read-only">当前不可用</span></div>
+            <div id="nat-policy-notice" class="notice notice-info">截图对应的通用策略目前不能由已核验 API 完整表达，当前不提供配置操作：fw4 的 NAT source zone 表示转换出口区而非入接口，且当前不支持截图所需的任意进/出接口、IP 列表/地址组/反向匹配及其组合；原生 redirect/DNAT 还要求明确转换目标。此处不提供假添加行或不完整编辑器。“过滤”属于 NAT 豁免语义，不等同于 DROP，也不能据此声称跳过 DNAT。</div>
+          </article>
+          <article id="nat-port-mapping-panel" class="panel" data-nat-panel="ports" hidden>
+            <div class="panel-heading"><h2 id="nat-rules-heading">端口映射</h2><button id="nat-add-rule" class="button button-small" type="button">＋ 添加映射</button></div>
+            <div class="table-scroll"><table class="data-table nat-rule-table" aria-label="端口映射"><thead><tr><th scope="col">名称</th><th scope="col">协议</th><th scope="col">WAN端口</th><th scope="col">LAN地址</th><th scope="col">LAN端口</th><th scope="col">回环</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="nat-rules-body"><tr><td colspan="7" class="table-empty">尚未读取端口映射</td></tr></tbody></table></div>
+            <div id="nat-rules-help" class="panel-foot">现有 rules[] 仅用于 WAN → LAN IPv4 DNAT 端口映射，不包含独立 NAT 策略。</div>
+          </article>
+          <article id="nat-dmz-panel" class="panel" data-nat-panel="dmz" hidden>
+            <div class="panel-heading"><h2>DMZ主机</h2><span class="panel-note">WAN → LAN IPv4</span></div>
+            <div class="form-row"><label for="nat-dmz-enabled">DMZ状态</label><div class="field-control"><label class="check-line"><input id="nat-dmz-enabled" type="checkbox">启用 DMZ 转发</label></div><p class="field-help">将 WAN IPv4 TCP 与 UDP 端口转发到同一 LAN 主机；这是高风险暴露设置。</p></div>
+            <div class="form-row"><label for="nat-dmz-host">DMZ主机地址</label><div class="field-control"><input id="nat-dmz-host" type="text" inputmode="decimal" maxlength="15" autocomplete="off" placeholder="例如 192.168.8.20"></div><p class="field-help">必须是当前 LAN 子网内可用的 IPv4 主机地址，后端会再次校验。</p></div>
+            <div class="notice notice-warning">启用 DMZ 会将全部匹配的 WAN IPv4 TCP / UDP 端口暴露给指定主机；仅在了解风险并完成主机防护后使用。</div>
+          </article>
+          <article id="nat-upnp-panel" class="panel" data-nat-panel="upnp" hidden>
+            <div class="panel-heading"><h2>UPnP</h2><span id="nat-upnp-state" class="read-only">不可用</span></div>
+            <div id="nat-upnp-settings-notice" class="notice notice-warning">设备明确报告 miniupnpd-nftables 未安装；UPnP 设置与映射列表不可用，未提供启用或运行状态控件。</div>
+            <div id="nat-upnp-status-notice" class="notice notice-info">运行状态未知 / 不可用；设备未提供 UPnP 服务运行证据。</div>
+          </article>
+           <div id="nat-save-bar" class="save-bar" hidden><p data-demo-text="本地演示：端口映射与 DMZ 仅保存在本页内存，不会写入设备。">保存只提交 DNAT 端口映射 rules[] 与 DMZ；不提交独立 NAT 策略或 UPnP。</p><button id="nat-save" class="button button-primary" type="submit">保存</button></div>
+        </form>
       </section>
 
       <section id="view-system" class="view" aria-label="系统设置" hidden>
@@ -285,6 +404,24 @@
           <div class="form-row"><label for="system-zonename">时区名称</label><div class="field-control"><input id="system-zonename" type="text" maxlength="80" required autocomplete="off"></div><p class="field-help">例如 Asia/Shanghai，最多 80 字节。</p></div>
           <div class="form-row"><label for="system-timezone">POSIX 时区</label><div class="field-control"><input id="system-timezone" type="text" maxlength="80" required autocomplete="off"></div><p class="field-help">例如 CST-8；正负号方向遵循 POSIX 约定，最多 80 字节。</p></div>
         </article><div class="save-bar"><p data-demo-text="本地演示：系统设置仅保存到本页内存，不会写入设备。">保存后立即写入设备。</p><button class="button button-primary" type="submit">保存</button></div></form>
+        <form id="ntp-form" data-ntp-form="true" aria-describedby="ntp-capability-notice ntp-scheduling-help ntp-save-help">
+          <article id="ntp-panel" class="panel" data-ntp-panel>
+            <div class="panel-heading"><h2>NTP 对时</h2><span id="ntp-sync-state" class="read-only" data-state="unavailable">未读取</span></div>
+            <div id="ntp-capability-notice" class="notice notice-info ntp-capability-notice" data-ntp-unavailable role="status" aria-live="polite" data-capability-state="unavailable">设备 NTP 能力：尚未读取。以下地址只是预置候选，不代表当前设备配置或实际可达性；能力未确认前不会应用设置或发送对时请求。</div>
+            <div class="form-row"><label for="ntp-mode">配置方式</label><div class="field-control"><select id="ntp-mode" name="mode" data-ntp-field="mode" disabled><option value="builtin" selected>内置 NTP 服务器</option><option value="manual">手动配置</option></select></div><p class="field-help">选择设备支持的服务器来源。当前默认展示内置预置地址，未读取设备配置。</p></div>
+            <section id="ntp-builtin-config" class="ntp-mode-panel" data-ntp-mode-panel="builtin" aria-labelledby="ntp-builtin-heading">
+              <div class="ntp-subheading"><strong id="ntp-builtin-heading">NTP 服务器</strong><span class="read-only" data-state="preset">预置候选</span></div>
+              <div class="form-row"><label for="ntp-server-preset">服务器地址</label><div class="field-control"><select id="ntp-server-preset" name="builtin-server" data-ntp-preset aria-controls="ntp-custom-server" disabled><option value="ntp.aliyun.com">ntp.aliyun.com</option><option value="ntp.tencent.com">ntp.tencent.com</option><option value="ntp.ntsc.ac.cn">ntp.ntsc.ac.cn</option><option value="custom">自定义</option></select></div><p class="field-help">以上三个地址仅为预置候选，实际 DNS 解析、网络连通和时间服务可达性未验证。</p></div>
+              <div id="ntp-custom-server" class="form-row ntp-custom-server" data-ntp-custom-server hidden aria-live="polite"><label for="ntp-server">自定义地址</label><div class="field-control"><input id="ntp-server" name="server" type="text" data-ntp-field="server" maxlength="253" autocomplete="off" spellcheck="false" placeholder="例如 time.example.net" disabled></div><p id="ntp-custom-server-help" class="field-help">仅选择“自定义”时显示；地址有效性和实际可达性由设备后端校验。</p></div>
+            </section>
+            <div class="form-row"><label for="ntp-enabled">自动对时</label><div class="field-control"><label class="check-line"><input id="ntp-enabled" type="checkbox" data-ntp-field="enabled" disabled>启用 NTP 对时</label></div><p class="field-help">启用后由设备同步系统时间；实际状态以设备返回结果为准。</p></div>
+             <div class="form-row"><label for="ntp-sync-now">立即对时</label><div class="field-control ntp-sync-control"><button id="ntp-sync-now" class="button button-small" type="button" data-ntp-sync data-ntp-sync-action="ntp.sync" disabled>立即对时</button><span id="ntp-sync-now-state" class="read-only" data-state="unavailable">未读取能力</span></div><p class="field-help">仅在后端明确支持且设备能力读取成功后启用；未发送时不显示成功结果。</p></div>
+            <div class="form-row"><label for="ntp-local-server-enabled">NTP服务器开关</label><div class="field-control"><label class="check-line"><input id="ntp-local-server-enabled" type="checkbox" data-ntp-field="local-server" disabled>启用本机 NTP 服务器</label></div><p class="field-help">向局域网客户端提供时间服务；设备未明确支持时保持不可用。</p></div>
+            <div class="form-row ntp-interface-row"><label for="ntp-interface">服务接口</label><div class="field-control"><label class="check-line"><input id="ntp-server-lan-only" type="checkbox" data-ntp-field="lan-only" disabled>仅在 LAN 接口提供服务</label><select id="ntp-interface" name="interface" data-ntp-field="interface" disabled><option value="">尚未读取可用 LAN 接口</option></select></div><p id="ntp-interface-help" class="field-help" data-ntp-bind>仅 LAN 接口限制和可选接口列表取决于后端能力；未读取前不推测接口或监听范围。</p></div>
+            <div id="ntp-scheduling-help" class="inset-note" data-ntp-schedule>设备通常由 sysntpd 负责自动调度对时；本页面不伪造或开放未由后端提供的轮询间隔设置。</div>
+          </article>
+          <div class="save-bar"><p id="ntp-save-help">NTP 能力尚未读取；保存按钮保持不可用，不会发送配置。</p><button id="ntp-save" class="button button-primary" type="submit" data-action="save-ntp" disabled>保存 NTP 设置</button></div>
+        </form>
         <form id="password-form"><article class="panel"><div class="panel-heading"><h2>更改管理员密码</h2><span class="read-only">敏感操作</span></div>
           <div class="form-row"><label for="password-current">当前密码</label><div class="field-control"><input id="password-current" type="password" autocomplete="current-password" maxlength="128" required data-secret></div><p class="field-help" data-demo-text="本地演示不验证设备密码，请勿输入真实密码。">更改前需要验证当前管理员密码。</p></div>
           <div class="form-row"><label for="password-new">新密码</label><div class="field-control"><input id="password-new" type="password" autocomplete="new-password" maxlength="128" required data-secret></div><p class="field-help">UTF-8 编码 12–128 字节；不能含冒号或控制字符。</p></div>
