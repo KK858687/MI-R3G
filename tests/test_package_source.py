@@ -46,13 +46,14 @@ class SourcePackageTests(unittest.TestCase):
         helper_name = "scripts/apply-odhcpd-patches.py"
         self.assertFalse((ROOT / patch_name).exists())
         self.assertFalse((ROOT / helper_name).exists())
-        self.assertNotIn("patches", PACKAGE.SOURCE_DIRS)
+        self.assertTrue((ROOT / "patches/lede/0001-deduplicate-ath11k-ipq5018-package.patch").is_file())
         records = PACKAGE.snapshot(ROOT)
         self.assertNotIn(patch_name, records)
         self.assertNotIn(helper_name, records)
+        self.assertIn("patches/lede/0001-deduplicate-ath11k-ipq5018-package.patch", records)
 
     def test_archive_contains_current_lock_docs_and_config_without_patch_placeholders(self):
-        self.assertFalse((self.root / "patches").exists())
+        self.assertTrue((self.root / "patches").is_dir())
         report = PACKAGE.package_source(self.root, self.output)
         records = {record["path"]: record for record in report["files"]}
         current_files = (

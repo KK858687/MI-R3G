@@ -1,0 +1,13 @@
+diff --git a/package/firmware/linux-firmware/qca_ath11k.mk b/package/firmware/linux-firmware/qca_ath11k.mk
+--- a/package/firmware/linux-firmware/qca_ath11k.mk
++++ b/package/firmware/linux-firmware/qca_ath11k.mk
+@@ -1,9 +1,1 @@
+-Package/ath11k-firmware-ipq5018 = $(call Package/firmware-default,IPQ5018 ath11k firmware,,LICENCE.atheros_firmware)
+-define Package/ath11k-firmware-ipq5018/install
+-	$(INSTALL_DIR) $(1)/lib/firmware/ath11k/IPQ5018/hw1.0
+-	$(INSTALL_DATA) \
+-		$(PKG_BUILD_DIR)/ath11k/IPQ5018/hw1.0/* $(1)/lib/firmware/ath11k/IPQ5018/hw1.0/
+-endef
+-$(eval $(call BuildPackage,ath11k-firmware-ipq5018))
+-
+ Package/ath11k-firmware-ipq8074 = $(call Package/firmware-default,IPQ8074 ath11k firmware,,LICENCE.atheros_firmware)

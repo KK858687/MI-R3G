@@ -40,6 +40,7 @@ esac
 PROJECT_INPUTS=(
     config/r3g.config
     config/sources.lock.json
+    patches/lede/0001-deduplicate-ath11k-ipq5018-package.patch
     scripts/prepare.sh
     scripts/build.sh
     scripts/verify-config.py
@@ -105,6 +106,19 @@ checkout_locked() {
 
 checkout_locked "$BUILD_DIR" "${SOURCES[0]}" "${SOURCES[1]}"
 STATE="$BUILD_DIR/.r3g-build"
+LEDE_DEDUP_PATCH="$PROJECT_ROOT/patches/lede/0001-deduplicate-ath11k-ipq5018-package.patch"
+[[ -f $LEDE_DEDUP_PATCH && ! -L $LEDE_DEDUP_PATCH ]] || {
+    echo 'Missing LEDE package de-duplication patch.' >&2
+    exit 1
+}
+if git -C "$BUILD_DIR" apply --check "$LEDE_DEDUP_PATCH"; then
+    git -C "$BUILD_DIR" apply "$LEDE_DEDUP_PATCH"
+elif git -C "$BUILD_DIR" apply --reverse --check "$LEDE_DEDUP_PATCH"; then
+    echo 'LEDE package de-duplication patch already applied.'
+else
+    echo 'LEDE source differs from the reviewed package de-duplication patch context.' >&2
+    exit 1
+fi
 
 # Check ownership of every file this script might replace. A matching source
 # SHA alone is not enough: ignored .config, feed config, UI and overlay may be
@@ -256,6 +270,10 @@ record = {
     'config_sha256': digest(build / '.config'),
     'project_inputs': {name: digest(project / name) for name in inputs},
     'ui_files': inventory(build / 'package/r3g-ui'), 'overlay_files': inventory(build / 'files'),
+    'lede_patches': [{
+        'path': 'patches/lede/0001-deduplicate-ath11k-ipq5018-package.patch',
+        'sha256': digest(project / 'patches/lede/0001-deduplicate-ath11k-ipq5018-package.patch'),
+    }],
     'odhcpd': {
         **odhcpd,
         'source_date': locked_odhcpd['source_date'],

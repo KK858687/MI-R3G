@@ -22,7 +22,7 @@ ROOT_FILES = (
     ".gitattributes", ".gitignore", "AGENTS.md", "LICENSE", "README.md",
     "SECURITY.md", "THIRD_PARTY.md",
 )
-SOURCE_DIRS = (".github", "LICENSES", "config", "docs", "package", "scripts", "tests")
+SOURCE_DIRS = (".github", "LICENSES", "config", "docs", "package", "patches", "scripts", "tests")
 SKIP_DIRS = {
     ".git", "__pycache__", ".cache", ".pytest_cache", ".zig-cache",
     "node_modules", "build", "dist", "artifacts",

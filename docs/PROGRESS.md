@@ -4,6 +4,10 @@
 
 > 当前状态优先看本节及下方 2026-12-26 的最新验证记录。较早的并行所有权/“最新需求”条目保留作历史交接记录，不能当作当前待办或验证结果。
 
+## 当前构建修复
+
+- pinned LEDE 提交在两个 Linux-firmware/ath11k 配方中重复定义 `ath11k-firmware-ipq5018`；项目已增加精确 patch，保留专用 `package/firmware/ath11k-firmware/Makefile` 定义，仅从 `package/firmware/linux-firmware/qca_ath11k.mk` 移除重复 stanza；prepare 会先校验 patch 是否可正向应用或已精确应用，拒绝漂移上下文。
+
 ## 当前 Windows 收尾状态
 
 - **已生成当前源码包**：`dist/r3g-lite-v1-development-source-20261226.zip`，75 个源码文件；SHA-256 见同名 `.sha256` sidecar 和 manifest。旧 ZIP `dist/r3g-lite-v1-development-source.zip` 保留未覆盖。本包按用户批准的范围将 static-PD 标为 deferred/unavailable，保留 odhcpd pinned recipe provenance，不含虚构 patch/helper。

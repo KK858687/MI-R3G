@@ -79,6 +79,52 @@ class BuildPolicyTests(unittest.TestCase):
     def setUpClass(cls):
         cls.policy = load_script("verify-config")
 
+    def test_pinned_lede_duplicate_ipq5018_package_is_removed_by_patch(self):
+        patch = ROOT / "patches/lede/0001-deduplicate-ath11k-ipq5018-package.patch"
+        self.assertTrue(patch.is_file())
+        data = patch.read_bytes()
+        self.assertNotIn(b"\r", data)
+        text = data.decode("utf-8")
+        self.assertIn("Package/ath11k-firmware-ipq5018", text)
+        self.assertIn("-$(eval $(call BuildPackage,ath11k-firmware-ipq5018))", text)
+        prepare = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
+        self.assertIn("patches/lede/0001-deduplicate-ath11k-ipq5018-package.patch", prepare)
+        self.assertIn('git -C "$BUILD_DIR" apply "$LEDE_DEDUP_PATCH"', prepare)
+        with tempfile.TemporaryDirectory() as temporary:
+            build = Path(temporary)
+            source = build / "package/firmware/linux-firmware/qca_ath11k.mk"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "Package/ath11k-firmware-ipq5018 = $(call Package/firmware-default,"
+                "IPQ5018 ath11k firmware,,LICENCE.atheros_firmware)\n"
+                "define Package/ath11k-firmware-ipq5018/install\n"
+                "\t$(INSTALL_DIR) $(1)/lib/firmware/ath11k/IPQ5018/hw1.0\n"
+                "\t$(INSTALL_DATA) \\\n"
+                "\t\t$(PKG_BUILD_DIR)/ath11k/IPQ5018/hw1.0/* "
+                "$(1)/lib/firmware/ath11k/IPQ5018/hw1.0/\n"
+                "endef\n"
+                "$(eval $(call BuildPackage,ath11k-firmware-ipq5018))\n"
+                "\n"
+                "Package/ath11k-firmware-ipq8074 = "
+                "$(call Package/firmware-default,IPQ8074 ath11k firmware,,LICENCE.atheros_firmware)\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(build), "init", "--quiet"], check=True)
+            subprocess.run(["git", "-C", str(build), "add", "."], check=True)
+            subprocess.run([
+                "git", "-C", str(build), "-c", "user.name=R3G Test",
+                "-c", "user.email=r3g-test@example.invalid",
+                "commit", "--quiet", "-m", "fixture",
+            ], check=True)
+            subprocess.run(["git", "-C", str(build), "apply", "--check", str(patch)],
+                           check=True)
+            subprocess.run(["git", "-C", str(build), "apply", str(patch)], check=True)
+            fixed = source.read_text(encoding="utf-8")
+            self.assertNotIn("ath11k-firmware-ipq5018", fixed)
+            self.assertIn("ath11k-firmware-ipq8074", fixed)
+            subprocess.run(["git", "-C", str(build), "apply", "--reverse", "--check", str(patch)],
+                           check=True)
+
     def test_repository_seed_satisfies_package_policy(self):
         seed = self.policy.parse_config(ROOT / "config/r3g.config")
         # Kconfig, NOT this fixture, must still establish the actual dependency
