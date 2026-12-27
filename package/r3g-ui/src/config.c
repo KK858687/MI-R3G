@@ -27,9 +27,18 @@
 #define MAX_NAT_RULES 32
 #define MAX_DDNS_SERVICES 8
 #define MAX_DNS_RULES 32
+#define MAX_DNS_OVERRIDES 32
+#define MAX_DNS_UPSTREAMS 4
+#define MAX_NTP_SERVERS 4
+#define MAX_NTP_INTERFACES 4
+#define MAX_ARP_ENTRIES 64
+#define MAX_ARP_INTERFACES 2
+#define MAX_FIREWALL_MAC_ACCESS 32
 #define MAX_DNS_RULE_TEXT 12288U
 #define MAX_RADIOS 8
 #define MAX_WIFI_IFACES 64
+#define MAX_WIFI_APS_PER_RADIO 4
+#define MAX_WIFI_MACS 64
 #define RELOAD_TIMEOUT 4
 #define WORKER_GRACE 40
 #define DDNS_CONFIG_PATH "/etc/config/ddns"
@@ -113,6 +122,35 @@ struct changes {
     bool dns_rules_set;
     char dns_rules[MAX_DNS_RULE_TEXT];
 };
+
+struct arp_entry_value {
+    const char *id;
+    const char *name;
+    const char *ip;
+    const char *mac;
+    const char *interface;
+    const char *mode;
+    bool enabled;
+    struct uci_section *section;
+};
+
+struct arp_interface_value {
+    char id[32];
+    char ip[INET_ADDRSTRLEN];
+    char mask[INET_ADDRSTRLEN];
+    int64_t vid;
+};
+
+struct firewall_mac_access_value {
+    const char *id;
+    const char *mac;
+    const char *path;
+    bool enabled;
+    struct uci_section *section;
+};
+
+static struct uci_section *device_section(struct uci_context *ctx, struct uci_package *p,
+                                          const char *name, const char *type, bool *ambiguous);
 
 static bool fail(struct api_error *e, int status, const char *code, const char *message)
 {
@@ -439,6 +477,17 @@ static bool set_option(struct uci_context *ctx, struct uci_section *s,
                        const char *key, const char *value, struct api_error *e);
 static bool delete_option(struct uci_context *ctx, struct uci_section *s,
                           const char *key, struct api_error *e);
+static bool dhcp_host_mask_get(struct uci_context *ctx, struct uci_package *dhcp,
+                               struct uci_section *host, char *out, size_t capacity,
+                               struct api_error *e);
+static bool dhcp_host_mask_set(struct uci_context *ctx, struct uci_package *dhcp,
+                               struct uci_section *host, const char *mask,
+                               struct api_error *e);
+static bool dhcp_host_mask_clear(struct uci_context *ctx, struct uci_package *dhcp,
+                                 struct uci_section *host, struct api_error *e);
+static bool dhcp_host_mask_validate(const char *host_ip, const char *mask,
+                                    const char *server_ip, const char *server_mask,
+                                    const char *server_gateway, struct api_error *e);
 
 static bool device_name(struct uci_context *ctx, struct uci_package *p,
                         struct uci_section *iface, char *out, size_t cap, unsigned depth)
@@ -588,6 +637,16 @@ static uint32_t ipv4_number(const char *s)
     return ntohl(a.s_addr);
 }
 
+static int ipv4_mask_prefix(const char *mask)
+{
+    uint32_t value;
+    int prefix = 0;
+    if (!v_netmask(mask)) return -1;
+    value = ipv4_number(mask);
+    while (prefix < 32 && (value & (1U << (31 - prefix)))) prefix++;
+    return prefix;
+}
+
 static bool lan_address(struct uci_context *ctx, struct uci_package *p,
                           const char **ip, const char **mask, struct api_error *e)
 {
@@ -618,6 +677,15 @@ static bool host_ip_valid(const char *ip, const char *lan_ip, const char *mask)
     m = ipv4_number(mask);
     host = a & ~m;
     return (a & m) == (l & m) && host != 0 && host != ~m && a != l;
+}
+
+static bool ipv4_subnets_overlap(const char *first_ip, const char *first_mask,
+                                 const char *second_ip, const char *second_mask)
+{
+    uint32_t first = ipv4_number(first_ip), first_netmask = ipv4_number(first_mask);
+    uint32_t second = ipv4_number(second_ip), second_netmask = ipv4_number(second_mask);
+    return ((first & second_netmask) == (second & second_netmask)) ||
+           ((first & first_netmask) == (second & first_netmask));
 }
 
 /* True only for a single, exclusively LAN network binding. Guest/STA/mesh
@@ -660,6 +728,350 @@ static const char *radio_band(struct uci_context *ctx, struct uci_section *s)
     if (!strcmp(hwmode, "11g") || !strcmp(hwmode, "11ng") || !strcmp(hwmode, "11b"))
         return "2g";
     return "unknown";
+}
+
+static bool wifi_string_option(struct uci_context *ctx, struct uci_section *s,
+                               const char *key, const char *fallback,
+                               const char **value, struct api_error *e)
+{
+    struct uci_option *option_value = uci_lookup_option(ctx, s, key);
+    if (!option_value) {
+        *value = fallback;
+        return true;
+    }
+    if (option_value->type != UCI_TYPE_STRING)
+        return fail(e, 409, "unsupported_wifi",
+                    "A Wi-Fi option has a malformed UCI type and cannot be interpreted safely.");
+    *value = option_value->v.string;
+    return true;
+}
+
+static bool wifi_disabled_option(struct uci_context *ctx, struct uci_section *s,
+                                bool fallback, bool *disabled,
+                                struct api_error *e)
+{
+    const char *value;
+    if (!wifi_string_option(ctx, s, "disabled", fallback ? "1" : "0", &value, e))
+        return false;
+    if (!strcmp(value, "1") || !strcmp(value, "true") ||
+        !strcmp(value, "yes") || !strcmp(value, "on")) {
+        *disabled = true;
+        return true;
+    }
+    if (!strcmp(value, "0") || !strcmp(value, "false") ||
+        !strcmp(value, "no") || !strcmp(value, "off")) {
+        *disabled = false;
+        return true;
+    }
+    return fail(e, 409, "unsupported_wifi",
+                "A Wi-Fi disabled option has an unsupported value and cannot be interpreted safely.");
+}
+
+static bool wifi_encryption_option(struct uci_context *ctx, struct uci_section *s,
+                                   const char **encryption,
+                                   struct api_error *e)
+{
+    if (!wifi_string_option(ctx, s, "encryption", "none", encryption, e))
+        return false;
+    if (strcmp(*encryption, "none") && strcmp(*encryption, "psk2") &&
+        strcmp(*encryption, "sae-mixed"))
+        return fail(e, 409, "unsupported_wifi",
+                    "An AP encryption setting is outside the supported native security modes.");
+    return true;
+}
+
+static bool wifi_security_options(struct uci_context *ctx, struct uci_section *s,
+                                  const char **encryption, const char **key,
+                                  bool *disabled, struct api_error *e)
+{
+    return wifi_encryption_option(ctx, s, encryption, e) &&
+           wifi_string_option(ctx, s, "key", "", key, e) &&
+           wifi_disabled_option(ctx, s, false, disabled, e);
+}
+
+static bool wifi_macfilter_get(struct uci_context *ctx, struct uci_section *iface,
+                               const char **filter, struct api_error *e)
+{
+    struct uci_option *o = uci_lookup_option(ctx, iface, "macfilter");
+    *filter = "disable";
+    if (!o) return true;
+    if (o->type != UCI_TYPE_STRING ||
+        (strcmp(o->v.string, "disable") && strcmp(o->v.string, "allow") &&
+         strcmp(o->v.string, "deny")))
+        return fail(e, 409, "unsupported_wifi",
+                    "An AP has a MAC filter value outside the native disable/allow/deny UCI contract.");
+    *filter = o->v.string;
+    return true;
+}
+
+static bool wifi_maclist_get(struct uci_context *ctx, struct uci_section *iface,
+                             json_object *array, struct api_error *e)
+{
+    struct uci_option *o = uci_lookup_option(ctx, iface, "maclist");
+    struct uci_element *el;
+    size_t count = 0;
+    if (!o) return true;
+    if (o->type != UCI_TYPE_LIST)
+        return fail(e, 409, "unsupported_wifi",
+                    "An AP MAC list is not represented by the supported native UCI list type.");
+    uci_foreach_element(&o->v.list, el) {
+        if (++count > MAX_WIFI_MACS || !v_mac(el->name))
+            return fail(e, 409, "unsupported_wifi",
+                        "An AP MAC list contains an invalid address or exceeds 64 entries.");
+        for (size_t i = 0; i < json_object_array_length(array); i++) {
+            const char *previous = json_object_get_string(json_object_array_get_idx(array, i));
+            if (!strcasecmp(previous, el->name))
+                return fail(e, 409, "unsupported_wifi", "An AP MAC list contains duplicate addresses.");
+        }
+        json_object_array_add(array, json_object_new_string(el->name));
+    }
+    return true;
+}
+
+static bool wifi_maclist_json_valid(json_object *array, struct api_error *e)
+{
+    if (!array || !json_object_is_type(array, json_type_array) ||
+        json_object_array_length(array) > MAX_WIFI_MACS)
+        return invalid(e, "Each wireless MAC list supports at most 64 addresses.");
+    for (size_t i = 0; i < json_object_array_length(array); i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        const char *mac;
+        if (!string_value(item, &mac, e) || !v_mac(mac))
+            return invalid(e, "Wireless MAC lists require valid unicast MAC addresses.");
+        for (size_t j = 0; j < i; j++)
+            if (!strcasecmp(mac, json_object_get_string(json_object_array_get_idx(array, j))))
+                return invalid(e, "Duplicate MAC addresses are not allowed in a wireless MAC list.");
+    }
+    return true;
+}
+
+static bool wifi_ap_native_fields_valid(struct uci_context *ctx,
+                                        struct uci_section *iface,
+                                        struct api_error *e)
+{
+    const char *ssid, *encryption, *key, *filter;
+    bool disabled;
+    json_object *maclist = json_object_new_array();
+    struct uci_option *macaddr;
+    bool ok;
+    if (!maclist) return fail(e, 500, "out_of_memory", "Cannot inspect wireless AP settings.");
+    ok = wifi_string_option(ctx, iface, "ssid", "", &ssid, e) &&
+         wifi_security_options(ctx, iface, &encryption, &key, &disabled, e) &&
+         v_ssid(ssid) &&
+         (!strcmp(encryption, "none") ? !*key : v_wifi_key(key, encryption)) &&
+         wifi_macfilter_get(ctx, iface, &filter, e) &&
+         wifi_maclist_get(ctx, iface, maclist, e);
+    json_object_put(maclist);
+    if (!ok)
+        return e->status < 400 ?
+            fail(e, 409, "unsupported_wifi",
+                 "A wireless AP has invalid SSID or native security settings.") : false;
+    macaddr = uci_lookup_option(ctx, iface, "macaddr");
+    if (macaddr && (macaddr->type != UCI_TYPE_STRING || !v_mac(macaddr->v.string)))
+        return fail(e, 409, "unsupported_wifi",
+                    "A wireless AP MAC address is malformed.");
+    return true;
+}
+
+static bool wifi_ap_delete_fields_valid(struct uci_context *ctx,
+                                        struct uci_section *iface,
+                                        struct api_error *e)
+{
+    static const char *const string_options[] = {
+        "r3g_managed", "device", "mode", "ssid", "encryption", "key",
+        "disabled", "macfilter", "r3g_combined_id", "macaddr", NULL
+    };
+    struct uci_element *el;
+    struct uci_option *managed = uci_lookup_option(ctx, iface, "r3g_managed");
+    if (managed) {
+        if (managed->type != UCI_TYPE_STRING || strcmp(managed->v.string, "1"))
+            return fail(e, 409, "unsupported_wifi",
+                        "A wireless AP has an unsupported R3G ownership marker.");
+    }
+    if (!wifi_ap_native_fields_valid(ctx, iface, e)) return false;
+    uci_foreach_element(&iface->options, el) {
+        struct uci_option *o = uci_to_option(el);
+        bool known = false;
+        if (!strcmp(o->e.name, "network")) {
+            if (o->type != UCI_TYPE_STRING && o->type != UCI_TYPE_LIST)
+                return fail(e, 409, "unsupported_wifi",
+                            "A wireless AP network binding has an unsupported UCI type.");
+            continue;
+        }
+        if (!strcmp(o->e.name, "maclist")) {
+            if (o->type != UCI_TYPE_LIST)
+                return fail(e, 409, "unsupported_wifi",
+                            "A wireless AP MAC list has an unsupported UCI type.");
+            continue;
+        }
+        for (size_t i = 0; string_options[i]; i++)
+            if (!strcmp(o->e.name, string_options[i])) known = true;
+        if (!known || o->type != UCI_TYPE_STRING)
+            return fail(e, 409, "unsupported_wifi",
+                        "A wireless AP contains an unmanaged or malformed option and cannot be deleted safely.");
+    }
+    return true;
+}
+
+static bool wifi_ap_removable_get(struct uci_context *ctx, struct uci_section *iface,
+                                  bool *removable, struct api_error *e)
+{
+    struct uci_option *managed = uci_lookup_option(ctx, iface, "r3g_managed");
+    struct uci_option *pair = uci_lookup_option(ctx, iface, "r3g_combined_id");
+    struct api_error local = {0};
+    struct uci_section *radio;
+    const char *device;
+    *removable = false;
+    if (managed && managed->type != UCI_TYPE_STRING)
+        return fail(e, 409, "unsupported_wifi",
+                    "A wireless AP ownership marker has an unsupported UCI type.");
+    if (pair && pair->type != UCI_TYPE_STRING)
+        return fail(e, 409, "unsupported_wifi",
+                    "A combined AP marker has an unsupported UCI type.");
+    if (managed && strcmp(managed->v.string, "1"))
+        return fail(e, 409, "unsupported_wifi",
+                    "A wireless AP ownership marker is outside the supported R3G contract.");
+    if (pair && *pair->v.string &&
+        (strncmp(pair->v.string, "r3g_pair_", 9) || !v_identifier(pair->v.string)))
+        return fail(e, 409, "unsupported_wifi", "A combined AP marker is malformed.");
+    device = option(ctx, iface, "device", "");
+    radio = named_section(ctx, iface->package, device, "wifi-device");
+    if (!radio || (strcmp(radio_band(ctx, radio), "2g") &&
+                   strcmp(radio_band(ctx, radio), "5g")) ||
+        !lan_ap(ctx, iface, device)) return true;
+    if (!wifi_ap_delete_fields_valid(ctx, iface, &local)) {
+        if (local.status >= 500)
+            return fail(e, local.status, local.code, local.message);
+        return true;
+    }
+    *removable = true;
+    return true;
+}
+
+static size_t wifi_radio_ap_count(struct uci_context *ctx, struct uci_package *p,
+                                  const char *radio)
+{
+    struct uci_element *el;
+    size_t count = 0;
+    uci_foreach_element(&p->sections, el) {
+        struct uci_section *iface = uci_to_section(el);
+        if (!strcmp(iface->type, "wifi-iface") &&
+            !strcmp(option(ctx, iface, "device", ""), radio) &&
+            !strcmp(option(ctx, iface, "mode", ""), "ap")) count++;
+    }
+    return count;
+}
+
+struct wifi_combined_value {
+    const char *id;
+    const char *interface_2g;
+    const char *interface_5g;
+    const char *ssid;
+    const char *encryption;
+    const char *key;
+    bool disabled;
+    struct uci_section *ap_2g;
+    struct uci_section *ap_5g;
+};
+
+static bool wifi_combined_sections(struct uci_context *ctx, struct uci_package *p,
+                                   const char *combined_id,
+                                   struct uci_section **ap_2g,
+                                   struct uci_section **ap_5g,
+                                   struct api_error *e)
+{
+    struct uci_element *el;
+    const char *encryption_2g, *encryption_5g, *key_2g, *key_5g;
+    bool disabled_2g, disabled_5g;
+    *ap_2g = *ap_5g = NULL;
+    uci_foreach_element(&p->sections, el) {
+        struct uci_section *iface = uci_to_section(el);
+        struct uci_section *radio;
+        const char *device, *band, *existing_id;
+        if (strcmp(iface->type, "wifi-iface") ||
+            strcmp(option(ctx, iface, "r3g_combined_id", ""), combined_id)) continue;
+        if (!lan_ap(ctx, iface, option(ctx, iface, "device", "")))
+            return fail(e, 409, "unsupported_wifi",
+                        "A combined wireless pair contains a non-LAN AP.");
+        device = option(ctx, iface, "device", "");
+        radio = named_section(ctx, p, device, "wifi-device");
+        band = radio ? radio_band(ctx, radio) : "unknown";
+        existing_id = iface->e.name;
+        if (!v_identifier(existing_id) ||
+            (strcmp(band, "2g") && strcmp(band, "5g")))
+            return fail(e, 409, "unsupported_wifi",
+                        "A combined wireless pair does not map to verified 2.4/5 GHz radios.");
+        if (!strcmp(band, "2g")) {
+            if (*ap_2g) return fail(e, 409, "unsupported_wifi",
+                                    "A combined wireless pair has multiple 2.4 GHz APs.");
+            *ap_2g = iface;
+        } else {
+            if (*ap_5g) return fail(e, 409, "unsupported_wifi",
+                                    "A combined wireless pair has multiple 5 GHz APs.");
+            *ap_5g = iface;
+        }
+    }
+    if (!*ap_2g || !*ap_5g)
+        return fail(e, 409, "unsupported_wifi",
+                    "A combined wireless pair must contain exactly one existing AP on each band.");
+    if (!wifi_security_options(ctx, *ap_2g, &encryption_2g, &key_2g, &disabled_2g, e) ||
+        !wifi_security_options(ctx, *ap_5g, &encryption_5g, &key_5g, &disabled_5g, e))
+        return false;
+    if (strcmp(option(ctx, *ap_2g, "ssid", ""), option(ctx, *ap_5g, "ssid", "")) ||
+        strcmp(encryption_2g, encryption_5g) ||
+        strcmp(key_2g, key_5g) || disabled_2g != disabled_5g)
+        return fail(e, 409, "unsupported_wifi",
+                    "Combined 2.4/5 GHz AP settings have diverged and cannot be represented safely.");
+    if (!v_ssid(option(ctx, *ap_2g, "ssid", "")) ||
+        (!strcmp(encryption_2g, "none") ? *key_2g != 0 :
+         !v_wifi_key(key_2g, encryption_2g)))
+        return fail(e, 409, "unsupported_wifi",
+                    "Combined 2.4/5 GHz AP security settings are invalid.");
+    return true;
+}
+
+static bool wifi_combined_get(struct uci_context *ctx, struct uci_package *p,
+                              json_object *array, struct api_error *e)
+{
+    struct uci_element *el;
+    const char *seen[MAX_WIFI_APS_PER_RADIO];
+    size_t count = 0;
+    uci_foreach_element(&p->sections, el) {
+        struct uci_section *iface = uci_to_section(el), *ap_2g, *ap_5g;
+        const char *id;
+        bool duplicate = false, removable_2g, removable_5g;
+        json_object *item;
+        if (strcmp(iface->type, "wifi-iface")) continue;
+        {
+            struct uci_option *marker = uci_lookup_option(ctx, iface, "r3g_combined_id");
+            if (marker && marker->type != UCI_TYPE_STRING)
+                return fail(e, 409, "unsupported_wifi", "A combined AP marker is malformed.");
+        }
+        id = option(ctx, iface, "r3g_combined_id", "");
+        if (!*id) continue;
+        if (strncmp(id, "r3g_pair_", 9) || !v_identifier(id))
+            return fail(e, 409, "unsupported_wifi", "A combined AP marker is malformed.");
+        for (size_t i = 0; i < count; i++)
+            if (!strcmp(seen[i], id)) duplicate = true;
+        if (duplicate) continue;
+        if (count >= MAX_WIFI_APS_PER_RADIO ||
+            !wifi_combined_sections(ctx, p, id, &ap_2g, &ap_5g, e))
+            return false;
+        if (!wifi_ap_removable_get(ctx, ap_2g, &removable_2g, e) ||
+            !wifi_ap_removable_get(ctx, ap_5g, &removable_5g, e)) return false;
+        seen[count++] = id;
+        item = json_object_new_object();
+        add_string(item, "id", id);
+        add_string(item, "interface_2g", ap_2g->e.name);
+        add_string(item, "interface_5g", ap_5g->e.name);
+        add_bool(item, "removable", removable_2g && removable_5g);
+        add_string(item, "ssid", option(ctx, ap_2g, "ssid", ""));
+        add_string(item, "encryption", option(ctx, ap_2g, "encryption", "none"));
+        add_bool(item, "key_set", *option(ctx, ap_2g, "key", "") != 0);
+        add_bool(item, "disabled", option_bool(ctx, ap_2g, "disabled", false));
+        json_object_array_add(array, item);
+    }
+    return true;
 }
 
 static bool host_visible(struct uci_context *ctx, struct uci_section *s,
@@ -1216,40 +1628,87 @@ static json_object *get_wifi(struct uci_context *ctx, struct api_error *e)
 {
     struct uci_package *p = load_package(ctx, "wireless", e);
     struct uci_element *el, *ie;
-    json_object *root, *radios;
+    json_object *root, *radios, *combined;
     size_t nr = 0, ni = 0;
     if (!p) return NULL;
     root = json_object_new_object();
     radios = json_object_new_array();
+    combined = json_object_new_array();
     json_object_object_add(root, "radios", radios);
+    json_object_object_add(root, "combined", combined);
     uci_foreach_element(&p->sections, el) {
         struct uci_section *radio = uci_to_section(el);
-        json_object *r, *interfaces;
+        json_object *r, *interfaces, *capabilities;
+        size_t radio_ni = 0;
+        const char *band;
+        bool radio_disabled;
         if (strcmp(radio->type, "wifi-device") || !v_identifier(radio->e.name)) continue;
         if (++nr > MAX_RADIOS) goto too_many;
+        band = radio_band(ctx, radio);
+        if (strcmp(band, "2g") && strcmp(band, "5g")) continue;
+        if (!wifi_disabled_option(ctx, radio, false, &radio_disabled, e)) {
+            json_object_put(root);
+            return NULL;
+        }
         r = json_object_new_object();
         interfaces = json_object_new_array();
+        capabilities = json_object_new_object();
         add_string(r, "id", radio->e.name);
-        add_string(r, "band", radio_band(ctx, radio));
+        add_string(r, "band", band);
         add_string(r, "channel", option(ctx, radio, "channel", "auto"));
         add_string(r, "htmode", option(ctx, radio, "htmode", ""));
         add_string(r, "country", option(ctx, radio, "country", "00"));
-        add_bool(r, "disabled", option_bool(ctx, radio, "disabled", false));
+        add_bool(r, "disabled", radio_disabled);
+        add_bool(capabilities, "txpower", false);
+        add_bool(capabilities, "work_mode", false);
+        add_bool(capabilities, "bandwidth", false);
+        json_object_object_add(r, "capabilities", capabilities);
         json_object_object_add(r, "interfaces", interfaces);
         json_object_array_add(radios, r);
         uci_foreach_element(&p->sections, ie) {
-            struct uci_section *iface = uci_to_section(ie);
-            json_object *i;
+        struct uci_section *iface = uci_to_section(ie);
+        json_object *i;
+        const char *encryption, *key;
+        bool disabled, removable;
             if (!lan_ap(ctx, iface, radio->e.name)) continue;
             if (++ni > MAX_WIFI_IFACES) goto too_many;
+            if (++radio_ni > MAX_WIFI_APS_PER_RADIO &&
+                (!strcmp(band, "2g") || !strcmp(band, "5g"))) goto too_many;
+            if (!wifi_security_options(ctx, iface, &encryption, &key, &disabled, e)) {
+                json_object_put(root);
+                return NULL;
+            }
+            if (!wifi_ap_removable_get(ctx, iface, &removable, e)) {
+                json_object_put(root);
+                return NULL;
+            }
             i = json_object_new_object();
             add_string(i, "id", iface->e.name);
+            add_bool(i, "removable", removable);
             add_string(i, "ssid", option(ctx, iface, "ssid", ""));
-            add_string(i, "encryption", option(ctx, iface, "encryption", "none"));
-            add_bool(i, "key_set", *option(ctx, iface, "key", "") != 0);
-            add_bool(i, "disabled", option_bool(ctx, iface, "disabled", false));
+            add_string(i, "encryption", encryption);
+            add_bool(i, "key_set", *key != 0);
+            add_bool(i, "disabled", disabled);
+            {
+                const char *filter;
+                json_object *maclist = json_object_new_array();
+                if (!wifi_macfilter_get(ctx, iface, &filter, e) ||
+                    !wifi_maclist_get(ctx, iface, maclist, e)) {
+                    json_object_put(maclist);
+                    json_object_put(i);
+                    json_object_put(root);
+                    return NULL;
+                }
+                add_string(i, "macfilter", filter);
+                add_bool(i, "macfilter_schedule_available", false);
+                json_object_object_add(i, "maclist", maclist);
+            }
             json_object_array_add(interfaces, i);
         }
+    }
+    if (!wifi_combined_get(ctx, p, combined, e)) {
+        json_object_put(root);
+        return NULL;
     }
     return root;
 too_many:
@@ -1362,6 +1821,7 @@ static json_object *get_dhcp(struct uci_context *ctx, struct api_error *e)
     uci_foreach_element(&p->sections, el) {
         struct uci_section *host = uci_to_section(el);
         json_object *h, *host_dns;
+        char host_mask[INET_ADDRSTRLEN];
         if (!host_visible(ctx, host, ip, mask)) continue;
         if (++n > MAX_LEASES) {
             json_object_put(root);
@@ -1370,10 +1830,24 @@ static json_object *get_dhcp(struct uci_context *ctx, struct api_error *e)
         }
         h = json_object_new_object();
         host_dns = json_object_new_array();
+        if (!dhcp_host_mask_get(ctx, p, host, host_mask, sizeof(host_mask), e)) {
+            json_object_put(h);
+            json_object_put(host_dns);
+            json_object_put(root);
+            return NULL;
+        }
+        if (!dhcp_host_mask_validate(option(ctx, host, "ip", ""), host_mask, ip, mask,
+                                     option(ctx, lan, "r3g_gateway", ip), e)) {
+            json_object_put(h);
+            json_object_put(host_dns);
+            json_object_put(root);
+            return NULL;
+        }
         add_string(h, "id", host->e.name);
         add_string(h, "name", option(ctx, host, "name", ""));
         add_string(h, "mac", option(ctx, host, "mac", ""));
         add_string(h, "ip", option(ctx, host, "ip", ""));
+        add_string(h, "netmask", host_mask);
         add_bool(h, "disabled", !option_bool(ctx, host, "enable", true));
         if (!dhcp_host_dns_get(ctx, p, host, host_dns, e)) {
             json_object_put(h);
@@ -1449,6 +1923,7 @@ static bool smartdns_installed(void)
 }
 
 static bool dns_https_endpoint(const char *value);
+static bool dns_upstream_equal(const char *first, const char *second, bool https);
 
 static struct uci_section *dnsmasq_main_section(struct uci_package *p, struct api_error *e)
 {
@@ -1492,11 +1967,11 @@ static bool dns_endpoint_value(const char *raw, char *out, size_t cap)
 static bool dnsmasq_server_values(struct uci_context *ctx, struct uci_section *dnsmasq,
                                   const char **primary, const char **secondary,
                                   char *first, size_t first_cap,
-                                  char *second, size_t second_cap, struct api_error *e)
+                                  char *second, size_t second_cap, json_object *upstreams,
+                                  struct api_error *e)
 {
     struct uci_option *o = uci_lookup_option(ctx, dnsmasq, "server");
     struct uci_element *el;
-    const char *values[2] = { NULL, NULL };
     size_t count = 0;
     if (!o) goto done;
     if (o->type == UCI_TYPE_STRING) {
@@ -1514,23 +1989,32 @@ static bool dnsmasq_server_values(struct uci_context *ctx, struct uci_section *d
                 memcpy(item, start, length); item[length] = 0;
                 char *target = count ? second : first;
                 size_t cap = count ? second_cap : first_cap;
-                if (dns_endpoint_value(item, target, cap))
-                    values[count++] = target;
-                else goto unsupported;
+                if (!dns_endpoint_value(item, target, cap)) goto unsupported;
+                if (count && dns_upstream_equal(
+                        json_object_get_string(json_object_array_get_idx(upstreams, 0)),
+                        target, false))
+                    goto unsupported;
+                json_object_array_add(upstreams, json_object_new_string(target));
+                count++;
             } else goto unsupported;
         }
-    } else {
+    } else if (o->type == UCI_TYPE_LIST) {
         uci_foreach_element(&o->v.list, el) {
             char *target = count ? second : first;
             size_t cap = count ? second_cap : first_cap;
             if (count >= 2 || strlen(el->name) >= INET6_ADDRSTRLEN + 16 ||
                 !dns_endpoint_value(el->name, target, cap)) goto unsupported;
-            values[count++] = target;
+            if (count && dns_upstream_equal(
+                    json_object_get_string(json_object_array_get_idx(upstreams, 0)),
+                    target, false))
+                goto unsupported;
+            json_object_array_add(upstreams, json_object_new_string(target));
+            count++;
         }
-    }
+    } else goto unsupported;
 done:
-    *primary = values[0] ? values[0] : "";
-    *secondary = values[1] ? values[1] : "";
+    *primary = count ? json_object_get_string(json_object_array_get_idx(upstreams, 0)) : "";
+    *secondary = count > 1 ? json_object_get_string(json_object_array_get_idx(upstreams, 1)) : "";
     return true;
 unsupported:
     return fail(e, 409, "unsupported_dns", "Unmanaged conditional, custom-port or additional dnsmasq servers cannot be overwritten by this page.");
@@ -1550,6 +2034,175 @@ static bool dns_rule_domain(const char *domain)
         for (size_t i = 0; i < length; i++)
             if (!isalnum((unsigned char)start[i]) && start[i] != '-') return false;
         if (*p) p++;
+    }
+    return true;
+}
+
+static bool dns_domains_overlap(const char *first, const char *second)
+{
+    size_t first_len = strlen(first), second_len = strlen(second);
+    if (!strcasecmp(first, second)) return true;
+    if (first_len > second_len &&
+        first[first_len - second_len - 1] == '.' &&
+        !strcasecmp(first + first_len - second_len, second)) return true;
+    return second_len > first_len &&
+           second[second_len - first_len - 1] == '.' &&
+           !strcasecmp(second + second_len - first_len, first);
+}
+
+static bool dns_option_bool(struct uci_context *ctx, struct uci_section *section,
+                            const char *key, bool fallback, bool *value,
+                            struct api_error *e);
+static bool dns_option_string(struct uci_context *ctx, struct uci_section *section,
+                              const char *key, const char **value,
+                              struct api_error *e);
+struct dns_override_value {
+    const char *domain;
+    const char *ip;
+};
+
+static bool dns_override_address_valid(const char *ip)
+{
+    return dns_unicast(ip);
+}
+
+static bool dns_overrides_get(struct uci_context *ctx, struct uci_package *dhcp,
+                              json_object *array, struct api_error *e)
+{
+    static const char *const managed_keys[] = { "r3g_managed", "name", "ip", NULL };
+    struct dns_override_value values[MAX_DNS_OVERRIDES];
+    struct uci_element *el;
+    size_t count = 0;
+    uci_foreach_element(&dhcp->sections, el) {
+        struct uci_section *section = uci_to_section(el);
+        struct uci_option *name, *ip;
+        struct uci_element *option_el;
+        json_object *item;
+        if (strcmp(section->type, "domain") ||
+            strcmp(option(ctx, section, "r3g_managed", ""), "1")) continue;
+        if (count >= MAX_DNS_OVERRIDES)
+            return fail(e, 409, "too_many_dns_overrides",
+                        "At most 32 managed DNS domain overrides are supported.");
+        name = uci_lookup_option(ctx, section, "name");
+        ip = uci_lookup_option(ctx, section, "ip");
+        if (!v_identifier(section->e.name) || !name || name->type != UCI_TYPE_STRING ||
+            !ip || ip->type != UCI_TYPE_STRING ||
+            !dns_rule_domain(name->v.string) || !dns_override_address_valid(ip->v.string))
+            return fail(e, 409, "unsupported_dns_overrides",
+                        "A managed dnsmasq domain override is malformed or outside the supported unicast format.");
+        uci_foreach_element(&section->options, option_el) {
+            struct uci_option *value = uci_to_option(option_el);
+            size_t k;
+            for (k = 0; managed_keys[k] && strcmp(managed_keys[k], option_el->name); k++) {}
+            if (!managed_keys[k] || value->type != UCI_TYPE_STRING)
+                return fail(e, 409, "unsupported_dns_overrides",
+                            "A managed dnsmasq domain contains an unsupported option and cannot be replaced safely.");
+        }
+        for (size_t i = 0; i < count; i++)
+            if (!strcasecmp(values[i].domain, name->v.string) ||
+                dns_domains_overlap(values[i].domain, name->v.string))
+                return fail(e, 409, "unsupported_dns_overrides",
+                            "Managed DNS domain overrides contain overlapping parent/child domains.");
+        uci_foreach_element(&dhcp->sections, option_el) {
+            struct uci_section *other = uci_to_section(option_el);
+            struct uci_option *other_name;
+            if (other == section || strcmp(other->type, "domain")) continue;
+            if (!strcmp(option(ctx, other, "r3g_managed", ""), "1")) continue;
+            other_name = uci_lookup_option(ctx, other, "name");
+            if (!other_name || other_name->type != UCI_TYPE_STRING)
+                return fail(e, 409, "unsupported_dns_overrides",
+                            "An external dnsmasq domain has an unsupported name representation.");
+            if (!dns_rule_domain(other_name->v.string))
+                return fail(e, 409, "unsupported_dns_overrides",
+                            "An external dnsmasq domain has an unsupported domain name.");
+            if (dns_domains_overlap(name->v.string, other_name->v.string))
+                return fail(e, 409, "dns_override_conflict",
+                            "A managed DNS override overlaps an external dnsmasq parent or child domain.");
+        }
+        values[count].domain = name->v.string;
+        values[count].ip = ip->v.string;
+        count++;
+        item = json_object_new_object();
+        add_string(item, "domain", name->v.string);
+        add_string(item, "ip", ip->v.string);
+        json_object_array_add(array, item);
+    }
+    return true;
+}
+
+static bool dns_overrides_prepare(struct uci_context *ctx, struct uci_package *dhcp,
+                                  json_object *array,
+                                  struct dns_override_value values[MAX_DNS_OVERRIDES],
+                                  size_t *count, struct api_error *e)
+{
+    static const char *const keys[] = { "domain", "ip", NULL };
+    struct uci_element *el;
+    *count = 0;
+    if (!array || !json_object_is_type(array, json_type_array) ||
+        json_object_array_length(array) > MAX_DNS_OVERRIDES)
+        return invalid(e, "At most 32 DNS domain-to-IP overrides are supported.");
+    for (size_t i = 0; i < json_object_array_length(array); i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        const char *domain, *ip;
+        if (!object_keys(item, keys, e) ||
+            !string_field(item, "domain", "", &domain, e) ||
+            !string_field(item, "ip", "", &ip, e)) return false;
+        if (!dns_rule_domain(domain) || !dns_override_address_valid(ip))
+            return invalid(e, "DNS overrides require a valid domain and a unicast IPv4 or unscoped IPv6 address.");
+        for (size_t j = 0; j < *count; j++)
+            if (!strcasecmp(values[j].domain, domain) ||
+                dns_domains_overlap(values[j].domain, domain))
+                return invalid(e, "DNS override domains must not overlap or be parent/child domains.");
+        values[*count].domain = domain;
+        values[*count].ip = ip;
+        (*count)++;
+    }
+    /* An unmanaged native domain remains untouched. Refuse a new managed
+     * entry that would collide with one whose exact name can be established. */
+    uci_foreach_element(&dhcp->sections, el) {
+        struct uci_section *section = uci_to_section(el);
+        struct uci_option *name;
+        if (strcmp(section->type, "domain") ||
+            !strcmp(option(ctx, section, "r3g_managed", ""), "1")) continue;
+        name = uci_lookup_option(ctx, section, "name");
+        if (!name) {
+            if (*count)
+                return fail(e, 409, "unsupported_dns_overrides",
+                            "An external dnsmasq domain has no readable name; override conflicts cannot be checked safely.");
+            continue;
+        }
+        if (name->type != UCI_TYPE_STRING)
+            return fail(e, 409, "unsupported_dns_overrides",
+                        "An unmanaged dnsmasq domain has an unsupported name representation; overrides cannot be changed safely.");
+        if (*count && !dns_rule_domain(name->v.string))
+            return fail(e, 409, "unsupported_dns_overrides",
+                        "An unmanaged dnsmasq domain has an unsupported name; override conflicts cannot be checked safely.");
+        for (size_t i = 0; i < *count; i++)
+            if (dns_domains_overlap(values[i].domain, name->v.string))
+                return fail(e, 409, "dns_override_conflict",
+                            "A requested DNS override overlaps an unmanaged dnsmasq parent or child domain.");
+    }
+    return true;
+}
+
+static bool dns_overrides_replace(struct uci_context *ctx, struct uci_package *dhcp,
+                                  const struct dns_override_value values[MAX_DNS_OVERRIDES],
+                                  size_t count, struct api_error *e)
+{
+    struct uci_element *el, *tmp;
+    uci_foreach_element_safe(&dhcp->sections, tmp, el) {
+        struct uci_section *section = uci_to_section(el);
+        if (strcmp(section->type, "domain") ||
+            strcmp(option(ctx, section, "r3g_managed", ""), "1")) continue;
+        if (!delete_section(ctx, section, e)) return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        struct uci_section *section = NULL;
+        if (uci_add_section(ctx, dhcp, "domain", &section) != UCI_OK)
+            return fail(e, 500, "uci_set_failed", "Cannot create a dnsmasq domain override.");
+        if (!set_option(ctx, section, "r3g_managed", "1", e) ||
+            !set_option(ctx, section, "name", values[i].domain, e) ||
+            !set_option(ctx, section, "ip", values[i].ip, e)) return false;
     }
     return true;
 }
@@ -1612,58 +2265,121 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
     struct uci_package *smartdns = NULL;
     struct uci_section *dnsmasq, *main = NULL;
     struct uci_element *el;
-    json_object *root, *rules;
+    json_object *root, *rules, *overrides, *upstreams;
     const char *primary = "", *secondary = "";
     char first[INET6_ADDRSTRLEN + 16] = "", second[INET6_ADDRSTRLEN + 16] = "";
     bool smart_enabled = false, proxy = false, https = false, rules_proxy = false;
     size_t servers = 0;
     if (!dhcp) return NULL;
+    upstreams = json_object_new_array();
     dnsmasq = dnsmasq_main_section(dhcp, e);
-    if (!dnsmasq) return NULL;
+    if (!dnsmasq) {
+        json_object_put(upstreams);
+        return NULL;
+    }
     if (regular_config(R3G_SMARTDNS_CONFIG) && smartdns_installed()) {
         smartdns = load_optional_package(ctx, "smartdns");
         if (!smartdns) {
             fail(e, 409, "dns_acceleration_unavailable",
                  "The SmartDNS configuration exists but cannot be loaded safely.");
+            json_object_put(upstreams);
             return NULL;
         }
         main = smartdns_main_section(ctx, smartdns, e);
-        if (!main) return NULL;
-        smart_enabled = option_bool(ctx, main, "enabled", false);
+        if (!main) {
+            json_object_put(upstreams);
+            return NULL;
+        }
+        if (!dns_option_bool(ctx, main, "enabled", false, &smart_enabled, e)) {
+            json_object_put(upstreams);
+            return NULL;
+        }
         uci_foreach_element(&smartdns->sections, el) {
             struct uci_section *server = uci_to_section(el);
             if (!strcmp(server->type, "server") &&
-                !strcmp(option(ctx, server, "r3g_managed", ""), "1") &&
-                option_bool(ctx, server, "use_proxy", false)) rules_proxy = true;
+                !strcmp(option(ctx, server, "r3g_managed", ""), "1")) {
+                bool use_proxy;
+                if (!dns_option_bool(ctx, server, "use_proxy", false, &use_proxy, e)) {
+                    json_object_put(upstreams);
+                    return NULL;
+                }
+                if (use_proxy) rules_proxy = true;
+            }
         }
     }
     if (!smart_enabled &&
         !dnsmasq_server_values(ctx, dnsmasq, &primary, &secondary, first, sizeof(first),
-                               second, sizeof(second), e)) return NULL;
+                               second, sizeof(second), upstreams, e)) {
+        json_object_put(upstreams);
+        return NULL;
+    }
     if (smart_enabled) {
         primary = secondary = "";
         uci_foreach_element(&smartdns->sections, el) {
             struct uci_section *server = uci_to_section(el);
             const char *ip;
             const char *type;
-            if (strcmp(server->type, "server") ||
-                option_bool(ctx, server, "enabled", true) == false) continue;
-            ip = option(ctx, server, "ip", "");
-            if (!*ip || servers >= 2) continue;
-            type = option(ctx, server, "type", "udp");
+            bool active, use_proxy;
+            if (strcmp(server->type, "server")) continue;
+            if (!dns_option_bool(ctx, server, "enabled", true, &active, e)) {
+                json_object_put(upstreams);
+                return NULL;
+            }
+            if (!active) continue;
+            if (strcmp(option(ctx, server, "r3g_managed", ""), "1")) {
+                json_object_put(upstreams);
+                fail(e, 409, "dns_acceleration_unavailable",
+                     "An unmanaged active SmartDNS upstream prevents a safe managed configuration.");
+                return NULL;
+            }
+            if (servers >= MAX_DNS_UPSTREAMS ||
+                !dns_option_string(ctx, server, "ip", &ip, e) ||
+                !dns_option_string(ctx, server, "type", &type, e) ||
+                !dns_option_bool(ctx, server, "use_proxy", false, &use_proxy, e)) {
+                json_object_put(upstreams);
+                if (servers >= MAX_DNS_UPSTREAMS)
+                    fail(e, 409, "too_many_dns_upstreams",
+                         "At most four active SmartDNS upstream servers are supported.");
+                return NULL;
+            }
+            if (!*ip || (strcmp(type, "udp") && strcmp(type, "https"))) {
+                json_object_put(upstreams);
+                fail(e, 409, "unsupported_dns",
+                     "An active SmartDNS upstream is missing an address or uses an unsupported transport.");
+                return NULL;
+            }
             if ((!strcmp(type, "https") && !dns_https_endpoint(ip)) ||
-                (strcmp(type, "https") && !dns_unicast(ip))) {
+                (!strcmp(type, "udp") && !dns_unicast(ip))) {
+                json_object_put(upstreams);
                 fail(e, 409, "unsupported_dns", "An active SmartDNS upstream is not a supported unicast endpoint.");
                 return NULL;
             }
             if (servers && https != !strcmp(type, "https")) {
+                json_object_put(upstreams);
                 fail(e, 409, "dns_acceleration_unavailable", "Mixed SmartDNS upstream transports are not supported by this page.");
                 return NULL;
             }
+            for (size_t i = 0; i < servers; i++) {
+                const char *previous = json_object_get_string(json_object_array_get_idx(upstreams, i));
+                if (dns_upstream_equal(previous, ip, !strcmp(type, "https"))) {
+                    json_object_put(upstreams);
+                    fail(e, 409, "unsupported_dns",
+                         "Active SmartDNS upstream endpoints must be unique.");
+                    return NULL;
+                }
+            }
             https = !strcmp(type, "https");
-            if (!servers++) primary = ip;
-            else secondary = ip;
-            if (option_bool(ctx, server, "use_proxy", false)) proxy = true;
+            if (!servers) primary = ip;
+            else if (servers == 1) secondary = ip;
+            json_object_array_add(upstreams, json_object_new_string(ip));
+            servers++;
+            if (use_proxy) proxy = true;
+        }
+        if (!servers) {
+            json_object_put(upstreams);
+            fail(e, 409, "unsupported_dns",
+                 "Enabled SmartDNS has no active supported upstream server.");
+            return NULL;
         }
     }
     root = json_object_new_object();
@@ -1672,6 +2388,7 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
                          *primary || *secondary || option_bool(ctx, dnsmasq, "filter_aaaa", false)));
     add_string(root, "primary", primary);
     add_string(root, "secondary", secondary);
+    json_object_object_add(root, "upstreams", upstreams);
     add_bool(root, "block_aaaa", option_bool(ctx, dnsmasq, "filter_aaaa", false) ||
              (smart_enabled && option_bool(ctx, main, "force_aaaa_soa", false)));
     add_string(root, "mode", !smart_enabled ? "udp" :
@@ -1690,6 +2407,11 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
         json_object_put(root); json_object_put(rules); return NULL;
     }
     json_object_object_add(root, "rules", rules);
+    overrides = json_object_new_array();
+    if (!dns_overrides_get(ctx, dhcp, overrides, e)) {
+        json_object_put(root); json_object_put(overrides); return NULL;
+    }
+    json_object_object_add(root, "overrides", overrides);
     return root;
 }
 
@@ -1736,13 +2458,343 @@ static void collect_policy(char *out, size_t cap, const char *policy)
     if (used < cap) snprintf(out + used, cap - used, "%s%s", used ? " / " : "", policy);
 }
 
+static bool firewall_mac_enabled(struct uci_context *ctx, struct uci_section *section,
+                                 bool *enabled, struct api_error *e)
+{
+    struct uci_option *value = uci_lookup_option(ctx, section, "enabled");
+    if (!value) {
+        *enabled = true;
+        return true;
+    }
+    if (value->type != UCI_TYPE_STRING)
+        return fail(e, 409, "unsupported_mac_access",
+                    "A firewall MAC rule has a malformed enabled option.");
+    if (!strcmp(value->v.string, "1") || !strcmp(value->v.string, "true") ||
+        !strcmp(value->v.string, "yes") || !strcmp(value->v.string, "on")) {
+        *enabled = true;
+        return true;
+    }
+    if (!strcmp(value->v.string, "0") || !strcmp(value->v.string, "false") ||
+        !strcmp(value->v.string, "no") || !strcmp(value->v.string, "off")) {
+        *enabled = false;
+        return true;
+    }
+    return fail(e, 409, "unsupported_mac_access",
+                "A firewall MAC rule has an unsupported enabled value.");
+}
+
+static bool firewall_mac_access_options_safe(struct uci_section *section,
+                                             struct api_error *e)
+{
+    static const char *const allowed[] = {
+        "name", "r3g_managed", "r3g_kind", "src", "dest", "src_mac",
+        "proto", "target", "enabled", NULL
+    };
+    struct uci_element *el;
+    uci_foreach_element(&section->options, el) {
+        struct uci_option *value = uci_to_option(el);
+        size_t i;
+        for (i = 0; allowed[i] && strcmp(allowed[i], el->name); i++) {}
+        if (!allowed[i] ||
+            (strcmp(el->name, "src_mac") && value->type != UCI_TYPE_STRING) ||
+            (!strcmp(el->name, "src_mac") && value->type != UCI_TYPE_LIST))
+            return fail(e, 409, "unsupported_mac_access",
+                        "A managed MAC firewall rule has an unsupported option or UCI type.");
+    }
+    return true;
+}
+
+static bool firewall_mac_access_get(struct uci_context *ctx, struct uci_package *p,
+                                    json_object *array, struct api_error *e)
+{
+    struct uci_element *el;
+    size_t count = 0;
+    uci_foreach_element(&p->sections, el) {
+        struct uci_section *section = uci_to_section(el);
+        struct uci_option *mac_option;
+        struct uci_element *mac_element;
+        const char *id, *path, *target;
+        size_t mac_count = 0;
+        bool enabled;
+        json_object *item;
+        if (strcmp(option(ctx, section, "r3g_managed", ""), "1") ||
+            strcmp(option(ctx, section, "r3g_kind", ""), "mac-access")) continue;
+        if (strcmp(section->type, "rule") ||
+            !v_identifier(section->e.name) || strncmp(section->e.name, "r3g_mac_", 8) ||
+            !firewall_mac_access_options_safe(section, e) ||
+            !firewall_mac_enabled(ctx, section, &enabled, e))
+            return fail(e, 409, "unsupported_mac_access",
+                        "A managed MAC firewall rule is malformed and cannot be represented safely.");
+        id = section->e.name;
+        if (strcmp(option(ctx, section, "name", ""), id) ||
+            strcmp(option(ctx, section, "src", ""), "lan"))
+            return fail(e, 409, "unsupported_mac_access",
+                        "A managed MAC rule is outside the supported LAN firewall scope.");
+        if (!strcmp(option(ctx, section, "dest", ""), "wan")) path = "forward";
+        else if (!*option(ctx, section, "dest", "")) path = "input";
+        else
+            return fail(e, 409, "unsupported_mac_access",
+                        "A managed MAC rule has an unsupported destination scope.");
+        target = option(ctx, section, "target", "");
+        if (strcmp(option(ctx, section, "proto", ""), "all") ||
+            (strcmp(target, "DROP") && strcmp(target, "drop")))
+            return fail(e, 409, "unsupported_mac_access",
+                        "A managed MAC rule must be an all-protocol routed-IP drop rule.");
+        mac_option = uci_lookup_option(ctx, section, "src_mac");
+        if (!mac_option || mac_option->type != UCI_TYPE_LIST)
+            return fail(e, 409, "unsupported_mac_access",
+                        "A managed MAC rule must contain exactly one native source-MAC list entry.");
+        uci_foreach_element(&mac_option->v.list, mac_element) {
+            mac_count++;
+            if (!v_mac(mac_element->name))
+                return fail(e, 409, "unsupported_mac_access",
+                            "A managed MAC rule contains an invalid source-MAC address.");
+            id = mac_element->name;
+        }
+        if (mac_count != 1)
+            return fail(e, 409, "unsupported_mac_access",
+                        "A managed MAC rule must contain exactly one source-MAC address.");
+        if (++count > MAX_FIREWALL_MAC_ACCESS)
+            return fail(e, 409, "too_many_mac_access", "At most 32 routed-IP MAC deny rules are supported.");
+        item = json_object_new_object();
+        add_string(item, "id", section->e.name);
+        add_string(item, "mac", id);
+        add_string(item, "path", path);
+        add_bool(item, "enabled", enabled);
+        json_object_array_add(array, item);
+    }
+    return true;
+}
+
+static bool firewall_zone_network_add(const char *name, size_t length, bool lan_zone,
+                                      bool *lan_network, bool *wan_network)
+{
+    if (lan_zone && length == 3 && !strncmp(name, "lan", length)) {
+        *lan_network = true;
+        return true;
+    }
+    if (lan_zone && length == 8 && !strncmp(name, "r3g_lan2", length))
+        return true;
+    if (!lan_zone && length == 3 && !strncmp(name, "wan", length)) {
+        *wan_network = true;
+        return true;
+    }
+    if (!lan_zone && length == 4 && !strncmp(name, "wan6", length)) {
+        *wan_network = true;
+        return true;
+    }
+    return false;
+}
+
+static bool firewall_zone_networks_safe(struct uci_context *ctx, struct uci_section *zone,
+                                        bool lan_zone, bool *lan_network, bool *wan_network,
+                                        struct api_error *e)
+{
+    struct uci_option *networks = uci_lookup_option(ctx, zone, "network");
+    struct uci_element *el;
+    size_t count = 0;
+    if (uci_lookup_option(ctx, zone, "device") || !networks ||
+        (networks->type != UCI_TYPE_STRING && networks->type != UCI_TYPE_LIST))
+        return fail(e, 409, "unsupported_mac_access",
+                    "A firewall zone has a missing or ambiguous network/device binding.");
+    if (networks->type == UCI_TYPE_LIST) {
+        uci_foreach_element(&networks->v.list, el) {
+            count++;
+            if (!firewall_zone_network_add(el->name, strlen(el->name), lan_zone,
+                                           lan_network, wan_network))
+                return fail(e, 409, "unsupported_mac_access",
+                            "A firewall zone contains a network outside the supported LAN/WAN scope.");
+        }
+    } else {
+        const char *raw = networks->v.string;
+        while (*raw) {
+            const char *start;
+            size_t length;
+            while (isspace((unsigned char)*raw)) raw++;
+            if (!*raw) break;
+            start = raw;
+            while (*raw && !isspace((unsigned char)*raw)) raw++;
+            length = (size_t)(raw - start);
+            count++;
+            if (!firewall_zone_network_add(start, length, lan_zone,
+                                           lan_network, wan_network))
+                return fail(e, 409, "unsupported_mac_access",
+                            "A firewall zone contains a network outside the supported LAN/WAN scope.");
+        }
+    }
+    if (!count || (lan_zone && !*lan_network) || (!lan_zone && !*wan_network))
+        return fail(e, 409, "unsupported_mac_access",
+                    "A firewall zone does not have the required supported LAN/WAN network binding.");
+    return true;
+}
+
+static bool firewall_mac_zone_options_safe(struct uci_context *ctx,
+                                           struct uci_section *zone,
+                                           struct api_error *e)
+{
+    static const char *const unsupported[] = {
+        "device", "subnet", "extra", "extra_src", "extra_dest", NULL
+    };
+    struct uci_option *family = uci_lookup_option(ctx, zone, "family");
+    for (size_t i = 0; unsupported[i]; i++) {
+        if (uci_lookup_option(ctx, zone, unsupported[i]))
+            return fail(e, 409, "unsupported_mac_access",
+                        "A firewall zone has a device, subnet or extra selector outside the supported scope.");
+    }
+    if (family && (family->type != UCI_TYPE_STRING ||
+                   strcmp(family->v.string, "any")))
+        return fail(e, 409, "unsupported_mac_access",
+                    "A firewall zone family restriction cannot guarantee both IPv4 and IPv6 scope.");
+    return true;
+}
+
+static bool firewall_mac_zone_safe(struct uci_context *ctx, struct uci_package *p,
+                                   bool need_wan, struct api_error *e)
+{
+    struct uci_element *el;
+    size_t lan_count = 0, wan_count = 0, named_wan_count = 0;
+    uci_foreach_element(&p->sections, el) {
+        struct uci_section *zone = uci_to_section(el);
+        const char *name;
+        bool lan_network = false, wan_network = false;
+        bool enabled;
+        if (!strcmp(zone->type, "include")) {
+            if (!firewall_mac_enabled(ctx, zone, &enabled, e)) return false;
+            if (enabled)
+                return fail(e, 409, "unsupported_mac_access",
+                            "An active firewall include may add rules outside the checked UCI rule inventory.");
+            continue;
+        }
+        if (strcmp(zone->type, "zone")) continue;
+        if (!firewall_mac_enabled(ctx, zone, &enabled, e)) return false;
+        if (!enabled) continue;
+        name = option(ctx, zone, "name", "");
+        if (strcmp(name, "lan") && strcmp(name, "wan"))
+            return fail(e, 409, "unsupported_mac_access",
+                        "An additional or unrecognized firewall zone may overlap the supported LAN path.");
+        if (!firewall_mac_zone_options_safe(ctx, zone, e) ||
+            !firewall_zone_networks_safe(ctx, zone, !strcmp(name, "lan"),
+                                         &lan_network, &wan_network, e))
+            return false;
+        if (!strcmp(name, "lan")) {
+            if (!lan_network)
+                return fail(e, 409, "unsupported_mac_access",
+                            "The LAN firewall zone is not bound to the verified LAN network.");
+            lan_count++;
+        } else {
+            if (!wan_network)
+                return fail(e, 409, "unsupported_mac_access",
+                            "The WAN firewall zone is not bound to a WAN network.");
+            wan_count++;
+            named_wan_count++;
+        }
+    }
+    if (lan_count != 1 || wan_count > 1 ||
+        (need_wan && (wan_count != 1 || named_wan_count != 1)))
+        return fail(e, 409, "unsupported_mac_access",
+                    "MAC denies require one unambiguous fw4 LAN zone and, for forwarded scope, a unique WAN-network zone named wan.");
+    return true;
+}
+
+static bool firewall_mac_access_conflicts(struct uci_context *ctx, struct uci_package *p,
+                                          const struct firewall_mac_access_value *rows,
+                                          size_t count, struct api_error *e)
+{
+    struct uci_element *el;
+    for (size_t i = 0; i < count; i++) {
+        for (size_t j = 0; j < i; j++) {
+            if (!strcasecmp(rows[i].mac, rows[j].mac) &&
+                !strcmp(rows[i].path, rows[j].path))
+                return invalid(e, "A MAC may have at most one deny row per routed firewall path.");
+        }
+    }
+    uci_foreach_element(&p->sections, el) {
+        struct uci_section *section = uci_to_section(el);
+        struct uci_option *mac_option;
+        struct uci_option *target_option, *source_option, *destination_option;
+        struct uci_element *mac_element;
+        bool enabled;
+        const char *source, *destination;
+        if (strcmp(section->type, "rule") ||
+            (!strcmp(option(ctx, section, "r3g_managed", ""), "1") &&
+             !strcmp(option(ctx, section, "r3g_kind", ""), "mac-access"))) continue;
+        if (!firewall_mac_enabled(ctx, section, &enabled, e)) return false;
+        if (!enabled) continue;
+        target_option = uci_lookup_option(ctx, section, "target");
+        if (target_option && target_option->type != UCI_TYPE_STRING)
+            return fail(e, 409, "unsupported_mac_access",
+                        "An external firewall rule has a malformed target type.");
+        if (strcasecmp(option(ctx, section, "target", ""), "ACCEPT")) continue;
+        source_option = uci_lookup_option(ctx, section, "src");
+        destination_option = uci_lookup_option(ctx, section, "dest");
+        if ((source_option && source_option->type != UCI_TYPE_STRING) ||
+            (destination_option && destination_option->type != UCI_TYPE_STRING))
+            return fail(e, 409, "unsupported_mac_access",
+                        "An external firewall ACCEPT rule has a malformed zone scope.");
+        source = option(ctx, section, "src", "");
+        destination = option(ctx, section, "dest", "");
+        for (size_t i = 0; i < count; i++) {
+            bool scope_match = !*source || !strcmp(source, "*") || !strcmp(source, "lan");
+            bool path_match = !strcmp(rows[i].path, "input")
+                ? !*destination
+                : (!strcmp(destination, "*") || !strcmp(destination, "wan"));
+            bool mac_match = false;
+            if (!rows[i].enabled || !scope_match || !path_match) continue;
+            mac_option = uci_lookup_option(ctx, section, "src_mac");
+            if (!mac_option) mac_match = true;
+            else if (mac_option->type == UCI_TYPE_STRING) {
+                const char *raw = mac_option->v.string;
+                size_t parsed = 0;
+                while (*raw) {
+                    const char *start;
+                    size_t length;
+                    char mac[18];
+                    while (isspace((unsigned char)*raw)) raw++;
+                    if (!*raw) break;
+                    start = raw;
+                    while (*raw && !isspace((unsigned char)*raw)) raw++;
+                    length = (size_t)(raw - start);
+                    if (length != 17)
+                        return fail(e, 409, "unsupported_mac_access",
+                                    "An external firewall rule has an unsupported source-MAC representation.");
+                    memcpy(mac, start, length);
+                    mac[length] = 0;
+                    parsed++;
+                    if (!v_mac(mac))
+                        return fail(e, 409, "unsupported_mac_access",
+                                    "An external firewall rule has an invalid source-MAC address.");
+                    if (!strcasecmp(mac, rows[i].mac)) mac_match = true;
+                }
+                if (!parsed) mac_match = true;
+            } else if (mac_option->type == UCI_TYPE_LIST) {
+                size_t parsed = 0;
+                uci_foreach_element(&mac_option->v.list, mac_element) {
+                    parsed++;
+                    if (!v_mac(mac_element->name))
+                        return fail(e, 409, "unsupported_mac_access",
+                                    "An external firewall rule has an invalid source-MAC address.");
+                    if (!strcasecmp(mac_element->name, rows[i].mac)) mac_match = true;
+                }
+                if (!parsed) mac_match = true;
+            } else {
+                return fail(e, 409, "unsupported_mac_access",
+                            "An external firewall rule has a malformed source-MAC type.");
+            }
+            if (mac_match)
+                return fail(e, 409, "mac_access_conflict",
+                            "An external fw4 ACCEPT rule can override a requested MAC deny on this IP path.");
+        }
+    }
+    return true;
+}
+
 static json_object *get_firewall(struct uci_context *ctx, struct api_error *e)
 {
     const char *const argv[] = { "/etc/init.d/firewall", "enabled", NULL };
     struct uci_package *p = load_package(ctx, "firewall", e);
     struct uci_section *defaults;
     struct uci_element *el;
-    json_object *root, *zones;
+    json_object *root, *zones, *mac_access, *mac_capability, *connection_capability;
     char input[80] = "", forward[80] = "";
     size_t nz = 0;
     int rc;
@@ -1788,7 +2840,158 @@ static json_object *get_firewall(struct uci_context *ctx, struct api_error *e)
     /* Actual effective policies, not security guarantees or editable fields. */
     add_string(root, "wan_input", *input ? input : "UNKNOWN");
     add_string(root, "wan_forward", *forward ? forward : "UNKNOWN");
+    mac_access = json_object_new_array();
+    if (!firewall_mac_access_get(ctx, p, mac_access, e)) {
+        json_object_put(mac_access);
+        json_object_put(root);
+        return NULL;
+    }
+    mac_capability = json_object_new_object();
+    {
+        struct api_error input_error = {0}, forward_error = {0};
+        bool input_available = firewall_mac_zone_safe(ctx, p, false, &input_error);
+        bool forward_available = firewall_mac_zone_safe(ctx, p, true, &forward_error);
+        for (size_t i = 0; i < json_object_array_length(mac_access); i++) {
+            json_object *item = json_object_array_get_idx(mac_access, i);
+            struct firewall_mac_access_value row = {
+                .id = jstr(item, "id"),
+                .mac = jstr(item, "mac"),
+                .path = jstr(item, "path"),
+                .enabled = jbool(item, "enabled", false),
+                .section = NULL
+            };
+            bool input_path = !strcmp(row.path, "input");
+            bool *path_available = input_path ? &input_available : &forward_available;
+            struct api_error *path_error = input_path ? &input_error : &forward_error;
+            if (row.enabled && *path_available &&
+                !firewall_mac_access_conflicts(ctx, p, &row, 1, path_error))
+                *path_available = false;
+        }
+        bool available = input_available || forward_available;
+        add_bool(mac_capability, "available", available);
+        add_bool(mac_capability, "input_available", input_available);
+        add_bool(mac_capability, "forward_available", forward_available);
+        add_string(mac_capability, "reason", available ? "" :
+                   "Neither supported routed-IP path has a verifiable zone configuration without known rule conflicts.");
+        add_string(mac_capability, "input_reason", input_available ? "" :
+                   (input_error.message[0] ? input_error.message :
+                    "An unambiguous fw4 LAN zone is required."));
+        add_string(mac_capability, "forward_reason", forward_available ? "" :
+                   (forward_error.message[0] ? forward_error.message :
+                    "A unique WAN-network zone named wan is required."));
+        add_string(mac_capability, "scope", "Each row selects only the router-routed IPv4/IPv6 input path or LAN-to-WAN forward path.");
+        add_string(mac_capability, "limitation",
+                   "Enabled describes saved configuration, not verified enforcement. Runtime ubus-generated rules and nftables.d custom rules are not inspected. This is not AP, ARP, same-VLAN, same-L2/bridge or hardware-switched isolation, and MAC addresses can be spoofed. Established conntrack or flow-offloaded traffic may bypass a later deny; this API does not promise full device isolation.");
+    }
+    json_object_object_add(root, "mac_access", mac_access);
+    json_object_object_add(root, "mac_access_capability", mac_capability);
+    connection_capability = json_object_new_object();
+    add_bool(connection_capability, "available", false);
+    add_bool(connection_capability, "writable", false);
+    add_int(connection_capability, "max_entries", 0);
+    add_int(connection_capability, "requested_max_entries", 32);
+    add_string(connection_capability, "reason",
+               "The pinned kernel include/netfilter.mk lacks NFT_CONNLIMIT/NF_CONNCOUNT mappings, and the dependent packages are blocked. Connection-limit enforcement is unavailable; packet-rate limiting is not a substitute.");
+    add_string(connection_capability, "scope",
+               "Requested scope is router-forwarded new IPv4/IPv6 TCP/UDP conntrack flows only, with per-IP or aggregate counting.");
+    add_string(connection_capability, "limitation",
+               "No managed connection-limit rules are implemented, installed or enforced. This capability does not control same-L2/bridge traffic or existing flows.");
+    json_object_object_add(root, "connection_limits", json_object_new_array());
+    json_object_object_add(root, "connection_limits_capability", connection_capability);
     return root;
+}
+
+static bool firewall_mac_access_prepare(struct uci_context *ctx, struct uci_package *p,
+                                        json_object *array, struct api_error *e)
+{
+    static const char *const keys[] = { "id", "mac", "path", "enabled", NULL };
+    struct firewall_mac_access_value rows[MAX_FIREWALL_MAC_ACCESS];
+    json_object *current = json_object_new_array();
+    struct uci_element *el, *tmp;
+    size_t count;
+    bool need_wan = false;
+    if (!array || !json_object_is_type(array, json_type_array) ||
+        (count = json_object_array_length(array)) > MAX_FIREWALL_MAC_ACCESS) {
+        json_object_put(current);
+        return invalid(e, "At most 32 routed-IP MAC deny rules are supported.");
+    }
+    if (!firewall_mac_access_get(ctx, p, current, e)) {
+        json_object_put(current);
+        return false;
+    }
+    json_object_put(current);
+    for (size_t i = 0; i < count; i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        const char *id, *mac, *path;
+        bool enabled;
+        if (!object_keys(item, keys, e) ||
+            !string_field(item, "id", "", &id, e) ||
+            !string_field(item, "mac", "", &mac, e) ||
+            !string_field(item, "path", "", &path, e) ||
+            !bool_field(item, "enabled", true, &enabled, e)) return false;
+        if (!v_identifier(id) || strncmp(id, "r3g_mac_", 8) || !v_mac(mac) ||
+            (strcmp(path, "input") && strcmp(path, "forward")))
+            return invalid(e, "MAC firewall denies require a stable r3g_mac_ ID, a unicast MAC, and input or forward path.");
+        if (!strcmp(path, "forward")) need_wan = true;
+        for (size_t j = 0; j < i; j++)
+            if (!strcmp(rows[j].id, id) ||
+                (!strcasecmp(rows[j].mac, mac) && !strcmp(rows[j].path, path)))
+                return invalid(e, "MAC firewall deny IDs and MAC/path pairs must be unique.");
+        rows[i].id = id;
+        rows[i].mac = mac;
+        rows[i].path = path;
+        rows[i].enabled = enabled;
+        rows[i].section = named_section(ctx, p, id, "rule");
+        if (uci_lookup_section(ctx, p, id) &&
+            (!rows[i].section ||
+             strcmp(option(ctx, rows[i].section, "r3g_managed", ""), "1") ||
+             strcmp(option(ctx, rows[i].section, "r3g_kind", ""), "mac-access")))
+            return fail(e, 409, "mac_access_conflict",
+                        "A non-managed firewall section already uses a MAC deny ID.");
+        if (rows[i].section &&
+            !firewall_mac_access_options_safe(rows[i].section, e))
+            return false;
+    }
+    if (count && (!firewall_mac_zone_safe(ctx, p, need_wan, e) ||
+                  !firewall_mac_access_conflicts(ctx, p, rows, count, e)))
+        return false;
+    uci_foreach_element_safe(&p->sections, tmp, el) {
+        struct uci_section *section = uci_to_section(el);
+        bool keep = false;
+        if (strcmp(option(ctx, section, "r3g_managed", ""), "1") ||
+            strcmp(option(ctx, section, "r3g_kind", ""), "mac-access")) continue;
+        for (size_t i = 0; i < count; i++)
+            if (rows[i].section == section || !strcmp(rows[i].id, section->e.name))
+                keep = true;
+        if (!keep && !delete_section(ctx, section, e)) return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        struct uci_section *section = rows[i].section;
+        if (!section) {
+            struct uci_ptr rename;
+            if (uci_add_section(ctx, p, "rule", &section) != UCI_OK)
+                return fail(e, 500, "uci_set_failed", "Cannot create a routed-IP MAC deny rule.");
+            rename = option_ptr(ctx, section, NULL, NULL);
+            rename.value = rows[i].id;
+            if (uci_rename(ctx, &rename) != UCI_OK)
+                return fail(e, 500, "uci_set_failed", "Cannot assign a stable MAC deny rule ID.");
+            rows[i].section = section;
+        }
+        if (!set_option(ctx, section, "name", rows[i].id, e) ||
+            !set_option(ctx, section, "r3g_managed", "1", e) ||
+            !set_option(ctx, section, "r3g_kind", "mac-access", e) ||
+            !set_option(ctx, section, "src", "lan", e) ||
+            (!strcmp(rows[i].path, "forward")
+                ? !set_option(ctx, section, "dest", "wan", e)
+                : !delete_option(ctx, section, "dest", e)) ||
+            !set_option(ctx, section, "proto", "all", e) ||
+            !set_option(ctx, section, "target", "DROP", e) ||
+            !set_option(ctx, section, "enabled", rows[i].enabled ? "1" : "0", e) ||
+            !delete_option(ctx, section, "src_mac", e) ||
+            !add_list(ctx, section, "src_mac", rows[i].mac, e))
+            return false;
+    }
+    return true;
 }
 
 static bool nat_string_option(struct uci_context *ctx, struct uci_section *section,
@@ -2061,7 +3264,32 @@ static bool nat_managed_rule(struct uci_context *ctx, struct uci_section *sectio
     return section && !strcmp(section->type, "redirect") &&
            !strcmp(option(ctx, section, "r3g_managed", ""), "1") &&
            ((kind = option(ctx, section, "r3g_kind", "")) &&
-            (!strcmp(kind, "nat") || !strcmp(kind, "nat-rule")));
+             (!strcmp(kind, "nat") || !strcmp(kind, "nat-rule")));
+}
+
+static bool nat_managed_options_safe(struct uci_context *ctx,
+                                     struct uci_section *section,
+                                     struct api_error *e)
+{
+    static const char *const allowed[] = {
+        "name", "r3g_managed", "r3g_kind", "family", "target", "src",
+        "src_dport", "dest", "dest_ip", "dest_port", "enabled",
+        "reflection", "proto", NULL
+    };
+    struct uci_element *el;
+    uci_foreach_element(&section->options, el) {
+        struct uci_option *value = uci_to_option(el);
+        size_t i;
+        for (i = 0; allowed[i] && strcmp(allowed[i], el->name); i++) {}
+        if (!allowed[i] ||
+            (!strcmp(el->name, "proto") ?
+             (value->type != UCI_TYPE_STRING && value->type != UCI_TYPE_LIST) :
+             value->type != UCI_TYPE_STRING))
+            return fail(e, 409, "unsupported_nat",
+                        "A managed firewall redirect contains an unsupported option or representation.");
+    }
+    (void)ctx;
+    return true;
 }
 
 static bool nat_managed_dmz(struct uci_context *ctx, struct uci_section *section)
@@ -2080,7 +3308,8 @@ static bool nat_add_rule_json(struct uci_context *ctx, struct uci_section *secti
     char protocol[8];
     bool enabled, reflection;
     json_object *rule = json_object_new_object();
-    if (!v_identifier(section->e.name) ||
+    if (!nat_managed_options_safe(ctx, section, e) ||
+        !v_identifier(section->e.name) ||
         !nat_string_option(ctx, section, "name", &name) ||
         !nat_string_option(ctx, section, "src", &src_zone) ||
         !nat_string_option(ctx, section, "src_dport", &src_port) ||
@@ -2139,7 +3368,8 @@ static bool nat_read_dmz(struct uci_context *ctx, struct uci_section *section,
     const char *src, *src_port, *dest, *dest_ip, *dest_port, *family, *target;
     char protocol[8];
     bool enabled, reflection;
-    if (!nat_string_option(ctx, section, "src", &src) ||
+    if (!nat_managed_options_safe(ctx, section, e) ||
+        !nat_string_option(ctx, section, "src", &src) ||
         !nat_string_option(ctx, section, "src_dport", &src_port) ||
         !nat_string_option(ctx, section, "dest", &dest) ||
         !nat_string_option(ctx, section, "dest_ip", &dest_ip) ||
@@ -2252,7 +3482,7 @@ static const struct ddns_provider_cap ddns_provider_caps[] = {
     { "aliyun", "阿里云", "", NULL,
       "No pinned ddns-scripts Aliyun provider/package is available.", false },
     { "custom", "自定义", "", NULL,
-      "Custom HTTPS updates require the pinned ddns-scripts core, curl and CA bundle.", true }
+      "Custom HTTPS updates require the pinned ddns-scripts core, curl and CA bundle.", false }
 };
 
 static bool ddns_directory(const char *path)
@@ -2462,6 +3692,7 @@ static bool ddns_add_service_json(struct uci_context *ctx, struct uci_package *n
     const char *name, *lookup_host;
     char host[254];
     int provider;
+    bool use_ipv6, enabled;
     json_object *item;
     if (!v_identifier(section->e.name) ||
         !ddns_service_string(ctx, section, "service_name", "", &service, 64, e) ||
@@ -2483,6 +3714,10 @@ static bool ddns_add_service_json(struct uci_context *ctx, struct uci_package *n
         strcmp(ip_source, "network"))
         return fail(e, 409, "ddns_invalid_service",
                     "A DDNS service contains an invalid provider, domain, interface or address source.");
+    if (!nat_bool_option(ctx, section, "use_ipv6", false, &use_ipv6) ||
+        !nat_bool_option(ctx, section, "enabled", false, &enabled))
+        return fail(e, 409, "ddns_invalid_service",
+                    "A DDNS service has an invalid address-family or enabled option.");
     item = json_object_new_object();
     if (!item) return fail(e, 500, "out_of_memory", "Cannot build DDNS status.");
     add_string(item, "id", section->e.name);
@@ -2492,8 +3727,14 @@ static bool ddns_add_service_json(struct uci_context *ctx, struct uci_package *n
     add_string(item, "ip_source", ip_source);
     add_string(item, "interface", interface);
     add_string(item, "ip_network", network_name);
-    add_bool(item, "use_ipv6", option_bool(ctx, section, "use_ipv6", false));
-    add_bool(item, "enabled", option_bool(ctx, section, "enabled", false));
+    add_bool(item, "use_ipv6", use_ipv6);
+    add_string(item, "record_type",
+               use_ipv6 && !ddns_provider_caps[provider].ipv6 ? "unavailable" :
+               use_ipv6 ? "AAAA" : "A");
+    add_bool(item, "enabled", enabled);
+    add_bool(item, "available", ddns_provider_available((size_t)provider));
+    add_bool(item, "family_supported",
+             !use_ipv6 || ddns_provider_caps[provider].ipv6);
     add_string(item, "lookup_host", lookup_host);
     /* No DDNS runtime evidence is read from credentials/logs or invented from
      * R3G UCI options.  A successful save is not a successful DNS update. */
@@ -2506,6 +3747,10 @@ static bool ddns_add_service_json(struct uci_context *ctx, struct uci_package *n
     add_bool(item, "update_url_set", *option(ctx, section, "update_url", ""));
     add_bool(item, "username_set", *option(ctx, section, "username", ""));
     add_bool(item, "password_set", *option(ctx, section, "password", ""));
+    add_bool(item, "token_id_set", !strcmp(ddns_provider_caps[provider].id, "dnspod") &&
+             *option(ctx, section, "username", ""));
+    add_bool(item, "token_key_set", !strcmp(ddns_provider_caps[provider].id, "dnspod") &&
+             *option(ctx, section, "password", ""));
     add_bool(item, "token_set", !strcmp(ddns_provider_caps[provider].id, "cloudflare") &&
              !strcmp(option(ctx, section, "username", ""), "Bearer") &&
              *option(ctx, section, "password", ""));
@@ -2668,6 +3913,7 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
     static const char *const servicekeys[] = {
         "id", "name", "provider", "domain", "ip_source", "interface", "ip_network",
         "use_ipv6", "enabled", "lookup_host", "username", "password", "token",
+        "token_id", "token_key",
         "username_clear", "password_clear", "token_clear", "update_url",
         "update_url_clear", NULL
     };
@@ -2691,9 +3937,11 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
         struct uci_section *section = NULL;
         const char *id, *name, *provider_id, *domain, *ip_source;
         const char *interface, *binding, *lookup, *username = "", *password = "", *token = "";
+        const char *token_id = "", *token_key = "";
         const char *update_url = "";
         bool enabled, use_ipv6, clear_user, clear_password, clear_token, clear_url;
-        bool user_present, password_present, token_present, url_present;
+        bool user_present, password_present, token_present, token_id_present;
+        bool token_key_present, url_present;
         char user[257], secret[257], url[256], host[254];
         int provider;
         if (!object_keys(item, servicekeys, e) ||
@@ -2743,20 +3991,31 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
         if (password_present && !string_value(value, &password, e)) return false;
         token_present = json_object_object_get_ex(item, "token", &value);
         if (token_present && !string_value(value, &token, e)) return false;
+        token_id_present = json_object_object_get_ex(item, "token_id", &value);
+        if (token_id_present && !string_value(value, &token_id, e)) return false;
+        token_key_present = json_object_object_get_ex(item, "token_key", &value);
+        if (token_key_present && !string_value(value, &token_key, e)) return false;
         url_present = json_object_object_get_ex(item, "update_url", &value);
         if (url_present && !string_value(value, &update_url, e)) return false;
         if (!ddns_credential_valid(username) || !ddns_credential_valid(password) ||
-            !ddns_credential_valid(token) || strlen(update_url) > 255 ||
+            !ddns_credential_valid(token) || !ddns_credential_valid(token_id) ||
+            !ddns_credential_valid(token_key) || strlen(update_url) > 255 ||
             (password_present && token_present) ||
             (token_present && strcmp(provider_id, "cloudflare")) ||
+            ((token_id_present || token_key_present) && strcmp(provider_id, "dnspod")) ||
+            (token_id_present && user_present) ||
+            (token_key_present && password_present) ||
             (clear_user && user_present && *username) ||
-            ((clear_password || clear_token) && (*password || *token)) ||
+            (clear_user && token_id_present && *token_id) ||
+            ((clear_password || clear_token) && (*password || *token || *token_key)) ||
             (clear_url && *update_url))
             return invalid(e, "DDNS credentials contain unsupported characters, conflicting aliases or set/clear flags.");
         snprintf(user, sizeof(user), "%s", clear_user ? "" :
+                 token_id_present && *token_id ? token_id :
                  user_present && *username ? username : option(ctx, section, "username", ""));
         snprintf(secret, sizeof(secret), "%s", clear_password || clear_token ? "" :
                  token_present && *token ? token :
+                 token_key_present && *token_key ? token_key :
                  password_present && *password ? password : option(ctx, section, "password", ""));
         if (token_present && *token) snprintf(user, sizeof(user), "%s", "Bearer");
         snprintf(url, sizeof(url), "%s", clear_url ? "" :
@@ -2813,6 +4072,223 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
     return true;
 }
 
+static bool ntp_shell_safe(const char *value)
+{
+    if (!value || !*value || strlen(value) > 253) return false;
+    for (const unsigned char *p = (const unsigned char *)value; *p; p++)
+        if (*p <= 32 || *p >= 127 || strchr(";|&$'\"`<>\\{}!*()[]?", *p))
+            return false;
+    return true;
+}
+
+static bool ntp_domain_valid(const char *value)
+{
+    const char *p = value, *start;
+    size_t length;
+    if (!value || !*value || strlen(value) > 253 || value[strlen(value) - 1] == '.')
+        return false;
+    while (*p) {
+        start = p;
+        while (*p && *p != '.') p++;
+        length = (size_t)(p - start);
+        if (!length || length > 63 || start[0] == '-' || start[length - 1] == '-')
+            return false;
+        for (size_t i = 0; i < length; i++)
+            if (!isalnum((unsigned char)start[i]) && start[i] != '-') return false;
+        if (*p) p++;
+    }
+    return true;
+}
+
+static bool ntp_server_valid(const char *value)
+{
+    return ntp_shell_safe(value) &&
+           (ipv4_unicast(value) || ipv6_unicast(value) || ntp_domain_valid(value));
+}
+
+static bool ntp_fixed_executable(const char *path)
+{
+    struct stat st;
+    return path && stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+           st.st_uid == geteuid() && (st.st_mode & 0111) &&
+           !(st.st_mode & 0022);
+}
+
+static bool ntp_runtime_available(char *reason, size_t capacity)
+{
+    struct stat st;
+    char script[65536];
+    static const char *const required[] = {
+        "PROG=/usr/sbin/ntpd",
+        "timeserver",
+        "'server:list(host)'",
+        "'enabled:bool:",
+        "'enable_server:bool:",
+        "'use_dhcp:bool:",
+        "'dhcp_interface:list(string)'",
+        "'interface:string'",
+        "procd_append_param command -p",
+        "procd_append_param command -I",
+        "procd_append_param netdev",
+        NULL
+    };
+    if (!reason || !capacity) return false;
+    reason[0] = 0;
+    if (lstat("/etc/init.d/sysntpd", &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & 0022) || access("/etc/init.d/sysntpd", X_OK) != 0 ||
+        !read_text("/etc/init.d/sysntpd", script, sizeof(script))) {
+        snprintf(reason, capacity, "%s", "The fixed /etc/init.d/sysntpd service is unavailable or unsafe.");
+        return false;
+    }
+    if (!ntp_fixed_executable("/usr/sbin/ntpd")) {
+        snprintf(reason, capacity, "%s", "The fixed /usr/sbin/ntpd BusyBox executable is unavailable or unsafe.");
+        return false;
+    }
+    for (size_t i = 0; required[i]; i++) {
+        if (!strstr(script, required[i])) {
+            snprintf(reason, capacity, "%s",
+                     "The installed sysntpd script does not expose the supported BusyBox NTP fields.");
+            return false;
+        }
+    }
+    return true;
+}
+
+static void ntp_capability_set(json_object *root, bool available, const char *reason)
+{
+    json_object *capability = json_object_new_object();
+    const char *message = available ? "" : (reason && *reason ? reason : "NTP is unavailable.");
+    add_bool(root, "available", available);
+    add_string(root, "reason", message);
+    add_bool(capability, "available", available);
+    add_string(capability, "reason", message);
+    add_string(capability, "implementation", "busybox-ntpd");
+    add_int(capability, "max_servers", MAX_NTP_SERVERS);
+    add_bool(capability, "server_mode_lan_only", true);
+    json_object_object_add(root, "capability", capability);
+}
+
+static bool ntp_lan_ready(struct uci_context *ctx, struct uci_package *network,
+                          const char **ip, const char **mask, struct api_error *e)
+{
+    struct uci_section *lan;
+    char device[64];
+    if (!network || !(lan = named_section(ctx, network, "lan", "interface")) ||
+        option_bool(ctx, lan, "disabled", false) ||
+        strcmp(option(ctx, lan, "proto", ""), "static") ||
+        !v_lan_pair(option(ctx, lan, "ipaddr", ""), option(ctx, lan, "netmask", "")) ||
+        !device_name(ctx, network, lan, device, sizeof(device), 0))
+        return fail(e, 409, "ntp_unavailable",
+                    "An enabled, static and physically identified LAN management interface is required.");
+    *ip = option(ctx, lan, "ipaddr", "");
+    *mask = option(ctx, lan, "netmask", "");
+    return true;
+}
+
+static bool ntp_logical_interface_valid(struct uci_context *ctx, struct uci_package *network,
+                                        const char *value, bool lan_only,
+                                        struct api_error *e)
+{
+    static const char *const allowed[] = { "lan", "wan", "wan6", NULL };
+    struct uci_section *iface;
+    char device[64];
+    bool known = false;
+    if (!value || !*value || !v_identifier(value))
+        return fail(e, 400, "invalid_config", "NTP interface names must be existing logical interface identifiers.");
+    if (lan_only && strcmp(value, "lan"))
+        return fail(e, 409, "ntp_unavailable",
+                    "NTP server mode is restricted to the verified LAN management interface.");
+    for (size_t i = 0; allowed[i]; i++)
+        if (!strcmp(value, allowed[i])) known = true;
+    if (!known || !(iface = named_section(ctx, network, value, "interface")) ||
+        option_bool(ctx, iface, "disabled", false) ||
+        !device_name(ctx, network, iface, device, sizeof(device), 0))
+        return fail(e, 409, "ntp_unavailable",
+                    "The requested NTP interface is not an existing enabled logical interface.");
+    return true;
+}
+
+static bool ntp_append_value(json_object *array, const char *value, size_t maximum,
+                             bool server, struct api_error *e)
+{
+    if (!value || !*value || json_object_array_length(array) >= maximum ||
+        (server ? !ntp_server_valid(value) :
+                  (!v_identifier(value) || strlen(value) > 63)))
+        return invalid(e, server ? "NTP servers must be bounded hostnames or IP addresses." :
+                       "NTP DHCP interfaces must be bounded logical interface identifiers.");
+    for (size_t i = 0; i < json_object_array_length(array); i++)
+        if (!strcmp(json_object_get_string(json_object_array_get_idx(array, i)), value))
+            return invalid(e, server ? "Duplicate NTP servers are not allowed." :
+                           "Duplicate NTP DHCP interfaces are not allowed.");
+    json_object_array_add(array, json_object_new_string(value));
+    return true;
+}
+
+static bool ntp_uci_array(struct uci_context *ctx, struct uci_section *section,
+                          const char *key, json_object *array, size_t maximum,
+                          bool server, struct api_error *e)
+{
+    struct uci_option *o = uci_lookup_option(ctx, section, key);
+    struct uci_element *el;
+    if (!o) return true;
+    if (o->type == UCI_TYPE_STRING) {
+        const char *p = o->v.string;
+        while (*p) {
+            const char *start;
+            size_t length;
+            while (isspace((unsigned char)*p)) p++;
+            start = p;
+            while (*p && !isspace((unsigned char)*p)) p++;
+            length = (size_t)(p - start);
+            if (!length) continue;
+            if (length >= 254) return invalid(e, "An NTP list item is too long.");
+            {
+                char item[254];
+                memcpy(item, start, length);
+                item[length] = 0;
+                if (!ntp_append_value(array, item, maximum, server, e)) return false;
+            }
+        }
+    } else if (o->type == UCI_TYPE_LIST) {
+        uci_foreach_element(&o->v.list, el)
+            if (!ntp_append_value(array, el->name, maximum, server, e)) return false;
+    } else return invalid(e, "An NTP list option has an unsupported UCI type.");
+    return true;
+}
+
+static bool ntp_json_array(json_object *value, json_object *array, size_t maximum,
+                           bool server, struct api_error *e)
+{
+    if (!value || !json_object_is_type(value, json_type_array) ||
+        json_object_array_length(value) > maximum)
+        return invalid(e, server ? "At most four NTP servers are allowed." :
+                       "At most four NTP DHCP interfaces are allowed.");
+    for (size_t i = 0; i < json_object_array_length(value); i++) {
+        const char *item;
+        if (!string_value(json_object_array_get_idx(value, i), &item, e) ||
+            !ntp_append_value(array, item, maximum, server, e)) return false;
+    }
+    return true;
+}
+
+static bool ntp_servers_copy(struct uci_context *ctx, struct uci_section *section,
+                             char servers[MAX_NTP_SERVERS][254], size_t *count,
+                             struct api_error *e)
+{
+    json_object *array = json_object_new_array();
+    bool ok;
+    *count = 0;
+    ok = ntp_uci_array(ctx, section, "server", array, MAX_NTP_SERVERS, true, e);
+    if (ok) {
+        *count = json_object_array_length(array);
+        for (size_t i = 0; i < *count; i++)
+            snprintf(servers[i], 254, "%s",
+                     json_object_get_string(json_object_array_get_idx(array, i)));
+    }
+    json_object_put(array);
+    return ok;
+}
+
 static json_object *get_system(struct uci_context *ctx, struct api_error *e)
 {
     struct uci_package *p = load_package(ctx, "system", e);
@@ -2829,6 +4305,86 @@ static json_object *get_system(struct uci_context *ctx, struct api_error *e)
     add_string(root, "timezone", option(ctx, s, "timezone", "UTC0"));
     add_string(root, "zonename", option(ctx, s, "zonename", "UTC"));
     add_string(root, "description", option(ctx, s, "description", ""));
+    return root;
+}
+
+static json_object *get_ntp(struct uci_context *ctx, struct api_error *e)
+{
+    struct uci_package *system, *network;
+    struct uci_section *section;
+    json_object *root, *servers, *dhcp_interfaces;
+    struct api_error local = {0};
+    const char *interface, *lan_ip, *lan_mask;
+    char reason[256];
+    bool runtime, enabled, use_dhcp, enable_server;
+
+    runtime = ntp_runtime_available(reason, sizeof(reason));
+    root = json_object_new_object();
+    servers = json_object_new_array();
+    dhcp_interfaces = json_object_new_array();
+    add_bool(root, "enabled", true);
+    add_bool(root, "use_dhcp", true);
+    add_bool(root, "enable_server", false);
+    add_string(root, "interface", "");
+    json_object_object_add(root, "servers", servers);
+    json_object_object_add(root, "dhcp_interface", dhcp_interfaces);
+    ntp_capability_set(root, runtime, runtime ? "" : reason);
+    if (!runtime) return root;
+    if (!(system = load_optional_package(ctx, "system")) ||
+        !(section = named_section(ctx, system, "ntp", "timeserver"))) {
+        ntp_capability_set(root, false,
+                           "An existing system.timeserver ntp section is required.");
+        return root;
+    }
+    if (!(network = load_optional_package(ctx, "network")) ||
+        !ntp_lan_ready(ctx, network, &lan_ip, &lan_mask, &local)) {
+        ntp_capability_set(root, false, local.message[0] ? local.message :
+                           "The verified LAN management network is unavailable.");
+        return root;
+    }
+    (void)lan_ip;
+    (void)lan_mask;
+    if (!nat_bool_option(ctx, section, "enabled", true, &enabled) ||
+        !nat_bool_option(ctx, section, "use_dhcp", true, &use_dhcp) ||
+        !nat_bool_option(ctx, section, "enable_server", false, &enable_server) ||
+        ((uci_lookup_option(ctx, section, "interface") &&
+          uci_lookup_option(ctx, section, "interface")->type != UCI_TYPE_STRING))) {
+        ntp_capability_set(root, false, "The system.timeserver ntp boolean or interface options are malformed.");
+        return root;
+    }
+    interface = option(ctx, section, "interface", "");
+    if (*interface &&
+        !ntp_logical_interface_valid(ctx, network, interface, true, &local)) {
+        ntp_capability_set(root, false, local.message[0] ? local.message :
+                           "The configured NTP interface is unavailable.");
+        return root;
+    }
+    if (enable_server && strcmp(interface, "lan")) {
+        ntp_capability_set(root, false,
+                           "NTP server mode must be explicitly bound to the LAN management interface.");
+        return root;
+    }
+    if (!ntp_uci_array(ctx, section, "server", servers, MAX_NTP_SERVERS, true, &local) ||
+        !ntp_uci_array(ctx, section, "dhcp_interface", dhcp_interfaces,
+                       MAX_NTP_INTERFACES, false, &local)) {
+        ntp_capability_set(root, false, local.message[0] ? local.message :
+                           "The system.timeserver ntp list options are malformed.");
+        return root;
+    }
+    for (size_t i = 0; i < json_object_array_length(dhcp_interfaces); i++) {
+        const char *name = json_object_get_string(json_object_array_get_idx(dhcp_interfaces, i));
+        if (!ntp_logical_interface_valid(ctx, network, name, false, &local)) {
+            ntp_capability_set(root, false, local.message[0] ? local.message :
+                               "A configured NTP DHCP interface is unavailable.");
+            return root;
+        }
+    }
+    add_bool(root, "enabled", enabled);
+    add_bool(root, "use_dhcp", use_dhcp);
+    add_bool(root, "enable_server", enable_server);
+    add_string(root, "interface", interface);
+    ntp_capability_set(root, true, "");
+    (void)e;
     return root;
 }
 
@@ -3737,19 +5293,355 @@ static bool channel_valid(const char *s, const char *band)
     return false;
 }
 
-static bool prepare_wifi(struct uci_context *ctx, json_object *body,
-                           struct changes *ch, struct api_error *e)
+static bool wifi_ap_mac_options(struct uci_context *ctx, struct uci_section *iface,
+                                json_object *item, bool creating,
+                                struct api_error *e)
 {
-    static const char *const topkeys[] = { "radios", NULL };
-    static const char *const radiokeys[] = { "id", "channel", "country", "disabled", "interfaces", NULL };
-    static const char *const ifacekeys[] = { "id", "ssid", "encryption", "key", "disabled", NULL };
+    json_object *maclist;
+    const char *old_filter, *filter;
+    json_object *existing;
+    bool filter_present, list_present;
+    if (!wifi_macfilter_get(ctx, iface, &old_filter, e)) return false;
+    filter_present = json_object_object_get_ex(item, "macfilter", &existing);
+    if (filter_present) {
+        if (!string_value(existing, &filter, e)) return false;
+    } else filter = creating ? "disable" : old_filter;
+    if (strcmp(filter, "disable") && strcmp(filter, "allow") && strcmp(filter, "deny"))
+        return invalid(e, "Wireless MAC filter must be disable, allow or deny.");
+    list_present = json_object_object_get_ex(item, "maclist", &maclist);
+    if (!creating) {
+        json_object *current = json_object_new_array();
+        bool safe = wifi_maclist_get(ctx, iface, current, e);
+        json_object_put(current);
+        if (!safe) return false;
+    }
+    if (list_present && !wifi_maclist_json_valid(maclist, e)) return false;
+    if (filter_present && !set_option(ctx, iface, "macfilter", filter, e)) return false;
+    if (list_present) {
+        if (!replace_list(ctx, iface, "maclist", maclist, e)) return false;
+    } else if (creating && !delete_option(ctx, iface, "maclist", e)) return false;
+    return true;
+}
+
+static struct uci_section *wifi_add_ap(struct uci_context *ctx,
+                                       struct uci_package *p,
+                                       struct uci_section *radio,
+                                       json_object *item,
+                                       struct api_error *e)
+{
+    static const char *const keys[] = {
+        "id", "ssid", "encryption", "key", "disabled", "macfilter", "maclist", NULL
+    };
+    struct uci_section *iface = NULL;
+    struct uci_ptr ptr;
+    const char *id, *ssid, *enc, *key, *filter;
+    bool disabled;
+    json_object *maclist = NULL;
+    if (!object_keys(item, keys, e) ||
+        !string_field(item, "id", "", &id, e) ||
+        !string_field(item, "ssid", "", &ssid, e) ||
+        !string_field(item, "encryption", "psk2", &enc, e) ||
+        !string_field(item, "key", "", &key, e) ||
+        !string_field(item, "macfilter", "disable", &filter, e) ||
+        !bool_field(item, "disabled", false, &disabled, e)) return NULL;
+    if (json_object_object_get_ex(item, "maclist", &maclist) &&
+        !wifi_maclist_json_valid(maclist, e)) return NULL;
+    if (!v_identifier(id) || strncmp(id, "r3g_ap_", 7) ||
+        !radio || (strcmp(radio_band(ctx, radio), "2g") &&
+                   strcmp(radio_band(ctx, radio), "5g")) ||
+        !v_ssid(ssid) ||
+        (strcmp(enc, "psk2") && strcmp(enc, "sae-mixed") && strcmp(enc, "none")) ||
+        (!strcmp(enc, "none") ? *key != 0 : !v_wifi_key(key, enc)) ||
+        (strcmp(filter, "disable") && strcmp(filter, "allow") && strcmp(filter, "deny")))
+        { invalid(e, "New APs require an r3g_ap_ identifier, an existing 2.4/5 GHz radio, a valid SSID/security/key and a native MAC filter."); return NULL; }
+    if (uci_lookup_section(ctx, p, id)) {
+        fail(e, 409, "wifi_interface_conflict",
+             "A UCI section already uses the requested new AP identifier.");
+        return NULL;
+    }
+    if (uci_add_section(ctx, p, "wifi-iface", &iface) != UCI_OK) {
+        fail(e, 500, "uci_set_failed", "Cannot create a wireless AP section.");
+        return NULL;
+    }
+    ptr = option_ptr(ctx, iface, NULL, id);
+    if (uci_rename(ctx, &ptr) != UCI_OK) {
+        fail(e, 500, "uci_set_failed", "Cannot name the wireless AP section.");
+        return NULL;
+    }
+    if (!set_option(ctx, iface, "r3g_managed", "1", e) ||
+        !set_option(ctx, iface, "device", radio->e.name, e) ||
+        !set_option(ctx, iface, "mode", "ap", e) ||
+        !set_option(ctx, iface, "network", "lan", e) ||
+        !set_option(ctx, iface, "ssid", ssid, e) ||
+        !set_option(ctx, iface, "encryption", enc, e) ||
+        !set_option(ctx, iface, "disabled", disabled ? "1" : "0", e) ||
+        !set_option(ctx, iface, "macfilter", filter, e) ||
+        (*key && !set_option(ctx, iface, "key", key, e)) ||
+        (!*key && !delete_option(ctx, iface, "key", e)) ||
+        (maclist && !replace_list(ctx, iface, "maclist", maclist, e))) return NULL;
+    return iface;
+}
+
+static bool wifi_combined_validate(struct uci_context *ctx, struct uci_package *p,
+                                   json_object *array,
+                                   struct wifi_combined_value values[MAX_WIFI_APS_PER_RADIO],
+                                   size_t *count, struct api_error *e)
+{
+    static const char *const keys[] = {
+        "id", "interface_2g", "interface_5g", "ssid", "encryption", "key", "disabled", NULL
+    };
+    *count = 0;
+    if (!array || !json_object_is_type(array, json_type_array) ||
+        json_object_array_length(array) > MAX_WIFI_APS_PER_RADIO)
+        return invalid(e, "At most four dual-band combined Wi-Fi settings are supported.");
+    for (size_t i = 0; i < json_object_array_length(array); i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        struct wifi_combined_value *value = &values[i];
+        struct uci_section *radio_2g, *radio_5g;
+        const char *device_2g, *device_5g;
+        const char *old_key_2g, *old_key_5g;
+        if (!object_keys(item, keys, e) ||
+            !string_field(item, "id", "", &value->id, e) ||
+            !string_field(item, "interface_2g", "", &value->interface_2g, e) ||
+            !string_field(item, "interface_5g", "", &value->interface_5g, e) ||
+            !string_field(item, "ssid", "", &value->ssid, e) ||
+            !string_field(item, "encryption", "", &value->encryption, e) ||
+            !string_field(item, "key", "", &value->key, e) ||
+            !bool_field(item, "disabled", false, &value->disabled, e))
+            return false;
+        if (!v_identifier(value->id) || strncmp(value->id, "r3g_pair_", 9) ||
+            !v_identifier(value->interface_2g) || !v_identifier(value->interface_5g) ||
+            !strcmp(value->interface_2g, value->interface_5g) || !v_ssid(value->ssid) ||
+            (strcmp(value->encryption, "psk2") && strcmp(value->encryption, "sae-mixed") &&
+             strcmp(value->encryption, "none")) ||
+            (!strcmp(value->encryption, "none") && *value->key) ||
+            (*value->key && strcmp(value->encryption, "none") &&
+             !v_wifi_key(value->key, value->encryption)))
+            return invalid(e, "Combined Wi-Fi settings require valid IDs, SSID, security and key fields.");
+        value->ap_2g = named_section(ctx, p, value->interface_2g, "wifi-iface");
+        value->ap_5g = named_section(ctx, p, value->interface_5g, "wifi-iface");
+        if (!value->ap_2g || !value->ap_5g ||
+            !lan_ap(ctx, value->ap_2g, option(ctx, value->ap_2g, "device", "")) ||
+            !lan_ap(ctx, value->ap_5g, option(ctx, value->ap_5g, "device", "")))
+            return fail(e, 409, "unsupported_wifi",
+                        "Combined Wi-Fi settings may target only existing LAN AP interfaces.");
+        device_2g = option(ctx, value->ap_2g, "device", "");
+        device_5g = option(ctx, value->ap_5g, "device", "");
+        radio_2g = named_section(ctx, p, device_2g, "wifi-device");
+        radio_5g = named_section(ctx, p, device_5g, "wifi-device");
+        if (!radio_2g || !radio_5g || radio_2g == radio_5g ||
+            strcmp(radio_band(ctx, radio_2g), "2g") ||
+            strcmp(radio_band(ctx, radio_5g), "5g"))
+            return fail(e, 409, "unsupported_wifi",
+                        "Combined Wi-Fi settings require one existing 2.4 GHz and one existing 5 GHz radio.");
+        old_key_2g = option(ctx, value->ap_2g, "key", "");
+        old_key_5g = option(ctx, value->ap_5g, "key", "");
+        if (!*value->key && strcmp(value->encryption, "none") &&
+            (strcmp(old_key_2g, old_key_5g) || !v_wifi_key(old_key_2g, value->encryption)))
+            return invalid(e, "Combined Wi-Fi keys must be supplied when existing band keys differ or are invalid.");
+        for (size_t j = 0; j < i; j++) {
+            if (!strcmp(value->id, values[j].id) ||
+                !strcmp(value->interface_2g, values[j].interface_2g) ||
+                !strcmp(value->interface_5g, values[j].interface_5g))
+                return invalid(e, "Combined Wi-Fi pair IDs and AP interfaces must be unique.");
+        }
+        *count = i + 1;
+    }
+    return true;
+}
+
+static bool wifi_remove_interfaces(struct uci_context *ctx, json_object *array,
+                                   struct changes *ch, struct api_error *e)
+{
+    struct uci_package *p;
+    struct uci_section *targets[8];
+    size_t count;
+    if (!array || !json_object_is_type(array, json_type_array) ||
+        !(count = json_object_array_length(array)) || count > 8)
+        return invalid(e, "Remove between one and eight saved Wi-Fi AP interfaces.");
+    p = load_package(ctx, "wireless", e);
+    if (!p) return false;
+    for (size_t i = 0; i < count; i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        struct uci_section *iface, *radio;
+        const char *id, *device;
+        bool removable;
+        if (!string_value(item, &id, e) || !v_identifier(id))
+            return invalid(e, "Wi-Fi removal requires stable interface IDs.");
+        for (size_t j = 0; j < i; j++)
+            if (!strcmp(id, targets[j]->e.name))
+                return invalid(e, "Duplicate Wi-Fi interface IDs are not allowed.");
+        iface = named_section(ctx, p, id, "wifi-iface");
+        if (!iface || strcmp(iface->e.name, id))
+            return fail(e, 409, "wifi_interface_conflict",
+                        "A requested Wi-Fi interface no longer exists.");
+        device = option(ctx, iface, "device", "");
+        radio = named_section(ctx, p, device, "wifi-device");
+        if (!radio || (strcmp(radio_band(ctx, radio), "2g") &&
+                       strcmp(radio_band(ctx, radio), "5g")) ||
+            !lan_ap(ctx, iface, device))
+            return fail(e, 409, "unsupported_wifi",
+                        "Only an existing LAN AP on a verified 2.4/5 GHz radio may be removed.");
+        if (*option(ctx, iface, "r3g_combined_id", ""))
+            return fail(e, 409, "wifi_pair_requires_combined_delete",
+                        "A member of a combined SSID must be removed by its exact pair ID.");
+        if (!wifi_ap_removable_get(ctx, iface, &removable, e)) return false;
+        if (!removable || !wifi_ap_delete_fields_valid(ctx, iface, e)) {
+            if (e->status >= 400) return false;
+            return fail(e, 409, "unsupported_wifi",
+                        "Only managed saved Wi-Fi AP interfaces may be removed.");
+        }
+        targets[i] = iface;
+    }
+    for (size_t i = 0; i < count; i++)
+        if (!delete_section(ctx, targets[i], e)) return false;
+    ch->packages[ch->count++] = p;
+    return true;
+}
+
+static bool wifi_remove_combined(struct uci_context *ctx, json_object *array,
+                                 struct changes *ch, struct api_error *e)
+{
+    struct uci_package *p;
+    struct uci_section *ap_2g[4], *ap_5g[4];
+    const char *ids[4];
+    size_t count;
+    if (!array || !json_object_is_type(array, json_type_array) ||
+        !(count = json_object_array_length(array)) || count > 4)
+        return invalid(e, "Remove between one and four saved dual-band pair IDs.");
+    p = load_package(ctx, "wireless", e);
+    if (!p) return false;
+    for (size_t i = 0; i < count; i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        bool removable_2g, removable_5g;
+        if (!string_value(item, &ids[i], e) || !v_identifier(ids[i]) ||
+            strncmp(ids[i], "r3g_pair_", 9))
+            return invalid(e, "Combined Wi-Fi removal requires stable r3g_pair_ IDs.");
+        for (size_t j = 0; j < i; j++)
+            if (!strcmp(ids[i], ids[j]))
+                return invalid(e, "Duplicate combined Wi-Fi pair IDs are not allowed.");
+        if (!wifi_combined_sections(ctx, p, ids[i], &ap_2g[i], &ap_5g[i], e))
+            return false;
+        if (!wifi_ap_removable_get(ctx, ap_2g[i], &removable_2g, e) ||
+            !wifi_ap_removable_get(ctx, ap_5g[i], &removable_5g, e) ||
+            !removable_2g || !removable_5g ||
+            !wifi_ap_delete_fields_valid(ctx, ap_2g[i], e) ||
+            !wifi_ap_delete_fields_valid(ctx, ap_5g[i], e)) {
+            if (e->status >= 400) return false;
+            return fail(e, 409, "unsupported_wifi",
+                        "Only a valid managed 2.4/5 GHz pair may be deleted.");
+        }
+        for (size_t j = 0; j < i; j++)
+            if (ap_2g[i] == ap_2g[j] || ap_2g[i] == ap_5g[j] ||
+                ap_5g[i] == ap_2g[j] || ap_5g[i] == ap_5g[j])
+                return fail(e, 409, "unsupported_wifi",
+                            "Combined Wi-Fi pair ownership overlaps another removal target.");
+    }
+    for (size_t i = 0; i < count; i++)
+        if (!delete_section(ctx, ap_2g[i], e) ||
+            !delete_section(ctx, ap_5g[i], e)) return false;
+    ch->packages[ch->count++] = p;
+    return true;
+}
+
+static bool wifi_combined_apply(struct uci_context *ctx, struct uci_package *p,
+                                struct wifi_combined_value values[MAX_WIFI_APS_PER_RADIO],
+                                size_t count, struct api_error *e)
+{
+    struct uci_element *el;
+    uci_foreach_element(&p->sections, el) {
+        struct uci_section *iface = uci_to_section(el);
+        struct uci_option *pair;
+        if (strcmp(iface->type, "wifi-iface")) continue;
+        pair = uci_lookup_option(ctx, iface, "r3g_combined_id");
+        if (!pair) continue;
+        if (pair->type != UCI_TYPE_STRING ||
+            strncmp(pair->v.string, "r3g_pair_", 9) ||
+            !v_identifier(pair->v.string))
+            return fail(e, 409, "unsupported_wifi",
+                        "An existing combined AP marker is malformed and cannot be replaced safely.");
+        if (!delete_option(ctx, iface, "r3g_combined_id", e)) return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        struct wifi_combined_value *value = &values[i];
+        const char *key = value->key;
+        if (!*key) key = option(ctx, value->ap_2g, "key", "");
+        if (!set_option(ctx, value->ap_2g, "r3g_combined_id", value->id, e) ||
+            !set_option(ctx, value->ap_5g, "r3g_combined_id", value->id, e) ||
+            !set_option(ctx, value->ap_2g, "ssid", value->ssid, e) ||
+            !set_option(ctx, value->ap_5g, "ssid", value->ssid, e) ||
+            !set_option(ctx, value->ap_2g, "encryption", value->encryption, e) ||
+            !set_option(ctx, value->ap_5g, "encryption", value->encryption, e) ||
+            !set_option(ctx, value->ap_2g, "disabled", value->disabled ? "1" : "0", e) ||
+            !set_option(ctx, value->ap_5g, "disabled", value->disabled ? "1" : "0", e))
+            return false;
+        if (!strcmp(value->encryption, "none")) {
+            if (!delete_option(ctx, value->ap_2g, "key", e) ||
+                !delete_option(ctx, value->ap_5g, "key", e)) return false;
+        } else if (*value->key &&
+                   (!set_option(ctx, value->ap_2g, "key", key, e) ||
+                    !set_option(ctx, value->ap_5g, "key", key, e))) return false;
+    }
+    return true;
+}
+
+static bool wifi_combined_individual_consistent(
+    struct wifi_combined_value values[MAX_WIFI_APS_PER_RADIO], size_t count,
+    struct uci_section *iface, const char *ssid, const char *encryption,
+    const char *key, bool disabled, struct uci_context *ctx,
+    struct api_error *e)
+{
+    for (size_t i = 0; i < count; i++) {
+        struct wifi_combined_value *pair = &values[i];
+        const char *retained;
+        if (pair->ap_2g != iface && pair->ap_5g != iface) continue;
+        if (strcmp(pair->ssid, ssid) || strcmp(pair->encryption, encryption) ||
+            pair->disabled != disabled)
+            return invalid(e, "Individual AP fields must match the submitted dual-band combined settings.");
+        if (*key) {
+            retained = *pair->key ? pair->key : option(ctx, pair->ap_2g, "key", "");
+            if (strcmp(key, retained))
+                return invalid(e, "Change a dual-band WPA key through the combined settings field.");
+        }
+    }
+    return true;
+}
+
+static bool prepare_wifi(struct uci_context *ctx, json_object *body,
+                            struct changes *ch, struct api_error *e)
+{
+    static const char *const topkeys[] = {
+        "radios", "combined", "remove_interfaces", "remove_combined", NULL
+    };
+    static const char *const radiokeys[] = {
+        "id", "channel", "country", "disabled", "interfaces", NULL
+    };
+    static const char *const ifacekeys[] = {
+        "id", "ssid", "encryption", "key", "disabled", "macfilter", "maclist", NULL
+    };
     struct uci_package *p;
     struct uci_package *network;
     struct uci_section *seen_radios[MAX_RADIOS], *seen_ifaces[MAX_WIFI_IFACES];
-    size_t nr = 0, ni = 0;
+    struct wifi_combined_value combined_values[MAX_WIFI_APS_PER_RADIO];
+    size_t nr = 0, ni = 0, combined_count = 0;
     const char *lan_ip, *lan_mask;
-    json_object *radios;
+    json_object *radios, *combined = NULL;
+    bool combined_present;
     if (!object_keys(body, topkeys, e)) return false;
+    {
+        json_object *remove_interfaces = NULL, *remove_combined = NULL;
+        bool has_interfaces = json_object_object_get_ex(body, "remove_interfaces",
+                                                        &remove_interfaces);
+        bool has_combined = json_object_object_get_ex(body, "remove_combined",
+                                                      &remove_combined);
+        if (has_interfaces || has_combined) {
+            if (json_object_object_length(body) != 1 || (has_interfaces && has_combined))
+                return invalid(e, "Wi-Fi removal operations must be submitted alone, without radio or pair edits.");
+            return has_interfaces ?
+                wifi_remove_interfaces(ctx, remove_interfaces, ch, e) :
+                wifi_remove_combined(ctx, remove_combined, ch, e);
+        }
+    }
     if (!json_object_object_get_ex(body, "radios", &radios) || !radios ||
         !json_object_is_type(radios, json_type_array) ||
         !json_object_array_length(radios) || json_object_array_length(radios) > MAX_RADIOS)
@@ -3757,23 +5649,68 @@ static bool prepare_wifi(struct uci_context *ctx, json_object *body,
     if (!(p = load_package(ctx, "wireless", e)) ||
         !(network = load_package(ctx, "network", e)) ||
         !lan_address(ctx, network, &lan_ip, &lan_mask, e)) return false;
+    combined_present = json_object_object_get_ex(body, "combined", &combined);
+    {
+        struct uci_element *element;
+        uci_foreach_element(&p->sections, element) {
+            struct uci_section *iface = uci_to_section(element);
+            struct uci_option *marker;
+            if (strcmp(iface->type, "wifi-iface")) continue;
+            marker = uci_lookup_option(ctx, iface, "r3g_combined_id");
+            if (!marker) continue;
+            if (marker->type != UCI_TYPE_STRING)
+                return fail(e, 409, "unsupported_wifi",
+                            "A combined AP marker is malformed and cannot be edited safely.");
+            if (*marker->v.string &&
+                (strncmp(marker->v.string, "r3g_pair_", 9) ||
+                 !v_identifier(marker->v.string)))
+                return fail(e, 409, "unsupported_wifi",
+                            "A combined AP marker is malformed and cannot be edited safely.");
+            if (*marker->v.string && !combined_present)
+                return fail(e, 409, "unsupported_wifi",
+                            "A combined Wi-Fi pair must be updated through the combined settings field.");
+        }
+    }
+    if (combined_present &&
+        !wifi_combined_validate(ctx, p, combined, combined_values, &combined_count, e))
+        return false;
     (void)lan_mask;
     snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", lan_ip);
+    {
+        struct uci_element *el;
+        uci_foreach_element(&p->sections, el) {
+            struct uci_section *radio = uci_to_section(el);
+            const char *band;
+            if (strcmp(radio->type, "wifi-device")) continue;
+            band = radio_band(ctx, radio);
+            if ((!strcmp(band, "2g") || !strcmp(band, "5g")) &&
+                wifi_radio_ap_count(ctx, p, radio->e.name) > MAX_WIFI_APS_PER_RADIO)
+                return fail(e, 409, "unsupported_wifi",
+                            "A 2.4/5 GHz radio already has more than four LAN AP interfaces.");
+        }
+    }
     for (size_t ri = 0; ri < json_object_array_length(radios); ri++) {
         json_object *r = json_object_array_get_idx(radios, ri), *interfaces = NULL;
         struct uci_section *radio;
         const char *id, *channel, *country;
+        const char *band;
+        bool old_disabled;
         bool disabled;
         if (!object_keys(r, radiokeys, e) || !string_field(r, "id", "", &id, e)) return false;
         radio = named_section(ctx, p, id, "wifi-device");
         if (!radio) return invalid(e, "Unknown wireless device identifier.");
+        band = radio_band(ctx, radio);
+        if (strcmp(band, "2g") && strcmp(band, "5g"))
+            return fail(e, 409, "unsupported_wifi",
+                        "Only the existing R3G v1 2.4 GHz and 5 GHz radios are writable.");
         for (size_t j = 0; j < nr; j++)
             if (seen_radios[j] == radio) return invalid(e, "Duplicate wireless device identifier.");
         seen_radios[nr++] = radio;
+        if (!wifi_disabled_option(ctx, radio, false, &old_disabled, e)) return false;
         if (!string_field(r, "channel", option(ctx, radio, "channel", "auto"), &channel, e) ||
             !string_field(r, "country", option(ctx, radio, "country", "00"), &country, e) ||
-            !bool_field(r, "disabled", option_bool(ctx, radio, "disabled", false), &disabled, e)) return false;
-        if (!channel_valid(channel, radio_band(ctx, radio)))
+            !bool_field(r, "disabled", old_disabled, &disabled, e)) return false;
+        if (!channel_valid(channel, band))
             return invalid(e, "Invalid channel for the existing wireless device band.");
         if (strcmp(country, "00") && (strlen(country) != 2 || country[0] < 'A' || country[0] > 'Z' ||
                                       country[1] < 'A' || country[1] > 'Z'))
@@ -3786,22 +5723,49 @@ static bool prepare_wifi(struct uci_context *ctx, json_object *body,
                 json_object *i = json_object_array_get_idx(interfaces, ii);
                 struct uci_section *iface;
                 const char *iid, *ssid, *enc, *key = "", *effective_key;
-                bool off;
+                const char *old_enc, *old_key;
+                bool old_off, off;
                 if (!object_keys(i, ifacekeys, e) || !string_field(i, "id", "", &iid, e)) return false;
                 iface = named_section(ctx, p, iid, "wifi-iface");
-                if (!iface || !lan_ap(ctx, iface, id))
+                if (!iface) {
+                    if (strncmp(iid, "r3g_ap_", 7) ||
+                        (strcmp(radio_band(ctx, radio), "2g") &&
+                         strcmp(radio_band(ctx, radio), "5g")))
+                        return invalid(e, "Only new r3g_ap_ sections on an existing 2.4/5 GHz radio may be created.");
+                    if (wifi_radio_ap_count(ctx, p, id) >= MAX_WIFI_APS_PER_RADIO)
+                        return invalid(e, "A 2.4/5 GHz radio supports at most four LAN AP interfaces.");
+                    iface = wifi_add_ap(ctx, p, radio, i, e);
+                    if (!iface) return false;
+                    for (size_t j = 0; j < ni; j++)
+                        if (seen_ifaces[j] == iface)
+                            return invalid(e, "Duplicate wireless interface identifier.");
+                    if (ni >= MAX_WIFI_IFACES)
+                        return invalid(e, "Too many wireless AP interfaces.");
+                    seen_ifaces[ni++] = iface;
+                    continue;
+                }
+                if (!lan_ap(ctx, iface, id))
                     return invalid(e, "Only existing LAN AP interfaces on the specified radio may be changed.");
+                if (!wifi_security_options(ctx, iface, &old_enc, &old_key, &old_off, e))
+                    return false;
                 for (size_t j = 0; j < ni; j++)
                     if (seen_ifaces[j] == iface) return invalid(e, "Duplicate wireless interface identifier.");
                 seen_ifaces[ni++] = iface;
+                for (size_t j = 0; j < combined_count; j++)
+                    if (combined_values[j].ap_2g == iface || combined_values[j].ap_5g == iface)
+                        return invalid(e, "Combined AP interfaces must not also be submitted as individual interface edits.");
                 if (!string_field(i, "ssid", option(ctx, iface, "ssid", ""), &ssid, e) ||
-                    !string_field(i, "encryption", option(ctx, iface, "encryption", "none"), &enc, e) ||
+                    !string_field(i, "encryption", old_enc, &enc, e) ||
                     !string_field(i, "key", "", &key, e) ||
-                    !bool_field(i, "disabled", option_bool(ctx, iface, "disabled", false), &off, e)) return false;
+                    !bool_field(i, "disabled", old_off, &off, e)) return false;
+                if (combined_present &&
+                    !wifi_combined_individual_consistent(combined_values, combined_count,
+                                                         iface, ssid, enc, key, off, ctx, e))
+                    return false;
                 if (!v_ssid(ssid)) return invalid(e, "SSID must contain 1 to 32 bytes without control characters.");
                 if (strcmp(enc, "psk2") && strcmp(enc, "sae-mixed") && strcmp(enc, "none"))
                     return invalid(e, "Only psk2, sae-mixed and none encryption are supported.");
-                effective_key = *key ? key : option(ctx, iface, "key", "");
+                effective_key = *key ? key : old_key;
                 if (!strcmp(enc, "none")) {
                     if (*key) return invalid(e, "An open wireless network must not include a key.");
                 } else if (!v_wifi_key(effective_key, enc))
@@ -3809,6 +5773,7 @@ static bool prepare_wifi(struct uci_context *ctx, json_object *body,
                 if (!set_option(ctx, iface, "ssid", ssid, e) ||
                     !set_option(ctx, iface, "encryption", enc, e) ||
                     !set_option(ctx, iface, "disabled", off ? "1" : "0", e)) return false;
+                if (!wifi_ap_mac_options(ctx, iface, i, false, e)) return false;
                 if (!strcmp(enc, "none")) {
                     if (!delete_option(ctx, iface, "key", e)) return false;
                 } else if (*key && !set_option(ctx, iface, "key", key, e)) return false;
@@ -3818,6 +5783,8 @@ static bool prepare_wifi(struct uci_context *ctx, json_object *body,
             !set_option(ctx, radio, "country", country, e) ||
             !set_option(ctx, radio, "disabled", disabled ? "1" : "0", e)) return false;
     }
+    if (combined_present && !wifi_combined_apply(ctx, p, combined_values, combined_count, e))
+        return false;
     ch->packages[ch->count++] = p;
     return true;
 }
@@ -4117,6 +6084,426 @@ static bool dhcp_options_safe(struct uci_context *ctx, struct uci_section *s,
     }
     uci_foreach_element(&o->v.list, el)
         if (!dhcp_option_value_safe(el->name, old1, old3, old6)) return false;
+    return true;
+}
+
+static bool dhcp_option_is_mask(const char *value)
+{
+    static const char *const names[] = {
+        "option:subnet-mask", "option:netmask", "option:1", NULL
+    };
+    const char *comma;
+    if (!value) return false;
+    comma = strchr(value, ',');
+    if (isdigit((unsigned char)value[0])) {
+        uint32_t number = 0;
+        const char *p = value;
+        while (p < (comma ? comma : value + strlen(value)) &&
+               isdigit((unsigned char)*p)) {
+            number = number * 10U + (uint32_t)(*p - '0');
+            if (number > 255U) break;
+            p++;
+        }
+        if (p == (comma ? comma : value + strlen(value)) && number == 1U)
+            return true;
+    }
+    for (size_t i = 0; names[i]; i++) {
+        size_t length = strlen(names[i]);
+        if (!strncasecmp(value, names[i], length) &&
+            (!value[length] || value[length] == ',')) return true;
+    }
+    return false;
+}
+
+static bool dhcp_option_collection_has_mask(struct uci_context *ctx,
+                                            struct uci_option *options,
+                                            struct api_error *e)
+{
+    struct uci_element *el;
+    (void)ctx;
+    if (!options) return false;
+    if (options->type == UCI_TYPE_STRING) {
+        const char *p = options->v.string;
+        while (*p) {
+            const char *start;
+            size_t length;
+            char item[128];
+            while (isspace((unsigned char)*p)) p++;
+            start = p;
+            while (*p && !isspace((unsigned char)*p)) p++;
+            length = (size_t)(p - start);
+            if (!length) continue;
+            if (length >= sizeof(item))
+                return fail(e, 409, "unsupported_dhcp_host_mask",
+                            "A DHCP tag option is too long to inspect safely.");
+            memcpy(item, start, length); item[length] = 0;
+            if (dhcp_option_is_mask(item)) return true;
+        }
+        return false;
+    }
+    if (options->type != UCI_TYPE_LIST)
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A DHCP tag option has an unsupported UCI type.");
+    uci_foreach_element(&options->v.list, el)
+        if (dhcp_option_is_mask(el->name)) return true;
+    return false;
+}
+
+static bool dhcp_tag_has_mask_option(struct uci_context *ctx,
+                                     struct uci_section *tag,
+                                     struct api_error *e)
+{
+    return dhcp_option_collection_has_mask(ctx,
+                                           uci_lookup_option(ctx, tag, "dhcp_option"),
+                                           e);
+}
+
+static bool dhcp_host_tag_references(struct uci_context *ctx,
+                                     struct uci_section *host, const char *tag_id,
+                                     size_t *matches, struct api_error *e)
+{
+    struct uci_option *tags = uci_lookup_option(ctx, host, "tag");
+    struct uci_element *el;
+    size_t count = 0, tag_length = strlen(tag_id);
+    *matches = 0;
+    if (!tags) return true;
+    if (tags->type == UCI_TYPE_STRING) {
+        const char *p = tags->v.string;
+        while (*p) {
+            const char *start;
+            size_t length;
+            while (isspace((unsigned char)*p)) p++;
+            start = p;
+            while (*p && !isspace((unsigned char)*p)) p++;
+            length = (size_t)(p - start);
+            if (!length) continue;
+            if (++count > 32)
+                return fail(e, 409, "unsupported_dhcp_host_mask",
+                            "A DHCP host has too many tag references.");
+            if (length == tag_length && !strncmp(start, tag_id, length)) (*matches)++;
+        }
+        return true;
+    }
+    if (tags->type != UCI_TYPE_LIST)
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A DHCP host tag option has an unsupported UCI type.");
+    uci_foreach_element(&tags->v.list, el) {
+        if (++count > 32)
+            return fail(e, 409, "unsupported_dhcp_host_mask",
+                        "A DHCP host has too many tag references.");
+        if (!strcmp(el->name, tag_id)) (*matches)++;
+    }
+    return true;
+}
+
+static bool dhcp_host_mask_external_tag(struct uci_context *ctx,
+                                        struct uci_package *dhcp,
+                                        const char *tag_id, const char *owned_id,
+                                        struct api_error *e)
+{
+    struct uci_section *tag;
+    if (owned_id && *owned_id && !strcmp(tag_id, owned_id)) return true;
+    tag = named_section(ctx, dhcp, tag_id, "tag");
+    if (tag && dhcp_tag_has_mask_option(ctx, tag, e))
+        return fail(e, 409, "dhcp_host_mask_conflict",
+                    "A static lease already has an external tag-specific subnet mask option.");
+    return e->status < 400;
+}
+
+static bool dhcp_mask_tag_owned_safe(struct uci_context *ctx,
+                                     struct uci_package *dhcp,
+                                     struct uci_section *tag,
+                                     struct api_error *e);
+
+static bool dhcp_host_mask_external_safe(struct uci_context *ctx,
+                                         struct uci_package *dhcp,
+                                         struct uci_section *host,
+                                         const char *owned_id,
+                                         struct api_error *e)
+{
+    struct uci_option *direct = uci_lookup_option(ctx, host, "dhcp_option");
+    struct uci_option *tags = uci_lookup_option(ctx, host, "tag");
+    struct uci_element *el;
+    if (direct && dhcp_option_collection_has_mask(ctx, direct, e))
+        return fail(e, 409, "dhcp_host_mask_conflict",
+                    "A static lease has an external host-specific subnet mask option.");
+    if (tags) {
+        if (tags->type == UCI_TYPE_STRING) {
+            const char *p = tags->v.string;
+            while (*p) {
+                const char *start;
+                size_t length;
+                char id[128];
+                while (isspace((unsigned char)*p)) p++;
+                start = p;
+                while (*p && !isspace((unsigned char)*p)) p++;
+                length = (size_t)(p - start);
+                if (!length) continue;
+                if (length >= sizeof(id))
+                    return fail(e, 409, "unsupported_dhcp_host_mask",
+                                "A DHCP host tag reference is too long to inspect safely.");
+                memcpy(id, start, length); id[length] = 0;
+                if (!dhcp_host_mask_external_tag(ctx, dhcp, id, owned_id, e)) return false;
+            }
+        } else if (tags->type == UCI_TYPE_LIST) {
+            uci_foreach_element(&tags->v.list, el)
+                if (!dhcp_host_mask_external_tag(ctx, dhcp, el->name, owned_id, e)) return false;
+        } else {
+            return fail(e, 409, "unsupported_dhcp_host_mask",
+                        "A DHCP host tag option has an unsupported UCI type.");
+        }
+    }
+    uci_foreach_element(&dhcp->sections, el) {
+        struct uci_section *tag = uci_to_section(el);
+        if (strcmp(tag->type, "tag") ||
+            (owned_id && *owned_id && !strcmp(tag->e.name, owned_id))) continue;
+        if (!strcmp(option(ctx, tag, "r3g_lease_mask", ""), "1")) {
+            if (!dhcp_mask_tag_owned_safe(ctx, dhcp, tag, e)) return false;
+            continue;
+        }
+        if (dhcp_tag_has_mask_option(ctx, tag, e))
+            return fail(e, 409, "dhcp_host_mask_conflict",
+                        "An external dnsmasq tag has a subnet mask option; remove it before managing per-lease masks.");
+        if (e->status >= 400) return false;
+    }
+    return e->status < 400;
+}
+
+static struct uci_section *lease_mask_tag(struct uci_context *ctx,
+                                          struct uci_package *dhcp,
+                                          struct uci_section *host,
+                                          const char **tag_id,
+                                          struct api_error *e)
+{
+    struct uci_section *tag;
+    *tag_id = option(ctx, host, "r3g_mask_tag", "");
+    tag = named_section(ctx, dhcp, *tag_id, "tag");
+    if (!tag || strcmp(option(ctx, tag, "r3g_lease_mask", ""), "1") ||
+        strcmp(option(ctx, tag, "r3g_host", ""), host->e.name) ||
+        strcmp(option(ctx, tag, "force", ""), "1")) {
+        fail(e, 409, "unsupported_dhcp_host_mask",
+             "A static lease subnet mask has a missing, unforced or unrelated dnsmasq tag.");
+        return NULL;
+    }
+    return tag;
+}
+
+static bool dhcp_mask_tag_value_add(const char *value, char *out, size_t capacity,
+                                    size_t *found, struct api_error *e)
+{
+    size_t length;
+    if (strncmp(value, "1,", 2))
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A managed static lease mask tag contains an unsupported DHCP option.");
+    value += 2;
+    length = strlen(value);
+    if (!length || length >= capacity || !v_netmask(value) ||
+        ipv4_mask_prefix(value) < 1 || ipv4_mask_prefix(value) > 30)
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A managed static lease mask tag contains an invalid subnet mask.");
+    if (++*found != 1)
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A managed static lease mask tag contains multiple subnet masks.");
+    snprintf(out, capacity, "%s", value);
+    return true;
+}
+
+static bool dhcp_mask_tag_value_get(struct uci_context *ctx,
+                                    struct uci_section *tag, char *out,
+                                    size_t capacity, struct api_error *e)
+{
+    struct uci_option *options = uci_lookup_option(ctx, tag, "dhcp_option");
+    struct uci_element *el;
+    size_t found = 0;
+    out[0] = 0;
+    if (!options)
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A managed static lease mask tag is missing its DHCP option.");
+    if (options->type == UCI_TYPE_STRING) {
+        const char *p = options->v.string;
+        while (*p) {
+            const char *start;
+            size_t length;
+            char item[128];
+            while (isspace((unsigned char)*p)) p++;
+            start = p;
+            while (*p && !isspace((unsigned char)*p)) p++;
+            length = (size_t)(p - start);
+            if (!length) continue;
+            if (length >= sizeof(item))
+                return fail(e, 409, "unsupported_dhcp_host_mask",
+                            "A managed static lease mask tag option is too long.");
+            memcpy(item, start, length); item[length] = 0;
+            if (!dhcp_mask_tag_value_add(item, out, capacity, &found, e)) return false;
+        }
+    } else if (options->type == UCI_TYPE_LIST) {
+        uci_foreach_element(&options->v.list, el)
+            if (!dhcp_mask_tag_value_add(el->name, out, capacity, &found, e)) return false;
+    } else {
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A managed static lease mask tag has an unsupported DHCP option type.");
+    }
+    return found == 1 || fail(e, 409, "unsupported_dhcp_host_mask",
+                               "A managed static lease mask tag has no subnet mask value.");
+}
+
+static bool dhcp_host_mask_shared(struct uci_context *ctx,
+                                  struct uci_package *dhcp,
+                                  struct uci_section *host, const char *tag_id,
+                                  struct api_error *e)
+{
+    struct uci_element *el;
+    uci_foreach_element(&dhcp->sections, el) {
+        struct uci_section *other = uci_to_section(el);
+        size_t matches;
+        if (other == host || strcmp(other->type, "host")) continue;
+        if (!dhcp_host_tag_references(ctx, other, tag_id, &matches, e)) return false;
+        if (matches)
+            return fail(e, 409, "dhcp_host_mask_conflict",
+                        "A managed static lease mask tag is shared by another host.");
+    }
+    return true;
+}
+
+static bool dhcp_mask_tag_owned_safe(struct uci_context *ctx,
+                                     struct uci_package *dhcp,
+                                     struct uci_section *tag,
+                                     struct api_error *e)
+{
+    struct uci_element *el;
+    struct uci_section *host;
+    const char *host_id = option(ctx, tag, "r3g_host", "");
+    struct uci_option *marker;
+    char value[INET_ADDRSTRLEN];
+    size_t references;
+    uci_foreach_element(&tag->options, el) {
+        if (strcmp(el->name, "r3g_lease_mask") &&
+            strcmp(el->name, "r3g_host") && strcmp(el->name, "force") &&
+            strcmp(el->name, "dhcp_option"))
+            return fail(e, 409, "unsupported_dhcp_host_mask",
+                        "A managed static lease mask tag contains an unknown option.");
+    }
+    host = named_section(ctx, dhcp, host_id, "host");
+    marker = host ? uci_lookup_option(ctx, host, "r3g_mask_tag") : NULL;
+    if (!host || !marker || marker->type != UCI_TYPE_STRING ||
+        strcmp(marker->v.string, tag->e.name) ||
+        strcmp(option(ctx, tag, "r3g_lease_mask", ""), "1") ||
+        strcmp(option(ctx, tag, "force", ""), "1") ||
+        !dhcp_host_tag_references(ctx, host, tag->e.name, &references, e) ||
+        references != 1 ||
+        !dhcp_mask_tag_value_get(ctx, tag, value, sizeof(value), e) ||
+        !dhcp_host_mask_shared(ctx, dhcp, host, tag->e.name, e))
+        return e->status < 400 ?
+            fail(e, 409, "unsupported_dhcp_host_mask",
+                 "A managed static lease mask tag has invalid ownership or provenance.") : false;
+    return true;
+}
+
+static bool dhcp_host_mask_get(struct uci_context *ctx, struct uci_package *dhcp,
+                               struct uci_section *host, char *out, size_t capacity,
+                               struct api_error *e)
+{
+    struct uci_option *marker = uci_lookup_option(ctx, host, "r3g_mask_tag");
+    const char *tag_id;
+    struct uci_section *tag;
+    size_t references;
+    out[0] = 0;
+    if (marker && marker->type != UCI_TYPE_STRING)
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A static lease subnet mask marker has an unsupported UCI type.");
+    tag_id = option(ctx, host, "r3g_mask_tag", "");
+    if (!*tag_id)
+        return dhcp_host_mask_external_safe(ctx, dhcp, host, "", e);
+    tag = lease_mask_tag(ctx, dhcp, host, &tag_id, e);
+    if (!tag) return false;
+    if (!dhcp_host_tag_references(ctx, host, tag_id, &references, e) || references != 1)
+        return fail(e, 409, "unsupported_dhcp_host_mask",
+                    "A static lease subnet mask tag is not referenced exactly once by its host.");
+    if (!dhcp_host_mask_shared(ctx, dhcp, host, tag_id, e) ||
+        !dhcp_host_mask_external_safe(ctx, dhcp, host, tag_id, e) ||
+        !dhcp_mask_tag_value_get(ctx, tag, out, capacity, e)) return false;
+    return true;
+}
+
+static bool dhcp_host_mask_set(struct uci_context *ctx, struct uci_package *dhcp,
+                               struct uci_section *host, const char *mask,
+                               struct api_error *e)
+{
+    const char *old_id;
+    struct uci_section *tag = NULL;
+    char option_value[64], previous[INET_ADDRSTRLEN];
+    old_id = option(ctx, host, "r3g_mask_tag", "");
+    if (*old_id) {
+        if (!dhcp_host_mask_get(ctx, dhcp, host, previous, sizeof(previous), e)) return false;
+        tag = lease_mask_tag(ctx, dhcp, host, &old_id, e);
+        if (!tag) return false;
+    } else if (!dhcp_host_mask_external_safe(ctx, dhcp, host, "", e)) {
+        return false;
+    }
+    if (!v_netmask(mask) || ipv4_mask_prefix(mask) < 1 || ipv4_mask_prefix(mask) > 30)
+        return invalid(e, "A static lease subnet mask must be a contiguous IPv4 mask from /1 through /30.");
+    snprintf(option_value, sizeof(option_value), "1,%s", mask);
+    if (!tag && uci_add_section(ctx, dhcp, "tag", &tag) != UCI_OK)
+        return fail(e, 500, "uci_set_failed", "Cannot create a static lease mask tag.");
+    /* Keep this tag separate from the option-6 DNS tag: UCI's force flag is
+     * section-wide, and option 1 must be sent even when a client omits it
+     * from its parameter request list. */
+    if (!set_option(ctx, tag, "r3g_lease_mask", "1", e) ||
+        !set_option(ctx, tag, "r3g_host", host->e.name, e) ||
+        !set_option(ctx, tag, "force", "1", e) ||
+        !delete_option(ctx, tag, "dhcp_option", e) ||
+        !add_list(ctx, tag, "dhcp_option", option_value, e) ||
+        !replace_exact_option(ctx, host, "tag", old_id, NULL, tag->e.name, NULL, e) ||
+        !set_option(ctx, host, "r3g_mask_tag", tag->e.name, e)) return false;
+    return true;
+}
+
+static bool dhcp_host_mask_clear(struct uci_context *ctx, struct uci_package *dhcp,
+                                 struct uci_section *host, struct api_error *e)
+{
+    const char *tag_id = option(ctx, host, "r3g_mask_tag", "");
+    struct uci_section *tag;
+    char previous[INET_ADDRSTRLEN];
+    if (!*tag_id) return dhcp_host_mask_external_safe(ctx, dhcp, host, "", e);
+    if (!dhcp_host_mask_get(ctx, dhcp, host, previous, sizeof(previous), e)) return false;
+    tag = lease_mask_tag(ctx, dhcp, host, &tag_id, e);
+    if (!tag || !dhcp_host_mask_shared(ctx, dhcp, host, tag_id, e) ||
+        !dhcp_host_mask_external_safe(ctx, dhcp, host, tag_id, e)) return false;
+    if (!replace_exact_option(ctx, host, "tag", tag_id, NULL, NULL, NULL, e) ||
+        !delete_option(ctx, host, "r3g_mask_tag", e) ||
+        !delete_section(ctx, tag, e)) return false;
+    return true;
+}
+
+static bool dhcp_host_mask_validate(const char *host_ip, const char *mask,
+                                    const char *server_ip, const char *server_mask,
+                                    const char *server_gateway, struct api_error *e)
+{
+    uint32_t explicit_mask, server_number, gateway_number, host_number;
+    int explicit_prefix, server_prefix;
+    if (!*mask) return true;
+    explicit_prefix = ipv4_mask_prefix(mask);
+    server_prefix = ipv4_mask_prefix(server_mask);
+    if (explicit_prefix < 1 || explicit_prefix > 30 || server_prefix < 1 ||
+        server_prefix > 30 || !v_ipv4(server_ip) || !v_ipv4(server_gateway) ||
+        !v_lan_pair(server_ip, server_mask))
+        return invalid(e, "A static lease subnet mask or LAN1 DHCP server address is invalid.");
+    if (!host_ip_valid(host_ip, server_ip, server_mask))
+        return invalid(e, "A static lease address must remain in the LAN1 DHCP server subnet.");
+    if (explicit_prefix < server_prefix)
+        return invalid(e, "A static lease subnet mask must not be wider than the LAN1 DHCP server mask.");
+    explicit_mask = ipv4_number(mask);
+    server_number = ipv4_number(server_ip);
+    gateway_number = ipv4_number(server_gateway);
+    host_number = ipv4_number(host_ip);
+    if ((host_number & explicit_mask) != (server_number & explicit_mask) ||
+        (gateway_number & explicit_mask) != (server_number & explicit_mask) ||
+        (server_number & ~explicit_mask) == 0 ||
+        (server_number & ~explicit_mask) == ~explicit_mask ||
+        (gateway_number & ~explicit_mask) == 0 ||
+        (gateway_number & ~explicit_mask) == ~explicit_mask ||
+        !host_ip_valid(host_ip, server_ip, mask))
+        return invalid(e, "A static lease subnet mask must keep the lease, LAN1 server and gateway on-link.");
     return true;
 }
 
@@ -4523,7 +6910,9 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
     static const char *const keys[] = {
         "start", "limit", "leasetime", "disabled", "leases", "servers", "blacklist", NULL
     };
-    static const char *const hostkeys[] = { "id", "name", "mac", "ip", "dns", "disabled", NULL };
+    static const char *const hostkeys[] = {
+        "id", "name", "mac", "ip", "netmask", "dns", "disabled", NULL
+    };
     static const char *const serverkeys[] = {
         "id", "interface", "ipaddr", "netmask", "gateway", "dns", "start", "limit", "leasetime", "disabled", NULL
     };
@@ -4533,12 +6922,15 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
         const char *name, *mac, *ip;
         bool disabled;
         json_object *dns;
-        bool dns_present;
+        bool dns_present, netmask_present;
+        char netmask[INET_ADDRSTRLEN];
     } reservations[MAX_LEASES];
     struct uci_package *p, *network, *firewall = NULL, *http = NULL;
     struct uci_section *lan, *whitelist[MAX_LEASES];
     struct uci_element *el, *tmp;
     const char *lan_ip, *mask, *leasetime;
+    const char *reservation_lan_ip, *reservation_lan_mask;
+    char reservation_gateway[INET_ADDRSTRLEN];
     char original_lan_ip[INET_ADDRSTRLEN], original_lan_mask[INET_ADDRSTRLEN];
     int64_t start, limit;
     bool disabled, lan_changed = false;
@@ -4571,6 +6963,27 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
     lan = named_section(ctx, p, "lan", "dhcp");
     if (!lan || strcmp(option(ctx, lan, "interface", ""), "lan"))
         return fail(e, 409, "unsupported_dhcp", "An existing dhcp.lan bound to lan is required.");
+    reservation_lan_ip = lan_ip;
+    reservation_lan_mask = mask;
+    snprintf(reservation_gateway, sizeof(reservation_gateway), "%s",
+             option(ctx, lan, "r3g_gateway", lan_ip));
+    if (servers) {
+        for (size_t i = 0; i < json_object_array_length(servers); i++) {
+            json_object *item = json_object_array_get_idx(servers, i);
+            if (!strcmp(jstr(item, "interface"), "lan")) {
+                reservation_lan_ip = jstr(item, "ipaddr");
+                reservation_lan_mask = jstr(item, "netmask");
+                snprintf(reservation_gateway, sizeof(reservation_gateway), "%s",
+                         jstr(item, "gateway"));
+                if (!reservation_gateway[0])
+                    snprintf(reservation_gateway, sizeof(reservation_gateway), "%s",
+                             reservation_lan_ip);
+                break;
+            }
+        }
+    }
+    if (!v_lan_pair(reservation_lan_ip, reservation_lan_mask))
+        return invalid(e, "The LAN1 DHCP server requires a valid IPv4 address and netmask.");
     if (!int_field(body, "start", option_integer(ctx, lan, "start", 100), &start, e) ||
         !int_field(body, "limit", option_integer(ctx, lan, "limit", 150), &limit, e) ||
         !string_field(body, "leasetime", option(ctx, lan, "leasetime", "12h"), &leasetime, e) ||
@@ -4591,11 +7004,14 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             return invalid(e, "At most 64 static reservations are allowed.");
         for (size_t i = 0; i < nr; i++) {
             json_object *h = json_object_array_get_idx(leases, i);
+            json_object *netmask_value = NULL;
             const char *id;
             struct reservation *r = &reservations[i];
             r->section = NULL;
             r->dns = NULL;
             r->dns_present = false;
+            r->netmask_present = false;
+            r->netmask[0] = 0;
             if (!object_keys(h, hostkeys, e) || !string_field(h, "id", "", &id, e) ||
                 !string_field(h, "name", "", &r->name, e) ||
                 !string_field(h, "mac", "", &r->mac, e) ||
@@ -4606,6 +7022,17 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                     if (!strcmp(whitelist[j]->e.name, id)) r->section = whitelist[j];
                 if (!r->section) return invalid(e, "Reservation identifier is not an existing LAN host.");
             }
+            if (r->section &&
+                !dhcp_host_mask_get(ctx, p, r->section, r->netmask,
+                                    sizeof(r->netmask), e)) return false;
+            if (json_object_object_get_ex(h, "netmask", &netmask_value)) {
+                const char *requested_mask;
+                if (!string_value(netmask_value, &requested_mask, e)) return false;
+                if (strlen(requested_mask) >= sizeof(r->netmask))
+                    return invalid(e, "A static lease subnet mask is too long.");
+                snprintf(r->netmask, sizeof(r->netmask), "%s", requested_mask);
+                r->netmask_present = true;
+            }
             if (!bool_field(h, "disabled",
                             r->section ? !option_bool(ctx, r->section, "enable", true) : false,
                             &r->disabled, e)) return false;
@@ -4613,8 +7040,11 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             if (r->dns_present && !json_ipv4_dns_valid(r->dns, e)) return false;
             if (*r->name && !v_hostname(r->name))
                 return invalid(e, "Reservation name must be empty or an ASCII hostname of 1-63 bytes (letters, digits, internal hyphens).");
-            if (!v_mac(r->mac) || !host_ip_valid(r->ip, lan_ip, mask))
+            if (!v_mac(r->mac) || !host_ip_valid(r->ip, reservation_lan_ip, reservation_lan_mask))
                 return invalid(e, "Reservations require a unicast MAC and a usable LAN address, excluding router/network/broadcast.");
+            if (!dhcp_host_mask_validate(r->ip, r->netmask, reservation_lan_ip,
+                                         reservation_lan_mask, reservation_gateway, e))
+                return false;
             for (size_t j = 0; j < i; j++) {
                 if (!strcasecmp(r->mac, reservations[j].mac) ||
                     ipv4_number(r->ip) == ipv4_number(reservations[j].ip) ||
@@ -4655,7 +7085,9 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             for (size_t j = 0; j < nw; j++) if (whitelist[j] == host) allowed = true;
             for (size_t j = 0; j < nr; j++) if (reservations[j].section == host) keep = true;
             if (allowed && !keep &&
-                (!lease_dns_clear(ctx, p, host, e) || !delete_section(ctx, host, e))) return false;
+                (!lease_dns_clear(ctx, p, host, e) ||
+                 !dhcp_host_mask_clear(ctx, p, host, e) ||
+                 !delete_section(ctx, host, e))) return false;
         }
         for (size_t i = 0; i < nr; i++) {
             struct reservation *r = &reservations[i];
@@ -4667,6 +7099,9 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                 !set_option(ctx, r->section, "r3g_managed", "1", e) ||
                 !set_option(ctx, r->section, "enable", r->disabled ? "0" : "1", e)) return false;
             if (r->dns_present && !lease_dns_set(ctx, p, r->section, r->dns, e)) return false;
+            if (r->netmask_present &&
+                (*r->netmask ? !dhcp_host_mask_set(ctx, p, r->section, r->netmask, e) :
+                               !dhcp_host_mask_clear(ctx, p, r->section, e))) return false;
         }
     }
     snprintf(value, sizeof(value), "%lld", (long long)start);
@@ -5023,11 +7458,11 @@ static bool prepare_nat(struct uci_context *ctx, json_object *body,
 {
     static const char *const topkeys[] = { "rules", "dmz", "upnp", NULL };
     static const char *const dmzkeys[] = { "enabled", "host", NULL };
-    struct uci_package *firewall;
+    struct uci_package *firewall, *network;
     struct uci_element *element, *temporary;
     struct nat_rule_spec specs[MAX_NAT_RULES];
     struct uci_section *seen[MAX_NAT_RULES];
-    json_object *rules = NULL, *dmz = NULL, *upnp = NULL;
+    json_object *rules = NULL, *dmz = NULL, *upnp = NULL, *current = NULL;
     const char *lan_ip, *lan_mask, *host;
     bool dmz_enabled, has_rules, has_dmz;
     size_t count = 0;
@@ -5039,8 +7474,14 @@ static bool prepare_nat(struct uci_context *ctx, json_object *body,
     has_dmz = json_object_object_get_ex(body, "dmz", &dmz);
     if (!has_rules && !has_dmz)
         return invalid(e, "Supply NAT rules or a DMZ configuration.");
+    /* Validate the complete current managed redirect inventory before any
+     * replacement/removal so an unknown marked option cannot be discarded. */
+    current = get_nat(ctx, e);
+    if (!current) return false;
+    json_object_put(current);
     if (!(firewall = load_package(ctx, "firewall", e)) ||
-        !nat_validate_base(ctx, firewall, &lan_ip, &lan_mask, e)) return false;
+        !(network = load_package(ctx, "network", e)) ||
+        !lan_address(ctx, network, &lan_ip, &lan_mask, e)) return false;
     snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", lan_ip);
     memset(specs, 0, sizeof(specs));
     if (rules) {
@@ -5135,6 +7576,61 @@ static bool dns_https_endpoint(const char *value)
     return true;
 }
 
+static bool dns_upstream_equal(const char *first, const char *second, bool https)
+{
+    struct in_addr first4, second4;
+    struct in6_addr first6, second6;
+    if (https) return !strcasecmp(first, second);
+    if (inet_pton(AF_INET, first, &first4) == 1 &&
+        inet_pton(AF_INET, second, &second4) == 1)
+        return first4.s_addr == second4.s_addr;
+    return inet_pton(AF_INET6, first, &first6) == 1 &&
+           inet_pton(AF_INET6, second, &second6) == 1 &&
+           !memcmp(&first6, &second6, sizeof(first6));
+}
+
+static bool dns_option_bool(struct uci_context *ctx, struct uci_section *section,
+                            const char *key, bool fallback, bool *value,
+                            struct api_error *e)
+{
+    struct uci_option *option_value = uci_lookup_option(ctx, section, key);
+    if (!option_value) {
+        *value = fallback;
+        return true;
+    }
+    if (option_value->type != UCI_TYPE_STRING)
+        return fail(e, 409, "unsupported_dns",
+                    "A SmartDNS boolean option has a malformed UCI type.");
+    if (!strcmp(option_value->v.string, "1") ||
+        !strcmp(option_value->v.string, "true") ||
+        !strcmp(option_value->v.string, "yes") ||
+        !strcmp(option_value->v.string, "on")) {
+        *value = true;
+        return true;
+    }
+    if (!strcmp(option_value->v.string, "0") ||
+        !strcmp(option_value->v.string, "false") ||
+        !strcmp(option_value->v.string, "no") ||
+        !strcmp(option_value->v.string, "off")) {
+        *value = false;
+        return true;
+    }
+    return fail(e, 409, "unsupported_dns",
+                "A SmartDNS boolean option has an unsupported value.");
+}
+
+static bool dns_option_string(struct uci_context *ctx, struct uci_section *section,
+                              const char *key, const char **value,
+                              struct api_error *e)
+{
+    struct uci_option *option_value = uci_lookup_option(ctx, section, key);
+    if (!option_value || option_value->type != UCI_TYPE_STRING)
+        return fail(e, 409, "unsupported_dns",
+                    "An active SmartDNS upstream has a missing or malformed string option.");
+    *value = option_value->v.string;
+    return true;
+}
+
 static bool smartdns_conf_files_managed(struct uci_context *ctx,
                                         struct uci_section *main,
                                         struct api_error *e)
@@ -5200,8 +7696,11 @@ static bool smartdns_managed_contract(struct uci_context *ctx, struct uci_packag
                 if (o->type != UCI_TYPE_STRING || *o->v.string)
                     return dns_unavailable(e, "Unmanaged SmartDNS domain rules cannot be silently replaced.");
             }
-        } else if (option_bool(ctx, s, "enabled", false)) {
-            return dns_unavailable(e, "Other active SmartDNS rule sections prevent a guaranteed managed DNS configuration.");
+        } else {
+            bool active;
+            if (!dns_option_bool(ctx, s, "enabled", false, &active, e)) return false;
+            if (active)
+                return dns_unavailable(e, "Other active SmartDNS rule sections prevent a guaranteed managed DNS configuration.");
         }
     }
     return true;
@@ -5228,20 +7727,26 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
                         struct changes *ch, struct api_error *e)
 {
     static const char *const keys[] = {
-        "enabled", "primary", "secondary", "block_aaaa", "mode",
-        "force_proxy", "serve_expired", "upstream_port", "cache_size", "rules", NULL
+        "enabled", "primary", "secondary", "upstreams", "block_aaaa", "mode",
+        "force_proxy", "serve_expired", "upstream_port", "cache_size", "rules",
+        "overrides", NULL
     };
     static const char *const rulekeys[] = { "domain", "mode", "target", NULL };
     struct uci_package *network, *dhcp, *smartdns = NULL;
     struct uci_section *dnsmasq, *main = NULL;
     struct uci_element *el, *tmp;
-    json_object *current, *rules = NULL, *v;
+    json_object *current, *rules = NULL, *overrides = NULL, *upstreams = NULL, *v;
+    struct dns_override_value override_values[MAX_DNS_OVERRIDES];
+    const char *upstream_values[MAX_DNS_UPSTREAMS];
+    size_t override_count = 0;
+    size_t upstream_count = 0;
     const char *primary, *secondary, *mode, *current_mode;
     const char *current_primary, *current_secondary;
     const char *lan_ip, *lan_mask;
     int64_t port = 6053, cache = 150;
     bool enabled, block_aaaa, force_proxy, serve_expired;
-    bool rules_present, advanced;
+    bool rules_present, overrides_present, advanced;
+    bool upstreams_present, primary_present, secondary_present;
     char cache_value[32], port_value[32];
     size_t text_used = 0;
 
@@ -5259,6 +7764,9 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
     current_primary = jstr(current, "primary");
     current_secondary = jstr(current, "secondary");
     current_mode = jstr(current, "mode");
+    primary_present = json_object_object_get_ex(body, "primary", &v);
+    secondary_present = json_object_object_get_ex(body, "secondary", &v);
+    upstreams_present = json_object_object_get_ex(body, "upstreams", &upstreams);
     if (!bool_field(body, "enabled", jbool(current, "enabled", false), &enabled, e) ||
         !string_field(body, "primary", current_primary, &primary, e) ||
         !string_field(body, "secondary", current_secondary, &secondary, e) ||
@@ -5268,6 +7776,12 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         !bool_field(body, "serve_expired", jbool(current, "serve_expired", false), &serve_expired, e)) {
         json_object_put(current);
         return false;
+    }
+    if (upstreams_present &&
+        (!upstreams || !json_object_is_type(upstreams, json_type_array) ||
+         json_object_array_length(upstreams) > MAX_DNS_UPSTREAMS)) {
+        json_object_put(current);
+        return invalid(e, "At most four DNS upstreams may be submitted.");
     }
     if (json_object_object_get_ex(current, "upstream_port", &v) &&
         json_object_is_type(v, json_type_int)) port = json_object_get_int64(v);
@@ -5285,6 +7799,12 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         return invalid(e, "At most 32 SmartDNS domain rules are supported.");
     }
     if (!rules_present) rules = jget(current, "rules");
+    overrides_present = json_object_object_get_ex(body, "overrides", &overrides);
+    if (overrides_present &&
+        !dns_overrides_prepare(ctx, dhcp, overrides, override_values, &override_count, e)) {
+        json_object_put(current);
+        return false;
+    }
     if (strcmp(mode, "udp") && strcmp(mode, "doh") &&
         strcmp(mode, "multi") && strcmp(mode, "proxy")) {
         json_object_put(current);
@@ -5297,6 +7817,62 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         mode = "udp";
         force_proxy = false;
         serve_expired = false;
+    }
+    if (upstreams_present) {
+        size_t submitted_count = json_object_array_length(upstreams);
+        for (size_t i = 0; i < submitted_count; i++) {
+            const char *address;
+            if (!string_value(json_object_array_get_idx(upstreams, i), &address, e)) {
+                json_object_put(current);
+                return false;
+            }
+            if (!*address) {
+                json_object_put(current);
+                return invalid(e, "DNS upstream entries must not be empty.");
+            }
+            for (size_t j = 0; j < upstream_count; j++)
+                if (dns_upstream_equal(upstream_values[j], address,
+                                       !strcmp(mode, "doh"))) {
+                    json_object_put(current);
+                    return invalid(e, "DNS upstream endpoints must be unique.");
+                }
+            upstream_values[upstream_count++] = address;
+        }
+        if (enabled && strcmp(mode, "multi") && strcmp(mode, "doh") &&
+            upstream_count > 2) {
+            json_object_put(current);
+            return invalid(e, "UDP/native and proxy modes support at most two upstreams.");
+        }
+        if (enabled) {
+            const char *array_primary = upstream_count ? upstream_values[0] : "";
+            const char *array_secondary = upstream_count > 1 ? upstream_values[1] : "";
+            if ((primary_present && strcmp(primary, array_primary)) ||
+                (secondary_present && strcmp(secondary, array_secondary))) {
+                json_object_put(current);
+                return invalid(e, "Legacy primary/secondary fields must match the first two upstreams.");
+            }
+            primary = array_primary;
+            secondary = array_secondary;
+        } else {
+            upstream_count = 0;
+        }
+    } else if (enabled) {
+        json_object *current_upstreams = jget(current, "upstreams");
+        if (current_upstreams && json_object_is_type(current_upstreams, json_type_array) &&
+            json_object_array_length(current_upstreams) > 2) {
+            json_object_put(current);
+            return invalid(e, "Submit the upstreams array to preserve all configured SmartDNS servers.");
+        }
+        if (*primary) upstream_values[upstream_count++] = primary;
+        if (*secondary) {
+            if (upstream_count &&
+                dns_upstream_equal(upstream_values[0], secondary,
+                                   !strcmp(mode, "doh"))) {
+                json_object_put(current);
+                return invalid(e, "DNS upstream endpoints must be unique.");
+            }
+            upstream_values[upstream_count++] = secondary;
+        }
     }
     advanced = enabled && strcmp(mode, "udp");
     if (port < 1024 || port > 65535 || cache < 0 || cache > 65535) {
@@ -5338,9 +7914,13 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         }
         uci_foreach_element(&smartdns->sections, el) {
             struct uci_section *server = uci_to_section(el);
-            if (strcmp(server->type, "server") ||
-                !option_bool(ctx, server, "enabled", true) ||
-                !strcmp(option(ctx, server, "r3g_managed", ""), "1")) continue;
+            bool active;
+            if (strcmp(server->type, "server")) continue;
+            if (!dns_option_bool(ctx, server, "enabled", true, &active, e)) {
+                json_object_put(current);
+                return false;
+            }
+            if (!active || !strcmp(option(ctx, server, "r3g_managed", ""), "1")) continue;
             json_object_put(current);
             return dns_unavailable(e, "Unmanaged active SmartDNS upstreams prevent a safe managed configuration.");
         }
@@ -5360,23 +7940,20 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
             return false;
         }
     }
-    if (enabled && !*primary) {
+    if (enabled && !upstream_count) {
         json_object_put(current);
-        return invalid(e, "An enabled DNS configuration requires a primary upstream.");
+        return invalid(e, "An enabled DNS configuration requires at least one upstream.");
     }
-    if (!strcmp(mode, "doh")) {
-        if (!*primary || !dns_https_endpoint(primary) ||
-            (*secondary && !dns_https_endpoint(secondary))) {
+    for (size_t i = 0; i < upstream_count; i++) {
+        bool valid = !strcmp(mode, "doh")
+            ? dns_https_endpoint(upstream_values[i])
+            : dns_unicast(upstream_values[i]);
+        if (!valid) {
             json_object_put(current);
-            return invalid(e, "DoH upstreams must be valid HTTPS endpoint URLs.");
+            return invalid(e, !strcmp(mode, "doh")
+                ? "DoH upstreams must be valid HTTPS endpoint URLs."
+                : "DNS upstreams must be unicast IPv4 or unscoped global/ULA IPv6 addresses.");
         }
-    } else if ((*primary && !dns_unicast(primary)) || (*secondary && !dns_unicast(secondary))) {
-        json_object_put(current);
-        return invalid(e, "DNS upstreams must be unicast IPv4 or unscoped global/ULA IPv6 addresses.");
-    }
-    if (*primary && *secondary && !strcasecmp(primary, secondary)) {
-        json_object_put(current);
-        return invalid(e, "Primary and secondary DNS upstreams must differ.");
     }
     if (advanced) {
         text_used = (size_t)snprintf(ch->dns_rules, sizeof(ch->dns_rules),
@@ -5479,14 +8056,13 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
                 return false;
             }
         }
-        if (!smartdns_add_server(ctx, smartdns, primary,
-                                 !strcmp(mode, "doh") ? "https" : "udp",
-                                 "primary", force_proxy, e) ||
-            (*secondary && !smartdns_add_server(ctx, smartdns, secondary,
-                                                !strcmp(mode, "doh") ? "https" : "udp",
-                                                "secondary", force_proxy, e))) {
-            json_object_put(current);
-            return false;
+        for (size_t i = 0; i < upstream_count; i++) {
+            if (!smartdns_add_server(ctx, smartdns, upstream_values[i],
+                                     !strcmp(mode, "doh") ? "https" : "udp",
+                                     i ? "secondary" : "primary", force_proxy, e)) {
+                json_object_put(current);
+                return false;
+            }
         }
         if (ch->count >= sizeof(ch->packages) / sizeof(ch->packages[0])) {
             json_object_put(current);
@@ -5517,6 +8093,11 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
             ch->packages[ch->count++] = smartdns;
         }
     }
+    if (overrides_present &&
+        !dns_overrides_replace(ctx, dhcp, override_values, override_count, e)) {
+        json_object_put(current);
+        return false;
+    }
     ch->packages[ch->count++] = dhcp;
     json_object_put(current);
     return true;
@@ -5525,17 +8106,26 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
 static bool prepare_firewall(struct uci_context *ctx, json_object *body,
                              struct changes *ch, struct api_error *e)
 {
-    static const char *const keys[] = { "flow_offloading", "flow_offloading_hw", NULL };
+    static const char *const keys[] = {
+        "flow_offloading", "flow_offloading_hw", "mac_access", "connection_limits", NULL
+    };
     struct uci_package *p;
     struct uci_section *s;
+    json_object *mac_access, *connection_limits;
     bool software, hardware;
-    if (!object_keys(body, keys, e) || !(p = load_package(ctx, "firewall", e))) return false;
+    if (!object_keys(body, keys, e)) return false;
+    if (json_object_object_get_ex(body, "connection_limits", &connection_limits))
+        return fail(e, 409, "connection_limits_unavailable",
+                    "The pinned kernel connlimit/conncount mappings and required packages are unavailable. Connection-limit writes are disabled; no packet-rate substitute is applied.");
+    if (!(p = load_package(ctx, "firewall", e))) return false;
     s = first_section(p, "defaults");
     if (!s) return fail(e, 409, "unsupported_firewall", "An existing firewall defaults section is required.");
     if (!bool_field(body, "flow_offloading", option_bool(ctx, s, "flow_offloading", false), &software, e) ||
         !bool_field(body, "flow_offloading_hw", option_bool(ctx, s, "flow_offloading_hw", false), &hardware, e))
         return false;
     if (hardware && !software) return invalid(e, "Hardware flow offloading requires software offloading.");
+    if (json_object_object_get_ex(body, "mac_access", &mac_access) &&
+        !firewall_mac_access_prepare(ctx, p, mac_access, e)) return false;
     if (!set_option(ctx, s, "flow_offloading", software ? "1" : "0", e) ||
         !set_option(ctx, s, "flow_offloading_hw", hardware ? "1" : "0", e)) return false;
     ch->packages[ch->count++] = p;
@@ -5574,6 +8164,638 @@ static bool prepare_system(struct uci_context *ctx, json_object *body,
         !set_option(ctx, s, "zonename", zonename, e) ||
         !set_option(ctx, s, "description", description, e)) return false;
     ch->packages[ch->count++] = p;
+    return true;
+}
+
+static bool prepare_ntp(struct uci_context *ctx, json_object *body,
+                        struct changes *ch, struct api_error *e)
+{
+    static const char *const keys[] = {
+        "enabled", "use_dhcp", "servers", "enable_server",
+        "interface", "dhcp_interface", NULL
+    };
+    struct uci_package *system, *network;
+    struct uci_section *section;
+    json_object *servers, *dhcp_interfaces, *value;
+    const char *interface, *lan_ip, *lan_mask;
+    char reason[256];
+    bool enabled, use_dhcp, enable_server;
+
+    if (!ntp_runtime_available(reason, sizeof(reason)))
+        return fail(e, 409, "ntp_unavailable", reason);
+    if (!object_keys(body, keys, e) || !json_object_object_length(body))
+        return invalid(e, "No NTP fields were supplied.");
+    if (!(system = load_package(ctx, "system", e)) ||
+        !(section = named_section(ctx, system, "ntp", "timeserver")))
+        return fail(e, 409, "ntp_unavailable",
+                    "An existing system.timeserver ntp section is required.");
+    if (!(network = load_package(ctx, "network", e)) ||
+        !ntp_lan_ready(ctx, network, &lan_ip, &lan_mask, e)) return false;
+    (void)lan_ip;
+    (void)lan_mask;
+    if (!nat_bool_option(ctx, section, "enabled", true, &enabled) ||
+        !nat_bool_option(ctx, section, "use_dhcp", true, &use_dhcp) ||
+        !nat_bool_option(ctx, section, "enable_server", false, &enable_server))
+        return fail(e, 409, "ntp_unavailable",
+                    "The system.timeserver ntp boolean options are malformed.");
+    if (uci_lookup_option(ctx, section, "interface") &&
+        uci_lookup_option(ctx, section, "interface")->type != UCI_TYPE_STRING)
+        return fail(e, 409, "ntp_unavailable",
+                    "The system.timeserver ntp interface option is malformed.");
+    interface = option(ctx, section, "interface", "");
+    servers = json_object_new_array();
+    dhcp_interfaces = json_object_new_array();
+    if (!ntp_uci_array(ctx, section, "server", servers, MAX_NTP_SERVERS, true, e) ||
+        !ntp_uci_array(ctx, section, "dhcp_interface", dhcp_interfaces,
+                       MAX_NTP_INTERFACES, false, e)) goto failed;
+    if (json_object_object_get_ex(body, "enabled", &value) &&
+        !bool_field(body, "enabled", enabled, &enabled, e)) goto failed;
+    if (json_object_object_get_ex(body, "use_dhcp", &value) &&
+        !bool_field(body, "use_dhcp", use_dhcp, &use_dhcp, e)) goto failed;
+    if (json_object_object_get_ex(body, "enable_server", &value) &&
+        !bool_field(body, "enable_server", enable_server, &enable_server, e)) goto failed;
+    if (json_object_object_get_ex(body, "interface", &value) &&
+        !string_field(body, "interface", interface, &interface, e)) goto failed;
+    if (json_object_object_get_ex(body, "servers", &value)) {
+        json_object *replacement = json_object_new_array();
+        if (!ntp_json_array(value, replacement, MAX_NTP_SERVERS, true, e)) {
+            json_object_put(replacement);
+            goto failed;
+        }
+        json_object_put(servers);
+        servers = replacement;
+    }
+    if (json_object_object_get_ex(body, "dhcp_interface", &value)) {
+        json_object *replacement = json_object_new_array();
+        if (!ntp_json_array(value, replacement, MAX_NTP_INTERFACES, false, e)) {
+            json_object_put(replacement);
+            goto failed;
+        }
+        json_object_put(dhcp_interfaces);
+        dhcp_interfaces = replacement;
+    }
+    if (*interface &&
+        !ntp_logical_interface_valid(ctx, network, interface, true, e)) goto failed;
+    if (enable_server && strcmp(interface, "lan")) {
+        fail(e, 409, "ntp_unavailable",
+             "NTP server mode must be explicitly bound to the LAN management interface.");
+        goto failed;
+    }
+    for (size_t i = 0; i < json_object_array_length(dhcp_interfaces); i++) {
+        const char *name = json_object_get_string(json_object_array_get_idx(dhcp_interfaces, i));
+        if (!ntp_logical_interface_valid(ctx, network, name, false, e)) goto failed;
+    }
+    if (ch->count >= sizeof(ch->packages) / sizeof(ch->packages[0])) {
+        fail(e, 500, "uci_set_failed", "Too many NTP configuration packages.");
+        goto failed;
+    }
+    if (!set_option(ctx, section, "enabled", enabled ? "1" : "0", e) ||
+        !set_option(ctx, section, "use_dhcp", use_dhcp ? "1" : "0", e) ||
+        !set_option(ctx, section, "enable_server", enable_server ? "1" : "0", e) ||
+        !replace_list(ctx, section, "server", servers, e) ||
+        !replace_list(ctx, section, "dhcp_interface", dhcp_interfaces, e) ||
+        (*interface ? set_option(ctx, section, "interface", interface, e) :
+                      delete_option(ctx, section, "interface", e))) goto failed;
+    ch->packages[ch->count++] = system;
+    json_object_put(servers);
+    json_object_put(dhcp_interfaces);
+    return true;
+failed:
+    json_object_put(servers);
+    json_object_put(dhcp_interfaces);
+    return false;
+}
+
+static void arp_capability_set(json_object *root, bool available, const char *reason)
+{
+    add_bool(root, "available", available);
+    add_string(root, "reason", available ? "" :
+               (reason && *reason ? reason : "Static ARP configuration is unavailable."));
+}
+
+static json_object *arp_vlan_port(json_object *ports, const char *id)
+{
+    if (!ports || !json_object_is_type(ports, json_type_array)) return NULL;
+    for (size_t i = 0; i < json_object_array_length(ports); i++) {
+        json_object *port = json_object_array_get_idx(ports, i);
+        if (!strcmp(jstr(port, "id"), id)) return port;
+    }
+    return NULL;
+}
+
+static bool arp_vlan_port_values(struct uci_context *ctx, struct uci_package *network,
+                                 json_object *port, const char *id,
+                                 struct arp_interface_value *out,
+                                 struct api_error *e)
+{
+    json_object *vid;
+    struct uci_section *logical, *vlan, *bridge;
+    bool ambiguous;
+    char device[64], expected_device[32];
+    size_t index = !strcmp(id, "lan1") ? 0 : 1;
+    if (!port || !jbool(port, "enabled", false) ||
+        !v_lan_pair(jstr(port, "ipaddr"), jstr(port, "netmask")) ||
+        !(vid = jget(port, "vid")) || !json_object_is_type(vid, json_type_int) ||
+        json_object_get_int64(vid) < 1 || json_object_get_int64(vid) > 4094)
+        return fail(e, 409, "arp_unavailable",
+                     "An enabled ARP interface must have a verified static VLAN IPv4 subnet.");
+    if (!strcmp(id, "lan1")) {
+        logical = named_section(ctx, network, "lan", "interface");
+        if (!logical || option_bool(ctx, logical, "disabled", false) ||
+            strcmp(option(ctx, logical, "proto", ""), "static") ||
+            !v_lan_pair(option(ctx, logical, "ipaddr", ""),
+                         option(ctx, logical, "netmask", "")) ||
+            strcmp(jstr(port, "ipaddr"), option(ctx, logical, "ipaddr", "")) ||
+            strcmp(jstr(port, "netmask"), option(ctx, logical, "netmask", "")) ||
+            !device_name(ctx, network, logical, device, sizeof(device), 0))
+            return fail(e, 409, "arp_unavailable",
+                        "The LAN1 ARP interface must match a verified static physical LAN subnet.");
+    } else {
+        logical = named_section(ctx, network, "r3g_lan2", "interface");
+        if (!logical || option_bool(ctx, logical, "disabled", false) ||
+            strcmp(option(ctx, logical, "proto", ""), "static") ||
+            !v_lan_pair(option(ctx, logical, "ipaddr", ""),
+                         option(ctx, logical, "netmask", "")) ||
+            strcmp(jstr(port, "ipaddr"), option(ctx, logical, "ipaddr", "")) ||
+            strcmp(jstr(port, "netmask"), option(ctx, logical, "netmask", "")) ||
+            !device_name(ctx, network, logical, device, sizeof(device), 0))
+            return fail(e, 409, "arp_unavailable",
+                        "The LAN2 ARP interface must match a verified static routed VLAN subnet.");
+    }
+    snprintf(out->id, sizeof(out->id), "%s", !strcmp(id, "lan1") ? "lan" : "r3g_lan2");
+    snprintf(out->ip, sizeof(out->ip), "%s", jstr(port, "ipaddr"));
+    snprintf(out->mask, sizeof(out->mask), "%s", jstr(port, "netmask"));
+    out->vid = json_object_get_int64(vid);
+    vlan = vlan_for_port(ctx, network, physical_switch_port(index), &ambiguous);
+    if (ambiguous || !vlan ||
+        option_integer(ctx, vlan, "vlan", -1) != out->vid ||
+        !list_has(ctx, vlan, "ports", "6t"))
+        return fail(e, 409, "arp_unavailable",
+                    "The ARP interface does not match a unique tagged R3G v1 switch VLAN.");
+    snprintf(expected_device, sizeof(expected_device), "eth0.%lld", (long long)out->vid);
+    if (!strcmp(id, "lan1")) {
+        bridge = device_section(ctx, network, device, "bridge", &ambiguous);
+        if (ambiguous || !bridge || !list_has(ctx, bridge, "ports", expected_device))
+            return fail(e, 409, "arp_unavailable",
+                        "The LAN1 bridge is not bound to its verified switch VLAN device.");
+    } else if (strcmp(device, expected_device)) {
+        return fail(e, 409, "arp_unavailable",
+                    "The LAN2 logical interface is not bound to its verified switch VLAN device.");
+    }
+    return true;
+}
+
+static bool arp_vlan_interfaces(struct uci_context *ctx, struct uci_package *network,
+                                struct arp_interface_value interfaces[MAX_ARP_INTERFACES],
+                                size_t *count, struct api_error *e)
+{
+    struct api_error local = {0};
+    json_object *vlan = NULL, *ports, *lan1, *lan2;
+    struct uci_section *lan2_section;
+    *count = 0;
+    if (!network ||
+        !(vlan = get_vlan(ctx, &local)) ||
+        !(ports = jget(vlan, "ports")) ||
+        !(lan1 = arp_vlan_port(ports, "lan1"))) {
+        if (vlan) json_object_put(vlan);
+        return fail(e, 409, "arp_unavailable",
+                    local.message[0] ? local.message :
+                    "The verified R3G v1 VLAN topology is unavailable.");
+    }
+    if (!arp_vlan_port_values(ctx, network, lan1, "lan1", &interfaces[(*count)++], e)) {
+        json_object_put(vlan);
+        return false;
+    }
+    lan2 = arp_vlan_port(ports, "lan2");
+    if (lan2 && jbool(lan2, "enabled", false)) {
+        json_object *lan1_vid = jget(lan1, "vid"), *lan2_vid = jget(lan2, "vid");
+        if (!lan1_vid || !lan2_vid || !json_object_is_type(lan1_vid, json_type_int) ||
+            !json_object_is_type(lan2_vid, json_type_int)) {
+            json_object_put(vlan);
+            return fail(e, 409, "arp_unavailable",
+                        "The LAN1/LAN2 VLAN IDs are not verifiable.");
+        }
+        if (json_object_get_int64(lan2_vid) == json_object_get_int64(lan1_vid)) {
+            /* LAN2 shares the management VLAN; it is not a separate ARP
+             * interface.  A conflicting enabled logical LAN2 is rejected by
+             * get_vlan before this point. */
+            lan2_section = named_section(ctx, network, "r3g_lan2", "interface");
+            if (lan2_section && !option_bool(ctx, lan2_section, "disabled", false)) {
+                json_object_put(vlan);
+                return fail(e, 409, "arp_unavailable",
+                            "The shared LAN2 VLAN has an enabled conflicting logical interface.");
+            }
+        } else {
+            if (*count >= MAX_ARP_INTERFACES ||
+                 !arp_vlan_port_values(ctx, network, lan2, "lan2", &interfaces[(*count)++], e)) {
+                json_object_put(vlan);
+                return false;
+            }
+            lan2_section = named_section(ctx, network, "r3g_lan2", "interface");
+            if (!lan2_section || option_bool(ctx, lan2_section, "disabled", false) ||
+                strcmp(option(ctx, lan2_section, "proto", ""), "static") ||
+                !v_lan_pair(option(ctx, lan2_section, "ipaddr", ""),
+                             option(ctx, lan2_section, "netmask", "")) ||
+                strcmp(interfaces[*count - 1].ip, option(ctx, lan2_section, "ipaddr", "")) ||
+                strcmp(interfaces[*count - 1].mask, option(ctx, lan2_section, "netmask", ""))) {
+                json_object_put(vlan);
+                return fail(e, 409, "arp_unavailable",
+                            "The dedicated LAN2 VLAN lacks a verified static r3g_lan2 subnet.");
+            }
+            if (ipv4_subnets_overlap(interfaces[0].ip, interfaces[0].mask,
+                                     interfaces[*count - 1].ip, interfaces[*count - 1].mask)) {
+                json_object_put(vlan);
+                return fail(e, 409, "arp_unavailable",
+                            "Independent LAN1 and LAN2 ARP interfaces must use non-overlapping IPv4 subnets.");
+            }
+        }
+    }
+    json_object_put(vlan);
+    return true;
+}
+
+static const struct arp_interface_value *arp_interface_find(
+    const struct arp_interface_value interfaces[MAX_ARP_INTERFACES],
+    size_t count, const char *id)
+{
+    for (size_t i = 0; i < count; i++)
+        if (!strcmp(interfaces[i].id, id)) return &interfaces[i];
+    return NULL;
+}
+
+static bool arp_managed_options_safe(struct uci_context *ctx,
+                                     struct uci_section *section,
+                                     struct api_error *e)
+{
+    static const char *const allowed[] = {
+        "r3g_managed", "r3g_enabled", "r3g_name", "r3g_mode", "r3g_mac",
+        "interface", "ipaddr", "mac", NULL
+    };
+    struct uci_element *el;
+    uci_foreach_element(&section->options, el) {
+        struct uci_option *value = uci_to_option(el);
+        size_t i;
+        for (i = 0; allowed[i] && strcmp(allowed[i], el->name); i++) {}
+        if (!allowed[i] || value->type != UCI_TYPE_STRING)
+            return fail(e, 409, "arp_unavailable",
+                        "A managed neighbor contains an unsupported option and will not be overwritten.");
+    }
+    (void)ctx;
+    return true;
+}
+
+static bool arp_managed_entry(struct uci_context *ctx, struct uci_section *section,
+                              const struct arp_interface_value interfaces[MAX_ARP_INTERFACES],
+                              size_t interface_count,
+                              struct arp_entry_value *entry, struct api_error *e)
+{
+    const char *name, *ip, *mac, *interface, *mode, *saved_mac, *enabled_value;
+    const struct arp_interface_value *binding;
+    struct uci_option *enabled_option, *native_mac_option;
+    bool enabled = true;
+    if ((strcmp(section->type, "neighbor") && strcmp(section->type, "r3g_arp")) ||
+        !v_identifier(section->e.name) ||
+        strcmp(option(ctx, section, "r3g_managed", ""), "1"))
+        return fail(e, 409, "arp_unavailable",
+                    "A managed ARP record has an unsupported UCI type, identifier or ownership marker.");
+    if (!arp_managed_options_safe(ctx, section, e)) return false;
+    enabled_option = uci_lookup_option(ctx, section, "r3g_enabled");
+    native_mac_option = uci_lookup_option(ctx, section, "mac");
+    enabled_value = enabled_option ? enabled_option->v.string : NULL;
+    if (enabled_option) {
+        if (!enabled_value)
+            return fail(e, 409, "arp_unavailable",
+                        "A managed neighbor has a malformed r3g_enabled value.");
+        if (!strcmp(enabled_value, "1")) enabled = true;
+        else if (!strcmp(enabled_value, "0")) enabled = false;
+        else
+            return fail(e, 409, "arp_unavailable",
+                        "A managed neighbor has a malformed r3g_enabled value.");
+    }
+    if (!strcmp(section->type, "r3g_arp")) {
+        if (!enabled_option || enabled ||
+            (native_mac_option && native_mac_option->type == UCI_TYPE_STRING))
+            return fail(e, 409, "arp_unavailable",
+                        "A disabled ARP record must be stored outside netifd neighbor sections without a native MAC.");
+    } else if (!enabled) {
+        return fail(e, 409, "arp_unavailable",
+                    "A disabled ARP record still exists as an active netifd neighbor.");
+    }
+    name = option(ctx, section, "r3g_name", "");
+    ip = option(ctx, section, "ipaddr", "");
+    saved_mac = option(ctx, section, "r3g_mac", "");
+    mac = !strcmp(section->type, "r3g_arp") ? saved_mac :
+          option(ctx, section, "mac", "");
+    if (!strcmp(section->type, "neighbor") && *saved_mac &&
+        strcasecmp(saved_mac, mac))
+        return fail(e, 409, "arp_unavailable",
+                    "The stored ARP MAC does not match the active native neighbor MAC.");
+    if (!strcmp(section->type, "r3g_arp") && !*saved_mac)
+        return fail(e, 409, "arp_unavailable",
+                    "A disabled ARP record is missing its saved MAC address.");
+    interface = option(ctx, section, "interface", "");
+    mode = option(ctx, section, "r3g_mode", "");
+    binding = arp_interface_find(interfaces, interface_count, interface);
+    if (!v_clean_string(name, 1, 64) || !strcmp(name, "") ||
+        !binding || !host_ip_valid(ip, binding->ip, binding->mask) ||
+        !v_mac(mac) || (strcmp(mode, "unique") && strcmp(mode, "normal")))
+        return fail(e, 409, "arp_unavailable",
+                    "A managed neighbor is outside the verified VLAN static-neighbor format.");
+    entry->id = section->e.name;
+    entry->name = name;
+    entry->ip = ip;
+    entry->mac = mac;
+    entry->interface = interface;
+    entry->mode = mode;
+    entry->enabled = enabled;
+    entry->section = section;
+    return true;
+}
+
+static bool arp_external_key(struct uci_context *ctx, struct uci_section *section,
+                             const char **interface, const char **ip, const char **mac,
+                             bool *ipv4, struct api_error *e)
+{
+    struct uci_option *interface_option, *ip_option, *mac_option;
+    *ipv4 = false;
+    *interface = *ip = *mac = "";
+    interface_option = uci_lookup_option(ctx, section, "interface");
+    ip_option = uci_lookup_option(ctx, section, "ipaddr");
+    mac_option = uci_lookup_option(ctx, section, "mac");
+    if (!interface_option || !ip_option) {
+        if ((interface_option && interface_option->type != UCI_TYPE_STRING) ||
+            (ip_option && ip_option->type != UCI_TYPE_STRING))
+            return fail(e, 409, "arp_unavailable",
+                        "An external neighbor has a malformed key type and cannot be checked for conflict.");
+        return true;
+    }
+    if (interface_option->type != UCI_TYPE_STRING || ip_option->type != UCI_TYPE_STRING)
+        return fail(e, 409, "arp_unavailable",
+                    "An external neighbor has a malformed key type and cannot be checked for conflict.");
+    *interface = interface_option->v.string;
+    *ip = ip_option->v.string;
+    if (!*interface || !*ip || !v_clean_string(*interface, 1, 63) ||
+        !v_clean_string(*ip, 1, 64)) return true;
+    if (!v_ipv4(*ip)) return true; /* IPv6 neighbor/ND entries are outside this ARP API. */
+    if (!mac_option || mac_option->type != UCI_TYPE_STRING ||
+        !v_mac(mac_option->v.string))
+        return fail(e, 409, "arp_unavailable",
+                    "An external IPv4 neighbor has an invalid MAC and cannot be checked for conflict.");
+    *mac = mac_option->v.string;
+    *ipv4 = true;
+    return true;
+}
+
+static bool arp_external_conflicts(struct uci_context *ctx, struct uci_package *network,
+                                   const struct arp_entry_value *entries, size_t count,
+                                   struct api_error *e)
+{
+    struct uci_element *el;
+    uci_foreach_element(&network->sections, el) {
+        struct uci_section *section = uci_to_section(el);
+        const char *interface, *ip, *mac;
+        bool ipv4, managed;
+        if (strcmp(section->type, "neighbor")) continue;
+        managed = !strcmp(option(ctx, section, "r3g_managed", ""), "1") &&
+                  v_identifier(section->e.name);
+        if (managed) continue;
+        if (!arp_external_key(ctx, section, &interface, &ip, &mac, &ipv4, e)) return false;
+        (void)mac;
+        if (!ipv4) continue;
+        for (size_t i = 0; i < count; i++)
+            if (!strcmp(interface, entries[i].interface) &&
+                !strcmp(ip, entries[i].ip))
+                return fail(e, 409, "arp_conflict",
+                            "An external neighbor already owns a requested interface and IPv4 address.");
+    }
+    return true;
+}
+
+static bool arp_entries_valid(const struct arp_entry_value *entries, size_t count,
+                              struct api_error *e)
+{
+    const char *mode = count ? entries[0].mode : "normal";
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(entries[i].mode, "unique") && strcmp(entries[i].mode, "normal"))
+            return invalid(e, "ARP entries must use unique or normal mode.");
+        if (strcmp(entries[i].mode, mode))
+            return invalid(e, "ARP entries must use one consistent binding mode.");
+        for (size_t j = 0; j < i; j++) {
+            if (!strcmp(entries[i].id, entries[j].id) ||
+                !strcmp(entries[i].name, entries[j].name) ||
+                (!strcmp(entries[i].interface, entries[j].interface) &&
+                 !strcmp(entries[i].ip, entries[j].ip)))
+                return invalid(e, "ARP entry IDs, names and interface/IP pairs must be unique.");
+            if (!strcmp(mode, "unique") && !strcasecmp(entries[i].mac, entries[j].mac))
+                return invalid(e, "Unique ARP mode requires one-to-one IP and MAC bindings.");
+        }
+    }
+    return true;
+}
+
+static bool arp_collect_entries(struct uci_context *ctx, struct uci_package *network,
+                                const struct arp_interface_value interfaces[MAX_ARP_INTERFACES],
+                                size_t interface_count,
+                                struct arp_entry_value entries[MAX_ARP_ENTRIES],
+                                size_t *count, struct api_error *e)
+{
+    struct uci_element *el;
+    *count = 0;
+    uci_foreach_element(&network->sections, el) {
+        struct uci_section *section = uci_to_section(el);
+        if ((strcmp(section->type, "neighbor") && strcmp(section->type, "r3g_arp")) ||
+            strcmp(option(ctx, section, "r3g_managed", ""), "1")) continue;
+        if (!v_identifier(section->e.name))
+            return fail(e, 409, "arp_unavailable",
+                        "A managed ARP record has an invalid UCI identifier.");
+        if (*count >= MAX_ARP_ENTRIES)
+            return fail(e, 409, "too_many_arp_entries", "At most 64 managed ARP entries are supported.");
+        if (!arp_managed_entry(ctx, section, interfaces, interface_count,
+                               &entries[(*count)++], e))
+            return false;
+    }
+    if (!arp_entries_valid(entries, *count, e) ||
+        !arp_external_conflicts(ctx, network, entries, *count, e)) return false;
+    return true;
+}
+
+static json_object *get_arp(struct uci_context *ctx, struct api_error *e)
+{
+    struct uci_package *network;
+    struct arp_interface_value bindings[MAX_ARP_INTERFACES];
+    struct arp_entry_value entries[MAX_ARP_ENTRIES];
+    struct api_error local = {0};
+    json_object *root = json_object_new_object();
+    json_object *interface_list = json_object_new_array();
+    json_object *configured = json_object_new_array();
+    size_t count, interface_count;
+    arp_capability_set(root, false, "The verified R3G v1 VLAN topology is unavailable.");
+    json_object_object_add(root, "interfaces", interface_list);
+    json_object_object_add(root, "entries", configured);
+    network = load_optional_package(ctx, "network");
+    if (!network || !arp_vlan_interfaces(ctx, network, bindings, &interface_count, &local)) {
+        arp_capability_set(root, false, local.message[0] ? local.message :
+                           "The verified R3G v1 VLAN topology is unavailable.");
+        (void)e;
+        return root;
+    }
+    for (size_t i = 0; i < interface_count; i++)
+        json_object_array_add(interface_list, json_object_new_string(bindings[i].id));
+    if (!arp_collect_entries(ctx, network, bindings, interface_count, entries, &count, &local)) {
+        arp_capability_set(root, false, local.message[0] ? local.message :
+                           "The managed or external neighbor configuration is unsafe.");
+        (void)e;
+        return root;
+    }
+    for (size_t i = 0; i < count; i++) {
+        json_object *item = json_object_new_object();
+        add_string(item, "id", entries[i].id);
+        add_string(item, "name", entries[i].name);
+        add_string(item, "ip", entries[i].ip);
+        add_string(item, "mac", entries[i].mac);
+        add_string(item, "interface", entries[i].interface);
+        add_string(item, "mode", entries[i].mode);
+        add_bool(item, "enabled", entries[i].enabled);
+        json_object_array_add(configured, item);
+    }
+    arp_capability_set(root, true, "");
+    (void)e;
+    return root;
+}
+
+static bool arp_required_string(json_object *object, const char *key,
+                                const char **value, struct api_error *e)
+{
+    json_object *item;
+    if (!json_object_object_get_ex(object, key, &item))
+        return invalid(e, "Every ARP entry must contain all required fields.");
+    return string_value(item, value, e);
+}
+
+static struct uci_section *arp_new_section(struct uci_context *ctx,
+                                           struct uci_package *network,
+                                           const char *id, const char *type,
+                                           struct api_error *e)
+{
+    struct uci_section *section;
+    struct uci_ptr ptr;
+    if (uci_add_section(ctx, network, type, &section) != UCI_OK) {
+        fail(e, 500, "uci_set_failed", "Cannot create a managed ARP entry.");
+        return NULL;
+    }
+    ptr = option_ptr(ctx, section, NULL, id);
+    if (uci_rename(ctx, &ptr) != UCI_OK) {
+        fail(e, 500, "uci_set_failed", "Cannot name a managed ARP entry.");
+        return NULL;
+    }
+    return section;
+}
+
+static bool prepare_arp(struct uci_context *ctx, json_object *body,
+                        struct changes *ch, struct api_error *e)
+{
+    static const char *const topkeys[] = { "entries", NULL };
+    static const char *const entrykeys[] = {
+        "id", "name", "ip", "ipaddr", "mac", "interface", "mode", "enabled", NULL
+    };
+    struct uci_package *network;
+    struct arp_interface_value bindings[MAX_ARP_INTERFACES];
+    json_object *array, *item, *value;
+    struct arp_entry_value current[MAX_ARP_ENTRIES], entries[MAX_ARP_ENTRIES];
+    size_t current_count, count, interface_count;
+    if (!object_keys(body, topkeys, e) ||
+        !json_object_object_get_ex(body, "entries", &array) || !array ||
+        !json_object_is_type(array, json_type_array) ||
+        (count = json_object_array_length(array)) > MAX_ARP_ENTRIES)
+        return invalid(e, "Supply a complete list of at most 64 ARP entries.");
+    if (!(network = load_package(ctx, "network", e)) ||
+        !arp_vlan_interfaces(ctx, network, bindings, &interface_count, e) ||
+        !arp_collect_entries(ctx, network, bindings, interface_count,
+                             current, &current_count, e))
+        return false;
+    (void)current_count;
+    for (size_t i = 0; i < count; i++) {
+        const char *id, *name, *ip, *mac, *interface, *mode;
+        const struct arp_interface_value *binding;
+        bool enabled;
+        struct uci_section *existing;
+        item = json_object_array_get_idx(array, i);
+        if (!object_keys(item, entrykeys, e) ||
+            !arp_required_string(item, "id", &id, e) ||
+            !arp_required_string(item, "name", &name, e))
+            return false;
+        if (json_object_object_get_ex(item, "ip", &value)) {
+            if (json_object_object_get_ex(item, "ipaddr", &value))
+                return invalid(e, "Use exactly one ARP IPv4 field: ip.");
+            if (!string_value(json_object_object_get(item, "ip"), &ip, e)) return false;
+        } else if (!arp_required_string(item, "ipaddr", &ip, e)) return false;
+        if (!arp_required_string(item, "mac", &mac, e) ||
+            !arp_required_string(item, "interface", &interface, e) ||
+            !arp_required_string(item, "mode", &mode, e) ||
+            !bool_field(item, "enabled", false, &enabled, e)) return false;
+        binding = arp_interface_find(bindings, interface_count, interface);
+        if (!v_identifier(id) || !v_clean_string(name, 1, 64) ||
+            !binding || !host_ip_valid(ip, binding->ip, binding->mask) ||
+            !v_mac(mac) ||
+            (strcmp(mode, "unique") && strcmp(mode, "normal")))
+            return invalid(e, "ARP entries must be VLAN IPv4 bindings with bounded IDs, names, MACs and modes.");
+        if (!json_object_object_get_ex(item, "enabled", &value))
+            return invalid(e, "Every ARP entry must contain an enabled boolean.");
+        existing = uci_lookup_section(ctx, network, id);
+        if (existing && ((strcmp(existing->type, "neighbor") &&
+                          strcmp(existing->type, "r3g_arp")) ||
+                          strcmp(option(ctx, existing, "r3g_managed", ""), "1") ||
+                          !v_identifier(existing->e.name)))
+            return fail(e, 409, "arp_conflict",
+                        "An existing external UCI section uses a requested ARP entry ID.");
+        entries[i].id = id;
+        entries[i].name = name;
+        entries[i].ip = ip;
+        entries[i].mac = mac;
+        entries[i].interface = interface;
+        entries[i].mode = mode;
+        entries[i].enabled = enabled;
+        entries[i].section = existing;
+    }
+    if (!arp_entries_valid(entries, count, e) ||
+        !arp_external_conflicts(ctx, network, entries, count, e)) return false;
+    if (ch->count >= sizeof(ch->packages) / sizeof(ch->packages[0]))
+        return fail(e, 500, "uci_set_failed", "Too many ARP configuration packages.");
+    {
+        struct uci_element *el, *tmp;
+        uci_foreach_element_safe(&network->sections, tmp, el) {
+            struct uci_section *section = uci_to_section(el);
+            bool keep = false;
+            if ((strcmp(section->type, "neighbor") && strcmp(section->type, "r3g_arp")) ||
+                strcmp(option(ctx, section, "r3g_managed", ""), "1") ||
+                !v_identifier(section->e.name)) continue;
+            for (size_t i = 0; i < count; i++)
+                if (!strcmp(entries[i].id, section->e.name)) keep = true;
+            if (!keep && !delete_section(ctx, section, e)) return false;
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
+        struct uci_section *section = entries[i].section;
+        const char *wanted_type = entries[i].enabled ? "neighbor" : "r3g_arp";
+        if (section && strcmp(section->type, wanted_type)) {
+            if (!delete_section(ctx, section, e)) return false;
+            section = NULL;
+        }
+        if (!section &&
+            !(section = arp_new_section(ctx, network, entries[i].id, wanted_type, e)))
+            return false;
+        if (!set_option(ctx, section, "r3g_managed", "1", e) ||
+            !set_option(ctx, section, "r3g_enabled", entries[i].enabled ? "1" : "0", e) ||
+            !set_option(ctx, section, "r3g_name", entries[i].name, e) ||
+            !set_option(ctx, section, "r3g_mode", entries[i].mode, e) ||
+            !set_option(ctx, section, "interface", entries[i].interface, e) ||
+            !set_option(ctx, section, "ipaddr", entries[i].ip, e) ||
+            !set_option(ctx, section, "r3g_mac", entries[i].mac, e)) return false;
+        if (entries[i].enabled) {
+            if (!set_option(ctx, section, "mac", entries[i].mac, e)) return false;
+        } else if (!delete_option(ctx, section, "mac", e)) return false;
+    }
+    ch->packages[ch->count++] = network;
     return true;
 }
 
@@ -5792,6 +9014,7 @@ static bool reload_pending(const char *kind)
     const char *const http[] = { "/etc/init.d/uhttpd", "restart", NULL };
     const char *const smartdns[] = { "/etc/init.d/smartdns", "reload", NULL };
     const char *const ddns[] = { "/etc/init.d/ddns", "reload", NULL };
+    const char *const ntp[] = { "/etc/init.d/sysntpd", "reload", NULL };
     const char *const system[] = { "/etc/init.d/system", "reload", NULL };
     bool ok;
     if (!strcmp(kind, "ddns"))
@@ -5812,7 +9035,13 @@ static bool reload_pending(const char *kind)
          * part of this pinned image, so there is no second service to reload. */
         return run_command(firewall, NULL, 0, RELOAD_TIMEOUT) == 0;
     }
-    ok = run_command(!strcmp(kind, "wifi") ? wifi : network, NULL, 0, RELOAD_TIMEOUT) == 0;
+    if (!strcmp(kind, "ntp"))
+        return run_command(ntp, NULL, 0, RELOAD_TIMEOUT) == 0;
+    if (!strcmp(kind, "arp"))
+        return run_command(network, NULL, 0, RELOAD_TIMEOUT) == 0;
+    if (!strcmp(kind, "wifi"))
+        return run_command(wifi, NULL, 0, RELOAD_TIMEOUT) == 0;
+    ok = run_command(network, NULL, 0, RELOAD_TIMEOUT) == 0;
     /* libuci commits do not emit procd's config.change event. Reload the LAN
      * pool explicitly instead of relying on an incidental hotplug notification. */
     if ((!strcmp(kind, "network") || !strcmp(kind, "dhcp") ||
@@ -5954,6 +9183,8 @@ json_object *config_get(const char *action, struct api_error *e)
         else if (action && !strcmp(action, "dns")) o = get_dns(ctx, e);
         else if (action && !strcmp(action, "nat")) o = get_nat(ctx, e);
         else if (action && !strcmp(action, "ddns")) o = get_ddns(ctx, e);
+        else if (action && !strcmp(action, "ntp")) o = get_ntp(ctx, e);
+        else if (action && !strcmp(action, "arp")) o = get_arp(ctx, e);
         else fail(e, 404, "unknown_config", "Unknown configuration category.");
         uci_free_context(ctx);
     }
@@ -6003,6 +9234,8 @@ json_object *config_set(const char *action, json_object *body,
     else if (!strcmp(action, "dns")) prepared = prepare_dns(ctx, body, &ch, e);
     else if (!strcmp(action, "nat")) prepared = prepare_nat(ctx, body, &ch, e);
     else if (!strcmp(action, "ddns")) prepared = prepare_ddns(ctx, body, &ch, e);
+    else if (!strcmp(action, "ntp")) prepared = prepare_ntp(ctx, body, &ch, e);
+    else if (!strcmp(action, "arp")) prepared = prepare_arp(ctx, body, &ch, e);
     else fail(e, 404, "unknown_config", "Unknown configuration category.");
     if (!prepared) goto done;
     if (!commit_changes(ctx, &ch, e)) {
@@ -6021,6 +9254,101 @@ json_object *config_set(const char *action, json_object *body,
 done:
     if (ctx) uci_free_context(ctx);
     global_unlock(lock);
+    return out;
+}
+
+json_object *ntp_sync(json_object *body, struct api_error *e)
+{
+    struct uci_context *ctx = NULL;
+    struct uci_package *system, *network;
+    struct uci_section *section;
+    const char *interface, *lan_ip, *lan_mask;
+    char reason[256];
+    char servers[MAX_NTP_SERVERS][254] = {{0}};
+    const char *argv[14];
+    size_t count, argc = 0;
+    bool enabled, use_dhcp, enable_server;
+    json_object *out = NULL;
+    int lock;
+
+    if (!body || !json_object_is_type(body, json_type_object) ||
+        json_object_object_length(body)) {
+        invalid(e, "The one-shot NTP synchronization request does not accept fields.");
+        return NULL;
+    }
+    lock = global_lock();
+    if (lock < 0) {
+        fail(e, 503, "busy", "Configuration is busy; retry shortly.");
+        return NULL;
+    }
+    if (apply_is_pending() || path_exists(R3G_RUNTIME "/reboot")) {
+        fail(e, 409, "apply_pending", "Confirm or revert the pending change before synchronizing time.");
+        goto done;
+    }
+    if (!ntp_runtime_available(reason, sizeof(reason))) {
+        fail(e, 409, "ntp_unavailable", reason);
+        goto done;
+    }
+    ctx = uci_alloc_context();
+    if (!ctx) {
+        fail(e, 500, "out_of_memory", "Cannot allocate configuration context.");
+        goto done;
+    }
+    if (!(system = load_package(ctx, "system", e)) ||
+        !(section = named_section(ctx, system, "ntp", "timeserver")) ||
+        !(network = load_package(ctx, "network", e)) ||
+        !ntp_lan_ready(ctx, network, &lan_ip, &lan_mask, e)) goto done;
+    (void)lan_ip;
+    (void)lan_mask;
+    if (uci_lookup_option(ctx, section, "interface") &&
+        uci_lookup_option(ctx, section, "interface")->type != UCI_TYPE_STRING) {
+        fail(e, 409, "ntp_unavailable", "The system.timeserver ntp interface option is malformed.");
+        goto done;
+    }
+    if (!nat_bool_option(ctx, section, "enabled", true, &enabled) ||
+        !nat_bool_option(ctx, section, "use_dhcp", true, &use_dhcp)) {
+        fail(e, 409, "ntp_unavailable", "The system.timeserver ntp boolean options are malformed.");
+        goto done;
+    }
+    (void)enabled;
+    (void)use_dhcp;
+    interface = option(ctx, section, "interface", "");
+    if (*interface && !ntp_logical_interface_valid(ctx, network, interface, true, e))
+        goto done;
+    if (!nat_bool_option(ctx, section, "enable_server", false, &enable_server)) {
+        fail(e, 409, "ntp_unavailable", "The system.timeserver ntp enable_server option is malformed.");
+        goto done;
+    }
+    if (enable_server && strcmp(interface, "lan")) {
+        fail(e, 409, "ntp_unavailable",
+             "NTP server mode must be explicitly bound to the LAN management interface.");
+        goto done;
+    }
+    if (!ntp_servers_copy(ctx, section, servers, &count, e)) goto done;
+    if (!count) {
+        fail(e, 409, "ntp_no_servers", "At least one saved NTP server is required for an immediate synchronization.");
+        goto done;
+    }
+    argv[argc++] = "/usr/sbin/ntpd";
+    argv[argc++] = "-n";
+    argv[argc++] = "-q";
+    for (size_t i = 0; i < count; i++) {
+        argv[argc++] = "-p";
+        argv[argc++] = servers[i];
+    }
+    argv[argc] = NULL;
+    if (run_command(argv, NULL, 0, RELOAD_TIMEOUT) != 0) {
+        fail(e, 500, "ntp_sync_failed",
+             "The one-shot NTP command did not return success; synchronization was not reported.");
+        goto done;
+    }
+    out = json_object_new_object();
+    add_bool(out, "synced", true);
+    add_int(out, "server_count", (int64_t)count);
+done:
+    if (ctx) uci_free_context(ctx);
+    global_unlock(lock);
+    memset(servers, 0, sizeof(servers));
     return out;
 }
 

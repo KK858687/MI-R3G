@@ -89,6 +89,7 @@ bool auth_request_allowed(struct api_error *e);
 json_object *config_get(const char *action, struct api_error *e);
 json_object *config_set(const char *action, json_object *body,
                         const struct session *s, struct api_error *e);
+json_object *ntp_sync(json_object *body, struct api_error *e);
 json_object *apply_status(const struct session *s, struct api_error *e);
 json_object *apply_confirm(json_object *body, const struct session *s, struct api_error *e);
 json_object *apply_revert(json_object *body, const struct session *s, struct api_error *e);
@@ -101,5 +102,9 @@ json_object *status_get(struct api_error *e);
 json_object *logs_get(struct api_error *e);
 json_object *clone_mac_get(const char *remote, struct api_error *e);
 json_object *route_table_get(struct api_error *e);
+
+/* wol.c: fixed-LAN, read-only device discovery and one-shot UDP magic packet. */
+json_object *wol_get(struct api_error *e);
+json_object *wol_wake(json_object *body, struct api_error *e);
 
 #endif

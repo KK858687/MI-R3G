@@ -117,7 +117,8 @@ static bool config_action(const char *s)
     return !strcmp(s, "network") || !strcmp(s, "wifi") || !strcmp(s, "dhcp") ||
            !strcmp(s, "firewall") || !strcmp(s, "system") ||
            !strcmp(s, "vlan") || !strcmp(s, "ipv6") || !strcmp(s, "routes") ||
-           !strcmp(s, "dns") || !strcmp(s, "nat") || !strcmp(s, "ddns");
+           !strcmp(s, "dns") || !strcmp(s, "nat") || !strcmp(s, "ddns") ||
+           !strcmp(s, "ntp") || !strcmp(s, "arp");
 }
 
 static bool keys_only(json_object *body, const char *const allowed[], struct api_error *e)
@@ -213,10 +214,13 @@ int main(int argc, char **argv)
         const char *setup[] = {"password", "confirm", NULL};
         const char *password[] = {"current", "password", "confirm", NULL};
         const char *token[] = {"token", NULL};
+        const char *wol[] = {"mac", NULL};
         if (!strcmp(action, "login")) allowed = login;
         else if (!strcmp(action, "setup")) allowed = setup;
         else if (!strcmp(action, "password")) allowed = password;
         else if (!strcmp(action, "apply.confirm") || !strcmp(action, "apply.revert")) allowed = token;
+        else if (!strcmp(action, "wol")) allowed = wol;
+        else if (!strcmp(action, "ntp.sync")) allowed = none;
         else allowed = none;
         if (!keys_only(body, allowed, &error)) goto done;
     }
@@ -253,6 +257,14 @@ int main(int argc, char **argv)
         if (data) cookie = 1;
     }
     else if (post && !strcmp(action, "reboot")) data = queue_reboot(&error);
+    else if (!post && !strcmp(action, "wol")) data = wol_get(&error);
+    else if (post && !strcmp(action, "wol")) data = wol_wake(body, &error);
+    else if (post && !strcmp(action, "ntp.sync")) {
+        if (json_object_object_length(body) != 0)
+            set_error(&error, 400, "NTP_SYNC_BODY", "立即对时不接受请求字段。");
+        else
+            data = ntp_sync(body, &error);
+    }
     else if (config_action(action))
         data = post ? config_set(action, body, &session, &error) : config_get(action, &error);
     else set_error(&error, 404, "NOT_FOUND", "操作不存在或不支持此方法。");
