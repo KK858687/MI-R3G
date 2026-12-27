@@ -1,0 +1,113 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Never ship a wildcard management listener, default password, or open Wi-Fi.
+umask 077
+. /lib/functions.sh
+
+uci_set() {
+	uci set "$1" || { logger -t r3g-ui 'Cannot write required secure defaults'; exit 1; }
+}
+uci_delete() {
+	if uci -q get "$1" >/dev/null; then
+		uci -q delete "$1" || { logger -t r3g-ui 'Cannot remove an inherited management option'; exit 1; }
+	fi
+}
+
+# UCI batch returns success even when an individual command fails. Check every
+# required write, and disable ALL inherited instances, not just uhttpd.main.
+disable_listener() {
+	uci_set "uhttpd.$1.enabled=0"
+}
+config_load uhttpd || exit 1
+config_foreach disable_listener uhttpd
+uci_set 'uhttpd.main=uhttpd'
+uci_set 'uhttpd.main.enabled=0'
+uci_delete uhttpd.main.listen_http
+uci_delete uhttpd.main.listen_https
+uci_delete uhttpd.main.json_script
+
+# Preserve device-generated calibration references and bridges, but retire
+# inherited open APs even when invalid LAN settings prevent HTTPS setup below.
+disable_radio() {
+	uci_set "wireless.$1.disabled=1"
+}
+if [ -s /etc/config/wireless ]; then
+	config_load wireless || exit 1
+	config_foreach disable_radio wifi-device
+	uci commit wireless || exit 1
+fi
+
+lan_ip="$(uci -q get network.lan.ipaddr)"
+# Validate each octet without evaluating UCI text as shell or trusting ipcalc's
+# permissive number conversion. Match the backend's static, dotted-quad format;
+# notably, 0.0.0.0 must NEVER turn this into a wildcard management listener.
+valid_ipv4() {
+	local old_ifs="$IFS" octet
+	case "$1" in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+	IFS=.
+	set -- $1
+	IFS="$old_ifs"
+	[ "$#" -eq 4 ] || return 1
+	[ "$1" -ne 0 ] && [ "$1" -ne 127 ] && [ "$1" -lt 224 ] || return 1
+	for octet in "$@"; do
+		case "$octet" in ''|0[0-9]*) return 1 ;; esac
+		[ "${#octet}" -le 3 ] && [ "$octet" -le 255 ] || return 1
+	done
+}
+if [ "$(uci -q get network.lan.proto)" != static ] || ! valid_ipv4 "$lan_ip"; then
+	uci commit uhttpd || exit 1
+	logger -t r3g-ui 'No supported static LAN IPv4; all management listeners left disabled'
+	exit 1
+fi
+
+uci_set 'uhttpd.main.home=/www'
+uci_set 'uhttpd.main.cgi_prefix=/cgi-bin'
+uci_set 'uhttpd.main.index_page=index.html'
+uci_set 'uhttpd.main.no_dirlists=1'
+uci_set 'uhttpd.main.no_symlinks=1'
+uci_set 'uhttpd.main.rfc1918_filter=1'
+uci_set 'uhttpd.main.max_requests=2'
+uci_set 'uhttpd.main.max_connections=16'
+uci_set 'uhttpd.main.script_timeout=30'
+uci_set 'uhttpd.main.network_timeout=15'
+uci_set 'uhttpd.main.http_keepalive=10'
+uci_set 'uhttpd.main.tcp_keepalive=1'
+uci_set 'uhttpd.main.redirect_https=0'
+uci_set 'uhttpd.main.cert=/etc/uhttpd.crt'
+uci_set 'uhttpd.main.key=/etc/uhttpd.key'
+uci_set 'uhttpd.main.json_script=/etc/r3g-ui/headers.json'
+uci_set "uhttpd.main.listen_https=$lan_ip:443"
+uci_set 'uhttpd.defaults=cert'
+uci_set 'uhttpd.defaults.days=730'
+uci_set 'uhttpd.defaults.key_type=ec'
+uci_set 'uhttpd.defaults.ec_curve=P-256'
+uci_set 'uhttpd.defaults.country=ZZ'
+uci_set 'uhttpd.defaults.state=Local'
+uci_set 'uhttpd.defaults.location=LAN'
+uci_set 'uhttpd.defaults.organization=R3G Lite'
+uci_set 'uhttpd.defaults.commonname=R3G Lite local management'
+# Enable only after all fixed settings have been staged successfully.
+uci_set 'uhttpd.main.enabled=1'
+uci commit uhttpd || exit 1
+
+secure_defaults() {
+	uci_set "firewall.$1.flow_offloading=0"
+	uci_set "firewall.$1.flow_offloading_hw=0"
+}
+secure_wan() {
+	local name
+	config_get name "$1" name
+	[ "$name" = wan ] || return 0
+	uci_set "firewall.$1.input=REJECT"
+	uci_set "firewall.$1.forward=REJECT"
+}
+config_load firewall || exit 1
+config_foreach secure_defaults defaults
+config_foreach secure_wan zone
+uci commit firewall || exit 1
+
+mkdir -p /etc/r3g-ui || exit 1
+chmod 700 /etc/r3g-ui || exit 1
+/etc/init.d/r3g-ui enable || exit 1
+/etc/init.d/uhttpd enable || exit 1
+exit 0
