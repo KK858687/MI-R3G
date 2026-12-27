@@ -1471,8 +1471,10 @@ static bool device_arp_read(const struct device_client_ip_map *ip_map,
         if (index < 0 || (size_t)index >= count) continue;
         observations[index].neighbor_seen = true;
         if (!observations[index].neighbor_mac[0]) {
-            snprintf(observations[index].neighbor_mac,
-                     sizeof(observations[index].neighbor_mac), "%s", mac);
+            memcpy(observations[index].neighbor_mac, mac,
+                   sizeof(observations[index].neighbor_mac) - 1);
+            observations[index].neighbor_mac[
+                sizeof(observations[index].neighbor_mac) - 1] = '\0';
         } else if (strcasecmp(observations[index].neighbor_mac, mac)) {
             observations[index].neighbor_mac_ambiguous = true;
         }
@@ -1574,9 +1576,10 @@ static json_object *device_traffic(void)
     }
     ipv6_identity_status =
         device_ipv6_identities_load(ipv6_identities, &ipv6_count);
-    for (size_t i = 0; i < ipv6_count; i++)
-        snprintf(ipv6_observations[i].ip, sizeof(ipv6_observations[i].ip),
-                 "%s", ipv6_identities[i]);
+    for (size_t i = 0; i < ipv6_count; i++) {
+        memcpy(ipv6_observations[i].ip, ipv6_identities[i],
+               sizeof(ipv6_observations[i].ip));
+    }
     ip_map_valid = count <= MAX_DEVICE_TRAFFIC_ROWS &&
         device_client_ip_map_build(clients, count, &ip_map);
     conntrack_status = device_conntrack_read(

@@ -751,7 +751,13 @@ static bool cookie_id(char id[65])
         const char *end = strchr(p, ';'), *equals, *name_end, *value, *value_end;
         if (!end) end = p + strlen(p);
         while (p < end && (*p == ' ' || *p == '\t')) p++;
-        equals = memchr(p, '=', (size_t)(end - p));
+        equals = NULL;
+        for (const char *q = p; q < end; q++) {
+            if (*q == '=') {
+                equals = q;
+                break;
+            }
+        }
         name_end = equals ? equals : end;
         while (name_end > p && (name_end[-1] == ' ' || name_end[-1] == '\t')) name_end--;
         if ((size_t)(name_end - p) == sizeof(AUTH_COOKIE) - 1 &&
