@@ -4,6 +4,7 @@
 
 import importlib.util
 import json
+import shutil
 import stat
 import tempfile
 import unittest
@@ -31,7 +32,45 @@ class SourcePackageTests(unittest.TestCase):
         (self.root / ".github/workflows").mkdir()
         (self.root / ".github/workflows/test.yml").write_text("name: synthetic\n", encoding="utf-8")
         (self.root / "scripts/test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        for name in (
+            "config/r3g.config",
+            "config/sources.lock.json",
+            "docs/DESIGN.md",
+            "docs/VALIDATION.md",
+        ):
+            shutil.copyfile(ROOT / name, self.root / name)
         self.output = self.root / "dist/source.zip"
+
+    def test_current_inventory_omits_missing_static_pd_patch_and_helper(self):
+        patch_name = "patches/odhcpd/0001-r3g-static-pd.patch"
+        helper_name = "scripts/apply-odhcpd-patches.py"
+        self.assertFalse((ROOT / patch_name).exists())
+        self.assertFalse((ROOT / helper_name).exists())
+        self.assertNotIn("patches", PACKAGE.SOURCE_DIRS)
+        records = PACKAGE.snapshot(ROOT)
+        self.assertNotIn(patch_name, records)
+        self.assertNotIn(helper_name, records)
+
+    def test_archive_contains_current_lock_docs_and_config_without_patch_placeholders(self):
+        self.assertFalse((self.root / "patches").exists())
+        report = PACKAGE.package_source(self.root, self.output)
+        records = {record["path"]: record for record in report["files"]}
+        current_files = (
+            "config/r3g.config",
+            "config/sources.lock.json",
+            "docs/DESIGN.md",
+            "docs/VALIDATION.md",
+        )
+        for name in current_files:
+            with self.subTest(name=name):
+                self.assertIn(name, records)
+        with zipfile.ZipFile(self.output) as archive:
+            names = set(archive.namelist())
+            for name in current_files:
+                with self.subTest(name=name):
+                    self.assertEqual(archive.read(name), (ROOT / name).read_bytes())
+            self.assertNotIn("patches/odhcpd/0001-r3g-static-pd.patch", names)
+            self.assertNotIn("scripts/apply-odhcpd-patches.py", names)
 
     def test_archive_is_rooted_sorted_verified_and_reproducible(self):
         first = PACKAGE.package_source(self.root, self.output)

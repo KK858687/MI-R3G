@@ -18,13 +18,18 @@ const PROVIDERS = [
 ];
 const GET_SERVICE_FIELDS = [
   'id', 'name', 'provider', 'domain', 'ip_source', 'interface', 'ip_network',
-  'use_ipv6', 'enabled', 'lookup_host', 'mac', 'last_result', 'last_update',
-  'credentials_set', 'update_url_set', 'username_set', 'password_set', 'token_set'
+  'use_ipv6', 'record_type', 'enabled', 'available', 'family_supported', 'lookup_host',
+  'mac', 'last_result', 'last_update', 'credentials_set', 'update_url_set',
+  'username_set', 'password_set', 'token_id_set', 'token_key_set', 'token_set'
 ];
 const POST_SERVICE_FIELDS = [
   'id', 'name', 'provider', 'domain', 'ip_source', 'interface', 'ip_network',
-  'use_ipv6', 'enabled', 'lookup_host', 'username', 'password', 'token',
+  'use_ipv6', 'enabled', 'lookup_host', 'username', 'password', 'token', 'token_id', 'token_key',
   'username_clear', 'password_clear', 'token_clear', 'update_url', 'update_url_clear'
+];
+const DDNS_TRANSFER_FIELDS = ['name', 'provider', 'domain', 'lookup_host', 'use_ipv6'];
+const DDNS_TRANSFER_SECRETS = [
+  'username', 'password', 'token', 'token_id', 'token_key', 'update_url', 'secret'
 ];
 
 function cFunction(name) {
@@ -70,13 +75,54 @@ function frontend() {
   vm.runInNewContext(isolated, context, { timeout: 1000 });
   return context.contract;
 }
+function ddnsTransferFrontend() {
+  for (const name of ['validateDdnsImport', 'exportDdnsTemplate', 'importDdnsFile']) jsFunction(name);
+  const startup = /\r?\n  createCharts\(\);\r?\n  bindEvents\(\);\r?\n  void bootstrap\(\);(?=\r?\n\}\)\(\);)/;
+  assert(startup.test(app), 'Strip the explicit startup tail; never bootstrap the device frontend.');
+  const isolated = app.replace(startup,
+    '\n  globalThis.contract = { state, validateDdnsImport, exportDdnsTemplate, importDdnsFile };');
+  const blobs = [];
+  const nodes = new Map();
+  const node = () => ({
+    className: '', textContent: '', hidden: false, attributes: {},
+    replaceChildren() {}, append() {}, setAttribute(key, value) { this.attributes[key] = value; },
+    click() {}, remove() {}
+  });
+  const document = {
+    body: { append() {} },
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, node());
+      return nodes.get(id);
+    },
+    createElement: () => node(),
+    createTextNode: text => ({ textContent: text })
+  };
+  class CapturedBlob {
+    constructor(parts, options) {
+      this.parts = parts;
+      this.type = options?.type || '';
+      blobs.push(this);
+    }
+  }
+  const context = {
+    URLSearchParams, TextEncoder, window: { location: { search: '', protocol: 'https:' } },
+    Blob: CapturedBlob,
+    URL: { createObjectURL: () => 'blob:ddns-test', revokeObjectURL() {} },
+    navigator: { onLine: true }, document
+  };
+  context.window.setTimeout = () => 0;
+  vm.runInNewContext(isolated, context, { timeout: 1000 });
+  return { ...context.contract, blobs };
+}
 function serviceFixture(index = 0) {
   return {
     id: 'r3g_ddns_' + index, name: 'service-' + index, provider: 'custom',
     domain: `home${index}.example.org`, ip_source: 'network', interface: 'wan', ip_network: 'wan',
-    use_ipv6: false, enabled: false, lookup_host: `home${index}.example.org`,
+    use_ipv6: false, record_type: 'A', enabled: false, available: true, family_supported: true,
+    lookup_host: `home${index}.example.org`,
     mac: '', last_result: 'unknown', last_update: null,
-    credentials_set: true, username_set: true, password_set: true, token_set: false, update_url_set: true
+    credentials_set: true, update_url_set: true, username_set: true, password_set: true,
+    token_id_set: false, token_key_set: false, token_set: false
   };
 }
 function getFixture(count = 1) {
@@ -86,7 +132,7 @@ function getFixture(count = 1) {
       id, label, service: ({ cloudflare: 'cloudflare.com-v4', '3322': '3322.org', oray: 'oray.com',
         dnspod: 'dnspod.cn', aliyun: '', custom: '' })[id],
       available: ['cloudflare', 'dnspod', 'custom'].includes(id),
-      ipv6: ['cloudflare', 'dnspod', 'custom'].includes(id),
+      ipv6: ['cloudflare', 'dnspod'].includes(id),
       reason: ['cloudflare', 'dnspod', 'custom'].includes(id) ? '' : 'Pinned secure provider is unavailable.'
     })),
     interfaces: ['wan', 'wan6'], services: Array.from({ length: count }, (_, index) => serviceFixture(index))
@@ -123,17 +169,30 @@ test('DDNS GET and POST use the actual capability/services schema and eight-serv
 test('DDNS getter emits only presence markers, never plaintext credentials or custom URLs', () => {
   const get = cFunction('ddns_add_service_json');
   const fields = jsonFields(get, 'item');
-  for (const field of ['username', 'password', 'token', 'secret', 'update_url', 'account', 'endpoint']) {
+  for (const field of [
+    'username', 'password', 'token', 'token_id', 'token_key', 'secret', 'update_url',
+    'account', 'endpoint'
+  ]) {
     assert(!fields.includes(field), `${field} must not be a GET field.`);
   }
-  for (const field of ['credentials_set', 'username_set', 'password_set', 'token_set', 'update_url_set']) {
+  for (const field of [
+    'credentials_set', 'username_set', 'password_set', 'token_set', 'update_url_set',
+    'token_id_set', 'token_key_set'
+  ]) {
     assert.match(get, new RegExp(`add_bool\\(item,\\s*"${field}"`), field);
   }
+  assert.match(get,
+    /add_bool\(item,\s*"token_id_set",\s*!strcmp\(ddns_provider_caps\[provider\]\.id,\s*"dnspod"\)\s*&&\s*\*option\(ctx,\s*section,\s*"username",\s*""\)\)/,
+    'DNSPod token_id presence must reflect only the native username option.');
+  assert.match(get,
+    /add_bool\(item,\s*"token_key_set",\s*!strcmp\(ddns_provider_caps\[provider\]\.id,\s*"dnspod"\)\s*&&\s*\*option\(ctx,\s*section,\s*"password",\s*""\)\)/,
+    'DNSPod token_key presence must reflect only the native password option.');
   assert.match(get, /"token_set"[\s\S]*?"cloudflare"[\s\S]*?"Bearer"/);
 });
 
 test('DDNS display telemetry stays explicitly unknown instead of manufacturing success from UCI', () => {
   const get = cFunction('ddns_add_service_json');
+  const list = cFunction('get_ddns');
   const prepare = cFunction('prepare_ddns');
   assert.match(get, /add_string\(item,\s*"last_result",\s*"unknown"\)/);
   assert.match(get, /json_object_object_add\(item,\s*"last_update",\s*(?:NULL|json_object_new_null\(\))\)/,
@@ -141,6 +200,13 @@ test('DDNS display telemetry stays explicitly unknown instead of manufacturing s
   assert.match(get, /add_string\(item,\s*"mac",\s*""\)/, 'Do not invent an interface MAC without runtime evidence.');
   assert.doesNotMatch(get + prepare, /"r3g_last[^"]*"/);
   assert.doesNotMatch(prepare, /set_option\([^;]*"(?:last_result|last_update|r3g_last_result|r3g_last_update)"/);
+  assert.match(list, /services\s*=\s*json_object_new_array\(\)/,
+    'An empty DDNS configuration must return an empty services array.');
+  assert.equal([...list.matchAll(/ddns_add_service_json\(/g)].length, 1,
+    'Service status objects are constructed only for enumerated managed service sections.');
+  assert.match(list, /uci_foreach_element\(&ddns->sections,\s*el\)[\s\S]*?ddns_add_service_json\(ctx,\s*network,\s*section,\s*services,\s*e\)/);
+  assert.doesNotMatch(list, /\b(?:ddns_status|last_result|last_update|runtime_status|status_log)\b/i,
+    'The GET path must not read or invent per-service runtime status.');
 });
 
 test('missing DDNS installation or secure provider support reports capability/409 before writes', () => {
@@ -162,6 +228,17 @@ test('missing DDNS installation or secure provider support reports capability/40
   assert.match(table, /"3322"[\s\S]*?uses HTTP/);
   assert.match(table, /"oray"[\s\S]*?uses HTTP/);
   assert.match(table, /"aliyun"[\s\S]*?No pinned/);
+  assert.match(provider,
+    /!strcmp\(provider->id,\s*"aliyun"\)\s*\|\|\s*!strcmp\(provider->id,\s*"3322"\)\s*\|\|\s*!strcmp\(provider->id,\s*"oray"\)[\s\S]*?return false/);
+  assert.match(cFunction('ddns_capability_object'),
+    /bool available\s*=\s*ddns_provider_available\(i\)[\s\S]*?add_bool\(item,\s*"available",\s*available\)/,
+    'The provider capability response must publish the enforced unavailable result.');
+  assert.match(table,
+    /\{\s*"3322",\s*"3322",\s*"3322\.org",\s*NULL,[\s\S]*?uses HTTP[\s\S]*?,\s*false\s*\}/);
+  assert.match(table,
+    /\{\s*"oray",\s*"花生壳",\s*"oray\.com",\s*NULL,[\s\S]*?uses HTTP[\s\S]*?,\s*false\s*\}/);
+  assert.match(table,
+    /\{\s*"aliyun",\s*"阿里云",\s*"",\s*NULL,[\s\S]*?No pinned ddns-scripts Aliyun provider\/package is available\."\s*,\s*false\s*\}/);
 });
 
 test('only verified classic provider definitions are recognized; incompatible DNSPod aliases fail closed', () => {
@@ -176,6 +253,49 @@ test('only verified classic provider definitions are recognized; incompatible DN
   assert(available.includes('/usr/share/ddns/default/dnspod.cn.json'));
   assert.match(available, /jstr\(json,\s*"name"\),\s*provider->service/);
   assert.match(available, /jstr\(v4,\s*"url"\)[\s\S]*?jstr\(v6,\s*"url"\)/);
+});
+
+test('record_type follows use_ipv6 and rejects unsupported provider address families', () => {
+  const get = cFunction('ddns_add_service_json');
+  const prepare = cFunction('prepare_ddns');
+  assert.match(get,
+    /add_string\(item,\s*"record_type",\s*use_ipv6\s*&&\s*!ddns_provider_caps\[provider\]\.ipv6\s*\?\s*"unavailable"\s*:\s*use_ipv6\s*\?\s*"AAAA"\s*:\s*"A"\)/,
+    'IPv4 maps to A, supported IPv6 maps to AAAA, and unsupported IPv6 is explicitly unavailable.');
+  assert.match(get,
+    /add_bool\(item,\s*"family_supported",\s*!use_ipv6\s*\|\|\s*ddns_provider_caps\[provider\]\.ipv6\)/);
+  assert.match(prepare,
+    /provider\s*<\s*0\s*\|\|\s*!ddns_provider_available\(\(size_t\)provider\)\s*\|\|\s*\(use_ipv6\s*&&\s*!ddns_provider_caps\[provider\]\.ipv6\)/,
+    'POST must reject IPv6 when the provider does not advertise IPv6 capability.');
+  assert.match(prepare,
+    /use_ipv6\s*\?\s*strcmp\(binding,\s*"wan6"\)\s*:\s*strcmp\(binding,\s*"wan"\)/,
+    'The selected record family must remain bound to its matching WAN/WAN6 network.');
+  const table = config.match(/\bddns_provider_caps\[\]\s*=\s*\{([\s\S]*?)\n\};/)[1];
+  assert.match(table,
+    /\{\s*"custom",\s*"自定义",\s*"",\s*NULL,[\s\S]*?false\s*\}/,
+    'Custom IPv6 remains unsupported without a pinned fixed updater script.');
+});
+
+test('DNSPod token aliases map only to pinned native username/password options', () => {
+  const prepare = cFunction('prepare_ddns');
+  assert.deepEqual(arrayKeys(prepare, 'servicekeys').filter(key => key === 'token_id' || key === 'token_key'),
+    ['token_id', 'token_key']);
+  assert.match(prepare,
+    /\(\(token_id_present\s*\|\|\s*token_key_present\)\s*&&\s*strcmp\(provider_id,\s*"dnspod"\)\)/,
+    'The token aliases are accepted only for the pinned DNSPod provider.');
+  assert.match(prepare, /\(token_id_present\s*&&\s*user_present\)/,
+    'token_id cannot conflict with the native username input.');
+  assert.match(prepare, /\(token_key_present\s*&&\s*password_present\)/,
+    'token_key cannot conflict with the native password input.');
+  assert.match(prepare,
+    /snprintf\(user,\s*sizeof\(user\),\s*"%s",\s*clear_user\s*\?\s*""\s*:\s*token_id_present\s*&&\s*\*token_id\s*\?\s*token_id\s*:\s*user_present\s*&&\s*\*username\s*\?\s*username\s*:\s*option\(ctx,\s*section,\s*"username",\s*""\)\)/,
+    'token_id is a write-only alias for the native username value.');
+  assert.match(prepare,
+    /snprintf\(secret,\s*sizeof\(secret\),\s*"%s",\s*clear_password\s*\|\|\s*clear_token\s*\?\s*""\s*:\s*token_present\s*&&\s*\*token\s*\?\s*token\s*:\s*token_key_present\s*&&\s*\*token_key\s*\?\s*token_key\s*:\s*password_present\s*&&\s*\*password\s*\?\s*password\s*:\s*option\(ctx,\s*section,\s*"password",\s*""\)\)/,
+    'token_key is a write-only alias for the native password value.');
+  assert.match(prepare, /set_option\(ctx,\s*section,\s*"username",\s*user,\s*e\)/);
+  assert.match(prepare, /set_option\(ctx,\s*section,\s*"password",\s*secret,\s*e\)/);
+  assert.doesNotMatch(prepare, /set_option\(ctx,\s*section,\s*"(?:token_id|token_key)"/,
+    'Alias names must never be persisted as non-native UCI options.');
 });
 
 test('custom DDNS removes service_name and accepts native bracket substitutions, not legacy percent variables', () => {
@@ -298,12 +418,150 @@ test('frontend DDNS validation rejects malformed capabilities and write-only GET
   }
 });
 
-test('DDNS import/export are absent rather than fictional file operations', () => {
+test('DDNS import/export buttons have real local handlers and no network writes', () => {
   assert.match(html, /<section id="view-ddns"[\s\S]*?<\/section>/, 'Missing DDNS view.');
-  for (const id of ['ddns-import', 'ddns-export']) {
-    assert.doesNotMatch(html, new RegExp(`\\bid="${id}"`), id);
-    assert.doesNotMatch(app, new RegExp(`\\$\\(['"]${id}['"]\\)\\.addEventListener\\(`), id);
+  for (const id of ['ddns-import', 'ddns-export'])
+    assert.match(html, new RegExp(`<button\\b[^>]*\\bid="${id}"`), `${id} screenshot button is required.`);
+  assert.match(html, /<input id="ddns-import-file" type="file"[^>]*hidden>/,
+    'Import must use a local file picker.');
+  const bind = jsFunction('bindEvents');
+  const sync = jsFunction('syncDdnsControls');
+  assert.match(sync,
+    /importButton\.disabled\s*=\s*blocked\s*\|\|\s*!hasWritablePath\s*\|\|\s*state\.ddnsDraft\.length\s*>=\s*MAX_DDNS_SERVICES/,
+    'Import must be gated by device availability and the eight-service draft bound.');
+  assert.match(sync, /exportButton\.disabled\s*=\s*!state\.ddnsDraft\.length/,
+    'Export is enabled only when there is a local draft to export.');
+  assert.match(bind,
+    /\$\('ddns-import'\)\.addEventListener\('click',[\s\S]*?\$\('ddns-import-file'\)\.click\(\)/,
+    'Import button must open the local JSON picker.');
+  assert.match(bind,
+    /\$\('ddns-import-file'\)\.addEventListener\('change',\s*event\s*=>\s*\{[\s\S]*?event\.target\.files[\s\S]*?event\.target\.value\s*=\s*''[\s\S]*?importDdnsFile\(file\)/,
+    'The local change handler must select one file, clear the picker and call the importer.');
+  assert.match(bind, /\$\('ddns-export'\)\.addEventListener\('click',\s*exportDdnsTemplate\)/,
+    'Export button must invoke the local DDNS exporter.');
+
+  const exportHandler = jsFunction('exportDdnsTemplate');
+  const importHandler = jsFunction('importDdnsFile');
+  for (const [name, source] of [['export', exportHandler], ['import', importHandler]]) {
+    assert.doesNotMatch(source, /\b(?:api|fetch)\s*\(/, `${name} must not call the device API.`);
+    assert.doesNotMatch(source, /\b(?:saveConfiguration|commitImmediateToggle)\s*\(/,
+      `${name} must not submit or immediately apply configuration.`);
   }
-  const ddns = ['renderDdns', 'appendDdnsRow', 'renderDdnsEditor', 'collectDdns'].map(jsFunction).join('\n');
-  assert.doesNotMatch(ddns, /\b(?:FileReader|createObjectURL|readAsText)\b/);
+  assert.match(exportHandler, /const exportRows\s*=\s*selected\.length\s*\?\s*selected\s*:\s*state\.ddnsDraft/);
+  assert.match(exportHandler, /const documentData\s*=\s*\{\s*format:\s*'r3g-lite-ddns-template',\s*version:\s*1,\s*services\s*\}/);
+  assert.match(exportHandler, /JSON\.stringify\(/);
+  assert.match(exportHandler, /\bBlob\s*\(/);
+  assert.match(exportHandler, /URL\.createObjectURL\(/);
+  assert.match(exportHandler, /\.download\s*=/);
+  assert.match(exportHandler, /URL\.revokeObjectURL\(/);
+  assert.match(exportHandler, /bytesOf\(content\)\s*>\s*MAX_BODY/,
+    'Export must reject serialized output beyond the transfer limit.');
+  assert.match(importHandler, /\b(?:FileReader|\.text\s*\()/,
+    'Import must read the selected file locally.');
+  assert.match(importHandler, /JSON\.parse\(/);
+  assert.match(importHandler, /validateDdnsImport\(/);
+  assert.match(importHandler, /state\.ddnsDraft\s*=/,
+    'A valid import may stage the page draft only.');
+  assert.doesNotMatch(importHandler, /state\.config\s*=/,
+    'Import must not replace the saved baseline with uncommitted data.');
+  assert.ok(importHandler.indexOf('validateDdnsImport(') < importHandler.indexOf('state.ddnsDraft ='),
+    'Validation must finish before replacing the draft.');
+});
+
+test('DDNS export runs the local template handler and excludes credentials, URL and device IDs', () => {
+  const transfer = ddnsTransferFrontend();
+  transfer.state.ddnsDraft = [{
+    id: 'must-not-export-an-id', name: 'home', provider: 'cloudflare',
+    domain: 'home@example.org', lookup_host: 'home.example.org', use_ipv6: false, enabled: false,
+    username: 'private-user', password: 'private-password', token: 'private-token',
+    token_id: 'private-id', token_key: 'private-key', update_url: 'https://private.example/update'
+  }];
+  assert.equal(transfer.exportDdnsTemplate(), true, 'A local draft should export through the real handler.');
+  assert.equal(transfer.blobs.length, 1, 'The real handler must create a local downloadable Blob.');
+  const blob = transfer.blobs[0];
+  assert.equal(blob.type, 'application/json;charset=utf-8');
+  const exported = JSON.parse(blob.parts.join(''));
+  assert.deepEqual(copy(Object.keys(exported).sort()), ['format', 'services', 'version']);
+  assert.equal(exported.format, 'r3g-lite-ddns-template');
+  assert.equal(exported.version, 1, 'Export must carry an explicit format version.');
+  assert(Array.isArray(exported.services));
+  assert.equal(exported.services.length, 1);
+  assert.deepEqual(copy(Object.keys(exported.services[0]).sort()), [...DDNS_TRANSFER_FIELDS].sort(),
+    'Exported service entries must use the fixed non-secret template allowlist.');
+  for (const field of DDNS_TRANSFER_SECRETS)
+    assert(!Object.hasOwn(exported.services[0], field), `${field} must never be exported.`);
+  assert(!Object.hasOwn(exported.services[0], 'id'), 'Device-local IDs must not be exported.');
+  assert.doesNotMatch(JSON.stringify(exported), /private-user|private-password|private-token|private-key|https:\/\/private/);
+  transfer.state.ddnsDraft = Array.from({ length: 8 }, (_, index) => ({
+    name: `home-${index}`, provider: 'cloudflare', domain: `host${index}@example.org`,
+    lookup_host: `host${index}.example.org`, use_ipv6: false
+  }));
+  assert.equal(transfer.exportDdnsTemplate(), true);
+  const bounded = JSON.parse(transfer.blobs[1].parts.join(''));
+  assert.equal(bounded.services.length, 8, 'The exported template honors the backend service maximum.');
+
+  const handler = jsFunction('exportDdnsTemplate');
+  assert.match(handler, /bytesOf\(/, 'Serialized output must be checked in UTF-8 bytes.');
+  assert.match(handler, /bytesOf\(content\)\s*>\s*MAX_BODY/,
+    'Export must enforce the bounded 16 KiB transfer ceiling.');
+});
+
+test('DDNS import strictly rejects secret, unknown, oversized and unavailable-provider fields', () => {
+  const transfer = ddnsTransferFrontend();
+  transfer.state.config.ddns = getFixture(0);
+  transfer.state.ddnsProviders = transfer.state.config.ddns.providers;
+  const valid = {
+    format: 'r3g-lite-ddns-template', version: 1,
+    services: [{
+      name: 'home', provider: 'cloudflare', domain: 'home@example.org',
+      lookup_host: 'home.example.org', use_ipv6: false
+    }]
+  };
+  const imported = transfer.validateDdnsImport(copy(valid));
+  assert(Array.isArray(imported), 'A valid versioned template must return staged service entries.');
+  assert.equal(imported.length, 1);
+  assert.equal(imported[0].provider, 'cloudflare');
+  assert.equal(imported[0].domain, 'home@example.org');
+
+  const rejected = (value) => {
+    try {
+      const result = transfer.validateDdnsImport(value);
+      return result === false || result === null;
+    }
+    catch (_) { return true; }
+  };
+  const invalid = [
+    ['wrong version', data => { data.version = 2; }],
+    ['wrong format', data => { data.format = 'other'; }],
+    ['unknown root key', data => { data.extra = true; }],
+    ['missing service list', data => { delete data.services; }],
+    ['non-array service list', data => { data.services = {}; }],
+    ['service unknown key', data => { data.services[0].extra = true; }],
+    ['too many services', data => { data.services = Array.from({ length: 9 }, (_, index) => ({
+      name: `home-${index}`, provider: 'cloudflare', domain: `host${index}@example.org`,
+      lookup_host: `host${index}.example.org`, use_ipv6: false
+    })); }],
+    ['unknown provider', data => { data.services[0].provider = 'made-up'; }],
+    ['pinned HTTP provider', data => { data.services[0].provider = '3322'; }],
+    ['pinned unsupported Aliyun', data => { data.services[0].provider = 'aliyun'; }],
+    ['unsupported custom IPv6', data => { data.services[0].provider = 'custom'; data.services[0].use_ipv6 = true; }],
+    ['oversized name', data => { data.services[0].name = 'x'.repeat(65); }],
+    ['oversized domain', data => { data.services[0].domain = 'x'.repeat(254); }],
+    ['oversized lookup host', data => { data.services[0].lookup_host = 'x'.repeat(254); }]
+  ];
+  for (const field of DDNS_TRANSFER_SECRETS) {
+    invalid.push([`secret root field ${field}`, data => { data[field] = 'must-not-import'; }]);
+    invalid.push([`secret service field ${field}`, data => { data.services[0][field] = 'must-not-import'; }]);
+  }
+  for (const [label, mutate] of invalid) {
+    const candidate = copy(valid);
+    mutate(candidate);
+    assert.equal(rejected(candidate), true, label);
+  }
+
+  const handler = jsFunction('importDdnsFile');
+  assert.match(handler, /file\.size\s*>\s*MAX_BODY/,
+    'The selected file size must be bounded before reading/parsing.');
+  assert.match(handler, /bytesOf\(content\)\s*<=\s*MAX_BODY/,
+    'Decoded JSON must also be bounded by UTF-8 byte length.');
 });

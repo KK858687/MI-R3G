@@ -113,6 +113,30 @@ class BuildPolicyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.policy.load_lock(path)
 
+    def test_static_pd_is_deferred_and_cannot_be_claimed_available(self):
+        lock = self.policy.load_lock(ROOT / "config/sources.lock.json")
+        odhcpd = lock["odhcpd"]
+        self.assertEqual(odhcpd["recipe"], "package/network/services/odhcpd/Makefile")
+        self.assertEqual(odhcpd["source_date"], "2026-06-28")
+        self.assertEqual(odhcpd["source_revision"], self.policy.ODHCPD_COMMIT)
+        self.assertEqual(odhcpd["recipe_sha256"], self.policy.ODHCPD_RECIPE_SHA256)
+        self.assertEqual(odhcpd["source_mirror_hash"], self.policy.ODHCPD_MIRROR_HASH)
+        self.assertEqual(odhcpd["selected_variant"], "odhcpd-ipv6only")
+        self.assertNotIn("local_patch", odhcpd)
+        self.assertNotIn("apply_helper", odhcpd)
+        self.assertEqual(set(odhcpd["static_pd"]), {"status", "reason"})
+        self.assertEqual(odhcpd["static_pd"]["status"], "deferred")
+        self.assertTrue(odhcpd["static_pd"]["reason"].strip())
+
+        for key, value in (("status", "supported"), ("reason", ""), ("availability", "available")):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as temporary:
+                changed = copy.deepcopy(lock)
+                changed["odhcpd"]["static_pd"][key] = value
+                path = Path(temporary) / "lock.json"
+                path.write_text(json.dumps(changed), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "static-PD"):
+                    self.policy.load_lock(path)
+
     def test_description_text_cannot_replace_package_dependency_or_origin(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / ".packageinfo"
@@ -307,6 +331,62 @@ class ArtifactGateTests(unittest.TestCase):
         self.kernel.write_bytes(uimage())
         self.image = self.root / "sysupgrade.bin"
 
+    def test_status_parser_tolerates_non_utf8_description_but_not_identity_fields(self):
+        status = self.root / "opkg.status"
+        status.write_bytes(
+            b"Package: sample-package\n"
+            b"Version: 1.0-1\n"
+            b"Status: install user installed\n"
+            b"Description: vendor text \xa1 with a legacy encoding\n"
+            b"Maintainer: vendor \xfe text in a legacy encoding\n\n"
+        )
+        parsed = self.artifacts.parse_status(status)
+        self.assertEqual(parsed["sample-package"]["Version"], "1.0-1")
+        self.assertIn("\ufffd", parsed["sample-package"]["Description"])
+        self.assertIn("\ufffd", parsed["sample-package"]["Maintainer"])
+
+        status.write_bytes(
+            b"Package: sample-\xa1\n"
+            b"Version: 1.0-1\n"
+            b"Status: install user installed\n\n"
+        )
+        with self.assertRaisesRegex(ValueError, "invalid/duplicate installed package"):
+            self.artifacts.parse_status(status)
+
+        status.write_bytes(
+            b"Package: sample-package\n"
+            b"Version: 1.0-\xa1\n"
+            b"Status: install user installed\n\n"
+        )
+        with self.assertRaises((UnicodeError, ValueError),
+                               msg="Invalid UTF-8 in an installed package Version must be rejected."):
+            self.artifacts.parse_status(status)
+
+    def test_status_version_replacement_cannot_match_manifest_literal_replacement_character(self):
+        status = self.root / "opkg.status"
+        required = sorted(self.artifacts.POLICY.REQUIRED_PACKAGES)
+        valid_paragraphs = [
+            f"Package: {name}\nVersion: 1.0\nStatus: install user installed"
+            for name in required
+        ]
+        status.write_bytes(
+            ("\n\n".join(valid_paragraphs) + "\n\n").encode("ascii")
+            + b"Package: sample-package\n"
+            + b"Version: 1.0-\xa1\n"
+            + b"Status: install user installed\n\n"
+        )
+
+        # Even if a parser uses replacement decoding, its result must not be
+        # allowed to authenticate a manifest that literally contains U+FFFD.
+        try:
+            parsed = self.artifacts.parse_status(status)
+        except (UnicodeError, ValueError):
+            return
+        manifest = {name: "1.0" for name in required}
+        manifest["sample-package"] = "1.0-\ufffd"
+        with self.assertRaisesRegex(ValueError, "version"):
+            self.artifacts.check_installed(manifest, parsed)
+
     def test_actual_uimage_header_and_payload_crc(self):
         self.artifacts.check_uimage(self.kernel)
         for offset in (4, 17, 64):
@@ -403,6 +483,54 @@ class ArtifactGateTests(unittest.TestCase):
 
 
 class BuildScriptContractTests(unittest.TestCase):
+    def test_build_workflow_python_heredoc_survives_yaml_indentation_and_parses(self):
+        workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        lines = workflow.splitlines()
+        step = next(index for index, line in enumerate(lines)
+                    if line.strip() == "- name: Syntax, LF and verifier regression tests")
+        step_indent = len(lines[step]) - len(lines[step].lstrip())
+        step_end = next(
+            (index for index in range(step + 1, len(lines))
+             if lines[index].strip().startswith("- name: ")
+             and len(lines[index]) - len(lines[index].lstrip()) == step_indent),
+            len(lines),
+        )
+        run = next(index for index in range(step + 1, step_end)
+                   if lines[index].strip() == "run: |")
+        run_indent = len(lines[run]) - len(lines[run].lstrip())
+        self.assertEqual(run_indent, step_indent + 2,
+                         "The run literal scalar must be nested directly under this workflow step.")
+        block = []
+        for line in lines[run + 1:step_end]:
+            if line.strip() and len(line) - len(line.lstrip()) <= run_indent:
+                break
+            block.append(line)
+        nonempty = [line for line in block if line.strip()]
+        self.assertTrue(nonempty, "The static-check workflow step must have a run block.")
+        # YAML's implicit literal-block indentation is the indentation of its
+        # first non-empty content line. Every later non-empty line must preserve
+        # it; otherwise the YAML-normalized shell script changes or the scalar
+        # terminates before the heredoc body.
+        yaml_indent = min(len(line) - len(line.lstrip()) for line in nonempty)
+        self.assertEqual(yaml_indent, run_indent + 2,
+                         "The block must use the YAML literal-scalar indentation.")
+        self.assertEqual(len(lines[run + 1]) - len(lines[run + 1].lstrip()), yaml_indent,
+                         "The first normalized run line defines the literal-scalar indentation.")
+        self.assertTrue(all(len(line) - len(line.lstrip()) >= yaml_indent
+                            for line in nonempty),
+                        "Every non-empty YAML scalar line must remain inside the run block.")
+        script = "\n".join(
+            line[yaml_indent:] if line.strip() else ""
+            for line in block
+        )
+
+        snippets = re.findall(
+            r"(?m)^python3 - <<'PY'\n([\s\S]*?)\nPY(?=\n|$)", script
+        )
+        self.assertEqual(len(snippets), 1,
+                         "The YAML-normalized workflow must expose exactly one Python heredoc.")
+        ast.parse(snippets[0], filename=".github/workflows/build.yml:checks-python-heredoc")
+
     def test_actual_prepare_generator_disables_offload_and_public_runtime_feeds(self):
         source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
         snippets = [code for code in re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", source, re.S)

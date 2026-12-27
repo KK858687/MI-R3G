@@ -271,6 +271,17 @@ LEDE dependency closure or real firmware evidence. Additional verifier smoke
 entries are `python3 scripts/verify-config.py --self-test` and
 `python3 scripts/verify-artifacts.py --self-test`.
 
+`test_odhcpd_provenance.py` exercises the exact package-recipe pin and installed
+patch hash/path checks using temporary synthetic package trees plus a verbatim
+locked-recipe fixture. It never applies or compiles the source patch. The
+development archive tests ensure `patches/` and the apply helper are included,
+but do not establish that the helper or patch is present, applicable, or
+accepted by an odhcpd build.
+
+`test_dhcp_host_mask_contract.mjs` checks source-level ownership, validation,
+inheritance, and conflict rules for a per-static-lease DHCP option 1 tag. It
+does not execute dnsmasq or prove what a real DHCP client receives.
+
 Keep each result separate: static contracts, mocked behaviour, Windows core,
 MIPS link-only, Linux native/sanitizer, Linux chroot, firmware build and hardware.
 Current result counts belong in `docs/VALIDATION.md`, not this changing test guide.

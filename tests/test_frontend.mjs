@@ -61,20 +61,30 @@ class Node {
     this.parentNode = null;
   }
   setAttribute(name, value) {
+    name = String(name).toLowerCase();
     value = String(value); this.attributes.set(name, value);
     if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
-    else if (['hidden', 'disabled', 'checked', 'required'].includes(name)) this[name] = true;
+    else if (['hidden', 'disabled', 'checked', 'required', 'open'].includes(name)) this[name] = true;
     else if (name === 'class') this.className = value;
     else if (['id', 'type', 'value'].includes(name)) this[name] = value;
     else if (name === 'tabindex') this.tabIndex = Number(value);
   }
   getAttribute(name) {
+    name = String(name).toLowerCase();
     if (name.startsWith('data-')) return this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] ?? null;
-    if (name === 'class') return this.className;
-    if (['id', 'type', 'value'].includes(name)) return this[name] || null;
+    if (name === 'class') return this.className || (this.attributes.has(name) ? '' : null);
+    if (['id', 'type'].includes(name)) return this[name] || (this.attributes.has(name) ? '' : null);
     return this.attributes.get(name) ?? null;
   }
-  removeAttribute(name) { this.attributes.delete(name); }
+  hasAttribute(name) { return this.getAttribute(name) !== null; }
+  removeAttribute(name) {
+    name = String(name).toLowerCase();
+    this.attributes.delete(name);
+    if (name.startsWith('data-')) delete this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())];
+    else if (['hidden', 'disabled', 'checked', 'required', 'open'].includes(name)) this[name] = false;
+    else if (name === 'class') this.className = '';
+    else if (['id', 'type'].includes(name)) this[name] = '';
+  }
   matches(selector) {
     const parts = selector.trim().split(/\s+/);
     if (parts.length > 1) {
@@ -177,7 +187,7 @@ function harness({ demo = false, fetchImpl, modal = false } = {}) {
     'renderNetwork', 'collectNetwork', 'renderIPv6', 'collectIPv6', 'renderRouteTables', 'renderWifi', 'collectWifi',
     'renderDhcpServers', 'collectDhcpServers', 'renderDhcpStatic', 'collectDhcpStatic',
     'renderDhcpBlacklist', 'collectDhcpBlacklist', 'renderStaticRoutes', 'collectRoutes', 'appendLease',
-    'renderSystem', 'collectSystem', 'renderFirewall', 'renderStatus', 'formatLocalTime', 'validAdminPassword',
+    'renderSystem', 'collectSystem', 'renderFirewall', 'renderStatus', 'formatLocalTime', 'validConfig', 'validAdminPassword',
     'syncWriteAccess', 'writeBlocked', 'saveConfiguration', 'savePassword',
     'reboot', 'demoData', 'finishDialog'];
   const startup = '  createCharts();\n  bindEvents();\n  void bootstrap();';
@@ -220,6 +230,31 @@ function assertNoApplyUI(h) {
   assert.equal(h.calls.some(call => call.action.startsWith('apply.')), false,
     'Direct-save frontend must never poll, confirm or revert device transactions.');
 }
+
+test('minimal DOM attribute presence distinguishes empty values, absence and removal', () => {
+  const document = documentOf('<div></div>'), node = document.createElement('input');
+  for (const name of ['class', 'id', 'type', 'data-ntp-bound', 'aria-current']) {
+    assert.equal(node.hasAttribute(name), false, name);
+    assert.equal(node.getAttribute(name), null, name);
+    node.setAttribute(name.toUpperCase(), '');
+    assert.equal(node.hasAttribute(name), true, 'An empty content attribute is still present: ' + name);
+    assert.equal(node.getAttribute(name), '', name);
+    node.removeAttribute(name.toUpperCase());
+    assert.equal(node.hasAttribute(name), false, name);
+    assert.equal(node.getAttribute(name), null, name);
+  }
+  node.setAttribute('data-ntp-bound', '1');
+  assert.equal(node.dataset.ntpBound, '1');
+  node.removeAttribute('data-ntp-bound');
+  assert.equal(Object.hasOwn(node.dataset, 'ntpBound'), false);
+  node.setAttribute('disabled', '');
+  assert.equal(node.disabled, true);
+  node.removeAttribute('disabled');
+  assert.equal(node.disabled, false);
+  node.setAttribute('value', 'original');
+  node.value = 'edited';
+  assert.equal(node.getAttribute('value'), 'original', 'The live input value is not its content attribute.');
+});
 
 test('direct-save frontend has no pending controls, countdown, transaction metadata or polling', () => {
   const h = harness();
@@ -396,7 +431,13 @@ test('Wi-Fi payloads omit read-only fields, enforce open-network acknowledgement
   const h = harness(); ready(h, 'wifi');
   let payload = h.f.collectWifi();
   assert.deepEqual(Object.keys(payload.radios[0]).sort(), ['channel', 'country', 'disabled', 'id', 'interfaces']);
-  assert.deepEqual(Object.keys(payload.radios[0].interfaces[0]).sort(), ['disabled', 'encryption', 'id', 'key', 'ssid']);
+  assert.deepEqual(Object.keys(payload.radios[0].interfaces[0]).sort(),
+    ['disabled', 'encryption', 'id', 'key', 'macfilter', 'maclist', 'ssid']);
+  const wifiResponse = copy(h.f.demoData().wifi);
+  assert.equal(h.f.validConfig('wifi', wifiResponse), true);
+  delete wifiResponse.radios[0].interfaces[0].removable;
+  assert.equal(h.f.validConfig('wifi', wifiResponse), false,
+    'Wi-Fi GET must report whether each AP can be removed before enabling removal actions.');
   const iface = h.f.state.wifiRows[0].interfaces[0];
   iface.key.value = 'bad\npassword';
   assert.throws(() => h.f.collectWifi(), /无线密码/);

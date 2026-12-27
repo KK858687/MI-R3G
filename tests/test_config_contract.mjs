@@ -18,12 +18,12 @@ const WINDOWS = process.platform === 'win32';
 const TOOLROOT = WINDOWS ? path.join(process.env.LOCALAPPDATA || '', 'Temp/opencode/r3g-tools') : '';
 const codeOnly = source.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
   value => value.replace(/[^\n]/g, ' '));
-const CONFIG_ACTIONS = ['network', 'wifi', 'dhcp', 'vlan', 'ipv6', 'routes', 'dns', 'nat', 'ddns', 'firewall', 'system'];
+const CONFIG_ACTIONS = ['network', 'wifi', 'dhcp', 'vlan', 'ipv6', 'routes', 'dns', 'nat', 'ddns', 'firewall', 'system', 'ntp', 'arp'];
 const withoutComments = text => text.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
   value => value.startsWith('/*') || value.startsWith('//') ? value.replace(/[^\n]/g, ' ') : value);
 
 function definition(name) {
-  const match = new RegExp('^(?:static )?(?:bool|int|void|uint32_t|json_object\\s*\\*|const char\\s*\\*)\\s*' + name +
+  const match = new RegExp('^(?:static )?(?:bool|int|void|size_t|uint32_t|struct\\s+\\w+\\s*\\*|json_object\\s*\\*|const char\\s*\\*)\\s*' + name +
     '\\([^)]*\\)\\s*\\{', 'm').exec(source);
   assert(match, `Missing C function ${name}`);
   let depth = 0;
@@ -39,6 +39,12 @@ function struct(name) {
   const match = new RegExp('^struct ' + name + ' \\{[\\s\\S]*?^\\};', 'm').exec(source);
   assert(match, `Missing C struct ${name}`);
   return match[0];
+}
+
+function macroInteger(name) {
+  const match = new RegExp(`^#define ${name} (\\d+)(?:U)?$`, 'm').exec(source);
+  assert(match, `Missing integer macro ${name}`);
+  return Number(match[1]);
 }
 
 function command(executable, args, options = {}) {
@@ -62,6 +68,156 @@ test('network preflight keeps static LAN and existing reservations usable before
   assert(commit.indexOf('uci_export(') < commit.indexOf('uci_commit('));
   assert(commit.indexOf('uci_commit(') < commit.indexOf('sync_committed_config('));
   assert.match(commit, /length <= MAX_CONFIG_SIZE/);
+});
+
+test('DNS overrides are bounded marked dnsmasq domain sections and preserve external entries', () => {
+  assert.equal(macroInteger('MAX_DNS_OVERRIDES'), 32);
+  const get = withoutComments(definition('dns_overrides_get').text);
+  const prepare = withoutComments(definition('dns_overrides_prepare').text);
+  const replace = withoutComments(definition('dns_overrides_replace').text);
+  const dns = withoutComments(definition('prepare_dns').text);
+  const getDns = withoutComments(definition('get_dns').text);
+  const overlaps = withoutComments(definition('dns_domains_overlap').text);
+
+  assert.match(get, /strcmp\(section->type,\s*"domain"\)[\s\S]*?"r3g_managed",\s*""\),\s*"1"\)\)\s*continue/);
+  assert.match(get, /count\s*>=\s*MAX_DNS_OVERRIDES/);
+  assert.match(get, /managed_keys\[\]\s*=\s*\{\s*"r3g_managed",\s*"name",\s*"ip",\s*NULL\s*\}/);
+  assert.match(get, /add_string\(item,\s*"domain",\s*name->v\.string\)/);
+  assert.match(get, /add_string\(item,\s*"ip",\s*ip->v\.string\)/);
+  assert.match(getDns, /json_object_object_add\(root,\s*"overrides",\s*overrides\)/);
+  assert.match(get, /!strcasecmp\(values\[i\]\.domain,\s*name->v\.string\)/);
+  assert.match(get, /dns_override_conflict/);
+
+  assert.match(prepare, /keys\[\]\s*=\s*\{\s*"domain",\s*"ip",\s*NULL\s*\}/);
+  assert.match(prepare, /json_object_array_length\(array\)\s*>\s*MAX_DNS_OVERRIDES/);
+  assert.match(prepare, /dns_rule_domain\(domain\)\s*\|\|\s*!dns_override_address_valid\(ip\)/);
+  assert.match(prepare, /dns_domains_overlap\(values\[j\]\.domain,\s*domain\)/);
+  assert.match(prepare, /strcmp\(section->type,\s*"domain"\)[\s\S]*?"r3g_managed",\s*""\),\s*"1"\)\)\s*continue/);
+  assert.match(prepare, /dns_override_conflict/);
+  assert.match(prepare, /An unmanaged dnsmasq domain has an unsupported name representation/);
+  assert.match(overlaps, /if \(!strcasecmp\(first,\s*second\)\) return true/);
+  assert.match(overlaps, /first\[first_len - second_len - 1\]\s*==\s*'\.'/);
+  assert.match(overlaps, /second\[second_len - first_len - 1\]\s*==\s*'\.'/);
+
+  assert.match(replace, /strcmp\(section->type,\s*"domain"\)[\s\S]*?"r3g_managed",\s*""\),\s*"1"\)\)\s*continue/);
+  assert.match(replace, /uci_add_section\(ctx,\s*dhcp,\s*"domain"/);
+  assert.deepEqual([...replace.matchAll(/set_option\(ctx,\s*section,\s*"([^"]+)"/g)].map(match => match[1]),
+    ['r3g_managed', 'name', 'ip'],
+    'Managed overrides must use only the marker, domain name and IP native dnsmasq options.');
+  assert.doesNotMatch(replace, /delete_option|uci_delete_section/,
+    'Replacing managed overrides must not mutate unmarked dnsmasq sections.');
+
+  assert.match(dns, /"overrides",\s*NULL/);
+  assert.match(dns, /dns_overrides_prepare\(ctx,\s*dhcp,\s*overrides/);
+  assert.match(dns, /dns_overrides_replace\(ctx,\s*dhcp,\s*override_values,\s*override_count/);
+  assert.match(dns, /ch->packages\[ch->count\+\+\]\s*=\s*dhcp/);
+});
+
+test('Wi-Fi supports four APs per existing 2.4/5 GHz radio, combined pairs and native per-AP filters', () => {
+  assert.equal(macroInteger('MAX_WIFI_APS_PER_RADIO'), 4);
+  const count = withoutComments(definition('wifi_radio_ap_count').text);
+  const get = withoutComments(definition('get_wifi').text);
+  const addAp = withoutComments(definition('wifi_add_ap').text);
+  const macOptions = withoutComments(definition('wifi_ap_mac_options').text);
+  const macFilter = withoutComments(definition('wifi_macfilter_get').text);
+  const macList = withoutComments(definition('wifi_maclist_get').text);
+  const macListInput = withoutComments(definition('wifi_maclist_json_valid').text);
+  const combinedGet = withoutComments(definition('wifi_combined_get').text);
+  const combinedValidate = withoutComments(definition('wifi_combined_validate').text);
+  const combinedSections = withoutComments(definition('wifi_combined_sections').text);
+  const combinedApply = withoutComments(definition('wifi_combined_apply').text);
+  const prepare = withoutComments(definition('prepare_wifi').text);
+
+  assert.match(count, /!strcmp\(iface->type,\s*"wifi-iface"\)/);
+  assert.match(count, /!strcmp\(option\(ctx,\s*iface,\s*"device",\s*""\),\s*radio\)/);
+  assert.match(count, /!strcmp\(option\(ctx,\s*iface,\s*"mode",\s*""\),\s*"ap"\)/);
+  assert.match(get, /radio_ni\s*>\s*MAX_WIFI_APS_PER_RADIO/);
+  assert.match(get, /!strcmp\(band,\s*"2g"\)[\s\S]*?!strcmp\(band,\s*"5g"\)/);
+  assert.match(prepare, /if \(\(!strcmp\(band,\s*"2g"\)\s*\|\|\s*!strcmp\(band,\s*"5g"\)\)\s*&&\s*wifi_radio_ap_count\(ctx,\s*p,\s*radio->e\.name\)\s*>\s*MAX_WIFI_APS_PER_RADIO\)/);
+  assert.match(prepare, /wifi_radio_ap_count\(ctx,\s*p,\s*id\)\s*>=\s*MAX_WIFI_APS_PER_RADIO/);
+  assert.match(addAp, /strncmp\(id,\s*"r3g_ap_",\s*7\)/);
+  assert.match(addAp, /radio_band\(ctx,\s*radio\)[\s\S]*?"2g"[\s\S]*?"5g"/);
+  assert.doesNotMatch(addAp, /uci_add_section\(ctx,\s*p,\s*"wifi-device"/,
+    'AP creation is limited to an existing radio; it must not invent radio hardware.');
+
+  assert.match(combinedValidate, /json_object_array_length\(array\)\s*>\s*MAX_WIFI_APS_PER_RADIO/);
+  assert.match(combinedGet, /count\s*>=\s*MAX_WIFI_APS_PER_RADIO/);
+  assert.match(combinedValidate, /named_section\(ctx,\s*p,\s*value->interface_2g,\s*"wifi-iface"\)/);
+  assert.match(combinedValidate, /named_section\(ctx,\s*p,\s*value->interface_5g,\s*"wifi-iface"\)/);
+  assert.match(combinedValidate, /strcmp\(radio_band\(ctx,\s*radio_2g\),\s*"2g"\)/);
+  assert.match(combinedValidate, /strcmp\(radio_band\(ctx,\s*radio_5g\),\s*"5g"\)/);
+  assert.match(combinedSections, /multiple 2\.4 GHz APs/);
+  assert.match(combinedSections, /multiple 5 GHz APs/);
+  assert.match(combinedSections, /if \(!\*ap_2g \|\| !\*ap_5g\)/);
+  assert.match(combinedApply, /"r3g_combined_id"/);
+  assert.match(combinedApply, /value->ap_2g[\s\S]*?value->ap_5g/);
+  assert.doesNotMatch(combinedApply, /"macfilter"|"maclist"/,
+    'Combined SSID settings must not replace either AP’s independent MAC policy.');
+
+  assert.match(macFilter, /"disable"[\s\S]*?"allow"[\s\S]*?"deny"/);
+  assert.match(macList, /o->type\s*!=\s*UCI_TYPE_LIST/);
+  assert.match(macList, /count\s*>\s*MAX_WIFI_MACS/);
+  assert.match(macListInput, /json_object_array_length\(array\)\s*>\s*MAX_WIFI_MACS/);
+  assert.match(macOptions, /set_option\(ctx,\s*iface,\s*"macfilter",\s*filter/);
+  assert.match(macOptions, /replace_list\(ctx,\s*iface,\s*"maclist",\s*maclist/);
+  assert.match(prepare, /wifi_ap_mac_options\(ctx,\s*iface,\s*i,\s*false,\s*e\)/);
+  assert.match(addAp, /"macfilter",\s*filter/);
+  assert.match(addAp, /replace_list\(ctx,\s*iface,\s*"maclist",\s*maclist/);
+
+  assert.match(get, /add_bool\(capabilities,\s*"txpower",\s*false\)/);
+  assert.match(get, /add_bool\(capabilities,\s*"work_mode",\s*false\)/);
+  assert.match(get, /add_bool\(capabilities,\s*"bandwidth",\s*false\)/);
+  assert.match(get, /add_bool\(i,\s*"macfilter_schedule_available",\s*false\)/);
+  assert.doesNotMatch(prepare, /macfilter_schedule/,
+    'Scheduling is advertised unavailable and is not accepted as a writable Wi-Fi field.');
+});
+
+test('ARP validates every entry against its selected VLAN subnet and suppresses shared-VLAN LAN2', () => {
+  const bindings = withoutComments(definition('arp_vlan_interfaces').text);
+  const portValues = withoutComments(definition('arp_vlan_port_values').text);
+  const collect = withoutComments(definition('arp_collect_entries').text);
+  const getArp = withoutComments(definition('get_arp').text);
+  const managedOptions = withoutComments(definition('arp_managed_options_safe').text);
+  const managedEntry = withoutComments(definition('arp_managed_entry').text);
+  const entriesValid = withoutComments(definition('arp_entries_valid').text);
+  const prepare = withoutComments(definition('prepare_arp').text);
+
+  assert.match(portValues, /!strcmp\(id,\s*"lan1"\)/);
+  assert.match(portValues, /!v_lan_pair\(jstr\(port,\s*"ipaddr"\),\s*jstr\(port,\s*"netmask"\)\)/);
+  assert.match(portValues, /!strcmp\(id,\s*"lan1"\)\s*\?\s*"lan"\s*:\s*"r3g_lan2"/);
+  assert.match(bindings, /arp_vlan_port_values\(ctx,\s*network,\s*lan1,\s*"lan1",\s*&interfaces\[\(\*count\)\+\+\]/);
+  assert.match(bindings, /json_object_get_int64\(lan2_vid\)\s*==\s*json_object_get_int64\(lan1_vid\)/);
+  const sharedLan2 = /if \(json_object_get_int64\(lan2_vid\) == json_object_get_int64\(lan1_vid\)\) \{([\s\S]*?)\n        \} else \{/m.exec(bindings);
+  assert(sharedLan2, 'Expected a dedicated shared-VLAN LAN2 branch.');
+  assert.match(sharedLan2[1], /named_section\(ctx,\s*network,\s*"r3g_lan2",\s*"interface"\)/);
+  assert.match(sharedLan2[1], /!option_bool\(ctx,\s*lan2_section,\s*"disabled",\s*false\)/);
+  assert.doesNotMatch(sharedLan2[1], /interfaces\[\(\*count\)\+\+\]/,
+    'A shared management VLAN must not expose LAN2 as a second ARP interface.');
+  assert.match(bindings, /arp_vlan_port_values\(ctx,\s*network,\s*lan2,\s*"lan2"/);
+  assert.match(bindings, /strcmp\(interfaces\[\*count - 1\]\.ip,\s*option\(ctx,\s*lan2_section,\s*"ipaddr"/);
+  assert.match(bindings, /strcmp\(interfaces\[\*count - 1\]\.mask,\s*option\(ctx,\s*lan2_section,\s*"netmask"/);
+
+  assert.match(managedEntry, /arp_interface_find\(interfaces,\s*interface_count,\s*interface\)/);
+  assert.match(managedEntry, /host_ip_valid\(ip,\s*binding->ip,\s*binding->mask\)/);
+  assert.match(managedEntry, /strcmp\(section->type,\s*"neighbor"\)[\s\S]*?strcmp\(section->type,\s*"r3g_arp"\)/);
+  assert.match(managedEntry, /"r3g_enabled"/);
+  assert.match(managedEntry, /!strcmp\(enabled_value,\s*"1"\)[\s\S]*?!strcmp\(enabled_value,\s*"0"\)/);
+  assert.match(managedEntry, /"r3g_mac"/);
+  assert.match(managedEntry, /!strcmp\(section->type,\s*"r3g_arp"\)\s*\?\s*saved_mac/);
+  assert.match(collect, /strcmp\(section->type,\s*"neighbor"\)[\s\S]*?strcmp\(section->type,\s*"r3g_arp"\)/);
+  assert.match(getArp, /add_bool\(item,\s*"enabled",\s*entries\[i\]\.enabled\)/);
+  assert.doesNotMatch(entriesValid, /!entries\[i\]\.enabled/,
+    'Disabled managed entries remain valid configuration instead of being rejected.');
+  assert.match(managedOptions, /"r3g_enabled"[\s\S]*?"r3g_mac"/);
+
+  assert.match(prepare, /binding\s*=\s*arp_interface_find\(bindings,\s*interface_count,\s*interface\)/);
+  assert.match(prepare, /host_ip_valid\(ip,\s*binding->ip,\s*binding->mask\)/);
+  assert.match(prepare, /const char \*wanted_type\s*=\s*entries\[i\]\.enabled\s*\?\s*"neighbor"\s*:\s*"r3g_arp"/);
+  assert.match(prepare, /set_option\(ctx,\s*section,\s*"r3g_enabled",\s*entries\[i\]\.enabled\s*\?\s*"1"\s*:\s*"0"/);
+  assert.match(prepare, /set_option\(ctx,\s*section,\s*"r3g_mac",\s*entries\[i\]\.mac/);
+  assert.match(prepare, /if \(entries\[i\]\.enabled\)\s*\{[\s\S]*?set_option\(ctx,\s*section,\s*"mac",\s*entries\[i\]\.mac[\s\S]*?\}\s*else if \(!delete_option\(ctx,\s*section,\s*"mac",\s*e\)\)/);
+  assert.match(prepare, /set_option\(ctx,\s*section,\s*"interface",\s*entries\[i\]\.interface/);
+  assert.match(prepare, /set_option\(ctx,\s*section,\s*"ipaddr",\s*entries\[i\]\.ip/);
 });
 
 test('config_set performs direct commit/reload without pending metadata or rollback snapshots', () => {
@@ -90,7 +246,7 @@ test('config_set performs direct commit/reload without pending metadata or rollb
     'Direct config saves must not create a 90-second countdown or token.');
 });
 
-test('legacy extracted C recovery handles only injected pre-existing transactions and durable restore failures', t => {
+test('extracted C reloads remain bounded and legacy recovery handles only injected pre-existing transactions', t => {
   const zig = path.join(TOOLROOT, 'zig-x86_64-windows-0.14.1/zig.exe');
   const jsonPrefix = path.join(TOOLROOT, 'staging-win');
   if (WINDOWS && (!fs.existsSync(zig) || !fs.existsSync(path.join(jsonPrefix, 'lib/libjson-c.a')))) {
@@ -138,9 +294,12 @@ test('legacy extracted C recovery handles only injected pre-existing transaction
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0x2000
 #endif
-#ifndef O_NONBLOCK
-#define O_NONBLOCK 0x4000
-#endif
+ #ifndef O_NONBLOCK
+ #define O_NONBLOCK 0x4000
+ #endif
+ #ifndef X_OK
+ #define X_OK 1
+ #endif
 #ifndef S_ISREG
 #define S_ISREG(mode) (((mode) & S_IFMT) == S_IFREG)
 #endif
@@ -221,11 +380,15 @@ static ssize_t fixture_read(int fd, void *out, size_t count) {
 }
 static int fixture_fsync(int fd) { assert(fd == 10); return sync_error ? -1 : 0; }
 static int fixture_close(int fd) { assert(fd == 10); opened = NULL; return close_error ? -1 : 0; }
+static int fixture_access(const char *p, int mode) {
+ assert(!strcmp(p, "/etc/init.d/smartdns") && mode == X_OK); return -1;
+}
 #define open fixture_open
 #define fstat fixture_fstat
 #define read fixture_read
 #define fsync fixture_fsync
 #define close fixture_close
+#define access fixture_access
 bool copy_private(const char *from, const char *to) {
  struct fixture_file *a = file(from), *b = file(to);
  if (!a || !a->exists || !b) return false;
@@ -249,7 +412,8 @@ void add_int(json_object *o, const char *k, int64_t v) { json_object_object_add(
 void add_bool(json_object *o, const char *k, bool v) { json_object_object_add(o, k, json_object_new_boolean(v)); }
 void add_string(json_object *o, const char *k, const char *v) { json_object_object_add(o, k, json_object_new_string(v)); }
 int run_command(const char *const argv[], char *out, size_t capacity, unsigned timeout) {
- (void)out; (void)capacity; assert(timeout == RELOAD_TIMEOUT); assert(ncalls < 40);
+ assert(!out && !capacity && timeout == RELOAD_TIMEOUT); assert(ncalls < 40);
+ assert(argv && argv[0] && argv[1] && !argv[2]);
  snprintf(calls[ncalls++], sizeof(calls[0]), "%s %s", argv[0], argv[1]);
  if (fail_command && fail_commands && !strcmp(fail_command, argv[0])) { fail_commands--; return 1; }
   return 0;
@@ -315,7 +479,29 @@ int main(void) {
    CHECK(snapshot_required(coverage[i].action, index) == !!(coverage[i].required & (1U << index)));
   }
  }
- CHECK(!snapshot_included("unknown", 0) && !snapshot_required("unknown", 0));
+  CHECK(!snapshot_included("unknown", 0) && !snapshot_required("unknown", 0));
+  for (size_t index = 0; index <= sizeof(snapshot_files) / sizeof(snapshot_files[0]); index++) {
+   CHECK(!snapshot_included("ntp", index) && !snapshot_required("ntp", index));
+   CHECK(!snapshot_included("arp", index) && !snapshot_required("arp", index));
+  }
+
+   /* Exercise direct-only service branches with a command double, not just the
+    * orchestration's reload_pending(action) double below. NTP and ARP stay on
+    * their direct services, while DNS applies dnsmasq for its DHCP package.
+    * Failed reloads remain one attempt; no host command or /etc access occurs. */
+   const struct { const char *action, *service; } direct_reload[] = {
+    { "ntp", "/etc/init.d/sysntpd" }, { "arp", "/etc/init.d/network" },
+    { "dns", "/etc/init.d/dnsmasq" }
+   };
+  for (size_t i = 0; i < sizeof(direct_reload) / sizeof(direct_reload[0]); i++) {
+   char expected[96];
+   snprintf(expected, sizeof(expected), "%s reload", direct_reload[i].service);
+   fixture(); CHECK(reload_pending(direct_reload[i].action));
+   CHECK(ncalls == 1 && !strcmp(calls[0], expected));
+   fixture(); fail_command = direct_reload[i].service; fail_commands = 1;
+   CHECK(!reload_pending(direct_reload[i].action));
+   CHECK(ncalls == 1 && !strcmp(calls[0], expected) && fail_commands == 0);
+  }
 
  CHECK(pool_valid("192.168.8.1", "255.255.255.0", 100, 150));
  CHECK(!pool_valid("192.168.8.1", "255.255.255.0", 1, 10));
@@ -403,9 +589,10 @@ int main(void) {
  CHECK(load_pending(&current) && current.activated && !strcmp(current.phase, "active"));
  CHECK(load_marker(&loaded) && !loaded.confirmed); CHECK(copies == 0 && ncalls == 3); check_live("new");
 
- snap = fixture(); snprintf(snap.kind, sizeof(snap.kind), "%s", "wifi"); CHECK(save_marker(&snap));
- p = transaction("waiting", "wifi"); CHECK(apply_watchdog() == 0);
- CHECK(load_pending(&current) && current.activated); CHECK(ncalls == 2 && !strcmp(calls[0], "/sbin/wifi reload"));
+  snap = fixture(); snprintf(snap.kind, sizeof(snap.kind), "%s", "wifi"); CHECK(save_marker(&snap));
+  p = transaction("waiting", "wifi"); CHECK(apply_watchdog() == 0);
+  CHECK(load_pending(&current) && current.activated);
+  CHECK(ncalls == 1 && !strcmp(calls[0], "/sbin/wifi reload"));
 
  snap = fixture(); p = transaction("confirming", "network"); CHECK(apply_watchdog() == 0);
  check_live("old"); CHECK(!apply_is_pending()); /* /tmp alone is not a terminal decision. */
@@ -462,7 +649,7 @@ test('actual extracted config_set covers every direct action with one direct com
   assert.doesNotMatch(executable, /\b(?:create_snapshot|finish_snapshot|restore_snapshot)\s*\(/);
   const preparers = [...executable.matchAll(/!strcmp\(action,\s*"([^"]+)"\)\)\s*prepared\s*=\s*prepare_(\w+)\(/g)];
   assert.deepEqual(preparers.map(match => match[1]).sort(), [...CONFIG_ACTIONS].sort(),
-    'Every implemented action, including DDNS and backend-only NAT, must prepare exactly once.');
+    'Every implemented action, including NTP, ARP, DDNS and backend-only NAT, must prepare exactly once.');
   for (const [, action, handler] of preparers)
     assert.equal(handler, action, `${action} must call its own preparer.`);
   const zig = path.join(TOOLROOT, 'zig-x86_64-windows-0.14.1/zig.exe');
@@ -668,9 +855,15 @@ int main(void)
     reset(); request("wifi", &bad, 401, "auth_required"); unchanged(); CHECK(!state.locks);
     reset(); request(NULL, &s, 404, "unknown_config"); unchanged(); CHECK(!state.locks);
     reset(); request("unknown", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
+    reset(); request("wol", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
+    reset(); request("ntp.sync", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
     reset(); state.fail_lock = 1; request("network", &s, 503, "busy"); unchanged(); CHECK(!state.allocations);
     const char *actions[] = { ${CONFIG_ACTIONS.map(action => `"${action}"`).join(', ')} };
     for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++) {
+        reset(); request(actions[i], NULL, 401, "auth_required"); unchanged();
+        CHECK(!state.locks && !state.prepares);
+        reset(); request(actions[i], &bad, 401, "auth_required"); unchanged();
+        CHECK(!state.locks && !state.prepares);
         reset(); state.fail_lock = 1; request(actions[i], &s, 503, "busy"); unchanged();
         CHECK(!state.allocations && !state.prepares && !strcmp(state.trace, "L"));
         reset(); state.pending = true; request(actions[i], &s, 409, "apply_pending"); unchanged();

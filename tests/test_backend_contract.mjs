@@ -44,6 +44,8 @@ const define = (source, name) => {
   assert(match, `Missing constant ${name}`);
   return match[0];
 };
+const deviceIpv6BindingState = /^static char device_ipv6_server_bindings\[2\]\[32\];\r?\nstatic size_t device_ipv6_server_binding_count;\r?\nstatic bool device_ipv6_server_config_available;/m.exec(status);
+assert(deviceIpv6BindingState, 'Missing device IPv6 server binding state declarations');
 const clientLimits = block(status, /\benum\s*\{\s*MAX_CLIENT_CONFIG_BYTES\b/) + ';';
 
 test('root authentication stays on the platform verifier and rejects locked/empty credentials', () => {
@@ -217,6 +219,7 @@ ${clientLimits}
 ${structure(status, 'client_server')}
 ${structure(status, 'client_reservation')}
 ${structure(status, 'client_config')}
+${deviceIpv6BindingState[0]}
 ${fn(jsonUtil, 'set_error')}
 ${fn(jsonUtil, 'jget')}
 ${fn(jsonUtil, 'jstr')}

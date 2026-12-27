@@ -17,7 +17,12 @@ function productionFunction(name) {
   const lineEnd = app.indexOf('\n', match.index);
   const firstLine = app.slice(match.index, lineEnd).trimEnd();
   if (firstLine.endsWith('}')) return firstLine.trimStart();
-  const end = app.indexOf('\n  }', lineEnd);
+  // Multiline destructured parameters can contain a line beginning "  }) {";
+  // start searching for the function body's close only after its ") {".
+  const bodyMarker = /\)\s*\{\s*$/.test(firstLine) ? lineEnd : app.indexOf(') {', lineEnd);
+  assert(bodyMarker !== -1, `Missing function body start for ${name}.`);
+  const bodyStart = /\)\s*\{\s*$/.test(firstLine) ? bodyMarker : bodyMarker + 3;
+  const end = app.indexOf('\n  }', bodyStart);
   assert(end !== -1, `Missing top-level closing brace for ${name}.`);
   return app.slice(match.index, end + 4).trimStart();
 }
@@ -110,7 +115,8 @@ function harness({ view = 'static-routes', result = { applied: true }, error = n
     routeRows: [], routeCounter: 0, routeInterfaces: [['wan', 'WAN'], ['lan', 'LAN 1']],
     routeEditorBody: new Node('tbody'), leaseRows: [], dhcpServerRows: [],
     dhcpServerCounter: 0, dhcpInterfaces: [['lan', 'LAN 1']], blacklistRows: { ipv4: [], ipv6: [] },
-    dnsRows: [], ddnsRows: [], ddnsProviders: [], ddnsDraft: [], ddnsEditor: null
+    dnsRows: [], ddnsRows: [], ddnsProviders: [], ddnsDraft: [], ddnsEditor: null,
+    arpRows: [], arpEditing: null, dnsOverrides: [], natRows: []
   };
   const calls = { posts: [], reloads: [], dialogs: [], dirty: [], flashes: [] };
   let resolveDialog;
@@ -124,6 +130,7 @@ function harness({ view = 'static-routes', result = { applied: true }, error = n
     MAX_DDNS_SERVICES: 8,
     modeText: device => device, secureTransport: () => true, online: () => true,
     all: (selector, root) => root.querySelectorAll(selector),
+    optionalId: id => $(id),
     DDNS_PROVIDERS: [['cloudflare', 'Cloudflare'], ['3322', '3322'], ['oray', '花生壳'],
       ['dnspod', 'DNSPod'], ['aliyun', '阿里云'], ['custom', '自定义']],
     fail: (condition, message) => { if (!condition) throw new Error(message); },
@@ -152,6 +159,7 @@ function harness({ view = 'static-routes', result = { applied: true }, error = n
     describeError: error => error.message,
     handleError: error => calls.flashes.push([error.message, 'error']),
     updateEmptyRoutes() {}, updateEmptyLeases() {}, updateEmptyBlacklist() {},
+    arpBody: () => $('arp-bindings-body'), updateArpCount() {}, clearArpEditor() { state.arpEditing = null; },
     updateBlacklistDisplayNames() {}, updateDhcpServerTabs() {}, setDhcpServerTab() {},
     blacklistDeviceName: () => 'actual-client',
     emptyRow: (body, span, text) => {
@@ -159,13 +167,17 @@ function harness({ view = 'static-routes', result = { applied: true }, error = n
       const row = new Node('tr'); const cell = new Node('td');
       cell.colSpan = span; cell.textContent = text; row.append(cell); body.append(row);
     },
-    renderDdnsEditor() {}, renderDdns() {}
+    renderDdnsEditor() {}, renderDdns() {}, syncDdnsControls() {},
+    renderDdnsTable: () => { state.ddnsRows = []; }
   };
   const names = ['element', 'cell', 'makeStatusToggle', 'setStatusToggle', 'makeInput', 'makeCheck',
     'addFormRow', 'option', 'makeSelect', 'selectValue', 'configAction', 'writeBlocked', 'markDirty',
-    'requireApplied', 'commitImmediateToggle', 'confirmDynamicDelete', 'appendRoute', 'toggleStaticRouteStatus',
+    'requireApplied', 'commitImmediateToggle', 'confirmDynamicDelete', 'confirmImmediateDelete',
+    'appendRoute', 'toggleStaticRouteStatus',
     'validDdnsFqdn', 'ddnsDomainHost', 'ddnsPayload', 'toggleDdnsStatus',
-    'appendLease', 'appendDhcpServer', 'appendBlacklistRow', 'appendDnsRule', 'appendDdnsRow'];
+    'appendLease', 'appendDhcpServer', 'appendBlacklistRow', 'appendDnsRule', 'appendDnsOverride',
+    'dnsPayloadFromBaseline', 'appendDdnsRow', 'appendNatRule',
+    'arpInterfaceLabel', 'appendArpRow', 'updateArpRow', 'removeArpRow'];
   vm.runInNewContext(names.map(productionFunction).join('\n') +
     `\nglobalThis.extracted = { ${names.join(', ')} };`, context, { timeout: 1000 });
   return { $, state, calls, f: context.extracted,
@@ -222,14 +234,119 @@ const ddnsConfig = () => ({
   ],
   interfaces: ['wan', 'wan6'], services: [ddnsEntry()]
 });
+const arpEntry = () => ({
+  id: 'arp_a', name: 'device-a', ip: '192.168.8.11', mac: '02:00:00:00:00:11',
+  interface: 'lan', mode: 'normal', enabled: true
+});
+const dnsFixture = () => ({
+  enabled: true, primary: '1.1.1.1', secondary: '9.9.9.9', block_aaaa: true,
+  mode: 'multi', force_proxy: false, serve_expired: true, upstream_port: 6053, cache_size: 4096,
+  rules: [
+    { domain: 'example.org', mode: 'forward', target: 'default' },
+    { domain: 'keep.example.org', mode: 'proxy', target: 'primary' }
+  ],
+  overrides: [
+    { domain: 'example.net', ip: '192.168.8.20' },
+    { domain: 'keep.example.net', ip: '192.168.8.21' }
+  ],
+  upstreams: ['1.1.1.1', '9.9.9.9', '8.8.8.8', '8.8.4.4']
+});
+const natFixture = () => ({
+  rules: [
+    { id: 'nat_a', name: 'web', enabled: true, protocol: 'tcp', src_port: '8080',
+      dest_ip: '192.168.8.20', dest_port: '80', reflection: false },
+    { id: 'nat_b', name: 'ssh', enabled: false, protocol: 'tcp', src_port: '2222',
+      dest_ip: '192.168.8.21', dest_port: '22', reflection: true }
+  ],
+  dmz: { enabled: true, host: '192.168.8.99' }
+});
+const arpFixture = () => ({
+  mode: 'normal',
+  entries: [
+    arpEntry(),
+    { id: 'arp_b', name: 'device-b', ip: '192.168.8.12', mac: '02:00:00:00:00:12',
+      interface: 'lan', mode: 'unique', enabled: false }
+  ]
+});
+const extraDdnsEntry = () => ({
+  id: 'ddns_b', name: 'backup', provider: 'custom', domain: 'backup.example.net',
+  lookup_host: 'backup.example.net', ip_source: 'network', interface: 'wan',
+  ip_network: 'wan', use_ipv6: false, enabled: false
+});
 const deleteRenderers = [
-  ['route', 'appendRoute', 'static-routes', h => h.f.appendRoute(routeFixture().routes[0], true), 'routeRows'],
-  ['lease', 'appendLease', 'dhcp-static', h => h.f.appendLease(dhcpFixture().leases[0]), 'leaseRows'],
-  ['DHCP service', 'appendDhcpServer', 'dhcp', h => h.f.appendDhcpServer(dhcpFixture().servers[0]), 'dhcpServerRows'],
-  ['IPv4 blacklist', 'appendBlacklistRow', 'dhcp-blacklist', h => h.f.appendBlacklistRow('ipv4', dhcpFixture().blacklist.ipv4[0]), 'ipv4'],
-  ['IPv6 blacklist', 'appendBlacklistRow', 'dhcp-blacklist', h => h.f.appendBlacklistRow('ipv6', dhcpFixture().blacklist.ipv6[0]), 'ipv6'],
-  ['DNS rule', 'appendDnsRule', 'dns', h => h.f.appendDnsRule({ domain: 'example.org', mode: 'forward', target: 'default' }), 'dnsRows'],
-  ['DDNS service', 'appendDdnsRow', 'ddns', h => h.f.appendDdnsRow(ddnsEntry()), 'ddnsRows']
+  {
+    label: 'route', name: 'appendRoute', view: 'static-routes', configKey: 'static-routes',
+    rows: 'routeRows', baseline: routeFixture,
+    render: (h, base) => h.f.appendRoute(base.routes[0], true),
+    expected: base => ({ routes: base.routes.filter(item => item.id !== 'route_a').map(item => ({ ...item })) })
+  },
+  {
+    label: 'lease', name: 'appendLease', view: 'dhcp-static', configKey: 'dhcp-static',
+    rows: 'leaseRows', baseline: dhcpFixture,
+    render: (h, base) => h.f.appendLease(base.leases[0]),
+    expected: base => ({ ...copy(base), leases: base.leases.filter(item => item.id !== 'host_a') })
+  },
+  {
+    label: 'DHCP service', name: 'appendDhcpServer', view: 'dhcp', configKey: 'dhcp',
+    rows: 'dhcpServerRows', baseline: dhcpFixture,
+    render: (h, base) => h.f.appendDhcpServer(base.servers[0]),
+    expected: base => ({ ...copy(base), servers: base.servers.filter(item => item.id !== 'lan') })
+  },
+  {
+    label: 'IPv4 blacklist', name: 'appendBlacklistRow', view: 'dhcp-blacklist',
+    configKey: 'dhcp-blacklist', rows: 'ipv4', baseline: dhcpFixture,
+    render: (h, base) => h.f.appendBlacklistRow('ipv4', base.blacklist.ipv4[0]),
+    expected: base => ({
+      ...copy(base),
+      blacklist: { ...copy(base.blacklist), ipv4: base.blacklist.ipv4.filter(item => item.mac !== '02:00:00:00:01:11') }
+    })
+  },
+  {
+    label: 'IPv6 blacklist', name: 'appendBlacklistRow', view: 'dhcp-blacklist',
+    configKey: 'dhcp-blacklist', rows: 'ipv6', baseline: dhcpFixture,
+    render: (h, base) => h.f.appendBlacklistRow('ipv6', base.blacklist.ipv6[0]),
+    expected: base => ({
+      ...copy(base),
+      blacklist: { ...copy(base.blacklist), ipv6: base.blacklist.ipv6.filter(item => item.mac !== '02:00:00:00:02:11') }
+    })
+  },
+  {
+    label: 'DNS rule', name: 'appendDnsRule', view: 'dns', configKey: 'dns',
+    rows: 'dnsRows', baseline: dnsFixture,
+    render: (h, base) => h.f.appendDnsRule(base.rules[0]),
+    expected: base => ({ ...copy(base), rules: base.rules.filter(item => item.domain !== 'example.org') })
+  },
+  {
+    label: 'DNS override', name: 'appendDnsOverride', view: 'dns', configKey: 'dns',
+    rows: 'dnsOverrides', baseline: dnsFixture,
+    render: (h, base) => h.f.appendDnsOverride(base.overrides[0]),
+    expected: base => ({ ...copy(base), overrides: base.overrides.filter(item => item.domain !== 'example.net') })
+  },
+  {
+    label: 'DDNS service', name: 'appendDdnsRow', view: 'ddns', configKey: 'ddns',
+    rows: 'ddnsRows', baseline: () => ({ ...ddnsConfig(), services: [ddnsEntry(), extraDdnsEntry()] }),
+    render: (h, base) => {
+      h.state.ddnsProviders = copy(base.providers);
+      return h.f.appendDdnsRow(base.services[0]);
+    },
+    expected: base => ({ services: [{
+      id: 'ddns_b', name: 'backup', provider: 'custom', domain: 'backup.example.net',
+      lookup_host: 'backup.example.net', ip_source: 'network', interface: 'wan',
+      ip_network: 'wan', use_ipv6: false, enabled: false
+    }] })
+  },
+  {
+    label: 'ARP binding', name: 'updateArpRow', handler: 'removeArpRow', view: 'arp',
+    configKey: 'arp', rows: 'arpRows', baseline: arpFixture,
+    render: (h, base) => h.f.appendArpRow(base.entries[0], true),
+    expected: base => ({ entries: base.entries.filter(item => item.id !== 'arp_a') })
+  },
+  {
+    label: 'NAT port mapping', name: 'appendNatRule', view: 'nat', configKey: 'nat',
+    rows: 'natRows', baseline: natFixture,
+    render: (h, base) => h.f.appendNatRule(base.rules[0]),
+    expected: base => ({ rules: base.rules.filter(item => item.id !== 'nat_a'), dmz: copy(base.dmz) })
+  }
 ];
 const countRows = (h, key) => ['ipv4', 'ipv6'].includes(key) ? h.state.blacklistRows[key].length : h.state[key].length;
 
@@ -255,11 +372,12 @@ test('status controls are native non-submit buttons with truthful state text, cl
 test('status and destructive text controls share geometry while retaining default, blue and red colors', () => {
   const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .map(([, selector, body]) => ({ selectors: selector.split(',').map(value => value.trim()), body }));
-  const shared = rules.find(rule => rule.selectors.includes('.table-status-toggle') &&
-    rule.selectors.includes('.table-delete-toggle'));
-  assert(shared, 'Status and delete classes must share the same text-button geometry rule.');
-  assert.match(shared.body, /(?:^|;)\s*border\s*:\s*(?:0|1px solid transparent)(?:\s|;|$)/);
-  assert.match(shared.body, /(?:^|;)\s*background\s*:\s*(?:none|transparent)(?:\s|;|$)/);
+  const shared = rules.find(rule => rule.selectors.includes('.table-action-button') &&
+    rule.selectors.includes('.table-status-toggle') && rule.selectors.includes('.table-delete-toggle'));
+  assert(shared, 'Action, status and delete controls must share the same bordered button geometry rule.');
+  assert.match(shared.body, /(?:^|;)\s*border\s*:\s*1px solid #[0-9a-f]{6}(?:\s|;|$)/i,
+    'Status/delete controls use the same visible bordered button treatment.');
+  assert.match(shared.body, /(?:^|;)\s*background\s*:\s*linear-gradient\([^;]+\)(?:\s|;|$)/i);
   assert.match(shared.body, /(?:^|;)\s*padding\s*:/);
   assert(rules.some(rule => rule.selectors.includes('.table-status-toggle') &&
     /color\s*:\s*(?:var\(--ink\)|inherit)/.test(rule.body)), 'Enabled text retains the normal text color.');
@@ -269,12 +387,26 @@ test('status and destructive text controls share geometry while retaining defaul
     /color\s*:\s*var\(--red\)/.test(rule.body)), 'Destructive text must remain red.');
 });
 
-for (const [label, name, view, render, rows] of deleteRenderers) {
-  test(`${label} delete control shares the destructive text class and cancels without a write or dirty change`, async () => {
+for (const spec of deleteRenderers) {
+  test(`${spec.label} persisted deletion confirms then posts only the saved baseline change`, async () => {
+    const { label, name, handler = name, view, configKey, rows, baseline: makeBaseline, render, expected } = spec;
     const h = harness({ view });
-    const entry = render(h);
+    const baseline = makeBaseline();
+    h.state.config[configKey] = copy(baseline);
+    const entry = render(h, copy(baseline));
+    if (label === 'route') entry.target.value = '203.0.113.99';
+    if (label === 'lease') { entry.name.value = 'unsaved-name'; entry.netmask.value = '255.255.254.0'; }
+    if (label === 'DHCP service') entry.ipaddr.value = '192.0.2.99';
+    if (label === 'DNS rule') entry.domain.value = 'draft.example.org';
+    if (label === 'DNS override') entry.ip.value = '192.0.2.40';
+    if (label === 'DDNS service') entry.service.name = 'unsaved-name';
+    if (label === 'ARP binding') entry.entry.name = 'unsaved-name';
+    if (label === 'NAT port mapping') entry.name.value = 'unsaved-name';
+    const original = copy(baseline);
+    h.state.dirty.add(view);
     const container = entry.panel || entry.row || entry.tr;
-    const buttons = container.querySelectorAll('button').filter(button => /^(?:删除|删除服务)$/.test(button.textContent));
+    const buttons = container.querySelectorAll('button').filter(button =>
+      /^(?:删除|删除服务)$/.test(button.textContent));
     assert.equal(buttons.length, 1, `${name} must render exactly one delete control.`);
     const remove = buttons[0];
     assert.equal(remove.type, 'button');
@@ -282,33 +414,111 @@ for (const [label, name, view, render, rows] of deleteRenderers) {
     const clicking = remove.click();
     assert.equal(h.calls.dialogs.length, 1);
     assert.equal(h.calls.dialogs[0].danger, true);
-    assert.match(h.calls.dialogs[0].description, /不会立即发送设备请求/);
+    assert.match(h.calls.dialogs[0].description, /确认后将立即提交这一项的删除/);
     assert.equal(countRows(h, rows), 1, 'The row remains while confirmation is open.');
     assert.equal(h.calls.posts.length, 0);
-    assert.equal(h.state.dirty.size, 0);
+    assert.equal(h.state.dirty.has(view), true, 'Other unsaved form edits remain isolated while confirmation is open.');
     h.confirm(false);
     await clicking; await h.drain();
     assert.equal(countRows(h, rows), 1);
     assert.equal(h.calls.posts.length, 0);
-    assert.equal(h.state.dirty.size, 0);
+    assert.equal(h.state.dirty.has(view), true, 'Cancelling must preserve the unrelated draft.');
+    assert.deepEqual(h.state.config[configKey], original);
+
+    const confirmedHarness = harness({ view });
+    const confirmedBaseline = makeBaseline();
+    confirmedHarness.state.config[configKey] = copy(confirmedBaseline);
+    const confirmedEntry = render(confirmedHarness, copy(confirmedBaseline));
+    if (label === 'route') confirmedEntry.target.value = '203.0.113.99';
+    if (label === 'lease') { confirmedEntry.name.value = 'unsaved-name'; confirmedEntry.netmask.value = '255.255.254.0'; }
+    if (label === 'DHCP service') confirmedEntry.ipaddr.value = '192.0.2.99';
+    if (label === 'DNS rule') confirmedEntry.domain.value = 'draft.example.org';
+    if (label === 'DNS override') confirmedEntry.ip.value = '192.0.2.40';
+    if (label === 'DDNS service') confirmedEntry.service.name = 'unsaved-name';
+    if (label === 'ARP binding') confirmedEntry.entry.name = 'unsaved-name';
+    if (label === 'NAT port mapping') confirmedEntry.name.value = 'unsaved-name';
+    const confirmedOriginal = copy(confirmedBaseline);
+    confirmedHarness.state.dirty.add(view);
+    const confirmedContainer = confirmedEntry.panel || confirmedEntry.row || confirmedEntry.tr;
+    const confirmedRemove = confirmedContainer.querySelectorAll('button')
+      .find(button => /^(?:删除|删除服务)$/.test(button.textContent));
+    const confirming = confirmedRemove.click();
+    assert.equal(confirmedHarness.calls.dialogs.length, 1);
+    assert.equal(countRows(confirmedHarness, rows), 1);
+    confirmedHarness.confirm(true);
+    await confirming; await confirmedHarness.drain();
+    assert.equal(confirmedHarness.calls.posts.length, 1, 'A confirmed persisted-row deletion must submit immediately.');
+    assert.equal(confirmedHarness.calls.posts[0].action,
+      view === 'static-routes' ? 'routes' :
+        ['dhcp-static', 'dhcp-blacklist'].includes(view) ? 'dhcp' : view);
+    assert.deepEqual(confirmedHarness.calls.posts[0].body, expected(confirmedBaseline),
+      'The POST must be rebuilt from the saved baseline, excluding only the stable target.');
+    assert.deepEqual(confirmedHarness.state.config[configKey], confirmedOriginal,
+      'Preparing the target-only request must not mutate the loaded baseline.');
+    assert.deepEqual(confirmedHarness.calls.reloads, [view],
+      'The page must re-read authoritative configuration after the write.');
+    assert.equal(confirmedHarness.state.dirty.has(view), false);
+    assert.equal(countRows(confirmedHarness, rows), 1,
+      'The stale rendered row is left for the authoritative reload to reconcile.');
+    assert.equal(confirmedHarness.state.pending, null);
+    assert.equal(confirmedHarness.state.writing, false);
+    assert.equal(confirmedHarness.calls.dialogs.length, 1);
+    assert.match(productionFunction(handler), /confirmImmediateDelete\(/,
+      `${name} must use the shared immediate-delete confirmation path.`);
   });
 }
 
-test('every production 删除/删除服务 row builder retains the common confirmation gate', () => {
+test('all nine production persisted-row delete builders use the shared immediate confirmation gate', () => {
   const literals = [...app.matchAll(/element\('button',\s*'[^']*',\s*'(删除|删除服务)'\)/g)];
-  assert.equal(literals.length, 6, 'Review new destructive renderers instead of silently leaving them untested.');
-  for (const name of new Set(deleteRenderers.map(([, name]) => name))) {
-    const source = productionFunction(name);
-    assert.match(source, /confirmDynamicDelete\(/, `${name} must keep the confirmation helper.`);
+  assert.equal(literals.length, 9, 'Review new destructive renderers instead of silently leaving them untested.');
+  const rendererNames = [...app.matchAll(/^  (?:async )?function (\w+)\(/gm)]
+    .map(match => match[1]).filter(name =>
+      /element\('button',\s*'[^']*',\s*'(?:删除|删除服务)'\)/.test(productionFunction(name)));
+  assert.deepEqual(rendererNames.sort(), [...new Set(deleteRenderers.map(spec => spec.name))].sort(),
+    'Every persisted-row delete builder, including DNS override, NAT and delegated ARP controls, needs behavioral coverage.');
+  for (const { name, handler = name } of deleteRenderers) {
+    assert.match(productionFunction(handler), /confirmImmediateDelete\(/,
+      `${name} must use the common confirm-then-apply helper.`);
   }
-  const helper = productionFunction('confirmDynamicDelete');
-  assert(helper.indexOf('await askConfirm(') < helper.indexOf('remove();'));
+  const helper = productionFunction('confirmImmediateDelete');
+  assert(helper.indexOf('await askConfirm(') < helper.indexOf('commitImmediateToggle('));
   assert.match(helper, /!confirmed/);
-  assert.doesNotMatch(helper, /\b(?:api|commitImmediateToggle|saveConfiguration|setPending)\s*\(/,
-    'Delete confirmation only edits the draft; it never writes or creates pending state.');
+  assert.match(helper, /current\(\)/);
+  assert.match(helper, /baselineClean/);
+  assert.doesNotMatch(helper, /confirmDynamicDelete\(/,
+    'Persisted configuration deletion must not use the local-draft-only helper.');
 });
 
-test('confirmed deletion changes only the draft and rejects stale or blocked confirmations', async () => {
+test('Wi-Fi saved AP/pair removals apply by stable ID while unsaved removals stay local', () => {
+  const savedAp = productionFunction('renderWifi');
+  assert.match(savedAp, /confirmImmediateDelete\(/);
+  assert.match(savedAp, /payload:\s*\{\s*remove_interfaces:\s*\[id\]\s*\}/,
+    'A saved standalone AP removal must send only its stable interface ID.');
+  assert.match(savedAp, /stable\.removable === true/);
+  assert.match(savedAp, /!ifaceRow\.paired && !ifaceRow\.savedPairMember/);
+  assert.match(savedAp, /baselineClean:\s*true/,
+    'Saved AP removal must refuse to mix in unrelated Wi-Fi drafts.');
+
+  const unsavedAp = productionFunction('appendWifiApEditor');
+  assert.match(unsavedAp, /confirmDynamicDelete\(/);
+  assert.match(unsavedAp, /model\.isNew === true && model\.saved === null/);
+  assert.match(unsavedAp, /domNodes\.forEach\(node => node\.remove\(\)\)/,
+    'Confirmed unsaved AP removal must only remove its local editor nodes.');
+  assert.doesNotMatch(unsavedAp, /confirmImmediateDelete\(/);
+
+  const combined = productionFunction('renderWifiCombined');
+  assert.match(combined, /row\.isNew[\s\S]*?confirmDynamicDelete\(/,
+    'An unsaved combined SSID remains a local draft deletion.');
+  assert.match(combined, /confirmImmediateDelete\(/);
+  assert.match(combined, /payload:\s*\{\s*remove_combined:\s*\[id\]\s*\}/,
+    'A saved combined SSID removal must send only its stable pair ID.');
+  assert.match(combined, /row\.saved === stable && stable\.id === id && stable\.removable === true/);
+  assert.match(combined, /baselineClean:\s*true/);
+  assert.match(combined, /2\.4 GHz AP section 和 5 GHz AP section/,
+    'Confirmation must identify that both saved AP sections are removed.');
+});
+
+test('confirmed unsaved-row deletion changes only the local draft and rejects stale or blocked confirmations', async () => {
   for (const changed of ['none', 'epoch', 'viewEpoch', 'view', 'ready', 'current', 'writing']) {
     const h = harness({ view: 'dns' });
     let removed = 0;
@@ -341,6 +551,7 @@ for (const kind of ['route', 'lease', 'ipv4', 'ipv6']) {
       const baseline = kind === 'route' ? routeFixture() : dhcpFixture();
       const saved = kind === 'route' ? baseline.routes[0] :
         kind === 'lease' ? baseline.leases[0] : baseline.blacklist[kind][0];
+      h.state.dirty.add(view);
       if (kind === 'route') saved.enabled = enabled; else saved.disabled = !enabled;
       h.state.config[view] = copy(baseline);
       const expected = kind === 'route' ? { routes: copy(baseline.routes) } : copy(baseline);
@@ -352,7 +563,7 @@ for (const kind of ['route', 'lease', 'ipv4', 'ipv6']) {
       if (kind === 'route') {
         row.target.value = '203.0.113.0'; row.metric.value = '200'; row.family.value = 'ipv6';
       } else if (kind === 'lease') {
-        row.name.value = 'unsaved-name'; row.dns.value = '8.8.8.8';
+        row.name.value = 'unsaved-name'; row.dnsPrimary.value = '8.8.8.8';
       }
       await row.enabled.click(); await h.drain();
       assert.equal(h.calls.posts.length, 1);
@@ -373,6 +584,7 @@ test('DDNS status text is an immediate full services POST based on the saved bas
   const h = harness({ view: 'ddns' });
   const baseline = ddnsConfig();
   h.state.config.ddns = copy(baseline);
+  h.state.dirty.add('ddns');
   h.state.ddnsProviders = copy(baseline.providers);
   const row = h.f.appendDdnsRow(copy(baseline.services[0]));
   row.service.name = 'unsaved-editor-name';
@@ -473,7 +685,7 @@ test('immediate toggles fail closed on unknown, legacy-pending and failed writes
     const h = harness({ result });
     assert.equal(await h.f.commitImmediateToggle('static-routes', { routes: [] }, 'saved'), false);
     assert.equal(h.calls.posts.length, 1);
-    assert.equal(h.calls.reloads.length, 0);
+    assert.deepEqual(h.calls.reloads, ['static-routes']);
     assert.equal(h.state.dirty.has('static-routes'), false);
     assert.equal(h.state.ready.has('static-routes'), false);
     assert.equal(h.state.pending, null);
@@ -483,20 +695,20 @@ test('immediate toggles fail closed on unknown, legacy-pending and failed writes
     const h = harness({ error: Object.assign(new Error('test transport failure'), { code }) });
     assert.equal(await h.f.commitImmediateToggle('static-routes', { routes: [] }, 'saved'), false);
     assert.equal(h.calls.posts.length, 1, code);
-    assert.equal(h.calls.reloads.length, 0, code);
+    assert.deepEqual(h.calls.reloads, ['static-routes'], code);
+    assert.equal(h.state.ready.has('static-routes'), !['TIMEOUT', 'NETWORK_ERROR', 'INVALID_RESPONSE'].includes(code), code);
     assert.equal(h.state.pending, null, code);
   }
 });
 
 test('blocked, unread, wrong-view and oversized toggles do not send requests', async () => {
-  for (const blocked of ['writing', 'dialog', 'session', 'unread', 'wrong-view', 'dirty', 'oversized']) {
+  for (const blocked of ['writing', 'dialog', 'session', 'unread', 'wrong-view', 'oversized']) {
     const h = harness();
     if (blocked === 'writing') h.state.writing = true;
     if (blocked === 'dialog') h.state.dialogOpen = true;
     if (blocked === 'session') h.state.session = null;
     if (blocked === 'unread') h.state.ready.clear();
     if (blocked === 'wrong-view') h.state.view = 'system';
-    if (blocked === 'dirty') h.state.dirty.add('static-routes');
     const payload = blocked === 'oversized' ? { routes: ['x'.repeat(16385)] } : { routes: [] };
     assert.equal(await h.f.commitImmediateToggle('static-routes', payload, 'saved'), false, blocked);
     assert.equal(h.calls.posts.length, 0, blocked);
@@ -504,22 +716,25 @@ test('blocked, unread, wrong-view and oversized toggles do not send requests', a
   }
 });
 
-test('blacklist static and rebuilt headers agree with the MAC-before-device-name row order', () => {
+test('blacklist headers and rows keep status controls inside the operation column', () => {
   for (const family of ['ipv4', 'ipv6']) {
     const table = [...html.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/g)]
       .map(match => match[0]).find(table => table.includes(`id="blacklist-${family}-body"`));
     assert(table, `Missing ${family} blacklist table.`);
     assert.deepEqual([...table.matchAll(/<th\b[^>]*>([^<]+)<\/th>/g)].map(match => match[1]),
-      ['状态', '客户端 MAC 地址', '设备名称', '操作']);
+      ['客户端 MAC 地址', '设备名称', '操作']);
     const h = harness({ view: 'dhcp-blacklist' });
     const row = h.f.appendBlacklistRow(family, dhcpFixture().blacklist[family][0]);
-    assert.equal(row.row.children[0].children[0], row.enabled);
-    assert.equal(row.row.children[1].children[0], row.mac);
-    assert.equal(row.row.children[2], row.name);
+    assert.equal(row.row.children.length, 3, 'A standalone 状态 column must not be generated.');
+    assert.equal(row.row.children[0].children[0], row.mac);
+    assert.equal(row.row.children[1], row.name);
+    assert.equal(row.row.children[2].children[0].children[0], row.enabled,
+      'The status control must share 操作 with the delete button.');
+    assert(row.row.children[2].children[0].children.some(node => node.classList.contains('table-delete-toggle')));
     assert.equal(row.name.textContent, 'actual-client');
   }
   assert.match(productionFunction('renderDhcpBlacklist'),
-    /replaceTableHeader\(table,\s*\['状态',\s*'客户端 MAC 地址',\s*'设备名称',\s*'操作'\]\)/);
+    /replaceTableHeader\(table,\s*\['客户端 MAC 地址',\s*'设备名称',\s*'操作'\]\)/);
 });
 
 test('non-status protocol, address-family, DHCP interface and DNS mode controls remain selects', () => {
@@ -536,4 +751,11 @@ test('non-status protocol, address-family, DHCP interface and DNS mode controls 
     const actual = id === 'wan6-mode' ? 'ipv6-wan-mode' : id === 'lan6-mode' ? 'ipv6-lan-mode' : id;
     assert.match(html, new RegExp(`<select\\b[^>]*id="${actual}"`), actual);
   }
+  const arp = h.f.appendArpRow(arpEntry());
+  assert.equal(arp.tr.children.length, 6, 'ARP must not add a standalone status column.');
+  const actions = arp.tr.children[5].children[0];
+  assert.deepEqual(actions.children.map(node => node.textContent), ['停用', '编辑', '删除'],
+    'ARP status, edit and delete controls must share the final operation cell.');
+  assert(actions.children[0].classList.contains('table-status-toggle'));
+  assert(actions.children[2].classList.contains('table-delete-toggle'));
 });
