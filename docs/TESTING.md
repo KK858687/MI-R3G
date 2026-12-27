@@ -133,11 +133,11 @@ sudo bash tests/cgi-sandbox.sh
 | V01 | IP/掩码、网关、DHCP 池/重复租约、DNS、MAC、接口标识、SSID 字节上限、无线能力 | 合法受理；跨字段错误拒绝，未知硬件能力不盲写；host + 真机 |
 | N01 | `network.wan.macaddr` / `network.lan.macaddr` clone 值、非法/组播 MAC、WAN/LAN clone 相同、静态 WAN/LAN IPv4 子网重叠 | 字段按 unicast MAC 校验；WAN/LAN clone 冲突及网段重叠在写入前拒绝，无配置或服务副作用；host + 固定 chroot |
 | N02 | R3G v1 swconfig VLAN 物理端口 `lan1` / `lan2` / `wan`，未知端口、误标/untagged 与重载后映射 | 只接受 v1 已核验端口；错误配置拒绝，逐物理端口隔离与重启持久性需真机；静态/host + R3G v1 |
-| N03 | 独立 IPv6 WAN 与 LAN 字段；仅修改一侧、无 IPv6/无 PD、前缀更新及字段缺失 | 一侧直接保存不能暗改另一侧；服务端验证各字段并记录 service apply 结果；静态/host + IPv6 真机 |
+| N03 | 独立 IPv6 WAN 与 LAN 字段；仅修改一侧、无 IPv6/无 PD、前缀更新及字段缺失；静态 per-client prefix delegation | 一侧直接保存不能暗改另一侧；服务端验证各字段并记录 service apply 结果；静态委派按已批准范围保持 unavailable，POST 返回 409 且不写入；不要求未经验证的 odhcpd patch；静态/host + IPv6 真机 |
 | N04 | IPv4/IPv6 route GET 数组字段与 POST 静态路由字段；非法 family/掩码/网关/接口/metric、重复目标 | GET 各自返回 `ipv4` / `ipv6` route rows；POST 仅接受 `{family,target,mask,gateway,metric,interface,enabled}`，不接受 GET-only `protocol` / `distance`；host + 路由真机 |
-| N05 | DHCP 多服务器 `servers[]` 的 id/interface/ipaddr/netmask/gateway/dns/start/limit/leasetime/disabled；静态 leases 兼容；IPv4/IPv6 MAC blacklist | 服务器互相独立且字段/接口/地址关系校验；旧 `leases[]` 保留；两类 blacklist 都是 `{mac,disabled}`。POST 直接执行 UCI/service apply 并记录结果，不建立 pending/确认/撤销；IPv6 由 firewall4 DHCPv6 UDP source-MAC 规则拒绝，不以 DUID 建表；host/chroot + 真实 fw4/客户端 |
+| N05 | DHCP 多服务器 `servers[]` 的 id/interface/ipaddr/netmask/gateway/dns/start/limit/leasetime/disabled；静态 `leases[]` 的 id/name/mac/ip/netmask/disabled/dns；IPv4/IPv6 MAC blacklist | 服务器互相独立且字段/接口/地址关系校验；静态租约 `netmask=""` 继承 LAN DHCP server，显式掩码经独立 dnsmasq host tag 下发 option 1，只允许连续 /1–/30、不宽于服务掩码，且服务端、网关、租约地址须在显式子网内；外部 DHCP option 1/tag 冲突 fail-closed；旧 `leases[]` 保留；两类 blacklist 都是 `{mac,disabled}`。POST 直接执行 UCI/service apply 并记录结果，不建立 pending/确认/撤销；IPv6 由 firewall4 DHCPv6 UDP source-MAC 规则拒绝，不以 DUID 建表；host/chroot + 真实 fw4/客户端 |
 | N06 | DHCP客户端的动态租约、匹配/不匹配/停用静态保留项、无运行租约的静态项、LAN1/LAN2 接口、损坏/超长租约与不可读配置 | `status=static|dynamic` 不是在线状态；有运行租约保留真实到期值，配置独有项为 `expires:null`；未知或有歧义的接口显示 `—`，不虚构 LAN；有界读取无卡住/越界；提取/host + 固定 chroot |
-| N07 | 客户端逐行加入/移除静态分配、加入 IPv4 黑名单；重复 MAC/IP、64 条上限、移除取消、已有 DNS 覆盖与多 DHCP 服务 | 行按钮只改草稿；破坏性删除须确认，取消不标脏；普通离开页面丢弃草稿；保存按钮直接提交并执行 UCI/service apply，完整保留其他 DHCP 字段，不误操作 IPv6 黑名单；前端 mock + 固定 chroot |
+| N07 | 客户端逐行加入/移除静态分配、加入/移除 IPv4 黑名单；重复 MAC/IP、64 条上限、移除取消、已有 DNS 覆盖与多 DHCP 服务 | 加入类操作仍改草稿；移除类破坏性操作须确认后立即只删除匹配的稳定条目，不能夹带其它 DHCP 草稿；取消不发请求；普通离开页面丢弃草稿；验证保存后完整保留其他 DHCP 字段，不误操作 IPv6 黑名单；前端 mock + 固定 chroot |
 | A01 | 已有 root 正误口令、锁定/损坏/缺失 shadow、平台支持的现有口令格式 | 正常库验证；失败不放行、不转 setup、不记录秘密；隔离集成 + 真机 |
 | A02 | 空 root setup，11/12/128/129 UTF-8 字节、多字节口令、控制符/冒号；并发/重复 setup | 前后端按 12–128 字节一致，不误称 Unicode 字符下限；不截断；仅一次成功，已有密码不可重新 setup |
 | A03 | 持续单来源/多来源认证失败、限流状态损坏、正确登录 | 来源/全局限额生效且有界恢复；无永久锁死、无限 CPU/存储增长 |
@@ -177,7 +177,7 @@ sudo bash tests/cgi-sandbox.sh
 | 草稿/校验 | 非法修改、外部 UCI 并发写、双浏览器；非法请求不写正式配置，明确冲突返回且不触发服务 |
 | 直接 UCI 写入 | 每个受管理包的部分写、文件同步、rename、父目录同步前后逐点断电；记录实际落盘结果，不假定存在回滚副本 |
 | service apply/reload | 网络/无线/DHCP/firewall/路由/管理监听的应用前后、失败、超时及响应丢失；不能把 UCI 已写入伪报为服务已生效 |
-| 页面生命周期 | 破坏性删除确认/取消、普通页面离开丢弃未保存草稿、保存按钮只提交一次；断网/重复点击不得自动重发业务写入 |
+| 页面生命周期 | 配置启停即刻提交；既有行删除确认后即刻提交；未保存新行移除仅本地；普通页面离开丢弃编辑草稿；即时动作从已读配置基线仅改目标行，失败/超时不自动重发、成功/失败反馈真实 |
 | 重启/掉电 | 直接保存完成前后重启、CGI 被杀、看门狗/procd 变化和设备断电；记录旧、新或部分应用状态，不能声称自动回滚 |
 | 存储异常 | overlay/tmpfs 满、只读、写入/同步失败、配置权限错误及外部 root 写者；错误必须可见且不能伪报成功 |
 
@@ -202,10 +202,10 @@ sudo bash tests/cgi-sandbox.sh
 | IPv6 RA/PD | 上联有/无 PD、前缀更新/丢失、重连、RA 生命周期、默认路由及 DNS 通告；必要 DHCPv6/ICMPv6 正常，不以关闭 IPv6 防火墙换连通 |
 | 独立 IPv6 配置 | WAN 与 LAN 字段分别直接保存，改 WAN 不覆盖 LAN，改 LAN 不覆盖 WAN；测 service apply、RA/PD/DHCPv6 与防火墙；无 IPv6 情形须明确拒绝或保留，不误报 |
 | DHCP 多实例/黑名单 | 每个 server 在正确接口独立发放地址、网关、掩码、DNS 和租期；测试多个 server 的冲突边界。IPv4 MAC 黑名单与 IPv6 DHCPv6 UDP source-MAC firewall4 规则分别用真实客户端验证 |
-| DHCP客户端 | 对照真实 dnsmasq 租约及静态配置核验 IP/MAC/剩余租期/接口/静态动态分类；无租约静态项不称在线或永久。逐行草稿经保存按钮直接应用后核验真实续租、DNS 继承/覆盖及黑名单；删除取消或页面离开只丢弃草稿 |
+| DHCP客户端 | 对照真实 dnsmasq 租约及静态配置核验 IP/MAC/剩余租期/接口/静态动态分类；无租约静态项不称在线或永久。加入类操作按草稿经保存直接应用；移除静态/黑名单/ARP 在确认后立即仅删除目标；验证 DNS 继承/覆盖及无关配置保留 | 
 | IPv4/IPv6 路由 | 只读 route table 两个 family 的内容与字段核对；静态 route 添加、禁用、删除/恢复（按 API enabled 语义）、metric、网关不可达、重启持久性与 LAN/WAN 路由互通 |
 | DNS | 上游自动/手动 IPv4/IPv6 DNS、切换/失败、LAN 解析及下发；WAN 不变成开放解析器，修改结果可实际查询确认 |
-| Wi-Fi | mt7603/mt76x2 两频段分别验证启停、SSID、密钥保留/清除、国家码/信道/带宽及支持的认证模式；不支持项拒绝或禁用，直接保存后验证断连、重连与 service apply 结果 |
+| Wi-Fi | mt7603/mt76x2 两频段分别验证启停、SSID、密钥保留/清除、国家码/信道/带宽及支持的认证模式；不支持项拒绝或禁用；验证 `removable` 能力只为严格受支持 AP 开启，standalone removal 只删除目标 ID，combined removal 原子删除精确两频 AP，普通草稿不夹带删除；直接保存后验证断连、重连与 service apply 结果 |
 | swconfig | 仅 R3G v1：对照板型核验 `lan1` / `lan2` / `wan` 与物理口、CPU port/tagged VLAN 映射，逐个端口测试；WAN/LAN/访客隔离，重载及重启后仍正确，不套用 DSA 或 R3G v2 假设 |
 | fw4/nftables | 在支持固件执行 `fw4 check`、检查 `fw4 print` 与实际 `nft list ruleset`；WAN input/forward 默认策略、允许规则及计数一致，不仅检查 UCI 值。旧 LEDE/fw3 无适配时明确不支持并拒绝相关写入 |
 | WAN ingress6 | 从 WAN 对设备全局/链路本地 IPv6、转发目标及各非管理区域验证边界；管理端口无 IPv6 监听，必要 ICMPv6/DHCPv6 正常，无宽泛 WAN 入站放行 |

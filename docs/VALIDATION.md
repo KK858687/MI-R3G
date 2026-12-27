@@ -1,22 +1,37 @@
 # 本次开发验证记录
 
-日期：2026-12-25。开发主机：Windows x86-64，无可用 WSL；没有连接 R3G v1 真机，没有用户 GitHub 仓库可执行 Actions。
+日期：2026-12-26。开发主机：Windows x86-64，无可用 WSL；没有连接 R3G v1 真机，没有用户 GitHub 仓库可执行 Actions。
 
-> **当前 Windows 收尾验证已完成，仍不是设备验收。** 当前源码快照的 Node 全套回归为 **160/160**，Python discovery 为 **126/126**；两个 verifier self-test、JavaScript/PowerShell/JSON 语法检查和完整 MIPS 静态链接均已重新执行。Linux native/sanitizer/chroot、真实 procd、完整固件、DDNS/服务运行和 R3G v1 硬件门槛仍未关闭。续作状态见 [PROGRESS.md](PROGRESS.md)。
+> **本轮完整统一 Node 回归通过：317/317，0 skipped。** Python 回归 137/137 与两个 verifier synthetic self-test 也通过。以上均不等于 Linux native/sanitizer/chroot、真实 procd、完整固件、DDNS/服务运行或 R3G v1 硬件验收。续作状态见 [PROGRESS.md](PROGRESS.md)。
 
-## 当前重跑结果（2026-12-25，Windows 开发主机）
+## 上一轮完整重跑结果（2026-12-25，Windows 开发主机；旧源码快照）
 
-- `node tests/run.mjs`：**160/160 通过，无 skip**。这是静态、source-derived 和 mock 合同测试；虚拟文件/UCI/服务调用不代表目标运行。
+- `node tests/run.mjs`：**191/191 通过，无 skip**。这是静态、source-derived 和 mock 合同测试；虚拟文件/UCI/服务调用不代表目标运行。
 - `python3 -m unittest discover -s tests -p 'test_*.py' -v`：**126/126 通过**。包括 build-policy、sandbox-driver 和源码归档工具的离线测试；Linux chroot 集成没有在 Windows 执行。
 - `scripts/verify-config.py --self-test`：通过；`scripts/verify-artifacts.py --self-test`：通过。两者使用 synthetic fixtures，不是 LEDE 构建或镜像验收。
-- JavaScript 语法：**14 个文件通过**；PowerShell AST：**2 个文件通过**；JSON 语法：**2 个文件通过**。
-- `tests/mips.ps1`：完整 8 个后端 C 源文件以现有真实静态 libuci/json-c 链接成功，MIPS32r2/o32/soft-float ELF **516584 字节**，SHA-256 `70ea489b6d7fef11a0c7d9139282777a91cd56806157ce86098a30a5c1424f81`；报告为 `build/mips-link-check/20261224T224834218-ae6ed442/result.json`。二进制未运行，这不是 SDK/LEDE 固件构建。
-- `scripts/package-source.py` 的归档单元测试：**7/7 通过**；最终 ZIP 在停止源码编辑后生成并单独核验。ZIP 是开发源码包，不是固件。
+- JavaScript module 语法：**16 个文件通过**；PowerShell AST：**2 个文件通过**；JSON 语法：**2 个文件通过**。
+- `tests/mips.ps1`：完整 9 个后端 C 源文件以现有真实静态 libuci/json-c 链接成功，MIPS32r2/o32/soft-float ELF **562108 字节**，SHA-256 `ea2ca65ee6f8785cda3e2451367b8211481b37d28490b035826406358ef7c944`；报告为 `build/mips-link-check/20261225T021125592-b0a89034/result.json`。二进制未运行，这不是 SDK/LEDE 固件构建。
+- `scripts/package-source.py` 的归档单元测试：**7/7 通过**；最终 ZIP 在本文和源码停止编辑后生成并单独核验。ZIP 是开发源码包，不是固件。
+- 前一快照的新功能专项合同：设备实时流量 **4/4**、NTP/WOL/ARP **18/18**；前端行为 **79/79**。本地演示浏览器复核了导航切换回顶（`scrollY=0`）和 NTP 自定义输入可见性；演示不连接真实设备。当前新主线仍待最终合并全套重跑。
 
 ## 当前合同与验证边界
 
+### 2026-12-26 当前 Windows 证据（不代表目标运行、固件或硬件验收）
+
+- Node Windows 本轮完整入口：`tests/run.mjs` **317/317 passed, 0 skipped**；前端行为 **96/96**；配置、hardening/security、DHCP mask、static/feature、device traffic 合并专项入口 **99/99**。这些 source/mock 合同不能代替真实服务或固件测试。
+- 统一入口早期诊断为 **314 tests / 296 pass / 18 fail**；测试 owners 更新 backend extraction、demo/DNS/Wi-Fi、WOL 表格和即时删除合同（专项分别 **6/6**、**34/34**、**50/50**），随后主会话最终复跑通过 **317/317**。
+- Python Windows `python -B -m unittest discover -s tests -p 'test_*.py' -v` **137/137**；包含构建策略、synthetic 产物、odhcpd provenance、源码归档 fixtures 和 sandbox-driver 单元。Windows 没有运行 sandbox driver/真实 CGI 到开发机 `/etc`，也不证明 Linux integration、固件或真机。
+- `tests/windows.ps1` 用已有 Zig 与真实 Windows json-c 构建并运行 core tests：**419 assertions passed**；`app.js` Node syntax passed；两份 PowerShell 脚本 AST parse passed；`config/sources.lock.json` 与 package `headers.json` JSON parse passed。这些不替代目标 Linux 构建。
+- 主会话于 2026-12-26 再次运行 `verify-config.py --self-test` 与 `verify-artifacts.py --self-test`，两者均通过；`verify-artifacts` 使用 synthetic image fixtures，绝不等价于真实固件构建。
+- C owner 报告 `config.c` 包含 DHCP mask 后的 MIPS32r2/o32 静态链接为 **631312 bytes**，SHA-256 `595e7ca5f4c6a8c1a15da6df2a1eb2894578a46ed651e7d4c73ed928f2584421`，见 `build/mips-link-check/20261225T204342098-7199f022/result.json`；目标二进制未运行。这不是 LEDE 完整固件构建或设备验收。工作区持续编辑时，该报告不涵盖其后变更。
+- 主会话最新重跑 `tests/mips.ps1`：当前 C 输入以 MIPS32r2/o32/soft-float 静态链接为 **637264 bytes**，SHA-256 `10d03c255a5c14750c2c37b1137fd34713f40b387e25ce423af7a528b7dcd949`，见 `build/mips-link-check/20261225T221354971-baf20caf/result.json`；目标二进制未运行。该结果不是 LEDE 完整固件构建或设备证据。
+- 主会话复算该链接报告中仍存在的 C/header 文件哈希 **49/49匹配**；这仅核对静态链接输入，没有执行链接产物。
+- 用户批准将未实现的 static-PD 正式延期，保持 UI/API unavailable；构建门禁仅继续核验 pinned odhcpd recipe/source provenance，不要求未实现 patch/helper。按此合同的完整 Node 回归 **317/317**、Python discovery **137/137** 均通过。
+- 主会话 Python discovery：`python -B -m unittest discover -s tests -p 'test_*.py' -v` **137/137**通过。Sandbox 集成驱动仅做 Windows 单元合同，没有调用开发机生产 CGI/recovery/watchdog，也没有在 Linux/chroot 运行。
+- 当前包 `dist/r3g-lite-v1-development-source-20261226.zip` 有 **75** 个源码文件；SHA-256 记录于同名 `.sha256` sidecar 和 manifest，manifest、checksum、ZIP CRC 与 entry count 已核对。旧 `dist/r3g-lite-v1-development-source.zip` 保留不覆盖。源码包只表示开发源码，不是固件，也不代表设备已验证。
+
 - `network`、`wifi`、`dhcp`、`vlan`、`ipv6`、`routes`、`dns`、`nat` 及其它可写配置 action 均采用直接保存：后端校验后直接执行受限 UCI 写入和有界 service apply/reload；**不创建设备侧 pending、90 秒确认窗口、持久回滚快照或自动恢复**。旧 `apply.status` / `apply.confirm` / `apply.revert` 为 legacy / not applicable，新页面不得调用。
-- 页面编辑与客户端快捷操作先保留草稿，破坏性行删除须确认，普通离开页面丢弃未保存草稿；点击“保存”才提交。表格状态文字按已读取配置基线仅切换目标行并立即 POST，不捎带其它草稿，也不创建 pending。
+- 普通编辑/新增行保留草稿，由底部“保存”提交。配置启停按钮和已保存行删除即时提交（删除先二次确认）；从最近读取基线只修改目标行，不夹带其它草稿。新建未保存行删除仅本地移除；加入类客户端快捷操作仍遵循草稿保存合同。当前完整 Node/source/mock 合同 **317/317 passed**；这不代表目标设备服务执行。
 - 保存超时、断网、服务失败、重启或掉电不触发自动回滚，失败响应不保证没有部分写入；不得自动重试配置写入。改变 LAN IP 后在新地址重新认证并读取配置/服务状态，不再进行旧式人工确认。
 - 当前合同不等于 Linux、procd、真实目标服务或硬件行为已验证。Node/Python 回归和 MIPS 链接结果只对应上方列出的源码快照；输入哈希不代替库来源核验。
 - 静态/mock/source 检查只证明所检查的合同；Windows 主机执行不证明 Linux/POSIX；真实库 MIPS 静态链接不代表目标程序已执行；完整 LEDE 固件构建与 R3G v1 硬件验收还须各自提供独立证据。目前未构建完整固件，也不能称镜像安全可刷。

@@ -1,13 +1,92 @@
 # 继续开发检查点
 
-更新：2026-12-25。本文件用于会话压缩及后续接手；**不是发布验收证明**。
+更新：2026-12-26。本文件用于会话压缩及后续接手；**不是发布验收证明**。
+
+> 当前状态优先看本节及下方 2026-12-26 的最新验证记录。较早的并行所有权/“最新需求”条目保留作历史交接记录，不能当作当前待办或验证结果。
 
 ## 当前 Windows 收尾状态
 
-- 当前源码合同已整合并完成最终 Windows 门禁：Node **160/160**、Python discovery **126/126**，两个 verifier self-test 通过；JavaScript 14/14、PowerShell AST 2/2、JSON 2/2 语法检查通过。
-- 完整 8 源 C 后端 MIPS32r2/o32/soft-float 静态链接通过：516584 字节，SHA-256 `70ea489b6d7fef11a0c7d9139282777a91cd56806157ce86098a30a5c1424f81`，报告 `build/mips-link-check/20261224T224834218-ae6ed442/result.json`；二进制未运行。
-- 源码 ZIP 已生成于 `dist/r3g-lite-v1-development-source.zip`，并附带 manifest/SHA-256 sidecar；只交付开发源码包，不上传 GitHub，不把它称为固件。
+- **已生成当前源码包**：`dist/r3g-lite-v1-development-source-20261226.zip`，75 个源码文件；SHA-256 见同名 `.sha256` sidecar 和 manifest。旧 ZIP `dist/r3g-lite-v1-development-source.zip` 保留未覆盖。本包按用户批准的范围将 static-PD 标为 deferred/unavailable，保留 odhcpd pinned recipe provenance，不含虚构 patch/helper。
+- **最新验证**：本轮完整 `tests/run.mjs` **317/317 passed, 0 skipped**；Python unittest discovery **137/137**；两个 verifier synthetic self-test 通过。前端行为 **96/96**；配置/hardening/security/DHCP mask/static-feature/device-traffic 专项 **99/99**；Windows core **419 assertions**；MIPS32r2/o32/soft-float 静态链接 **637264 bytes**, SHA-256 `10d03c255a5c14750c2c37b1137fd34713f40b387e25ce423af7a528b7dcd949`，目标二进制未执行。
+- **验证边界**：未执行 Linux/chroot、真实服务、完整 LEDE 固件构建或 R3G v1 硬件测试；不得宣称镜像可安全刷写。连接数限制与已正式延期的 IPv6 静态委派仍不可用；NAT能力遵循下方受限合同。
+- 已修复构建流程：`.github/workflows/build.yml` Python heredoc 缩进；`verify-artifacts.py` 对 prose 用 UTF-8 replacement 读取，同时严格核验包名和版本字段。当前 `verify-config.py --self-test` 与 `verify-artifacts.py --self-test` 均通过；后者使用 synthetic fixtures，不是固件构建。
+- 新功能：ARP 接口按 LAN VLAN/子网绑定且启停放操作列；NTP 单一下拉为阿里云、腾讯、国家授时中心、自定义，最多四台服务器。WOL 只列 DHCP 静态主机，当前五列为设备名/MAC/接口/在线状态/操作，无 IP 列；在线未知保留 null。流量只展示后端真实在线证据。
+- 最新用户要求：点击导航页面都从顶部显示，不沿用上一页滚动位置；当前 `navigate()` 已加 feature-checked `window.scrollTo(0, 0)`，行为合同与本地演示浏览器复核均已通过。
+- 旧快照 9 源 C MIPS32r2/o32/soft-float 静态链接为 562108 字节，SHA-256 `ea2ca65ee6f8785cda3e2451367b8211481b37d28490b035826406358ef7c944`；本轮后端代理另报告包含 DNS/Wi-Fi 修改的中间链接 583644 字节（`build/mips-link-check/20261225T145856602-a6c9d31f/result.json`），再包含 DDNS DNSPod别名/能力修改的中间链接 584556 字节（`build/mips-link-check/20261225T151807137-17b5d9cf/result.json`）。这些是各自源码时点的静态链接，不是整合后最终报告；二进制均未运行。
+- 上一轮源码包 SHA-256 为 `a91903f34c400a4907f11a1e27be71823bf554eb6f182fff42c78708b2fef6bf`；它仍在 `dist/`，只对应旧源码快照，必须保留且不得作为当前交付包。
 - Linux native/sanitizer/chroot、真实 procd/DDNS 服务、完整 LEDE 固件和 R3G v1 实机验收仍未执行；不能称镜像安全可刷。
+
+### 较早并行所有权与功能记录（历史；当前状态见上方）
+
+- `ses_d526f7549ffeXC6hrtNKhNDt2g`：仅 `status.c`；已修正 IPv6远端误报、完整 tuple、来源状态、IPv4身份、扫描复杂度、inactive lease object leak，并限制 IPv6 odhcpd leases 到核验的 LAN1/独立 LAN2 runtime interface（排除 WAN/未知接口）；目标 C99编译/针对性 source tests 报告通过。
+- `ses_d526f73ddffem4KOHyHiZavrGL`：已完成并交还 `config.c` DNS overrides/Wi-Fi、ARP per-interface、NAT UPnP hardening；中间 MIPS link 583644 字节，不是最终整合证据。后续 `ses_d52175bc6ffeL8IBDhU4WLF7EW` 仅 `config.c` 又完成 audit hardening + DNS upstreams[]，报告 MIPS静态链接 598668 字节（仍不是最终整合输入）。
+- `ses_d526f7057ffeDxLwn3pwq6p5Pq`：仅 `app.js`，IPv4/IPv6 流量页、DNS 模式/覆盖、Wi-Fi、DDNS、NAT子菜单、ARP 编辑器显示和导航名恢复。
+- 同一 `ses_d526f7057ffeDxLwn3pwq6p5Pq` 的原 HTML/CSS 所有权：仅 `index.html` 与 `app.css`，新增 IPv6/覆盖结构、DDNS/NAT/ARP 视觉及导航标记；保持与 JS 同一代理接续，避免共享文件并发写入。
+- `ses_d526f7055ffeRT3fqZ557uQ3HO`：仅 `test_device_traffic_contract.mjs`、`test_frontend_behavior.mjs`、`test_build.py`，覆盖新流量、DNS/UI、ARP、IPv6 WAN/LAN 标签、WOL列和构建字节解码回归。
+- `ses_d525bc53bffeApXKAOlhevqIlc`：仅 `test_feature_contract.mjs`、`test_static.mjs`，覆盖 NAT 两级菜单/UPnP unavailable、流量导航命名和 ARP 隐藏表单等静态合同。
+- `ses_d522c518effepFONWuLk92Fpnh`：仅 `test_ddns_contract.mjs`；按真实本地 import/export handlers、DNSPod token flags 与 record family 更新合同测试，**19/19 通过**。
+- `ses_d522c5146ffeKhI7V6RD0yY7sa`：仅 `test_config_contract.mjs`，已同步 DNS parent/child domain overlap 与不重启 uhttpd 的服务合同；通过 **10/10**。
+- `ses_d522a3214ffeBQQFVtpo3QhE7D` 的只读审计已完成：提出 Wi-Fi malformed UCI 可被默认化成开放网络、combined 标记类型绕过、DNS parent/child overlap、ARP VLAN 设备绑定缺乏验证、子网 overlap、外部 neighbor 类型、6 GHz writes 及 Wi-Fi 不必要重启 uhttpd 等问题，详见对话交还；需由 config owner逐项复核/修复。
+- `ses_d52175bc6ffeL8IBDhU4WLF7EW`：仅 `config.c`，IPv6 prefix assignment 已由用户 defer；仅做已确认安全修复与 DNS四上游。
+- `ses_d521759cfffeEVCYbLGE0HJ6tK`：IPv6 prefix feature 已 defer，不创建额外测试文件。
+- `ses_d5222eb5affeqz2TweNTewXaF3`：只读审计 `status.c` IPv6/IPv4 traffic。发现 IPv6 conntrack 任意远端 endpoint 被误标为 online device、部分 tuple 可被计数、空/不可用源混淆、IP identity 扫描复杂度偏高等问题；已交回 status owner 修复。
+- `ses_d520aac30ffe8KfWXtTnd65gX2`：仅 `tests/test_dns_upstreams_contract.mjs`；已针对当前前端四上游/UDP或proxy隐藏槽位重跑 **8/8通过**。
+- `ses_d520a1a4effeVxDcaatCyJoO5W`：只新增 `tests/test_config_hardening_contract.mjs`，覆盖 Wi-Fi类型安全、combined ID、DNS overlap、ARP VLAN/子网/neighbor、6GHz和uhttpd重启；**7/7通过**。
+- `ses_d52115445ffeOXIoDdNbwXlIvd`：只读核验固定 odhcpd static host/prefix schema，不编辑文件。
+- `ses_d51f615a2ffelYqeXN7sbSYGAo`：只读审计 DDNS/NAT 前端结构、能力提示、导入导出和空状态；不编辑。
+- `ses_d51cc7529ffelji15lafyB31rT`：前端代理上一轮 502 后接续，独占 `index.html`/`app.js`/`app.css` 最终整合，含最新 DHCP加入/移除按钮等规格统一。
+- `ses_d51c5fad4ffeMRi1x72lRLilaM`：仅 `test_static.mjs`、`test_feature_contract.mjs`；补最终 UI contracts，**35/37中间通过**，2项捕获 DNS slot 3/4 stale values 渗入 UDP/proxy payload，等待 UI 修复后重跑。
+- 当前前端代理额外接续 demo-mode 工作：所有已实现配置页的演示 GET/POST 只操作本地内存，不得从 `?demo=1` 调用真实 fetch；未支持能力仍显示 unavailable，不伪装成功。
+- `ses_d51a41e22ffeOd1LjeQ346H5yA`：仅新增 `tests/test_demo_contract.mjs`，覆盖 demo action local-only、页面读写、WOL/NTP/traffic与 unavailable 行为。
+- 主会话已修 `scripts/verify-artifacts.py`：替换解码仍容忍 Description/Maintainer prose，但 installed `Version`/`ABIVersion` 中 U+FFFD 一律 fail-closed，避免坏 byte 解码后与 manifest 字面 replacement 字符相等。新增回归的两项定向测试 **2/2通过**；完整 Python discovery 待最终合并后重跑。
+- `python -m unittest discover -s tests -p test_build.py -v`：当前 **40/40通过**（仅该套件；不是最终全套）。workflow heredoc/版本 UTF‑8测试均已覆盖。
+- `ses_d51695460ffeSSd2aHV5HRRgkR`：只读审计当前全部 UI 页面控件/溢出/动态表格问题，等待报告，不编辑。
+- 上述全页UI审计已交还：发现 Wi-Fi双频合一开关 `claimed` 作用域导致 ReferenceError；NAT/DNS操作列裁剪删除按钮；手机端双频标题挤压；DDNS输入重绘丢选择；IPv4在线时长列过窄。均已交给前端代理修复及测试。
+- 用户补充 NAT 规则 row 截图异常；前端 agent 已收到可能原因：`.nat-rule-table input` 泛匹配 checkbox，宽度100%挤压“启用回环/删除”列，需修正 checkbox selector 与固定列溢出并加回归。
+- **最新 NAT 语义纠正：** 用户提供三张“添加NAT规则”截图，明确反对 `NAT规则` 与 `端口映射` 仅换标题、共用同一 DNAT 表。截图真实字段：名称；动作 `过滤` / `源地址NAT` / `目的地址NAT`；进接口与出接口（目的地址NAT截图仅进接口）；源/目的 IP列表、批量/添加、反向匹配、IP分组。截图未显示转换地址/端口字段，不能补猜；`过滤` 不能未经证据认定为 DROP 或免NAT。现有 `nat.rules[]` 是端口映射，必须保留其数据/含义，后续通用NAT规则另建真实合同，不只换标题。
+- `ses_d515dd17effeT2DMMGtiNg9u25`：只读研究固定 firewall4 通用 NAT/过滤字段、顺序及冲突；前端唯一 owner `ses_d51cc7529ffelji15lafyB31rT`、后端 owner `ses_d52175bc6ffeL8IBDhU4WLF7EW`、UI测试 owner `ses_d51c5fad4ffeMRi1x72lRLilaM` 均已收到纠正，等待核实合同再实现。三张原图已从当前会话只读导出到批准临时目录 `r3g-nat-reference/msg_2aea08fb9001GqMgs1cr6j6GWU/reference-{1,2,3}.png`。
+- 历史所有权记录：当时计划 `ses_d517f9bceffe5O2la6shgNwEVS` 编写 odhcpd patch/helper；后续安全审计未能证明前缀避让，本轮按用户决定正式延期，相关空缺不再阻塞当前功能范围源码包。
+- `tests/test_security_control_contract.mjs`：在 MAC后端补齐硬件交换、ARP、伪造与已建/卸载流局限说明后，主会话重跑 **4/4通过**。connection-limit仍明确 unavailable/POST409；无 ct-count 支持伪称。
+- 构建/config owner确认 pinned `include/netfilter.mk` 无 `NFT_CONNLIMIT` / `NF_CONNCOUNT` Kconfig mapping，故阻止 `kmod-nft-connlimit` 与 `kmod-nf-conncount`，不宣称并发连接数限制可用。其自测 `verify-config --self-test`、锁定 odhcpd recipe Git blob 哈希正例及 3 个漂移/仅 revision 负例通过；未运行目标构建。
+- `prepare.sh` 现在维护精确 `PROJECT_INPUTS` 集合、拒绝缺失/符号链接输入，并在 reuse 时要求旧 `prepared.json` key set 完全匹配；5段嵌入 Python AST、lock/config/blocked包及 UTF‑8/LF 检查通过。当前 Windows 找不到受批准的 Bash；没有拿 Dash 语法冒充 Bash 语法检查。
+- 主会话已更新 `scripts/verify-artifacts.py`：`INPUT_NAMES`纳入 odhcpd apply helper/补丁；publication provenance 核对 `prepared.json` 中 revision、recipe SHA、mirror hash、项目/安装路径与补丁 SHA，并通过 `verify_odhcpd_source()` 重核实际 odhcpd Makefile、比较安装补丁哈希。合成全出版门禁使用独立合成补丁/临时夹具（不声称真实补丁构建通过）。新增 `tests/test_odhcpd_provenance.py` **7/7**、`test_build.py` **40/40**、源码包测试 **8/8**；独立 Python/source/mock 检查，不是 LEDE 固件或目标编译。
+- `scripts/package-source.py` 的归档合同曾要求 `patches/`；本轮按已批准的 static-PD defer 移除此未实现功能的必要输入，保留来源锁定与当前源码归档保护。
+- 最新 ARP UI要求：ARP绑定不单列“状态”列；每条的启用/停用配置操作放入“操作”单元格，与编辑/删除并排，不将其解释成在线状态。前端唯一 owner `ses_d51cc7529ffelji15lafyB31rT` 与两个 UI test owners 已接收；尚未整合验收。
+- **再更新：** 用户要求全站凡“状态”列本质为配置启停按钮的表格，删除状态列、把启停按钮移至操作列；只读设备在线/运行状态列不改。前端与两个测试 owner 已接收并按实际数据表盘点，避免把普通 runtime 状态伪装成 config toggle。
+- 初步盘点的配置启停表格包括 ARP绑定、静态路由、DHCP静态租约、IPv4/IPv6 DHCP黑名单、端口映射；DHCP客户端状态分类、DDNS 更新结果、WOL在线状态等运行/观测数据保持不动，前端 owner 仍需复查动态生成表头。
+- 最新 DHCP静态分配列调整：原“DNS覆盖”改“首选DNS”，新增“备选DNS”。核实当前 per-lease API `dns[]` 可存最多3个有序且不重复的有效IPv4/IPv6 unicast 地址，并统一写入 DHCP option 6；前端暂定首项映射首选，后两项逗号分隔映射备选，保持老的第3项地址，不触碰 C schema。前端及行为测试 owners 已接收，待实施。
+- 最新 DNS文案：DNS加速 `multi` 模式标成“上游DNS1/2”，`doh` 标成“上游DoH1/2/3/4”；其他页面/模式通用主/备用 DNS 文案改“首选DNS/备用DNS”。必须动态随模式切换更新标签，保持 API IDs、值、顺序/payload 原样。前端与静态测试 owner 已接收。
+- 最新 Wi-Fi 合并模式要求：选中“启用双频合一网络”后，隐藏独立 2.4 GHz / 5 GHz tabs 和设置面板，仅显示双频配对 SSID 列表；允许最多4个双频配对 SSID，超过上限添加按钮禁用并后端仍复核。取消后恢复各自频段设置，切换不得丢失密码草稿或未相关 AP 配置。前端与两位测试 owner 已接收。
+- C 后端 owner 完成 ARP enabled round-trip：启用为 netifd `neighbor`；停用为项目管理的 `r3g_arp` section，保留 MAC 在 `r3g_mac` 且没有 native `mac`，因此 pinned netifd 不建立永久邻居；API 返回 `enabled:false`。PINNED netifd source review、配置/安全 focused contracts **21/21**、额外 ARP source assertions **21**、MIPS 静态链接 **619344字节**报告通过（未执行）。该状态仍待前端交互合同和主会话独立复审；不等于目标服务/固件/硬件验证。
+- C owner 对 NAT 的只读受限结论：最多可讨论单个正向源/目的前缀的 SNAT exemption (`config nat target ACCEPT`) 且明确出口 zone；不能表示 DROP/跳过所有 NAT。SNAT缺显式转换地址/端口，DNAT缺转换目标，地址组/反向多列表/入接口字段均不在已核验 native `config nat` 范围内。前端产品须保持未知/不可用，不把截图 UI 当成原生 fw4 已支持。
+- 当前 Wi-Fi removal owners已交付：C owner `ses_d52175bc6ffeL8IBDhU4WLF7EW` 的 removal-only API 与严格既有 AP allowlist；UI owner `ses_d510020bdffe4cUOwswQJemxi8` 的 capability-aware saved remove、基线/dirty guards 和未保存行本地删除；静态 owner `ses_d50fef5daffelo08uAh3JzgZH6` 的 source/UI suites **62/62**；Behavior owner `ses_d51c5fad4ffeMRi1x72lRLilaM` 的完整行为 **96/96**。主会话也已独立重跑 `test_frontend_behavior.mjs` **96/96**。
+- 主会话初次统一 Node 入口曾为 **314 tests，296 pass / 18 fail**；分别修正测试提取上下文、demo/DNS/Wi-Fi schema、WOL表格与即时删除语义旧合同后，最新完整 `tests/run.mjs` **317/317 passed, 0 skipped**。本轮 owner专项复跑包括 backend **6/6**、demo/DNS/frontend **34/34**、WOL/toggle **50/50**；主会话已最后重跑全入口确认。
+- 主会话再次执行 `verify-config.py --self-test`、`verify-artifacts.py --self-test`，均通过（后者是合成镜像/产物门禁）；重新执行 `test_dhcp_host_mask_contract.mjs` **5/5**。这些检查与 Node suite 一起核验源码合同，但 verifier synthetic self-test 不构成固件构建。
+- 之前 `test_odhcpd_provenance.py` 检查 prepare input 集合与补丁 hash；本轮合同改为核对 pinned odhcpd recipe provenance 与 `static_pd: deferred`，不再要求不存在的 patch/helper。最终测试与新源码包结果见本节顶部和验证记录。
+- 主会话当前 Python discovery `python -B -m unittest discover -s tests -p 'test_*.py' -v` **137/137**通过；涵盖构建策略、synthetic 产物、odhcpd provenance 和 sandbox driver 单元，但 Windows 上没有运行 sandbox 驱动/真实 CGI 到 Linux `/etc`，也不代表 Linux integration、固件或真机。
+- 主会话在合并 ARP backend edit 后重跑 `test_config_contract.mjs` **10/10**（含 source-derived C **332** + direct config_set mock **2954** assertions，随后另有 defaults 行为）；`test_config_hardening_contract.mjs` + `test_security_control_contract.mjs` **11/11**。这些是 Node/source/mock 合同，不是 netifd service execution。
+- 测试 owner 后续补充断言，显式核对 disabled ARP 记录使用 `r3g_arp`、保留 `r3g_mac`、删除 native `mac`、GET 回传 enabled 状态；主会话再次重跑 updated `test_config_contract.mjs` **10/10**（无 skip）。
+- 全局操作合同已落地并由完整 Node suite 覆盖：配置启停按钮立即 POST/apply；已保存行删除二次确认后立即 POST/apply，只从最近读取基线改变目标 stable ID；普通编辑仍由页面“保存”提交；未保存行删除只改本地草稿。DHCP/ARP客户端加入路径仍按既有草稿保存合同。
+- DHCP static-lease netmask 合同已落地：`leases[].netmask` 空串继承，显式值通过独立强制 DHCP option-1 host tag 发放；连续 IPv4 /1–/30，不宽于 LAN1 DHCP server mask，lease/server/gateway 必须在显式子网内；external/shared option-1 tag 冲突 fail-closed。前端字段/schema 和 focused source tests 已同步；dnsmasq/runtime/客户端行为未验证。
+- 前端已加入 `leases[].netmask`、首选DNS/备选DNS表格和收集逻辑；配置响应校验要求 `netmask` 必须是字符串（空串继承，非空掩码须为连续 /1–/30），不再默许缺字段。静态租约 DNS 输入保留完整 IPv6 长度并与后端一样拒绝 IPv6 loopback、link-local、multicast 与 IPv4-mapped 地址。页面/源码合同不等于 dnsmasq 目标运行或客户端验收。
+- C owner has added the `leases[].netmask` backend path: GET verifies/returns the independent managed mask tag; POST accepts empty inheritance or validates explicit contiguous /1–/30 mask against LAN1 server IP/mask/gateway and lease IP, creates/removes only owned `r3g_mask_tag` + forced DHCP option 1 tag, preserves DNS option-6 tag, rejects external/shared mask tags. The config contract passed **10/10**, feature/static suites include additional source assertions, and a separate focused source contract passed **5/5**.
+- 当前 mask 实现关联 MIPS32r2/o32 静态链接报告为 **631312 bytes**, SHA-256 `595e7ca5f4c6a8c1a15da6df2a1eb2894578a46ed651e7d4c73ed928f2584421`，报告 `build/mips-link-check/20261225T204342098-7199f022/result.json`；代理报告该链接包含 mask 代码，二进制未执行。尚未验证 dnsmasq/netifd 运行或客户端实际收到 option 1。
+- 前端静态合同在最新 dirty-guard/确认文案 app.js 和 DESIGN 文档变更后，主会话独立复跑 `test_static.mjs + test_feature_contract.mjs` **62/62**；行为套件 **96/96**。配置、hardening/security、DHCP mask、static/feature 与 device traffic 定向入口 **99/99**，Python discovery **137/137**；完整统一 Node 入口另已通过 **317/317**。
+- 上述 631312 字节链接只是目标对象架构/静态链接检查，不是 LEDE firmware build、dnsmasq runtime 或客户端验收；后续 C/依赖输入变化后必须重链。
+- 对全部删除路径的再次审计已闭合保存 Wi-Fi SSID 的源码/UI合同：GET 暴露严格布尔 `removable`；`{remove_interfaces:[id]}` 定点删除 standalone AP，pair 成员拒绝走此路径；`{remove_combined:[pairId]}` 定点删除精确验证过的 2.4/5 GHz AP pair（不是仅解除配对），每种删除单独提交，拒绝其它同步编辑并 fail-closed 检查 native fields/类型/接口/目标。已有未标记 standalone AP 只有在严格支持字段检查通过时才可标记可移除；不安全/未知项保持禁用。
+- 主会话最新重跑 `tests/mips.ps1`：MIPS32r2/o32/soft-float 静态链接 **637264 bytes**，SHA-256 `10d03c255a5c14750c2c37b1137fd34713f40b387e25ce423af7a528b7dcd949`，见 `build/mips-link-check/20261225T221354971-baf20caf/result.json`；二进制未运行。这是架构/静态链接检查，不是 LEDE 固件、Wi-Fi service 或硬件检查。
+- 主会话只读复核该报告所列现存 C/header 输入哈希 **49/49匹配**；该核对未运行 MIPS binary，也不扩展为 Linux/firmware/runtime 证据。
+- 当前 `app.js` 最新 follow-up 后，主会话再次复核 `node --check package/r3g-ui/files/www/assets/app.js` 通过；保存双频删除确认明确列出两频 AP，语法检查不替代动态行为回归。
+- `app.js` owner已更正 saved combined pair payload 为 `{remove_combined:[pairId]}`；实现新建未保存 pair 本地移除/序号压缩、保存删除 dirty guard、稳定 saved-row closure 与明确两频破坏范围确认。主会话最新完整 `test_frontend_behavior.mjs` 实跑 **96/96** 通过；此前 **94/96**、**90/93** 均是修复前诊断快照。
+- 较早的 focused `test_frontend_behavior.mjs --test-name-pattern 'DHCP static'` **73/88**、**91/91** owner 报告和 **94/96** 都是历史诊断快照；当前完整行为套件 **96/96** 已由 owner 与主会话分别运行通过。
+- 用户新加 Wi-Fi SSID 删除：每条网络 1–4 后有“移除”；删除序号压缩重排但保留其它 SSID 原名/凭据/配置，只改变 UI slot label；已保存 SSID 确认后即时删除，未保存新增 AP/配对确认后仅本地移除。ARP 设备名称列限宽/换行并重平衡其它列；Wi-Fi removal 的 C/UI/static 与 behavior 合同已合并并通过 96/96 动态测试。
+- IPv6 静态委派仍明确未实现：此前审计未能证明 LAN/动态 IA_PD 前缀碰撞与动态分配避让安全；本轮用户批准正式延期，不创建 patch/helper，不以 UCI/模型猜测冒充功能。连接数限制同样因 pinned module mappings 缺失而不实现。
+- NAT 截图实际对标 iKuai 路由页面：官方 NAT 文档解释“过滤”为该 IP/网段不作 NAT 转发（SNAT 豁免，不是 DROP），但这不证明跳过所有 DNAT。固定 firewall4 有效 NAT 条件只支持单 IP/CIDR选项，`config nat.ipset` 不受支持，不能直接照抄 screenshot 中的多地址列表/地址组/任意接口 selector。`docs/DESIGN.md` 已纠正旧的共用 `rules[]` 描述，明确 NAT rule API 独立于现有端口映射、且字段未验证处不能假支持。
+- 当前主会话独立执行 `node --test tests/test_device_traffic_contract.mjs`：**11/11通过**，涵盖完整 IPv4/IPv6 状态来源/本地身份及列宽合同；仍属于 source/static tests。
+- 当前前端续作回归：`node --check package/r3g-ui/files/www/assets/app.js` 通过；`test_static.mjs` **30/30**；静态租约、DNS 覆盖、DHCP GET schema 定向行为回归 **5/5**。已修正桌面与手机静态租约表宽度、严格 `netmask` 类型验证及 DHCP 客户端新增租约的空掩码字段。
+- 较早的 `test_frontend_behavior.mjs` **81/88**、`test_dns_upstreams_contract.mjs` **7/8**、错误的 `/25` mismatch fixture 均为旧快照。当前行为包含 Wi-Fi saved standalone/pair、dirty baseline、unsaved local pair removal，并已通过 **96/96**。
+- 即时操作从已读取的配置基线构造目标 payload，确认/写入后重读权威配置；失败/不确定写入只发送一次并复读，不自动重发。Wi-Fi saved-SSID removal 额外要求 `baselineClean:true`，并在确认期间复核无未保存 Wi-Fi 草稿；新建行删除确认后只改本地草稿。DHCP client static/blacklist removal、ARP quick removal、route/port mapping/DDNS 删除均按各自稳定 ID 从已读基线移除目标，不提交同页普通编辑。
+- Wi-Fi saved-pair removal 使用 **删除双频 SSID** 语义，POST 只发送 `{remove_combined:[stablePairId]}`；确认说明会删除两频 AP sections 及其凭据/安全/MAC 设置。Standalone saved AP 只发送 `{remove_interfaces:[stableIfaceId]}`；unpaired AP 和成对删除都不提交完整 `radios`/`combined` baseline。demo adapter 在内存中同步移除目标 pair 与两条 AP；静态合同通过，动态完整行为回归待本轮最终计数。
 
 ## 固定决策
 
@@ -18,7 +97,7 @@
 
 ## 最新续作：DHCP分组、客户端与表头（优先于下方历史记录）
 
-- **当前保存合同（最新，更正旧记录）：** `network`、`wifi`、`dhcp`、`vlan`、`ipv6`、`routes`、`dns`、`nat` 及其它可写配置 action 均采用直接保存：页面草稿只在点击“保存”时提交，后端直接执行 UCI 写入和有界 service apply/reload；不创建设备侧 pending、90 秒确认窗口、`apply.confirm`/`apply.revert` 或自动回滚。破坏性表格行删除仍需 UI 确认；普通离开页面丢弃未保存草稿。该合同已通过当前 Windows source/mock 回归，但不证明 Linux、procd、目标服务或 R3G v1 硬件行为，更不能推出安全刷写结论。
+- **当前配置提交合同（覆盖旧续作记录）：** 普通表单编辑/添加仍由“保存”提交；所有配置启停按钮即时应用；已存在行删除二次确认后即时应用。即时动作只从已读取完整配置基线修改目标稳定项，不能捎带任何其它草稿；新建未保存行删除仅本地移除。成功前不显示已生效；超时不重试并要求重新读取核实。所有配置仍为直接 UCI/service apply，不创建设备侧 pending、90秒确认、`apply.confirm`/`apply.revert` 或自动回滚。Node/mock合同不证明 Linux、procd、目标服务或 R3G v1 实机行为，更不能推出安全刷写结论。
 - **验证记录边界：** `docs/VALIDATION.md` 顶部当前计数对应 direct-save 合同整合后的完整入口重跑；旧 **96/96**、118/118 等历史快照不能覆盖或冒充当前结果。静态/mock、目标链接、Linux、固件和硬件证据仍分别记录。
 - 用户最新要求：新建导航父组 **DHCP服务**，包含 `DHCP服务器`、`DHCP静态分配`、`DHCP黑名单`、新增 `DHCP客户端`；客户端表显示 IP、MAC、剩余租期、接口、静态/动态，每行提供加入/移除静态分配、加入黑名单两个快捷操作。另要求所有表头文字相对单元格居中。
 - 用户最新截图追加：凡“上方列标题、下方多行数据”的表格，**表头和内容都居中**，表格铺满面板可用宽度、列向两侧展开；窄屏保留横向滚动。这取代早先“只居中表头、数据不变”的限制，已通知前端与测试代理；普通设置表单/键值详情不改成列数据表。
@@ -32,14 +111,14 @@
 - 独立内页大标题已为 `端口VLAN`、`IPv6设置`、`IPv4/IPv6路由表`、`DHCP静态分配`、`DHCP黑名单`；新 DHCP服务器标题也需一致无空格。规则行状态最左、删除最右；删除确认取消不标脏、不发送请求。
 - NAT 后端 `nat` 已分发 GET/POST；按最新文档合同，保存应直接执行 UCI/service apply，不再归入 firewall 快照或 90 秒 guarded path。GET 为 `rules[]`、`dmz:{enabled,host}`、`upnp`。当前 UPnP 真实未打包，返回 unsupported，POST `upnp` 返回 409；NAT UI 尚未完成，不能宣称 NAT/UPnP 全部可用，也未声称 direct-save 已由目标验证。
 - DNS `dns` 后端与独立页面正在集成；按最新文档合同，DNS 保存不进入 pending，而应直接执行受限 UCI/service apply。dnsmasq 原生路径及 SmartDNS 可用性/固定包依赖必须实际核实，不从菜单推出已生效。固定 LEDE/feeds 不变。
-- 最终 Node 入口已覆盖前端、行为、配置、DDNS、状态切换、原子写入和 watchdog 合同；当前总计 **160/160**，无 skip。C 提取函数中的 UCI、文件、锁、时钟和服务仍使用 double；不代表真实 UCI、POSIX、procd 或硬件。
+- 最终 Node 入口已覆盖前端、行为、配置、DDNS、状态切换、原子写入、NTP/WOL/ARP、实时流量和 watchdog 合同；当前总计 **191/191**，无 skip。C 提取函数中的 UCI、文件、锁、时钟和服务仍使用 double；不代表真实 UCI、POSIX、procd 或硬件。
 - NAT 代理最近报告完整 MIPS 真实库静态链接 481076 字节通过（未运行）；后续源码仍在修改，最终必须重跑并记录新的报告/输入哈希。Python discovery 的较早续作记录为 118/118，但不是当前改动的重跑。Linux native/chroot/procd、完整 LEDE 固件、R3G v1 硬件均未执行；无 GitHub 授权，未推送/发布。
 - 只读审计发现的待复核后端项：停用/共享 LAN2 遗留 DHCP 服务；提交新子网时租约预检仍用旧子网；LAN1/LAN2 ambiguity 复用；服务端路由 canonical/unicast 校验；`route_interface_active()` 重复读取 VLAN/错误掩盖；外来 WAN6 relay master 冲突；租约 DNS 单播边界；不带 servers 的 blacklist POST 丢 LAN2 enforcement。代理曾基于中间源码报编译警告，NAT/DNS 已有后续修复，勿机械重复旧行号。
 - 压缩后新增整合决策：DDNS 统一为后端 `available/providers[]` 能力对象、`interfaces[]/services[]`，最多八条；前端已同步该契约。固定 ddns-scripts 2.8.2-58 的 Cloudflare/经典 DNSPod 使用 `host@zone` + `lookup_host`；custom 省略 `service_name` 并使用六种受限原生占位符；固定 `ip_source=network/ip_network=wan|wan6`，MAC只读。3322/oray JSON 使用 HTTP，安全 HTTPS 端点未证实前 unavailable；Aliyun 无固定实现。禁止自造 `r3g_last_*` 遥测和回读凭据。
 - 构建依赖代理已完成五文件元数据/共享禁止包策略；最终两个 verifier self-test 和 Python discovery **126/126** 已通过。固定源未变，添加 netifd/dnsmasq/firewall4/odhcpd/procd 依赖和精确 DDNS/curl 包；真实 Kconfig 闭包/固件未跑。
 - 主代理新增 `scripts/package-source.py` 与 `tests/test_package_source.py`，独立离线测试 **7/7** 通过；源码白名单、点文件、哈希/CRC、禁止覆盖/路径/私钥和编辑中止检测。最终包已生成并独立核对，生产源码已停止编辑。
 
-### 历史代理与所有权记录（当前无运行中代理）
+### 前轮历史代理与所有权记录（非当前运行状态）
 
 - DHCP客户端前端/导航/路由分列/数据表整体居中铺满：`ses_d566ff7b0ffej80FfK15ObP6ng`，仅 `index.html`、`assets/app.js`、`assets/app.css` 的 DHCP/表格区域；不改测试。DNS 代理只改自己的 DNS 区域，禁止覆盖整文件。真实 static 行若未暴露于可编辑 DHCP 合同，须保持静态分类并诚实禁用移除按钮/说明外部配置，不能假移除或暗中转动态。
 - 该前端代理继续负责最新黑名单设备名称列、客户端黑名单状态切换及固定操作列；禁止把设备名称伪造为 UCI 黑名单字段或让快捷操作即时 POST。
@@ -56,7 +135,7 @@
 - DNS 代理已修正 `verify-artifacts.py` 合成 SmartDNS fixture 的 `Repository: packages` 与 `libopenssl` 归属；Python discovery 当前 **118/118 通过**，错误归属仍拒绝。此结果是 Windows/mock 自测，不是 SmartDNS 目标包或服务运行证据。
 - 表头修复代理 `ses_d56ed1145ffexZbVcCmCchPf3z` 已完成，无需重启。NAT C 代理 `ses_d568d9bd0fferzJXcJ7a4Fu0sQ`、只读审计 `ses_d568fbcf0ffeHTB72cqCDJErwN` 已完成。当前主代理负责文档与整合。
 
-### 下一步
+### 前一轮续作下一步（历史；当前执行项见本文件顶部）
 
 1. 收齐 DHCP客户端前后端和 DNS 结果，检查字段/导航/草稿变更/直接保存与 service apply 结果、删除确认、普通离开丢弃草稿及路由目标/掩码分列；不得以占位状态充当设备数据。
 2. 新测试覆盖静态/动态、未知接口、剩余租期、双快捷操作、重复/容量、删除确认、普通离开丢弃草稿、直接保存/service apply、保留 DNS/服务/黑名单、会话/导航竞态与无写入重试；所有表头居中用浏览器 computed style 复核。
@@ -85,12 +164,12 @@
 - **历史旧快照（早于 direct-save 合同更正）：** 2026-12-25 主会话实跑 `tests/run.mjs`：Node 全集 **96/96，通过，无 skip**。提取源码 C 断言：事务 **168**、`config_set` 编排 **730**、后端 **289**、watchdog **873**。新增路由接口、共享 VID、独立 LAN2 安全、DHCP blacklist 和 dnsmasq 源码合同均在该全集内通过。相关文件、UCI、锁、时钟和服务边界仍是 mock；未运行 Python discovery、Linux native/chroot、真实 procd、完整固件构建或硬件测试；不得作为当前直接保存总数或通过证据。
 - 全量 Node 回归已包含设计字段、WAN/LAN MAC clone、v1 VLAN 三端口序列、路由/DHCP 子页面、两族 MAC blacklist 和 DNS 源码合同；状态左置、删除右置与确认删除的当前 UI 行为另按可见渲染逻辑记录，结果只代表静态/mock/source 检查。
 - **历史旧快照（需在 direct-save 合同落地后重跑）：** 本轮 DNS/构建收尾：`scripts/verify-artifacts.py --self-test`、`scripts/verify-config.py --self-test` 通过；Python discovery **118/118 通过**；DNS transaction contract **7/7 通过**；完整八源 MIPS 静态链接通过，产物 **494628 字节**，未执行。artifact 合成 `.packageinfo` 现在明确标记 `smartdns` 为 pinned packages feed，并额外验证 base/缺失 feed ownership 会拒绝；没有弱化真实 ownership 检查。完整 Node **109/111**，剩余 2 项是并发 DHCP/client 表头合同与其共享 `configAction` 提取器，不归因于 DNS；这些计数不是当前 direct-save 合同的最终结果。
-- 压缩后三个非重叠代理的结果均已由主代理审查整合；当前无运行中代理。七项主线与 smartdns/miniupnpd 的并行工作边界以本文件和 `docs/DESIGN.md` 的当前状态为准。
+- 前一轮压缩时三个非重叠代理的结果已由主代理审查整合；此处仅为历史记录，不描述 2026-12-26 当前运行代理状态。七项主线与 smartdns/miniupnpd 的边界以顶部最新状态及 `docs/DESIGN.md` 为准。
 - **历史 guarded-save 实现记录（legacy）：** init 已改：`--recover` 失败时在 `boot()` 内 recover-only 同步重试，成功后才注册 runtime watchdog，防止 runtime reload 与 boot recovery 并发。`START=18` 仅作排序；固定 procd `60fdbf00e924fff0a510c4ec31c520d35e69bfe1` 的 `rcS.c` 串行启动且 boot 无 task timeout 已只读核对。仅证明设计依据，真实 procd 未跑；不证明当前直接保存会自动恢复。
 - 心跳已实现待验收：`/tmp/r3g-ui/watchdog.json` version/pid/instance/sequence/updated_ms；0600、严格 JSON、有界读取；独立 POSIX `fcntl` lease 验证拥有者 PID；3 秒 freshness、2.5 秒最大 sequence 推进探测。watchdog 只描述自身进程健康，不为直接保存提供 pending/90 秒回滚门槛；旧 pending/恢复不推进 ready 心跳的描述属于历史 guarded-save 语义。`config_set` 的直接 UCI/service apply、失败副作用和目标健康仍需按新合同实际复核，不以旧 mock 结果宣称通过。
 - 已修复集成发现的 lock 泄漏/匿名 flock 身份漏洞/unused status helper；新增 `<time.h>` 暴露的旧 timezone 局部名遮蔽已更名，实际完整链接重新通过。
 - 只读网络超时默认/CI pinned fetch/download 已统一 attempts=0，可取消持续退避；单次尝试超时及 workflow/build 总时限仍作为取消边界；认证、校验、编译、未知错误不重试。构建代理改 `prepare.sh`、`build.sh`、`host.sh`、build workflow 和 `test_build.py`，未改固定源。
-- 较早的 2026-12-23 主代理快照曾运行 Node/Python 和 Windows 核心检查；旧快照计数与当前源码不一致，当前权威 Node 结果只看上面的 2026-12-25 结果。此前日志仍按各自快照解释，均不是 Linux/固件证据。
+- 较早的 2026-12-23 主代理快照曾运行 Node/Python 和 Windows 核心检查；旧快照计数与当前源码不一致。2026-12-25 的完整 Node/Python 结果也已因后续改动过期，最终权威结果需等当前主线集成后重跑。此前日志仍按各自快照解释，均不是 Linux/固件证据。
 - 主代理新增 config_set 源码编排故障测试，覆盖解锁探测、重取锁失败/竞争、新配置重新 prepare、终检拒绝的无快照/提交/服务副作用；补单调毫秒边界，拒绝溢出；最终健康复核移至令牌生成后、紧邻快照前。
 - 隔离驱动的 idle-only pending/expiry 竞态修复及 21 个心跳故障场景属于旧 guarded-save 快照；在当前直接保存合同下不作为配置保存通过证据。心跳文件/权限/FIFO/PID/实例/序列边界仍需独立 Linux 验收；Linux 真实执行仍未完成。
 - 当前 MIPS 完整八源真实库静态链接通过：**384432 字节**，SHA-256 `a1c143e195bfac0de89ac11055ad75cbac5ea0ac1afadc11c142e052f9d273ac`；报告 `build/mips-link-check/20261223T133708075-afc40979/result.json`。未执行，非 firmware/SDK/真机证据。
