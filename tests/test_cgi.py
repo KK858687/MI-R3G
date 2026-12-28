@@ -38,7 +38,7 @@ SAVE_CALLS = {
     # use this map.
     'network': ('/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
                 '/etc/init.d/uhttpd restart'),
-    'wifi': ('/sbin/wifi reload', '/etc/init.d/uhttpd restart'),
+    'wifi': ('/sbin/wifi reload',),
     'dhcp': ('/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
              '/etc/init.d/firewall reload', '/etc/init.d/uhttpd restart'),
     'vlan': ('/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
@@ -47,8 +47,8 @@ SAVE_CALLS = {
              '/etc/init.d/odhcpd reload', '/etc/init.d/uhttpd restart'),
     'routes': ('/etc/init.d/network reload', '/etc/init.d/uhttpd restart'),
     'dns': ('/etc/init.d/dnsmasq reload',),
-    # NAT checks the real fixture service during prepare and re-prepare.
-    'nat': ('/etc/init.d/firewall enabled', '/etc/init.d/firewall enabled',
+    # NAT checks the fixture firewall service before reloading it.
+    'nat': ('/etc/init.d/firewall enabled',
             '/etc/init.d/firewall reload'),
     'firewall': ('/etc/init.d/firewall reload',),
     'system': ('/etc/init.d/system reload',),
@@ -265,6 +265,7 @@ class Harness:
         self.base_env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C',
                          'LC_ALL': 'C', 'HOME': '/', 'TZ': 'UTC'}
         self.count = 0
+        self.watchdog_runs = 0
         self.step = ''
         self.lan_ip = '192.168.8.1'
         self.watchdog = None
@@ -389,7 +390,7 @@ class Harness:
         require(all(value is None for value in self.transaction_files().values()),
                 'Unexpected legacy rollback snapshot or runtime transaction file.')
 
-    def save(self, action, session, payload, *, changed=()):
+    def save(self, action, session, payload, *, changed=(), lan_ip=None):
         """One current-contract POST: commit/reload completes before success."""
         require(action in SAVE_CALLS, 'Test bug: missing fixed service-call contract.')
         metadata = self.transaction_files()
@@ -403,6 +404,8 @@ class Harness:
         self.assert_calls_since(calls, SAVE_CALLS[action])
         require(self.transaction_files() == metadata,
                 f'{action}: current save created legacy rollback or apply metadata.')
+        if lan_ip is not None:
+            self.lan_ip = lan_ip
         self.no_pending(session)
         return response
 
@@ -434,7 +437,8 @@ class Harness:
         require(self.watchdog is None, 'Test bug: watchdog already started.')
         require(self.watchdog_identity is None and not self.watchdog_paused and self.watchdog_log is None,
                 'Test bug: stale watchdog identity, pause or log state.')
-        self.watchdog_log = (self.root / f'.watchdog-{self.count}.log').open('xb')
+        self.watchdog_runs += 1
+        self.watchdog_log = (self.root / f'.watchdog-{self.watchdog_runs}.log').open('xb')
         try:
             self.watchdog = subprocess.Popen(self.command + ['--watchdog'], stdin=subprocess.DEVNULL,
                                              stdout=self.watchdog_log, stderr=subprocess.STDOUT,
@@ -1100,6 +1104,11 @@ def run(h):
                 'The fixture should require initial root password setup.')
         h.cgi('status', expected=401)
         h.cgi('network', expected=401)
+        h.cgi('ipv6', expected=401)
+        for action in ('IPv6', 'ipv%36', 'ipv6&action=session'):
+            invalid = h.cgi(action, expected=400)
+            require(invalid.document['error']['code'] == 'ACTION',
+                    'Malformed action escaped query validation.')
         h.cgi('session', method='PUT', expected=405)
         h.cgi('session', overrides={'HTTP_HOST': None}, expected=403)
         h.cgi('session', overrides={'HTTP_ORIGIN': 'https://untrusted.example'}, expected=403)
@@ -1185,8 +1194,8 @@ def run(h):
                 [port['vid'] for port in vlan['ports']] == [1, 1, 2],
                 'VLAN GET did not map the R3G v1 switch0 physical ports.')
         ipv6 = h.cgi('ipv6', session=session).data
-        require(ipv6['enabled'] is True and ipv6['wan']['interface'] == 'wan6' and
-                ipv6['lan']['interface'] == 'lan',
+        require(ipv6['wan']['enabled'] is True and ipv6['lan']['enabled'] is True and
+                ipv6['wan']['interface'] == 'wan6' and ipv6['lan']['interface'] == 'lan',
                 'IPv6 GET did not separate the existing WAN/LAN interfaces.')
         routes = h.cgi('routes', session=session).data
         require(isinstance(routes['ipv4'], list) and routes['ipv4'] and
@@ -1221,8 +1230,7 @@ def run(h):
                 'The regular lease fixture was not restored.')
 
     network_change = {'wan': {'proto': 'static', 'ipaddr': '203.0.113.22', 'netmask': '255.255.255.0',
-                              'gateway': '203.0.113.1', 'peerdns': False, 'dns': ['9.9.9.9']},
-                      'ipv6': {'enabled': False}}
+                              'gateway': '203.0.113.1', 'peerdns': False, 'dns': ['9.9.9.9']}}
     with h.case('no watchdog or heartbeat: direct network save still commits'):
         before = h.snapshot()
         require(h.watchdog is None and not (h.root / WATCHDOG_HEARTBEAT).exists(),
@@ -1251,7 +1259,7 @@ def run(h):
         h.cgi('firewall', method='POST', session=session, payload={'wan_input': 'ACCEPT'}, expected=400)
         h.cgi('wifi', method='POST', session=session,
               payload={'radios': [{'id': 'nonexistent', 'disabled': False}]}, expected=400)
-        duplicate_unmanaged = {
+        unmanaged_binding = {
             'start': 100, 'limit': 50, 'leasetime': '12h', 'disabled': False, 'leases': [],
             'servers': [
                 {'id': 'lan', 'interface': 'lan', 'ipaddr': '192.168.8.1',
@@ -1264,14 +1272,14 @@ def run(h):
         }
         before_calls = len(h.calls())
         before_transaction_files = h.transaction_files()
-        duplicate_response = h.cgi('dhcp', method='POST', session=session,
-                                   payload=duplicate_unmanaged, expected=409)
-        require(duplicate_response.document['error']['code'] == 'unsupported_dhcp',
-                'Unmanaged DHCP interface collision did not report a configuration conflict.')
+        binding_response = h.cgi('dhcp', method='POST', session=session,
+                                  payload=unmanaged_binding, expected=400)
+        require(binding_response.document['error']['code'] == 'invalid_config',
+                'An unmanaged DHCP binding should be rejected by the LAN topology check.')
         require(h.transaction_files() == before_transaction_files,
-                'Rejected duplicate of an unmanaged DHCP pool created transaction metadata.')
+                'Rejected unmanaged DHCP binding created transaction metadata.')
         require(h.calls()[before_calls:] == [],
-                'Rejected duplicate of an unmanaged DHCP pool invoked a service.')
+                'Rejected unmanaged DHCP binding invoked a service.')
         h.stop_watchdog()
         h.unchanged(before)
         require(h.transaction_files() == metadata, 'A rejected write created transaction files.')
@@ -1375,13 +1383,13 @@ def run(h):
         h.save('vlan', session, vlan_payload, changed=('network', 'dhcp', 'firewall'))
         vlan_config = parse_uci_export(read_private(h.root / 'etc/config/network'))
         bridge = uci_section(vlan_config, 'device', 'br_lan')
-        switch_vlans = [section for section in vlan_config if section['type'] == 'switch_vlan']
-        ordered_vlans = sorted(switch_vlans, key=lambda item: int(item['options']['vlan']))
+        switch_vlans = sorted((int(section['options']['vlan']), section['lists']['ports'])
+                              for section in vlan_config if section['type'] == 'switch_vlan')
         require(bridge['options'].get('name') == 'br-lan' and
                 bridge['options'].get('type') == 'bridge' and
                 bridge['lists'].get('ports') == ['eth0.10'] and
-                [section['lists'].get('ports') for section in ordered_vlans] ==
-                [['6t', '3'], ['6t', '2'], ['6t', '1']] and
+                switch_vlans == [(1, ['6t']), (2, ['6t']), (10, ['6t', '3']),
+                                 (11, ['6t', '2']), (12, ['6t', '1'])] and
                 uci_section(vlan_config, 'interface', 'lan')['options'].get('device') == 'br-lan' and
                 uci_section(vlan_config, 'interface', 'r3g_lan2')['options'].get('device') == 'eth0.11',
                 'VLAN write did not split the R3G v1 swconfig ports into separate routed VLANs.')
@@ -1509,7 +1517,7 @@ def run(h):
             {'id': '', 'family': 'ipv4', 'target': '198.51.100.0', 'mask': '255.255.255.0',
              'gateway': '203.0.113.1', 'metric': 25, 'interface': 'wan', 'enabled': True},
             {'id': '', 'family': 'ipv6', 'target': '2001:db8:2::', 'mask': '64',
-             'gateway': '2001:db8::1', 'metric': 30, 'interface': 'wan6', 'enabled': False},
+             'gateway': '2001:db8::1', 'metric': 30, 'interface': 'wan', 'enabled': False},
         ]
 
         def verify_routes(data):
@@ -1531,6 +1539,13 @@ def run(h):
         route_before = h.snapshot()
         h.start_watchdog()
         route_calls = len(h.calls())
+        rejected_route = dict(route_specs[1], interface='wan6')
+        response = h.cgi('routes', method='POST', session=session,
+                         payload={'routes': [rejected_route]}, expected=409)
+        require(response.document['error']['code'] == 'unsupported_route_interface',
+                'A new route on an unsupported interface was not rejected.')
+        h.unchanged(route_before)
+        h.assert_calls_since(route_calls, ())
         h.save('routes', session, {'routes': route_specs}, changed=('network',))
         verify_routes(h.cgi('routes', session=session).data)
         h.stop_watchdog()
@@ -1565,7 +1580,7 @@ def run(h):
                  'dns': ['1.1.1.1'], 'start': 100, 'limit': 50, 'leasetime': '12h', 'disabled': False},
                 {'id': '', 'interface': 'r3g_lan2', 'ipaddr': '192.168.9.1',
                  'netmask': '255.255.255.0', 'gateway': '192.168.9.1',
-                 'dns': ['2001:4860:4860::8888'], 'start': 100, 'limit': 50, 'leasetime': '6h', 'disabled': False},
+                 'dns': ['9.9.9.9'], 'start': 100, 'limit': 50, 'leasetime': '6h', 'disabled': False},
             ],
             'blacklist': {'ipv4': [{'mac': '02:00:00:00:00:31', 'disabled': True}],
                           'ipv6': [{'mac': '02:00:00:00:00:32', 'disabled': True}]},
@@ -1620,7 +1635,7 @@ def run(h):
                 {key: value for key, value in server_by_interface['r3g_lan2'].items() if key != 'id'} == {
                     'interface': 'r3g_lan2', 'ipaddr': '192.168.9.1',
                     'netmask': '255.255.255.0', 'gateway': '192.168.9.1',
-                    'dns': ['2001:4860:4860::8888'], 'start': 100, 'limit': 50,
+                     'dns': ['9.9.9.9'], 'start': 100, 'limit': 50,
                     'leasetime': '6h', 'disabled': False} and
                 dhcp['leases'] == initial_dhcp['leases'] and
                 dhcp['blacklist'] == {
@@ -1672,7 +1687,8 @@ def run(h):
         ]}
         h.start_watchdog()
         calls_before = len(h.calls())
-        h.save('vlan', session, vlan_address_payload, changed=('network', 'firewall', 'uhttpd'))
+        h.save('vlan', session, vlan_address_payload, changed=('network', 'firewall', 'uhttpd'),
+               lan_ip='192.168.8.2')
         changed = h.snapshot()
         require(changed['network'] != before['network'] and changed['uhttpd'] != before['uhttpd'] and
                 b'192.168.8.2:443' in changed['uhttpd'] and
@@ -1697,14 +1713,15 @@ def run(h):
             'leases': dhcp_before_direct_save['leases'],
             'servers': [dict(server) for server in dhcp_before_direct_save['servers']],
             'blacklist': {
-                'ipv4': [{'mac': '02:00:00:00:00:41'}],
-                'ipv6': [{'mac': '02:00:00:00:00:42'}],
+                'ipv4': [{'mac': '02:00:00:00:00:41', 'disabled': False}],
+                'ipv6': [{'mac': '02:00:00:00:00:42', 'disabled': False}],
             },
         }
         direct_save_payload['servers'][0].update(ipaddr='192.168.8.2', gateway='192.168.8.2', start=101)
         h.start_watchdog()
         calls_before = len(h.calls())
-        h.save('dhcp', session, direct_save_payload, changed=('network', 'dhcp', 'firewall', 'uhttpd'))
+        h.save('dhcp', session, direct_save_payload, changed=('network', 'dhcp', 'firewall', 'uhttpd'),
+               lan_ip='192.168.8.2')
         changed = h.snapshot()
         require(changed['dhcp'] != before['dhcp'] and changed['firewall'] != before['firewall'],
                 'DHCP direct save did not commit managed DHCP/firewall state.')
@@ -1713,6 +1730,7 @@ def run(h):
             '/etc/init.d/firewall reload', '/etc/init.d/uhttpd restart'))
         h.stop_watchdog()
         h.restore_configs(before)
+        h.lan_ip = '192.168.8.1'
         require(h.cgi('dhcp', session=session).data == dhcp_before_direct_save,
                 'Explicit fixture restoration did not restore the complete DHCP GET shape.')
         h.no_pending(session)
@@ -1722,7 +1740,8 @@ def run(h):
         h.start_watchdog()
         for address in ('192.168.8.20', '192.168.9.1'):
             h.cgi('network', method='POST', session=session,
-                  payload={'lan': {'ipaddr': address, 'netmask': '255.255.255.0'}}, expected=400)
+                  payload={'wan': {'gateway': '203.0.113.1'},
+                           'lan': {'ipaddr': address, 'netmask': '255.255.255.0'}}, expected=400)
             h.unchanged(before)
             h.no_pending(session)
         h.stop_watchdog()
@@ -1802,9 +1821,9 @@ def run(h):
         before = h.snapshot()
         h.start_watchdog()
         h.save('network', session,
-               {'lan': {'ipaddr': '192.168.8.2', 'netmask': '255.255.255.0'}},
-               changed=('network', 'uhttpd'))
-        h.lan_ip = '192.168.8.2'
+               {'wan': {'gateway': '203.0.113.1'},
+                'lan': {'ipaddr': '192.168.8.2', 'netmask': '255.255.255.0'}},
+               changed=('network', 'uhttpd'), lan_ip='192.168.8.2')
         # Deliberately issue a new login at the new address: this remains an
         # application-layer host/cookie check, not a uhttpd/browser test.
         fresh = h.session_from(h.cgi('login', method='POST', payload={'password': PASSWORD}))

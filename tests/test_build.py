@@ -160,23 +160,63 @@ class BuildPolicyTests(unittest.TestCase):
                     path.write_bytes(b"Package: test\n" + line + b"\n@@\n")
                     self.policy.parse_packageinfo(path)
 
-    def test_only_the_two_known_sources_may_duplicate_the_unused_driver(self):
+    def test_only_the_reviewed_pairs_may_duplicate_unused_packages(self):
+        firmware = ("package/firmware/ath11k-firmware/Makefile",
+                    "package/firmware/linux-firmware/Makefile")
+        cases = {**dict.fromkeys(("ath11k-firmware-ipq5018", "ath11k-firmware-ipq8074",
+                                 "ath11k-firmware-qcn9074"), firmware),
+                 "kmod-dsa-rtl837x": ("package/kernel/rtl837x/Makefile",
+                                     "package/kernel/rtl837x-dsa/Makefile")}
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / ".packageinfo"
-            name = "kmod-dsa-rtl837x"
-            a, b = sorted(self.policy.DUPLICATE_PACKAGE_SOURCES[name])
 
-            def stanza(source):
-                return f"Source-Makefile: {source}\nPackage: {name}\n@@\n"
+            def stanza(name, source, fields="Depends: +libc\nProvides: @virtual\n"):
+                return f"Source-Makefile: {source}\nPackage: {name}\n{fields}@@\n"
 
-            for sources in ((a, b), (b, a), (a, a), (a, "package/elsewhere/Makefile"), (a, b, a)):
-                with self.subTest(sources=sources):
-                    path.write_bytes("".join(map(stanza, sources)).encode("ascii"))
-                    if set(sources) == {a, b} and len(sources) == 2:
-                        self.assertEqual(set(self.policy.parse_packageinfo(path)), {name})
-                    else:
-                        with self.assertRaisesRegex(ValueError, "duplicate package metadata"):
-                            self.policy.parse_packageinfo(path)
+            for name, (a, b) in cases.items():
+                changed = "package/elsewhere/Makefile"
+                for sources in ((a, b), (b, a), (a,), (b,), (changed,), (a, a),
+                                (a, changed), (changed, b), (a, b, a), (a, b, changed)):
+                    with self.subTest(name=name, sources=sources):
+                        path.write_bytes("".join(stanza(name, source) for source in sources).encode("ascii"))
+                        if set(sources) == {a, b} and len(sources) == 2:
+                            self.assertEqual(self.policy.parse_packageinfo(path), {name: {}})
+                        else:
+                            with self.assertRaisesRegex(ValueError, "duplicate package metadata"):
+                                self.policy.parse_packageinfo(path)
+                with self.subTest(name=name, malformed_second_record=True):
+                    path.write_bytes((stanza(name, a) + stanza(name, b, "Depends: +libc\nDepends: +test\n")).encode("ascii"))
+                    with self.assertRaisesRegex(ValueError, "duplicate Depends field"):
+                        self.policy.parse_packageinfo(path)
+            path.write_bytes((stanza("ath11k-firmware-other", firmware[0]) +
+                              stanza("ath11k-firmware-other", firmware[1])).encode("ascii"))
+            with self.assertRaisesRegex(ValueError, "duplicate package metadata"):
+                self.policy.parse_packageinfo(path)
+
+    def test_duplicate_package_selection_is_forbidden_and_pruned(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".config"
+            seed = Path(temporary) / "seed"
+            metadata = Path(temporary) / ".packageinfo"
+            for name, sources in self.policy.DUPLICATE_PACKAGE_SOURCES.items():
+                key = "CONFIG_PACKAGE_" + name
+                metadata.write_bytes("".join(
+                    f"Source-Makefile: {source}\nPackage: {name}\n@@\n"
+                    for source in sorted(sources)).encode("ascii"))
+                for value in ("y", "m"):
+                    with self.subTest(name=name, value=value):
+                        selection = f"{key}={value}\n".encode("ascii")
+                        self.assertIn(f"forbidden package selected: {name}",
+                                      self.policy.verify({key: value})["errors"])
+                        seed.write_bytes(selection)
+                        path.write_bytes(selection)
+                        for initialize in (False, True):
+                            with self.assertRaisesRegex(ValueError, "seed selects forbidden package"):
+                                self.policy.normalize(path, seed, metadata, initialize)
+                            self.assertEqual(path.read_bytes(), selection)
+                        seed.write_bytes(b"")
+                        self.policy.normalize(path, seed, metadata, False)
+                        self.assertEqual(self.policy.parse_config(path)[key], "n")
 
     def test_kernel_dependency_is_implicit_at_config_time(self):
         config = {"CONFIG_PACKAGE_test-module": "y"}
