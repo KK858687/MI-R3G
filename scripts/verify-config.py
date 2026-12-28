@@ -83,6 +83,7 @@ REQUIRED_RUNTIME_DEPENDENCIES = {
         uhttpd libustream-openssl openssl-util libuci libjson-c ubus uci
         netifd dnsmasq firewall4 odhcpd-ipv6only procd ddns-scripts
         ddns-scripts-services ddns-scripts-cloudflare ddns-scripts-dnspod
+        smartdns curl ca-bundle
     """.split()),
     "ddns-scripts": {"ddns-scripts-services"},
     "ddns-scripts-cloudflare": {"ddns-scripts", "curl"},
@@ -98,6 +99,10 @@ REQUIRED_FLAGS = {
     # CONFIG_NTPD and CONFIG_FEATURE_NTPD_SERVER when CUSTOM is disabled.
     "CONFIG_BUSYBOX_DEFAULT_NTPD": "y",
     "CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER": "y",
+    **dict.fromkeys(("CONFIG_BUSYBOX_DEFAULT_" + applet for applet in (
+        "FLOCK", "CROND", "CRONTAB", "NSLOOKUP", "FEATURE_NSLOOKUP_BIG",
+        "IP", "FEATURE_IP_ROUTE", "TIMEOUT", "SHA256SUM",
+    )), "y"),
     "CONFIG_IPV6": "y",
     "CONFIG_NAND_SUPPORT": "y",
     "CONFIG_TARGET_ROOTFS_SQUASHFS": "y",
