@@ -319,7 +319,9 @@ test('Cloudflare and classic DNSPod preserve native host@zone domains and derive
   assert.match(domain, /strchr\(domain,\s*'@'\)/);
   assert.match(domain, /strchr\(at \+ 1,\s*'@'\)/, 'Multiple @ signs must be rejected.');
   assert.match(domain, /dns_rule_domain\(at \+ 1\)/);
-  assert.match(domain, /snprintf\(host,\s*254,\s*"%s%s%s"/);
+  assert.match(domain, /\(domain_length = strlen\(domain\)\) > 253/);
+  assert.match(domain, /if \(at == domain\)\s*\{[\s\S]*?memcpy\(host,\s*at \+ 1,\s*domain_length\)/);
+  assert.match(domain, /memcpy\(host,\s*domain,\s*domain_length \+ 1\);\s*host\[record_length\] = '\.'/);
   assert.match(prepare, /ddns_domain_host\(domain,\s*!strcmp\(provider_id,\s*"cloudflare"\)\s*\|\|\s*!strcmp\(provider_id,\s*"dnspod"\),\s*host\)/);
   assert.match(prepare, /if \(!\*lookup\) lookup = host/);
   assert.match(prepare, /set_option\(ctx,\s*section,\s*"lookup_host",\s*lookup,\s*e\)/);

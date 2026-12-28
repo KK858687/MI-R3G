@@ -84,15 +84,16 @@ class BuildPolicyTests(unittest.TestCase):
         # Kconfig, NOT this fixture, must still establish the actual dependency
         # closure on Linux. Here we test the literal reviewed seed contract only.
         report = self.policy.verify({**self.policy.REQUIRED_FLAGS,
-                                     **{"CONFIG_PACKAGE_" + p: "y" for p in self.policy.REQUIRED_PACKAGES}, **seed}, seed=seed)
+                                     **{"CONFIG_PACKAGE_" + p: "y" for p in self.policy.REQUIRED_CONFIG_PACKAGES}, **seed}, seed=seed)
         self.assertTrue(report["ok"], report["errors"])
 
     def test_permanent_configuration_conflicts_are_rejected(self):
         good = {**self.policy.REQUIRED_FLAGS,
-                **{"CONFIG_PACKAGE_" + p: "y" for p in self.policy.REQUIRED_PACKAGES}}
+                **{"CONFIG_PACKAGE_" + p: "y" for p in self.policy.REQUIRED_CONFIG_PACKAGES}}
         for key, value in [("CONFIG_USE_APK", "y"), ("CONFIG_SIGNATURE_CHECK", "n"),
                            ("CONFIG_PACKAGE_luci-base", "m"), ("CONFIG_PACKAGE_rpcd", "y"),
                            ("CONFIG_PACKAGE_kmod-mediatek-hnat", "y"),
+                           ("CONFIG_PACKAGE_kmod-dsa-rtl837x", "m"),
                            ("CONFIG_PACKAGE_firewall4", "m"), ("CONFIG_PACKAGE_kmod-nft-offload", "n"),
                            ("CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-3g-v2", "y")]:
             with self.subTest(key=key):
@@ -140,14 +141,50 @@ class BuildPolicyTests(unittest.TestCase):
     def test_description_text_cannot_replace_package_dependency_or_origin(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / ".packageinfo"
-            path.write_text("Source-Makefile: package/test/Makefile\nPackage: test\n"
-                            "Depends: +libc\nRepository: base\nDescription: sample\n"
-                            "Repository: untrusted\nDepends: +wrong\nPackage: not-real\n@@\n"
-                            "Package: next\nDepends: +test\n@@\n", encoding="utf-8")
+            path.write_bytes(b"Source-Makefile: package/test/Makefile\nPackage: test\n"
+                             b"Depends: +libc\nRepository: base\nDescription: It\xa1\xafs\n"
+                             b"Repository: untrusted\nDepends: +wrong\nPackage: not-real\n@@\n"
+                             b"Config:\n\t# \xa1\xaf\nPackage: also-not-real\n@@\n"
+                             b"Package: next\nDepends: +test\n@@\n")
             parsed = self.policy.parse_packageinfo(path)
             self.assertEqual(set(parsed), {"test", "next"})
             self.assertEqual(parsed["test"]["Depends"], "+libc")
             self.assertEqual(parsed["test"]["Repository"], "base")
+
+    def test_non_ascii_package_policy_fields_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".packageinfo"
+            for line in (b"Package: bad\xa1", b"Depends: libc\xa1", b"Provides: libc\xa1",
+                         b"Repository: base\xa1", b"Source-Makefile: bad\xa1/Makefile"):
+                with self.subTest(line=line), self.assertRaises(ValueError):
+                    path.write_bytes(b"Package: test\n" + line + b"\n@@\n")
+                    self.policy.parse_packageinfo(path)
+
+    def test_only_the_two_known_sources_may_duplicate_the_unused_driver(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".packageinfo"
+            name = "kmod-dsa-rtl837x"
+            a, b = sorted(self.policy.DUPLICATE_PACKAGE_SOURCES[name])
+
+            def stanza(source):
+                return f"Source-Makefile: {source}\nPackage: {name}\n@@\n"
+
+            for sources in ((a, b), (b, a), (a, a), (a, "package/elsewhere/Makefile"), (a, b, a)):
+                with self.subTest(sources=sources):
+                    path.write_bytes("".join(map(stanza, sources)).encode("ascii"))
+                    if set(sources) == {a, b} and len(sources) == 2:
+                        self.assertEqual(set(self.policy.parse_packageinfo(path)), {name})
+                    else:
+                        with self.assertRaisesRegex(ValueError, "duplicate package metadata"):
+                            self.policy.parse_packageinfo(path)
+
+    def test_kernel_dependency_is_implicit_at_config_time(self):
+        config = {"CONFIG_PACKAGE_test-module": "y"}
+        self.assertEqual(self.policy.audit_dependencies(config, {"test-module": {"Depends": "+kernel"}}), (1, []))
+        self.assertIn("unexpected package metadata for implicit package: kernel",
+                      self.policy.audit_package_origins(config, {"kernel": {}}))
+        self.assertNotIn("CONFIG_PACKAGE_kernel", self.policy.parse_config(ROOT / "config/r3g.config"))
+        self.assertIn("kernel", self.policy.REQUIRED_PACKAGES)
 
     def test_virtual_conditional_dependency_closure(self):
         config = {"CONFIG_PACKAGE_consumer": "y", "CONFIG_PACKAGE_provider": "y", "CONFIG_IPV6": "y"}
