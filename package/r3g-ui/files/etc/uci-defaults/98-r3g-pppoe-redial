@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+umask 077
+
+# LEDE applies these defaults before cron starts. crontab also signals an
+# already running BusyBox crond when the package is installed on a device.
+cron_dir=/etc/crontabs
+entry='* * * * * /usr/sbin/r3g-pppoe-redial # r3g-ui:pppoe-redial'
+root="$cron_dir/root"
+[ ! -L "$cron_dir" ] || exit 1
+mkdir -p "$cron_dir"
+[ ! -L "$root" ] && { [ ! -e "$root" ] || [ -f "$root" ]; } || exit 1
+if [ ! -f "$root" ] || ! grep -Fqx "$entry" "$root"; then
+	tmp=$(mktemp /tmp/r3g-redial-cron.XXXXXX)
+	trap 'rm -f "$tmp"' EXIT
+	trap 'exit 1' HUP INT TERM
+	# Normalize a missing final newline so the last existing job stays a job.
+	if [ -f "$root" ]; then awk '{ print }' "$root" > "$tmp"; fi
+	printf '%s\n' "$entry" >> "$tmp"
+	crontab -c "$cron_dir" "$tmp"
+fi

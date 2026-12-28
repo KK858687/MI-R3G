@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# On a new installation 95-r3g-ui already installs the 120 second limit.
+# On upgrade, change only the previous project default on the R3G listener.
+set -eu
+umask 077
+
+# An absolute UCI package path bypasses the system delta directory. In this
+# mode a successful set writes the committed file directly.
+main=/etc/config/uhttpd.main
+[ "$(uci -q get "$main")" = uhttpd ] &&
+	[ "$(uci -q get "$main.json_script")" = /etc/r3g-ui/headers.json ] &&
+	[ "$(uci -q get "$main.cgi_prefix")" = /cgi-bin ] &&
+	[ "$(uci -q get "$main.home")" = /www ] &&
+	[ "$(uci -q get "$main.script_timeout")" = 30 ] || exit 0
+
+if ! uci set "$main.script_timeout=120"; then
+	logger -t r3g-ui 'Cannot commit CGI timeout migration'
+	exit 1
+fi
+
+# On boot the listener has yet to start. An online package upgrade must
+# also ask a running listener to reread the configuration.
+if /etc/init.d/uhttpd running && ! /etc/init.d/uhttpd reload; then
+	logger -t r3g-ui 'CGI timeout was committed; restart uhttpd to activate it'
+fi
+exit 0

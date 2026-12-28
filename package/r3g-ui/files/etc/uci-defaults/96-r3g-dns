@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+umask 077
+
+# LEDE ships dnsmasq with 8192. Keep other configured sizes and values
+# saved through the R3G DNS page; replace the inherited package default.
+main='dhcp.@dnsmasq[0]'
+[ "$(uci -q get "$main")" = dnsmasq ] || exit 1
+if ! uci -q get "$main.r3g_dns_enabled" >/dev/null; then
+	case "$(uci -q get "$main.cachesize" || :)" in
+		''|8192) uci set "$main.cachesize=1500"; uci commit dhcp ;;
+	esac
+fi
+
+# Preserve other root jobs. Use the same directory as the LEDE cron service;
+# on first boot the service has not yet created its spool symlink. BusyBox
+# crontab also notifies a running crond. The updater skips disabled/empty lists.
+cron_dir=/etc/crontabs
+mkdir -p "$cron_dir"
+entry='0 4 * * * /usr/sbin/r3g-dns-filter refresh 2>&1 | logger -t r3g-dns-filter'
+root="$cron_dir/root"
+[ ! -L "$root" ] && { [ ! -e "$root" ] || [ -f "$root" ]; } || exit 1
+if [ ! -f "$root" ] || ! grep -Fqx "$entry" "$root"; then
+	tmp=$(mktemp /tmp/r3g-dns-cron.XXXXXX)
+	trap 'rm -f "$tmp"' EXIT
+	trap 'exit 1' HUP INT TERM
+	if [ -f "$root" ]; then awk '{ print }' "$root" > "$tmp"; fi
+	printf '%s\n' "$entry" >> "$tmp"
+	crontab -c "$cron_dir" "$tmp"
+fi

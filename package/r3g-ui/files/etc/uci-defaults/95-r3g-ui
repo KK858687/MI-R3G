@@ -4,6 +4,15 @@
 umask 077
 . /lib/functions.sh
 
+# Installed UCI defaults can run again on a package or firmware upgrade. The
+# management markers identify a configured R3G listener; preserve its settings
+# and leave changes for existing installations to versioned migrations.
+if [ "$(uci -q get /etc/config/uhttpd.main.json_script)" = /etc/r3g-ui/headers.json ] &&
+   [ "$(uci -q get /etc/config/uhttpd.main.cgi_prefix)" = /cgi-bin ] &&
+   [ "$(uci -q get /etc/config/uhttpd.main.home)" = /www ]; then
+	exit 0
+fi
+
 uci_set() {
 	uci set "$1" || { logger -t r3g-ui 'Cannot write required secure defaults'; exit 1; }
 }
@@ -68,7 +77,7 @@ uci_set 'uhttpd.main.no_symlinks=1'
 uci_set 'uhttpd.main.rfc1918_filter=1'
 uci_set 'uhttpd.main.max_requests=2'
 uci_set 'uhttpd.main.max_connections=16'
-uci_set 'uhttpd.main.script_timeout=30'
+uci_set 'uhttpd.main.script_timeout=120'
 uci_set 'uhttpd.main.network_timeout=15'
 uci_set 'uhttpd.main.http_keepalive=10'
 uci_set 'uhttpd.main.tcp_keepalive=1'
