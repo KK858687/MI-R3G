@@ -45,6 +45,7 @@ class Node {
       this.children.push(child);
     }
   }
+  prepend(child) { this.insertBefore(child, this.children[0]); }
   insertBefore(child, reference) {
     if (child.parentNode) child.remove();
     const index = reference ? this.children.indexOf(reference) : -1;
@@ -77,6 +78,10 @@ class Node {
     return this.attributes.get(name) ?? null;
   }
   hasAttribute(name) { return this.getAttribute(name) !== null; }
+  closest(selector) {
+    for (let node = this; node; node = node.parentNode) if (node.matches(selector)) return node;
+    return null;
+  }
   removeAttribute(name) {
     name = String(name).toLowerCase();
     this.attributes.delete(name);
@@ -112,6 +117,11 @@ class Node {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   focus() { if (!this.disabled) this.ownerDocument.activeElement = this; }
+  blur() {
+    if (this.ownerDocument.activeElement !== this) return;
+    this.ownerDocument.activeElement = this.ownerDocument.body;
+    void this.emit('blur', { bubbles: false });
+  }
   addEventListener(name, fn, options = {}) {
     if (!this.listeners.has(name)) this.listeners.set(name, []);
     this.listeners.get(name).push({ fn, once: options.once });
@@ -158,8 +168,10 @@ function documentOf(source) {
   return document;
 }
 
-function harness({ demo = false, fetchImpl, modal = false } = {}) {
-  const document = documentOf(html), calls = [], timers = new Map(), confirmations = [];
+function harness({ demo = false, fetchImpl, modal = false, dns = false } = {}) {
+  // The minimal parser needs explicit closing tags for inline SVG in the navigation.
+  const document = documentOf(dns ? html.replace(/<(path|circle|rect)\b([^>]*?)\/>/g, '<$1$2></$1>') : html);
+  const calls = [], timers = new Map(), confirmations = [];
   let now = 1800000000000, serial = 0;
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
   const window = new Node('#window', document);
@@ -185,10 +197,10 @@ function harness({ demo = false, fetchImpl, modal = false } = {}) {
   });
   const names = ['state', 'ApiError', 'bindEvents', 'api', 'bootstrap', 'showAuth', 'login', 'navigate', 'loadConfiguration',
     'renderNetwork', 'collectNetwork', 'renderIPv6', 'collectIPv6', 'renderRouteTables', 'renderWifi', 'collectWifi',
-    'renderDhcpServers', 'collectDhcpServers', 'renderDhcpStatic', 'collectDhcpStatic',
+    'renderDhcpServers', 'collectDhcpServers', 'renderDhcpStatic', 'collectDhcpStatic', 'renderDns',
     'renderDhcpBlacklist', 'collectDhcpBlacklist', 'renderStaticRoutes', 'collectRoutes', 'appendLease',
     'renderSystem', 'collectSystem', 'renderFirewall', 'renderStatus', 'formatLocalTime', 'validConfig', 'validAdminPassword',
-    'syncWriteAccess', 'writeBlocked', 'saveConfiguration', 'savePassword',
+    'syncWriteAccess', 'writeBlocked', 'saveConfiguration', 'savePassword', 'configSummary',
     'reboot', 'demoData', 'finishDialog'];
   const startup = '  createCharts();\n  bindEvents();\n  void bootstrap();';
   assert(source.includes(startup), 'Update the test-only bootstrap boundary if startup changes');
@@ -389,24 +401,329 @@ test('an incomplete password rotation response requires login instead of reusing
 test('network collection matches DNS limits and never clears hidden PPP credentials', async () => {
   const h = harness(); ready(h, 'network');
   h.$('wan-proto').value = 'pppoe'; h.$('wan-username').value = 'provider-user';
+  await h.$('wan-proto').emit('change');
   h.$('wan-password-clear').checked = true; await h.$('wan-password-clear').emit('change');
   assert.equal(h.f.collectNetwork().wan.password_clear, true);
   h.$('wan-proto').value = 'dhcp'; await h.$('wan-proto').emit('change');
   assert.equal(h.$('wan-password-clear').disabled, true);
   assert.equal(h.f.collectNetwork().wan.password_clear, false);
-  for (const dns of ['1.1.1.1,1.1.1.1', '1.1.1.1,8.8.8.8,9.9.9.9,223.5.5.5']) {
-    h.$('wan-dns').value = dns;
-    assert.throws(() => h.f.collectNetwork(), /最多 3 个/);
-  }
-  h.$('wan-dns').value = '1.1.1.1,2001:db8::1';
-  assert.equal(h.f.collectNetwork().wan.dns.length, 2);
+  const primary = h.$('wan-dns');
+  const dns = primary.closest('[data-dns-address-list]');
+  const inputs = () => dns.querySelectorAll('input');
+  primary.value = '1.1.1.1,8.8.8.8';
+  assert.throws(() => h.f.collectNetwork(), /DNS/);
+  primary.value = '1.1.1.1';
+  if (inputs().length === 1) await dns.querySelector('[data-dns-add]').emit('click');
+  const second = inputs()[1];
+  second.value = '1.1.1.1';
+  assert.throws(() => h.f.collectNetwork(), /DNS/);
+  second.value = '2001:db8::1';
+  for (const input of inputs().slice(2)) input.value = '';
+  assert.deepEqual(copy(h.f.collectNetwork().wan.dns), ['1.1.1.1', '2001:db8::1']);
+  h.$('wan-peerdns').checked = false;
+  primary.value = second.value = '';
+  assert.throws(() => h.f.collectNetwork(), /至少一个自定义 DNS/);
+  primary.value = '1.1.1.1';
   h.$('lan-netmask').value = '255.255.255.254';
   assert.throws(() => h.f.collectNetwork(), /\/30/);
   assert.equal(h.$('network-lan').hidden, false, 'Validation should expose the field on its tab');
 });
 
+test('PPPoE picker changes only count on confirmation and the summary never displays credentials', async () => {
+  const h = harness({ dns: true });
+  ready(h, 'network');
+  h.$('wan-proto').value = 'pppoe';
+  await h.$('wan-proto').emit('change');
+  h.$('wan-redial-enabled').checked = true;
+  await h.$('wan-redial-enabled').emit('change');
+  h.f.state.dirty.clear();
+  const clock = h.$('wan-redial-time');
+  clock.value = '04:30';
+  assert.equal(h.$('wan-redial-picker').disabled, false);
+  await h.$('wan-redial-picker').emit('click');
+  assert.equal(h.$('wan-redial-options').hidden, false);
+  h.$('wan-redial-hour').value = '07';
+  await h.$('wan-redial-hour').emit('change');
+  h.$('wan-redial-minute').value = '25';
+  await h.$('wan-redial-minute').emit('input');
+  assert.equal(h.f.state.dirty.has('network'), false);
+  assert.equal(clock.value, '04:30');
+  assert.equal(h.$('wan-redial-apply').disabled, false);
+  await h.$('wan-redial-apply').emit('click');
+  assert.equal(clock.value, '07:25');
+  assert.equal(h.f.state.dirty.has('network'), true);
+  const payload = { lan: {}, wan: { proto: 'pppoe', mtu: null, redial_enabled: true, redial_time: clock.value, password: 'dummy-example' } };
+  const summary = h.f.configSummary('network', payload).join(' ');
+  assert.match(summary, /MTU：自动（1492）.*定时重拨：每日 07:25.*更新宽带密码/);
+  assert.doesNotMatch(summary, /dummy-example/);
+  payload.wan.proto = 'dhcp';
+  assert.doesNotMatch(h.f.configSummary('network', payload).join(' '), /重拨|密码|dummy-example/);
+});
+
+test('all four upstream fields switch to URL in DoH mode and back to text in multi mode', async () => {
+  const h = harness(); ready(h, 'dns');
+  h.$('dns-enabled').checked = true;
+  for (const [mode, type] of [['doh', 'url'], ['multi', 'text']]) {
+    h.$('dns-mode').value = mode;
+    await h.$('dns-mode').emit('change');
+    for (const id of ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4']) {
+      assert.equal(h.$(id).type, type, `${id} in ${mode}`);
+      assert.equal(h.$(id).disabled, false);
+      assert.match(h.$(`${id}-help`).textContent, mode === 'doh' ? /HTTPS 上游 URL/ : /单播 IPv4 或 IPv6 地址/);
+    }
+  }
+  assert.equal(h.calls.length, 0);
+});
+
+test('DNS subscriptions save immediately while the list footer saves only custom domain edits', async () => {
+  const lists = ['blacklist', 'whitelist'];
+  let saved;
+  const h = harness({ dns: true, modal: true, fetchImpl: ({ action, method, body }) => {
+    assert.equal(action, 'dns');
+    if (method === 'GET') return reply(copy(saved));
+    assert.equal(method, 'POST');
+    assert([...h.timers.values()].some(timer => timer.delay === 90000));
+    saved = { ...saved, ...copy(body) };
+    for (const list of lists) {
+      const key = list + '_subscriptions';
+      saved[key] = saved[key].map(row => ({ count: null, updated_at: null, ...row }));
+      saved[list + '_urls'] = saved[key].filter(row => row.enabled).map(row => row.url);
+    }
+    return reply({ applied: true });
+  } });
+  const existing = { name: 'Keep', enabled: true, url: 'https://example.org/keep.txt' };
+  saved = { ...copy(h.f.demoData().dns), enabled: true, mode: 'multi',
+    upstreams: ['223.5.5.5', '1.1.1.1'], blacklist_domains: ['saved.example.com'],
+    whitelist_subscriptions: [{ ...existing, count: 12, updated_at: 1800000000 }], whitelist_urls: [existing.url] };
+  h.f.state.view = 'dns';
+  await h.f.loadConfiguration('dns');
+  assert(h.f.state.ready.has('dns'), h.$('notice-text').textContent);
+  const primary = h.$('dns-primary');
+  primary.value = '9.9.9.9';
+  await primary.emit('input');
+  await h.$('dns-tab-lists').emit('click');
+  const domains = h.$('dns-blacklist-domains');
+  domains.value = 'custom.example.com';
+  await domains.emit('input');
+  const posts = () => h.calls.filter(call => call.method === 'POST');
+  const whitelistDraft = h.$('dns-whitelist-subscription-name');
+  await h.$('dns-add-whitelist-subscription').emit('click');
+  whitelistDraft.value = 'Unsaved whitelist';
+
+  async function verifyWrite(number, domainsExpected) {
+    await turn();
+    assert.equal(posts().length, number, `Expected DNS POST #${number}: ${h.$('notice-text').textContent}`);
+    assert.deepEqual(posts().at(-1).body.whitelist_subscriptions[0], existing,
+      'Preserve the other subscription and omit read-only rule count and timestamp.');
+    assert.equal(saved.primary, '223.5.5.5', 'The DNS setting remains at its saved value.');
+    assert.deepEqual(saved.blacklist_domains, domainsExpected);
+    assert.equal(primary.value, '9.9.9.9', 'Other actions preserve unsaved settings in the editor.');
+    assert.equal(domains.value, 'custom.example.com');
+  }
+
+  for (const list of lists) {
+    if (list === 'whitelist') {
+      assert.equal(whitelistDraft.value, 'Unsaved whitelist');
+      await h.$('dns-whitelist-subscription-cancel').emit('click');
+    }
+    const key = list + '_subscriptions';
+    const index = saved[key].length;
+    const start = posts().length;
+    const action = name => {
+      const control = h.$(`dns-${list}-subscriptions`).querySelectorAll(`[data-dns-subscription-action="${name}"]`)[index];
+      assert(control, `${list} ${name}`);
+      return control;
+    };
+    const stage = h.$(`dns-${list}-subscription-stage`);
+    const name = h.$(`dns-${list}-subscription-name`);
+    await h.$(`dns-add-${list}-subscription`).emit('click');
+    assert.equal(stage.disabled, false, `${list}: ${h.$('notice-text').textContent}`);
+    name.value = 'Subscription';
+    h.$(`dns-${list}-subscription-url`).value = `https://example.com/${list}.txt`;
+    assert.equal(posts().length, start);
+    await stage.emit('click');
+    await verifyWrite(start + 1, ['saved.example.com']);
+    assert.equal(saved[key][index].enabled, true);
+    assert.equal(saved[key][index].name, 'Subscription');
+
+    await action('edit').emit('click');
+    name.value = 'Renamed';
+    await stage.emit('click');
+    await verifyWrite(start + 2, ['saved.example.com']);
+    assert.equal(saved[key][index].name, 'Renamed');
+
+    await action('toggle').emit('click');
+    await verifyWrite(start + 3, ['saved.example.com']);
+    assert.equal(saved[key][index].enabled, false);
+
+    const cancelling = action('delete').emit('click');
+    assert(h.f.state.dialogOpen);
+    h.f.finishDialog(false);
+    await cancelling;
+    await verifyWrite(start + 3, ['saved.example.com']);
+    const deleting = action('delete').emit('click');
+    assert(h.f.state.dialogOpen);
+    h.f.finishDialog(true);
+    await deleting;
+    await verifyWrite(start + 4, ['saved.example.com']);
+    assert.equal(saved[key].length, index);
+  }
+
+  await h.$('dns-save-domains').emit('click');
+  await verifyWrite(9, ['custom.example.com']);
+  assert.deepEqual(lists.map(list => saved[list + '_subscriptions'].length), [0, 1]);
+
+  await h.$('dns-add-whitelist-subscription').emit('click');
+  whitelistDraft.value = 'Another unsaved name';
+  domains.value = '*invalid-domain';
+  await domains.emit('input');
+  await h.$('dns-tab-settings').emit('click');
+  await h.$('dns-form').emit('submit', { submitter: h.$('dns-save-settings') });
+  assert.equal(posts().length, 10);
+  assert.equal(saved.primary, '9.9.9.9');
+  assert.deepEqual(saved.blacklist_domains, ['custom.example.com']);
+  assert.equal(domains.value, '*invalid-domain');
+  assert.equal(whitelistDraft.value, 'Another unsaved name');
+  assert.equal(h.$('dns-panel-settings').querySelector('.save-bar').classList.contains('has-changes'), false);
+  assert.equal(h.$('dns-panel-lists').querySelector('.save-bar').classList.contains('has-changes'), true);
+});
+
+test('DNS refresh posts only the selected subscription and retains other edits', async () => {
+  const row = (name, count) => ({ name, count, enabled: true, url: `https://example.com/${name}.txt`, updated_at: 1700000000 });
+  const first = row('First', 5);
+  const second = row('Second', 10);
+  let saved;
+  const h = harness({ dns: true, fetchImpl: ({ action, method, body }) => {
+    if (method === 'GET' && action === 'dns') return reply(copy(saved));
+    assert.equal(action, 'dns.refresh');
+    assert.equal(method, 'POST');
+    assert.deepEqual(body, { list: 'blacklist', url: first.url });
+    assert([...h.timers.values()].some(timer => timer.delay === 130000));
+    saved.blacklist_subscriptions[0].count = 23;
+    saved.blacklist_subscriptions[0].updated_at++;
+    return reply({ updated: true });
+  } });
+  saved = { ...copy(h.f.demoData().dns), enabled: true, mode: 'multi', blacklist_subscriptions: [first, second] };
+  h.f.state.view = 'dns';
+  await h.f.loadConfiguration('dns');
+  assert(h.f.state.ready.has('dns'));
+  h.$('dns-mode').value = 'udp';
+  await h.$('dns-mode').emit('change');
+  await h.$('dns-tab-lists').emit('click');
+  h.$('dns-blacklist-domains').value = 'draft.example.com';
+  const table = h.$('dns-blacklist-subscriptions');
+  await table.querySelectorAll('[data-dns-subscription-action="edit"]')[1].emit('click');
+  const name = h.$('dns-blacklist-subscription-name');
+  name.value = 'Unsaved name';
+  const button = table.querySelector('[data-dns-subscription-action="refresh"]');
+  assert.equal(button.disabled, false);
+  await button.emit('click');
+  assert.deepEqual(h.calls.map(call => [call.action, call.method]), [['dns', 'GET'], ['dns.refresh', 'POST'], ['dns', 'GET']]);
+  assert.match(table.textContent, /23/);
+  assert.equal(name.value, 'Unsaved name');
+  assert.equal(h.$('dns-mode').value, 'udp');
+  assert.equal(h.$('dns-blacklist-domains').value, 'draft.example.com');
+});
+
+test('DNS preserves drafts and prevents repeated writes when the save cannot be verified', async () => {
+  let saved;
+  let posted = false;
+  const h = harness({ dns: true, fetchImpl: ({ action, method }) => {
+    assert.equal(action, 'dns');
+    if (method === 'GET') return reply(posted ? {} : copy(saved));
+    assert.equal(method, 'POST');
+    posted = true;
+    return reply({ applied: true });
+  } });
+  saved = copy(h.f.demoData().dns);
+  h.f.state.view = 'dns';
+  await h.f.loadConfiguration('dns');
+  assert(h.f.state.ready.has('dns'));
+  await h.$('dns-tab-lists').emit('click');
+  const draft = h.$('dns-blacklist-domains');
+  draft.value = 'draft.example.com';
+  await draft.emit('input');
+  const save = h.$('dns-save-domains');
+  await save.emit('click');
+  assert.deepEqual(h.calls.map(call => call.method), ['GET', 'POST', 'GET']);
+  assert.equal(draft.value, 'draft.example.com');
+  assert.equal(h.f.state.ready.has('dns'), false);
+  assert.equal(save.disabled, true);
+  await save.emit('click');
+  assert.equal(h.calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('DNS confirmed removal of a saved forward rule or override keeps other drafts', async () => {
+  const rules = [{ domain: 'forward.example.com', mode: 'forward', target: 'default' }];
+  const overrides = [{ domain: 'override.example.com', ip: '192.0.2.10' }];
+  let saved;
+  const h = harness({ dns: true, modal: true, fetchImpl: ({ action, method, body }) => {
+    assert.equal(action, 'dns');
+    if (method === 'GET') {
+      assert([...h.timers.values()].some(timer => timer.delay === 12000));
+      return reply(copy(saved));
+    }
+    assert.equal(method, 'POST');
+    assert([...h.timers.values()].some(timer => timer.delay === 90000));
+    assert.deepEqual(body.blacklist_domains, []);
+    assert.notEqual(body.primary, '9.9.9.9');
+    saved = { ...saved, ...body };
+    return reply({ applied: true });
+  } });
+  saved = { ...copy(h.f.demoData().dns), mode: 'multi', primary: '1.1.1.1', secondary: '', upstreams: ['1.1.1.1'],
+    blacklist_domains: [], rules, overrides };
+  h.f.state.view = 'dns';
+  await h.f.loadConfiguration('dns');
+  assert(h.f.state.ready.has('dns'), h.$('notice-text').textContent);
+  const primary = h.$('dns-primary');
+  const domains = h.$('dns-blacklist-domains');
+  primary.value = '9.9.9.9';
+  domains.value = 'draft.example.com';
+  await primary.emit('input');
+  await domains.emit('input');
+  for (const [id, field] of [['dns-rules-body', 'rules'], ['dns-overrides-body', 'overrides']]) {
+    const removal = h.$(id).querySelector('button').emit('click');
+    assert(h.f.state.dialogOpen);
+    h.f.finishDialog(true);
+    await removal;
+    await turn();
+    assert.deepEqual(saved[field], []);
+    assert.equal(h.$(id).querySelector('button'), null);
+    assert.equal(primary.value, '9.9.9.9');
+    assert.equal(domains.value, 'draft.example.com');
+  }
+  assert.deepEqual(h.calls.map(call => call.method), ['GET', 'POST', 'GET', 'POST', 'GET']);
+});
+
+test('lease icon buttons retain action names and editing reuses the selected row', async () => {
+  const h = harness(); ready(h, 'dhcp-static');
+  const { row, name } = h.f.state.leaseRows[0];
+  const original = name.value;
+  const buttons = row.querySelectorAll('button');
+  const [toggle, ...icons] = buttons;
+  assert.equal(toggle.classList.contains('table-status-toggle'), true);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(toggle.getAttribute('aria-label'), '停用 静态租约状态');
+  assert.equal(toggle.querySelector('.row-icon-label').textContent, '停用');
+  assert.equal(toggle.querySelector('svg'), null);
+  assert.deepEqual(icons.map(b => b.dataset.rowIcon), ['编辑', '删除']);
+  for (const button of icons) {
+    assert.equal(button.querySelector('svg').getAttribute('aria-hidden'), 'true');
+    assert.ok(button.querySelector('svg path').getAttribute('d'));
+    assert.equal(button.querySelector('.row-icon-label').textContent, button.dataset.rowIcon);
+    assert.ok((button.getAttribute('aria-label') || button.textContent).includes(button.dataset.rowIcon));
+  }
+  await buttons[1].emit('click');
+  assert.ok(row.querySelector('input') === name);
+  name.value = 'cancelled';
+  await row.querySelectorAll('button').find(button => button.textContent === '取消').emit('click');
+  assert.equal(name.value, original);
+  assert.equal(row.querySelector('input'), null);
+  assert.equal(h.calls.length, 0);
+});
+
 test('DHCP lease limits, duration, and hostname validation match the CGI contract', async () => {
-  const h = harness(); ready(h, 'dhcp');
+  const h = harness({ demo: true, dns: true }); ready(h, 'dhcp');
   const serverLease = h.f.state.dhcpServerRows[0].leasetime;
   for (const duration of ['infinite', '30s', '1w', '31d', '0h', '43201m']) {
     serverLease.value = duration;
@@ -416,13 +733,19 @@ test('DHCP lease limits, duration, and hostname validation match the CGI contrac
     serverLease.value = duration;
     assert.equal(h.f.collectDhcpServers().servers[0].leasetime, duration);
   }
-  ready(h, 'dhcp-static');
-  h.f.state.leaseRows[0].name.value = '中文名称';
-  assert.throws(() => h.f.collectDhcpStatic(), /英文字母/);
-  h.f.state.leaseRows[0].name.value = 'NAS-1';
-  while (h.f.state.leaseRows.length < 64) h.f.appendLease();
+  const data = ready(h, 'dhcp-static');
+  const { row } = h.f.state.leaseRows[0];
+  await row.querySelector('[data-row-icon="编辑"]').emit('click');
+  row.querySelector('input').value = '中文名称';
+  await row.querySelector('[data-row-icon="更新条目"]').emit('click');
+  assert.match(h.$('notice-text').textContent, /英文字母/);
+  await row.querySelector('[data-row-icon="取消"]').emit('click');
+  const full = { ...data, leases: Array.from({ length: 64 }, (_, i) => ({ ...data.leases[0],
+    id: `lease_${i}`, ip: `192.168.8.${i + 20}`, mac: '02:11:22:33:44:' + i.toString(16).padStart(2, '0') })) };
+  h.f.renderDhcpStatic(full);
   await h.$('add-lease').emit('click');
   assert.equal(h.f.state.leaseRows.length, 64);
+  assert.equal(h.f.state.inlineEditors['dhcp-static'], undefined);
   assert.match(h.$('notice-text').textContent, /64 条/);
   assert.equal(h.calls.length, 0);
 });
@@ -452,12 +775,16 @@ test('Wi-Fi payloads omit read-only fields, enforce open-network acknowledgement
 
 test('demo DHCP save/add and ordinary configuration saves are immediate local-only actions', async () => {
   for (const key of ['dhcp', 'dhcp-static', 'firewall', 'system']) {
-    const h = harness({ demo: true }); ready(h, key);
+    const h = harness({ demo: true, dns: true }); ready(h, key);
     if (key === 'dhcp') h.f.state.dhcpServerRows[0].leasetime.value = '2h';
     if (key === 'dhcp-static') {
       await h.$('add-lease').emit('click');
-      const lease = h.f.state.leaseRows.at(-1);
+      const lease = h.f.state.inlineEditors['dhcp-static'];
+      assert.equal(h.f.state.leaseRows.length, 1);
       lease.name.value = 'NAS-2'; lease.mac.value = '24:5E:BE:82:41:A2'; lease.ip.value = '192.168.8.12';
+      await lease.row.querySelector('[data-row-icon="加入列表"]').emit('click');
+      assert.equal(h.f.state.leaseRows.length, 2, h.$('notice-text').textContent);
+      assert.equal(h.f.demoData().dhcp.leases.length, 1, 'Adding a lease stages it until the form is saved.');
     }
     await h.$(key + '-form').emit('submit');
     assert.equal(h.$(key + '-form').querySelector('button[type="submit"]').textContent, '保存');
@@ -548,7 +875,8 @@ test('status formats Unix seconds and never labels boot-enabled firewall as runn
   assert.equal(h.f.formatLocalTime(1e100), '—');
   h.f.renderFirewall({ enabled: true });
   assert.match(h.$('firewall-enabled').textContent, /开机启用/);
-  assert.match(h.$('firewall-enabled').textContent, /不代表当前运行状态/);
+  assert.doesNotMatch(h.$('firewall-enabled').textContent, /正在运行|运行中/);
+  assert.match(html, /id="firewall-enabled"[^]*?开机设置不反映当前运行状态。/);
 });
 
 test('configuration save posts immediately and a later session reset ignores its completion', async () => {

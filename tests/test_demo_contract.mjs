@@ -41,6 +41,11 @@ function demoHarness() {
 const apiAction = (app, view) => app.configAction(view);
 function postPayload(view, data) {
   switch (view) {
+    case 'dns': {
+      const { upstream_port, ...settings } = copy(data);
+      assert.equal(upstream_port, 6053);
+      return settings;
+    }
     case 'ddns': return { services: [] };
     case 'nat': return { rules: [], dmz: copy(data.dmz) };
     case 'static-routes': return { routes: copy(data.routes) };
@@ -122,6 +127,7 @@ test('every CONFIG_VIEWS page has a local GET fixture and shape-correct in-memor
     }
     assert.equal(result.applied, true, `Demo POST for ${view} must acknowledge an in-memory apply.`);
     const reread = await app.api(action);
+    if (view === 'dns') assert.equal(reread.upstream_port, 6053);
     assert.equal(app.validConfig(schemaView, reread), true,
       `The in-memory ${view} fixture must remain schema-correct after POST.`);
     assert.equal(fetchCalls(), 0);
@@ -228,9 +234,10 @@ test('demo NTP sync, WOL and traffic remain explicitly local and visibly labeled
 
   for (const phrase of [
     '演示对时已记录到本页内存，未执行真实设备命令。',
-    '演示 WOL 已记录到本页内存，未发送到真实设备。',
     '演示配置已保存到本页内存，未写入真实设备。'
   ]) assert(appSource.includes(phrase), `Missing explicit demo-only success wording: ${phrase}`);
+  assert.match(appSource, /flash\(DEMO\s*\?\s*'演示[：:][^']*未发送唤醒包[^']*'\s*:/,
+    'The demo wake confirmation must label the simulation and say that no wake packet was sent.');
   assert(appSource.includes('演示 NTP 配置已保存到本页内存，未写入真实设备。'));
   assert.equal(fetchCalls(), 0);
 });

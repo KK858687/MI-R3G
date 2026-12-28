@@ -40,6 +40,7 @@ function appHarness() {
   };
   const document = {
     getElementById: node,
+    querySelectorAll() { return []; },
     querySelector(selector) {
       const match = /^\[id=["']?([^"'\]]+)["']?\]$/.exec(selector);
       return match ? node(match[1]) : null;
@@ -55,6 +56,8 @@ function appHarness() {
 const copy = value => JSON.parse(JSON.stringify(value));
 const baseDns = (mode, primary, secondary = '') => ({
   enabled: true, primary, secondary, block_aaaa: false, mode, force_proxy: mode === 'proxy',
+  dualstack: false, intercept: false,
+  blacklist_urls: [], blacklist_domains: [], whitelist_urls: [], whitelist_domains: [],
   serve_expired: false, upstream_port: 6053, cache_size: 150, rules: [], overrides: []
 });
 
@@ -68,9 +71,80 @@ function fillDns(h, { mode = 'multi', primary = '1.1.1.1', secondary = '8.8.8.8'
   h.node('dns-upstream-4').value = fourth;
   h.node('dns-force-proxy').checked = mode === 'proxy';
   h.node('dns-serve-expired').checked = false;
-  h.node('dns-upstream-port').value = '6053';
   h.node('dns-cache-size').value = '150';
 }
+
+test('SmartDNS GET requires a fixed numeric port, typed settings and bounded legacy lists', () => {
+  const h = appHarness();
+  const response = { ...baseDns('multi', '1.1.1.1'), upstreams: ['1.1.1.1'], dualstack: true, intercept: true };
+  const accepts = patch => h.app.validConfig('dns', { ...response, ...patch });
+  assert.equal(accepts({}), true);
+  for (const upstream_port of [undefined, '6053', 53, 6054]) assert.equal(accepts({ upstream_port }), false);
+  for (const key of ['dualstack', 'intercept']) {
+    assert.equal(accepts({ [key]: undefined }), false);
+    assert.equal(accepts({ [key]: 1 }), false);
+  }
+  assert.equal(accepts({ mode: 'udp' }), false, 'Native mode cannot intercept client DNS.');
+  assert.equal(accepts({ mode: 'udp', intercept: false }), true);
+  for (const kind of ['blacklist', 'whitelist']) {
+    for (const [field, max, item, bad] of [
+      ['urls', 4, i => `https://lists.example.org/${i}.txt`, 'http://lists.example.org/file'],
+      ['domains', 64, i => `host${i}.example.org`, '*.example.org']
+    ]) {
+      const key = `${kind}_${field}`;
+      const values = Array.from({ length: max }, (_, i) => item(i));
+      assert.equal(accepts({ [key]: values }), true, key);
+      for (const invalid of [undefined, item(0), [bad], [...values, item(max)]])
+        assert.equal(accepts({ [key]: invalid }), false, key);
+    }
+  }
+  assert.match(configSource, /^#define DNS_SMART_PORT 6053$/m);
+  assert.match(cFunction('get_dns'), /add_int\(root,\s*"upstream_port",\s*DNS_SMART_PORT\)/);
+  assert.match(cFunction('prepare_dns'), /port != DNS_SMART_PORT/);
+});
+
+test('SmartDNS GET accepts bounded subscription records with typed metadata', () => {
+  const h = appHarness();
+  const { blacklist_urls, whitelist_urls, ...base } = baseDns('multi', '1.1.1.1');
+  const response = { ...base, blacklist_subscriptions: [], whitelist_subscriptions: [] };
+  assert.equal(h.app.validConfig('dns', response), true);
+  for (const list of ['blacklist', 'whitelist']) {
+    const key = `${list}_subscriptions`;
+    const accepts = items => h.app.validConfig('dns', { ...response, [key]: items });
+    const entries = Array.from({ length: 4 }, (_, i) => ({ name: `List ${i}`,
+      url: `https://lists.example.org/${i}.txt`, enabled: i !== 3, count: i, updated_at: 1800000000 }));
+    assert.equal(accepts(entries), true, key);
+    assert.equal(accepts([...entries, { ...entries[0], url: 'https://lists.example.org/overflow.txt' }]), false, key);
+    assert.equal(accepts([entries[0], { ...entries[1], url: entries[0].url }]), false, key);
+    for (const patch of [{ name: 1 }, { url: 'http://lists.example.org/0.txt' }, { enabled: 1 },
+      { count: '1' }, { count: -1 }, { updated_at: '1800000000' }]) {
+      assert.equal(accepts([{ ...entries[0], ...patch }]), false, `${key}: ${JSON.stringify(patch)}`);
+    }
+  }
+});
+
+test('DNS saves normalize manual domains and omit the fixed port even when switching to UDP', () => {
+  const h = appHarness();
+  fillDns(h, { third: '', fourth: '' });
+  h.node('dns-dualstack').checked = true;
+  h.node('dns-intercept').checked = true;
+  h.node('dns-blacklist-domains').value = 'Ads.Example.org\n\n tracker.example.org ';
+  h.node('dns-whitelist-domains').value = 'News.Example.org';
+  const expected = {
+    enabled: true, primary: '1.1.1.1', secondary: '8.8.8.8', upstreams: ['1.1.1.1', '8.8.8.8'],
+    block_aaaa: false, dualstack: true, intercept: true, mode: 'multi', force_proxy: false,
+    serve_expired: false, cache_size: 150, rules: [], overrides: [],
+    blacklist_domains: ['ads.example.org', 'tracker.example.org'], whitelist_domains: ['news.example.org']
+  };
+  const withoutSubscriptions = ({ blacklist_urls, whitelist_urls, blacklist_subscriptions, whitelist_subscriptions, ...payload }) => copy(payload);
+  assert.deepEqual(withoutSubscriptions(h.app.collectDns()), expected);
+  h.node('dns-mode').value = 'udp';
+  assert.deepEqual(withoutSubscriptions(h.app.collectDns()), { ...expected, mode: 'udp', intercept: false });
+  h.node('dns-whitelist-domains').value += '\nnews.example.org';
+  assert.throws(() => h.app.collectDns(), /重复/);
+  h.node('dns-whitelist-domains').value = '';
+  assert.deepEqual(copy(h.app.collectDns().whitelist_domains), []);
+});
 
 test('multi and DoH collect up to four nonempty distinct upstreams and omit empty slots', () => {
   const h = appHarness();
@@ -147,7 +221,8 @@ test('four-slot input and payload behavior is gated to multi and DoH, not UDP or
   const bind = jsFunction('bindEvents');
   assert.match(bind, /dns-mode[\s\S]*?syncDnsControls\(\)/,
     'Changing resolver mode must immediately update which upstream inputs are visible.');
-  const render = jsFunction('renderDns');
+  assert.match(jsFunction('renderDns'), /renderDnsSettings\(data\)/);
+  const render = jsFunction('renderDnsSettings');
   assert.match(render, /data\.upstreams/);
   for (const id of ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4']) {
     assert.match(render, new RegExp(`inputValue\\('${id}'`),
@@ -235,11 +310,14 @@ test('frontend response validation accepts four managed-mode endpoints and rejec
 });
 
 test('DNS save is one direct configuration POST and does not enter a pending/revert flow', () => {
-  const save = jsFunction('saveConfiguration');
-  assert.equal((save.match(/api\(configAction\(key\),\s*\{\s*method:\s*'POST'/g) || []).length, 1,
+  assert.match(jsFunction('saveConfiguration'), /key === 'dns'[\s\S]*?return saveDnsSection\('settings'\)/);
+  const section = jsFunction('saveDnsSection');
+  assert.match(section, /collectDns\(true\)/);
+  assert.match(section, /await commitDns\(payload,/);
+  const save = section + jsFunction('commitDns');
+  assert.equal((save.match(/method:\s*'POST'/g) || []).length, 1,
     'The DNS save path must send one direct POST, not one request per upstream slot.');
-  assert.match(save, /collectConfiguration\(key\)/);
-  assert.match(save, /await api\(configAction\(key\),\s*\{\s*method:\s*'POST',\s*body:\s*payload\s*\}\)/);
+  assert.match(save, /requireApplied\(await api\('dns',\s*\{\s*method:\s*'POST',\s*body:\s*payload\s*\}\)\)/);
   assert.doesNotMatch(save, /apply\.(?:confirm|revert)|api\(['"]apply['"]/i);
 });
 

@@ -107,7 +107,7 @@ test('DNS overrides are bounded marked dnsmasq domain sections and preserve exte
   assert.doesNotMatch(replace, /delete_option|uci_delete_section/,
     'Replacing managed overrides must not mutate unmarked dnsmasq sections.');
 
-  assert.match(dns, /"overrides",\s*NULL/);
+  assert.match(dns, /keys\[\]\s*=\s*\{[^}]*"overrides"[^}]*\bNULL\b/);
   assert.match(dns, /dns_overrides_prepare\(ctx,\s*dhcp,\s*overrides/);
   assert.match(dns, /dns_overrides_replace\(ctx,\s*dhcp,\s*override_values,\s*override_count/);
   assert.match(dns, /ch->packages\[ch->count\+\+\]\s*=\s*dhcp/);
@@ -423,6 +423,9 @@ static bool watchdog_heartbeat_write(void) {
   return !heartbeat_error;
 }
 static bool watchdog_lease_acquire(void) { return lease_available; }
+
+/* The nftables renderer and real UCI are covered in the Linux sandbox. */
+static bool prepare_dns_interception(bool *reload) { *reload = false; return true; }
 
 ${functions}
 

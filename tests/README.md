@@ -5,13 +5,17 @@ Run on a **non-root native Linux development machine**, not on an OpenWrt router
 ```sh
 # One-time dependency installation only; do not run host.sh with sudo.
 sudo apt-get update
-sudo apt-get install --no-install-recommends -y build-essential cmake git pkg-config libjson-c-dev libcrypt-dev nodejs python3
-bash tests/host.sh
+sudo apt-get install --no-install-recommends -y build-essential cmake git pkg-config ca-certificates libjson-c-dev libcrypt-dev python3
+# Use Node.js 22 or newer; check the installed version before running the suite.
+node --version
 node tests/run.mjs
 python3 -m unittest discover -s tests -p 'test_*.py' -v
+bash tests/host.sh
 ```
 
-CI uses Ubuntu 24.04, Node 22 and Python 3.12 (unit tests require Python 3.11+).
+The manually dispatched `Tests` workflow (`.github/workflows/test.yml`) uses
+Ubuntu 24.04, Node 22 and Python 3.12 (unit tests require Python 3.11+). Its `host`
+job runs the checks above and then the fixed-root CGI integration described below.
 No npm packages, OpenWrt SDK, Lua, Docker, or
 system-wide installation of OpenWrt libraries is needed. `CC` may name another
 C compiler executable, and `JOBS` controls CMake parallelism (default: 2).
@@ -115,7 +119,7 @@ The prefix must contain `include/uci.h`, `include/json-c/json.h`, their companio
 headers, `lib/libuci.a` and `lib/libjson-c.a`. Omitted arguments look only in the
 same approved existing tool root, using `staging-mips`; nothing is downloaded.
 
-This runner links all eight backend sources using `-Werror`, verifies the ELF32
+This runner links all backend C sources using `-Werror`, verifies the ELF32
 little-endian MIPS32r2 / o32 / soft-float ABI and absence of a dynamic interpreter,
 and writes the executable plus input/output SHA-256 evidence to a unique directory
 under `build/mips-link-check`. It **does not execute** the binary. Hashes identify
@@ -233,7 +237,7 @@ limits, and CSRF/request headers; it never boots the app or contacts any device.
 `test_feature_contract.mjs` keeps the follow-on network contract synchronized:
 network MAC clone keys and conflict policy, R3G v1 swconfig physical-port names,
 separate IPv6 WAN/LAN scopes, route GET/POST fields, per-interface DHCP servers,
-reversible DHCP writes, and IPv4/IPv6 MAC blacklists (IPv6 enforcement uses firewall4 DHCPv6 UDP
+direct DHCP saves, and IPv4/IPv6 MAC blacklists (IPv6 enforcement uses firewall4 DHCPv6 UDP
 source-MAC rules, not DUID entries). These checks are source/document contracts,
 not real UCI, firewall, swconfig, route-table or packet behavior. When feature
 names are staged but no `config.c` handlers exist, the implementation-dependent
@@ -284,10 +288,8 @@ does not execute dnsmasq or prove what a real DHCP client receives.
 
 Keep each result separate: static contracts, mocked behaviour, Windows core,
 MIPS link-only, Linux native/sanitizer, Linux chroot, firmware build and hardware.
-Current result counts belong in `docs/VALIDATION.md`, not this changing test guide.
-Linux native/sanitizer/chroot, the current direct-save integration, real procd,
-full LEDE firmware and hardware gates remain unresolved on this Windows
-checkout. The Linux integration requires a fresh disposable checkout, a
+See `docs/VALIDATION.md` and `docs/PROGRESS.md` for results tied to specific
+source snapshots. The Linux integration requires a fresh disposable checkout, a
 successful ordinary-user `tests/host.sh`, and then the wrapper-created fixed
 root from `sudo bash tests/cgi-sandbox.sh`; it cannot run against this host's
 `/etc`. Implemented checks or CI wiring alone are not passing evidence.

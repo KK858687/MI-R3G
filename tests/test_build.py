@@ -560,6 +560,14 @@ class ArtifactGateTests(unittest.TestCase):
 
 
 class BuildScriptContractTests(unittest.TestCase):
+    def test_tests_workflow_requires_manual_dispatch(self):
+        workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
+        # Check the trigger block in its current mapping form without adding a YAML dependency.
+        blocks = re.findall(r"(?ms)^on:([^\n]*\n.*?)(?=^[^ \t\n#]|\Z)", workflow)
+        self.assertEqual(len(blocks), 1, "The Tests workflow must define one trigger block.")
+        lines = [line.split("#", 1)[0].rstrip() for line in blocks[0].splitlines()]
+        self.assertEqual([line for line in lines if line], ["  workflow_dispatch:"])
+
     def test_build_workflow_python_heredoc_survives_yaml_indentation_and_parses(self):
         workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
         lines = workflow.splitlines()

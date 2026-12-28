@@ -60,8 +60,13 @@ check_regular() {
 check_chain "$ROOT/tests"
 check_chain "$BUILD/host-tests"
 check_chain "$PREFIX/lib"
+check_chain "$PREFIX/bin"
+check_chain "$ROOT/package/r3g-ui/files/usr/sbin"
 check_regular "$ROOT/tests/test_cgi.py"
 check_regular "$NATIVE"
+check_regular "$PREFIX/bin/uci"
+check_regular "$ROOT/package/r3g-ui/files/usr/sbin/r3g-dns-filter"
+check_regular "$ROOT/package/r3g-ui/files/usr/sbin/r3g-dns-intercept"
 [[ -x "$NATIVE" && "$(stat -c %u -- "$NATIVE")" == "$SUDO_UID" ]] ||
     die 'Expected the ordinary-user native artifact from tests/host.sh.'
 
@@ -82,14 +87,21 @@ trap 'printf "cgi-sandbox: retained diagnostics at %s (exit %s)\n" "$SANDBOX" "$
 # run as the original unprivileged builder, never as host root. No --version or
 # other backend entry point is executed during preparation.
 SH_REAL="$(readlink -f -- /bin/sh)"
-python3 -I -B - "$NATIVE" "$SH_REAL" <<'PY'
+# Fixed offline commands used by the two DNS renderers and lock assertions.
+# Do not add network clients, nft, or init programs to this list.
+DNS_TOOLS=(awk cat cmp flock head mkdir mktemp mv rm sed sha256sum sort wc)
+ELF_INPUTS=("$NATIVE" "$SH_REAL" "$PREFIX/bin/uci")
+for tool in "${DNS_TOOLS[@]}"; do
+    ELF_INPUTS+=("$(readlink -f -- "/usr/bin/$tool")")
+done
+python3 -I -B - "${ELF_INPUTS[@]}" <<'PY'
 import pathlib
 import re
 import stat
 import subprocess
 import sys
 
-binary, shell = map(pathlib.Path, sys.argv[1:])
+binary, shell, *helpers = map(pathlib.Path, sys.argv[1:])
 def elf(path):
     data = path.read_bytes()[:64]
     if len(data) < 52 or data[:4] != b'\x7fELF' or data[4] not in (1, 2) or data[5] not in (1, 2):
@@ -106,24 +118,25 @@ def elf(path):
 
 native, interpreter = elf(binary)
 shell_native, shell_interpreter = elf(shell)
-if native != shell_native or interpreter != shell_interpreter:
-    raise SystemExit('Backend is not the host-native build using the system shell interpreter.')
+if (native, interpreter) != (shell_native, shell_interpreter) or any(
+        elf(helper) != (shell_native, shell_interpreter) for helper in helpers):
+    raise SystemExit('CGI and fixed offline helper tools must use the native shell interpreter.')
 resolved = interpreter.resolve(strict=True)
 info = resolved.stat()
 if not interpreter.is_absolute() or not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
     raise SystemExit('Unsafe system ELF interpreter.')
 PY
 
-sudo -u "#$SUDO_UID" -- /usr/bin/env -i PATH="$PATH" LC_ALL=C \
-    /usr/bin/ldd "$NATIVE" > "$SANDBOX/.ldd-cgi.txt"
-sudo -u "#$SUDO_UID" -- /usr/bin/env -i PATH="$PATH" LC_ALL=C \
-    /usr/bin/ldd "$SH_REAL" > "$SANDBOX/.ldd-sh.txt"
+for index in "${!ELF_INPUTS[@]}"; do
+    sudo -u "#$SUDO_UID" -- /usr/bin/env -i PATH="$PATH" LC_ALL=C \
+        /usr/bin/ldd "${ELF_INPUTS[index]}" > "$SANDBOX/.ldd-$index.txt"
+done
 
 # Parse and validate the complete dependency list before copying anything. Copy
 # dereferenced, real regular files at the EXACT absolute paths reported by ldd;
 # this preserves the native binary's stage/lib RUNPATH, including libuci/ubox.
 # No host /etc, /proc, /sys, sockets, mounts or service executables are imported.
-python3 -I -B - "$ROOT" "$SANDBOX" "$NATIVE" "$SH_REAL" "$PREFIX" "$SUDO_UID" <<'PY'
+python3 -I -B - "$ROOT" "$SANDBOX" "$NATIVE" "$SH_REAL" "$PREFIX" "$SUDO_UID" "${DNS_TOOLS[@]}" <<'PY'
 import json
 import os
 import pathlib
@@ -133,7 +146,9 @@ import sys
 
 project, root, native, shell, prefix = map(pathlib.Path, sys.argv[1:6])
 builder = int(sys.argv[6])
-copies = {'/www/cgi-bin/r3g-api': native, '/bin/sh': shell}
+tools = sys.argv[7:]
+copies = {'/www/cgi-bin/r3g-api': native, '/bin/sh': shell, '/usr/sbin/uci': prefix / 'bin/uci'}
+copies.update({f'/usr/bin/{name}': pathlib.Path('/usr/bin') / name for name in tools})
 dependencies = []
 system = tuple(pathlib.Path(p) for p in ('/lib', '/lib64', '/usr/lib', '/usr/lib64'))
 def beneath(path, directory):
@@ -152,7 +167,7 @@ def validate_source(path, library=False):
         raise SystemExit(f'System dependency is not root-owned: {path}')
     return real
 
-for listing in ('.ldd-cgi.txt', '.ldd-sh.txt'):
+for listing in (f'.ldd-{i}.txt' for i in range(len(tools) + 3)):
     for line in (root / listing).read_text().splitlines():
         if not line.strip():
             continue
@@ -205,7 +220,7 @@ for absolute, source in copies.items():
                 out.write(chunk)
     finally:
         os.close(read_fd)
-for relative in ('etc/config', 'etc/init.d', 'etc/r3g-ui/rollback', 'var/lock',
+for relative in ('etc/config', 'etc/init.d', 'etc/r3g-ui/rollback', 'var/lock', 'var/run',
                  'sbin', 'usr/bin', 'root', 'dev', 'proc/net', 'proc/sys/net/netfilter',
                  'sys/class/net/eth0.2/statistics', 'sys/class/net/br-lan/statistics'):
     directory(relative)
@@ -382,6 +397,69 @@ esac
 EOF
     chmod 0755 "$SANDBOX/etc/init.d/$service"
 done
+
+# Keep SmartDNS unavailable at its active paths until the driver reaches the
+# dedicated capability case. The pinned init signatures are stubbed; the real
+# helpers render locally using staged UCI. No downloader or nft is installed.
+mkdir -m 0700 -- "$SANDBOX/.smartdns-fixture"
+mkdir -m 0755 -- "$SANDBOX/etc/smartdns" "$SANDBOX/etc/smartdns/conf.d"
+printf 'r3g-smartdns-fixtures-v3\n' > "$SANDBOX/.smartdns-fixture/.ready"
+cat > "$SANDBOX/.smartdns-fixture/init" <<'EOF'
+#!/bin/sh
+# config_get_bool enabled "$section" "enabled"
+# config_get port "$section" "port"
+# config_get serve_expired "$section" "serve_expired"
+# config_get cache_size "$section" "cache_size"
+# config_get force_aaaa_soa "$section" "force_aaaa_soa"
+# config_get dualstack_ip_selection "$section" "dualstack_ip_selection"
+# config_get proxy_server "$section" "proxy_server"
+# config_get server_group "$section" "server_group"
+# config_get_bool use_proxy "$section" "use_proxy"
+# config_list_foreach "$section" "conf_files"
+# config_foreach load_server "server"
+printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log
+[ "$(cat /.smartdns-fixture/init.fail)" = 0 ] || exit 9
+case "$*" in reload|start|stop|restart) exit 0 ;; *) exit 64 ;; esac
+EOF
+cat > "$SANDBOX/.smartdns-fixture/binary" <<'EOF'
+#!/bin/sh
+# Presence probe only; no resolver daemon can run in this fixture.
+exit 64
+EOF
+for helper in filter intercept; do
+    install -m 0700 -- "$ROOT/package/r3g-ui/files/usr/sbin/r3g-dns-$helper" \
+        "$SANDBOX/.smartdns-fixture/$helper.real"
+    cat > "$SANDBOX/.smartdns-fixture/$helper" <<'EOF'
+#!/bin/sh
+printf '%s%s\n' "$0" "${*:+ $*}" >> /tmp/service-calls.log
+case "$0:$#:$*" in
+ /usr/sbin/r3g-dns-filter:1:apply) helper=filter ;;
+ /usr/sbin/r3g-dns-filter:1:status)
+    # DNS reads obtain subscription status after releasing the CGI lock.
+    /usr/bin/flock -n -E 73 /var/lock/r3g-ui.lock /bin/sh -c 'exit 0' || exit 65
+    exec /.smartdns-fixture/filter.real status ;;
+ /usr/sbin/r3g-dns-intercept:0:) helper=intercept ;;
+ *) exit 64 ;;
+esac
+# The parent must hold the product lock while reading the committed UCI and
+# rendering. Confirm it with a separate open file description in this child.
+/usr/bin/flock -n -E 73 /var/lock/r3g-ui.lock /bin/sh -c 'exit 0'
+[ "$?" -eq 73 ] || exit 65
+[ "$(cat "/.smartdns-fixture/$helper.fail")" = 0 ] || exit 9
+exec "/.smartdns-fixture/$helper.real" "$@"
+EOF
+done
+for name in init filter intercept; do
+    printf '0\n' > "$SANDBOX/.smartdns-fixture/$name.fail"
+done
+cat > "$SANDBOX/.smartdns-fixture/config" <<'EOF'
+config smartdns 'main'
+ option enabled '0'
+EOF
+for file in address.conf blacklist-ip.conf custom.conf domain-block.list domain-forwarding.list; do
+    printf '# Empty isolated SmartDNS configuration fixture.\n' > "$SANDBOX/etc/smartdns/$file"
+done
+
 cat > "$SANDBOX/sbin/wifi" <<'EOF'
 #!/bin/sh
 printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log

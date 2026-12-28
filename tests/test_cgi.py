@@ -12,6 +12,7 @@ are exercised only after an explicitly seeded synthetic legacy transaction.
 
 import contextlib
 import dataclasses
+import hashlib
 import http.cookies
 import json
 import os
@@ -20,6 +21,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -33,6 +35,18 @@ CGI = '/www/cgi-bin/r3g-api'
 MARKER = '.created-by-r3g-cgi-sandbox-v1'
 CONFIGS = ('network', 'wireless', 'dhcp', 'firewall', 'uhttpd', 'system')
 SERVICES = ('network', 'uhttpd', 'dnsmasq', 'firewall', 'system', 'odhcpd')
+SMARTDNS_FIXTURES = {
+    'config': ('etc/config/smartdns', 0o600),
+    'init': ('etc/init.d/smartdns', 0o755),
+    'binary': ('usr/sbin/smartdns', 0o755),
+    'filter': ('usr/sbin/r3g-dns-filter', 0o755),
+    'intercept': ('usr/sbin/r3g-dns-intercept', 0o755),
+}
+SMARTDNS_RULES = 'etc/smartdns/conf.d/r3g-ui.conf'
+SMARTDNS_FILTER = 'etc/smartdns/r3g-filter.conf'
+DNS_INTERCEPT_RULES = 'var/run/r3g-dns-intercept/rules.nft'
+SMARTDNS_FAILURES = ('init', 'filter', 'intercept')
+DNS_FILTER_KEYS = ('blacklist_urls', 'whitelist_urls', 'blacklist_domains', 'whitelist_domains')
 SAVE_CALLS = {
     # Fixed current direct-save service sequences; legacy rollback paths do not
     # use this map.
@@ -75,6 +89,10 @@ TRANSACTION_FILES = ('etc/r3g-ui/rollback/marker.json', 'etc/r3g-ui/rollback/net
 
 class Failure(Exception):
     pass
+
+
+class HeartbeatReplaced(Failure):
+    """The watchdog replaced the file after the reader opened it."""
 
 
 def require(condition, message):
@@ -390,7 +408,7 @@ class Harness:
         require(all(value is None for value in self.transaction_files().values()),
                 'Unexpected legacy rollback snapshot or runtime transaction file.')
 
-    def save(self, action, session, payload, *, changed=(), lan_ip=None):
+    def save(self, action, session, payload, *, changed=(), lan_ip=None, expected_calls=None):
         """One current-contract POST: commit/reload completes before success."""
         require(action in SAVE_CALLS, 'Test bug: missing fixed service-call contract.')
         metadata = self.transaction_files()
@@ -401,7 +419,7 @@ class Harness:
         require(response.data == {'applied': True},
                 f'{action}: expected only applied:true, without pending/token/confirmation fields.')
         self.unchanged(before, changed=changed)
-        self.assert_calls_since(calls, SAVE_CALLS[action])
+        self.assert_calls_since(calls, SAVE_CALLS[action] if expected_calls is None else expected_calls)
         require(self.transaction_files() == metadata,
                 f'{action}: current save created legacy rollback or apply metadata.')
         if lan_ip is not None:
@@ -466,9 +484,11 @@ class Harness:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as source:
             info = os.fstat(source.fileno())
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink <= 1 and
                     stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= WATCHDOG_MAX_BYTES,
                     'Unsafe or oversized open watchdog heartbeat file.')
+            if info.st_nlink == 0:
+                raise HeartbeatReplaced('Watchdog replaced the open heartbeat file.')
             raw = source.read(WATCHDOG_MAX_BYTES + 1)
         return parse_heartbeat(raw)
 
@@ -485,6 +505,10 @@ class Harness:
                     'Watchdog exited before a progressing heartbeat was observed.')
             try:
                 last = self.heartbeat()
+            except HeartbeatReplaced:
+                # An atomic publish can unlink the open inode before fstat.
+                time.sleep(0.05)
+                continue
             except FileNotFoundError as error:
                 # The writer publishes atomically; only initial absence is
                 # retriable. Never retry a malformed or unsafe reader fault.
@@ -819,6 +843,10 @@ class Harness:
         allowed = {f'etc/config/{name}' for name in CONFIGS}
         allowed.update(f'etc/init.d/{name}' for name in SERVICES)
         allowed.update(TRANSACTION_FILES)
+        allowed.update(f'.smartdns-fixture/{name}' for name in (*SMARTDNS_FIXTURES, '.ready'))
+        allowed.update(f'.smartdns-fixture/{name}.fail' for name in SMARTDNS_FAILURES)
+        allowed.update(path for path, _ in SMARTDNS_FIXTURES.values())
+        allowed.add(SMARTDNS_FILTER)
         require(self.root == EXPECTED_ROOT and relative in allowed,
                 'Refusing a fixture outside the fixed sandbox allowlist.')
         path = self.root / relative
@@ -831,6 +859,59 @@ class Harness:
         else:
             raise Failure('Fixture does not descend from the fixed sandbox.')
         return path
+
+    def install_smartdns_fixtures(self):
+        """Expose the stub service and instrumented local renderers in chroot."""
+        require(self.watchdog is None, 'Stop the watcher before exposing service fixtures.')
+        require(read_private(self.fixture_path('.smartdns-fixture/.ready'), 0o600) ==
+                b'r3g-smartdns-fixtures-v3\n', 'Missing SmartDNS fixture staging marker.')
+        copies = []
+        for name, (relative, mode) in SMARTDNS_FIXTURES.items():
+            source = self.fixture_path(f'.smartdns-fixture/{name}')
+            target = self.fixture_path(relative)
+            require(not os.path.lexists(target), f'Refusing to replace an active fixture: {relative}')
+            copies.append((target, mode, read_private(source, 0o600)))
+        for target, mode, contents in copies:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+            with os.fdopen(fd, 'wb') as out:
+                os.fchmod(out.fileno(), mode)
+                require(out.write(contents) == len(contents), 'Incomplete SmartDNS fixture write.')
+            private_file(target, mode)
+
+    @contextlib.contextmanager
+    def failing_smartdns(self, name):
+        require(name in SMARTDNS_FAILURES and self.watchdog is None,
+                'Invalid SmartDNS failure fixture or running watcher.')
+        relative = f'.smartdns-fixture/{name}.fail'
+        path = self.fixture_path(relative)
+        require(read_private(path, 0o600) == b'0\n', 'SmartDNS failure already enabled.')
+        named = private_file(path, 0o600)
+        identity = named.st_dev, named.st_ino
+        try:
+            self.rewrite_fixture(relative, b'1\n', identity=identity)
+            yield
+        finally:
+            self.rewrite_fixture(relative, b'0\n', identity=identity)
+
+    @contextlib.contextmanager
+    def boot_syslog(self):
+        """Capture one recovery process's syslog locally; never connect to the host log."""
+        require(self.root == EXPECTED_ROOT and self.watchdog is None,
+                'Boot log capture requires the fixed sandbox and a stopped watcher.')
+        dev = os.open(self.root / 'dev', os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            info = os.fstat(dev)
+            require(info.st_uid == 0 and not info.st_mode & 0o022, 'Unsafe sandbox dev directory.')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+                # Avoid the AF_UNIX pathname limit on deeply nested CI checkouts.
+                receiver.bind(f'/proc/self/fd/{dev}/log')
+                receiver.settimeout(1)
+                try:
+                    yield receiver
+                finally:
+                    os.unlink('log', dir_fd=dev)
+        finally:
+            os.close(dev)
 
     def rewrite_fixture(self, relative, contents, *, mode=0o600, identity=None):
         """Rewrite an existing regular fixture only after checking the open inode."""
@@ -1097,6 +1178,340 @@ def watchdog_fault_cases(h):
         h.stop_watchdog()
 
 
+def exercise_smartdns(h, session):
+    filter_call = '/usr/sbin/r3g-dns-filter apply'
+    status_call = '/usr/sbin/r3g-dns-filter status'
+    intercept_call = '/usr/sbin/r3g-dns-intercept'
+    firewall_call = '/etc/init.d/firewall reload'
+    service_calls = ('/etc/init.d/smartdns reload', '/etc/init.d/dnsmasq reload')
+    dns_calls = (filter_call, *service_calls)
+    managed_calls = (*dns_calls, intercept_call, firewall_call)
+
+    def read(relative):
+        return read_private(h.root / relative, 0o600)
+
+    def dns_state():
+        state = h.snapshot()
+        for path in ('etc/config/smartdns', SMARTDNS_RULES, SMARTDNS_FILTER, DNS_INTERCEPT_RULES):
+            try:
+                state[path] = read(path)
+            except FileNotFoundError:
+                state[path] = None
+        return state
+
+    def settings():
+        offset = len(h.calls())
+        data = h.cgi('dns', session=session).data
+        h.assert_calls_since(offset, (status_call,) if any(data.get(key) for key in (
+            'blacklist_subscriptions', 'whitelist_subscriptions')) else ())
+        return data
+
+    def save_dns(payload, calls=dns_calls):
+        h.save('dns', session, payload, changed=('dhcp',), expected_calls=calls)
+
+    def post_error(payload, status, code, calls=()):
+        offset = len(h.calls())
+        response = h.cgi('dns', method='POST', session=session, payload=payload, expected=status)
+        require(response.document['error']['code'] == code,
+                f'Unexpected DNS error code: {response.document["error"]!r}.')
+        h.assert_calls_since(offset, calls)
+        h.no_pending(session)
+
+    def dnsmasq():
+        sections = parse_uci_export(read('etc/config/dhcp'))
+        matches = [section for section in sections if section['type'] == 'dnsmasq']
+        require(len(matches) == 1, 'Expected one isolated dnsmasq section.')
+        return matches[0]
+
+    def verify_dualstack(block):
+        data = settings()
+        smart = uci_section(parse_uci_export(read('etc/config/smartdns')), 'smartdns', 'main')
+        flag = '1' if block else '0'
+        require(data.get('dualstack') is True and data.get('block_aaaa') is block and
+                data.get('upstream_port') == 6053 and smart['options'].get('port') == '6053' and
+                smart['options'].get('r3g_dualstack') == '1' and
+                smart['options'].get('force_aaaa_soa') == flag and
+                dnsmasq()['options'].get('filter_aaaa') == flag and
+                smart['options'].get('dualstack_ip_selection') == ('0' if block else '1') and
+                (b'dualstack-ip-selection no' if block else b'dualstack-ip-selection yes')
+                in read(SMARTDNS_RULES).splitlines(),
+                'Stored dual-stack preference, effective selection, AAAA policy or fixed port disagree.')
+        return smart
+
+    def verify_interception(lan2='eth0.11'):
+        data = settings()
+        main = dnsmasq()
+        require(data.get('intercept') is True and main['options'].get('r3g_dns_intercept') == '1' and
+                main['options'].get('noresolv') == '1' and
+                main['lists'].get('server') == ['127.0.0.1#6053'],
+                'Interception did not retain the dnsmasq-to-SmartDNS contract.')
+        fragment = read(DNS_INTERCEPT_RULES)
+        expected = {
+            b'iifname "br-lan" meta l4proto { tcp, udp } th dport 53 jump r3g_dns_redirect',
+            f'iifname "{lan2}" meta l4proto {{ tcp, udp }} th dport 53 jump r3g_dns_redirect'.encode(),
+        }
+        statements = {line.strip() for line in fragment.splitlines()}
+        require({line for line in statements if line.startswith(b'iifname ')} == expected,
+                'Interception fragment did not scope plain DNS capture to the two LAN devices.')
+        require(b'meta l4proto { tcp, udp } fib daddr . mark . iif type != '
+                b'{ local, broadcast, multicast, anycast } counter redirect to :53' in statements and
+                b'counter return' not in fragment,
+                'Expected LAN-wide TCP/UDP interception excluding local and group destinations.')
+        return fragment
+
+    def verify_interception_off():
+        require(settings().get('intercept') is False and
+                dnsmasq()['options'].get('r3g_dns_intercept') == '0' and
+                not os.path.lexists(h.root / DNS_INTERCEPT_RULES),
+                'Disabling interception left enabled UCI or stale runtime rules.')
+
+    lists = {
+        'blacklist_urls': ['https://lists.example.com/blocked.txt'],
+        'whitelist_urls': ['https://lists.example.net/allowed.txt'],
+        'blacklist_domains': ['Blocked.Example', 'deep.allowed.blocked.example'],
+        'whitelist_domains': ['allowed.blocked.example'],
+    }
+    url_prefix = 'https://lists.example.com/'
+    max_url = url_prefix + 'a' * (512 - len(url_prefix))
+    max_domain = '.'.join(('a' * 63, 'b' * 63, 'c' * 63, 'd' * 61))
+
+    with h.case('SmartDNS defaults and validation preserve UCI and generated files'):
+        h.install_smartdns_fixtures()
+        initial = settings()
+        require(initial.get('mode') == 'udp' and initial.get('cache_size') == 1500 and
+                initial.get('upstream_port') == 6053 and initial.get('dualstack') is False and
+                initial.get('block_aaaa') is False and initial.get('intercept') is False and
+                all(initial.get(key) == [] for key in (*DNS_FILTER_KEYS,
+                                                       'blacklist_subscriptions', 'whitelist_subscriptions')),
+                'Installed but inactive SmartDNS changed the default DNS settings.')
+        before = dns_state()
+        post_error({'intercept': True}, 409, 'dns_acceleration_unavailable')
+        require(dns_state() == before, 'Interception without active SmartDNS mutated DNS state.')
+        for invalid_payload in (
+            {'upstream_port': 53}, {'upstream_port': 6054},
+            {'cache_size': -1}, {'cache_size': 65536}, {'dualstack': 'true'},
+            {'intercept': 1}, {'blacklist_urls': 'https://lists.example.com/one'},
+            {'blacklist_urls': ['http://lists.example.com/one']},
+            {'whitelist_urls': ['https://lists.example.com:6053/one']},
+            {'blacklist_urls': [max_url + 'a']}, {'whitelist_urls': [max_url, max_url]},
+            {'blacklist_domains': ['bad..example']},
+            {'blacklist_domains': ['a' * 64 + '.example']},
+            {'whitelist_domains': [max_domain + 'd']},
+            {'whitelist_domains': ['Allowed.Example', 'allowed.example']},
+            *({key: [f'https://lists.example.com/{i}' for i in range(5)]}
+              for key in DNS_FILTER_KEYS if key.endswith('_urls')),
+            *({key: [f'd{i}.example' for i in range(65)]}
+              for key in DNS_FILTER_KEYS if key.endswith('_domains')),
+        ):
+            post_error(invalid_payload, 400, 'invalid_config')
+            require(dns_state() == before, f'Rejected DNS write mutated state: {invalid_payload!r}.')
+
+    with h.case('SmartDNS persists lists and AAAA blocking takes precedence over dual-stack selection'):
+        save_dns({'enabled': True, 'mode': 'multi', 'upstreams': ['192.0.2.53', '2001:db8::53'],
+                  'dualstack': True, 'block_aaaa': False, 'upstream_port': 6053, **lists})
+        smart = verify_dualstack(False)
+        data = settings()
+        require(data.get('mode') == 'multi' and data.get('upstreams') == ['192.0.2.53', '2001:db8::53'] and
+                data.get('cache_size') == 1500 and data.get('intercept') is False,
+                'SmartDNS mode, upstreams, cache and interception did not round-trip.')
+        require(smart['lists'].get('conf_files') == ['/' + SMARTDNS_RULES] and
+                f'conf-file /{SMARTDNS_FILTER}'.encode() in read(SMARTDNS_RULES).splitlines(),
+                'SmartDNS did not include the managed filter file.')
+        filter_rules = read(SMARTDNS_FILTER)
+        require([line for line in filter_rules.splitlines() if line.startswith(b'address ')] ==
+                [b'address /allowed.blocked.example/-', b'address /blocked.example/#'],
+                'Manual filter rules did not honor the whitelist under a blocked parent.')
+        save_dns({'block_aaaa': True, 'cache_size': 0})
+        smart = verify_dualstack(True)
+        require(settings().get('cache_size') == 0 and smart['options'].get('cache_size') == '0',
+                'Minimum SmartDNS cache size did not round-trip.')
+        require(b'address /allowed.blocked.example/-4' in read(SMARTDNS_FILTER).splitlines(),
+                'The whitelist exception did not retain AAAA blocking.')
+        save_dns({'block_aaaa': False, 'cache_size': 65535})
+        smart = verify_dualstack(False)
+        data = settings()
+        require(data.get('cache_size') == 65535 and smart['options'].get('cache_size') == '65535',
+                'Maximum SmartDNS cache size did not round-trip.')
+        for key, values in lists.items():
+            require(data.get(key) == values and smart['lists'].get('r3g_' + key) == values,
+                    f'Omitted {key} failed to persist in API and committed UCI.')
+
+        max_lists = {key: [f'https://lists.example.com/{i}' if key.endswith('_urls') else f'd{i}.example'
+                           for i in range(4 if key.endswith('_urls') else 64)]
+                     for key in DNS_FILTER_KEYS}
+        max_lists['blacklist_urls'][0] = max_url
+        max_lists['blacklist_domains'][0] = max_domain
+        save_dns(max_lists)
+        data = settings()
+        require(all(data.get(key) == values for key, values in max_lists.items()),
+                'DNS filter entries at the supported count limits did not round-trip.')
+        save_dns({key: [] for key in DNS_FILTER_KEYS})
+        data = settings()
+        require(all(data.get(key) == [] for key in DNS_FILTER_KEYS) and
+                b'conf-file ' not in read(SMARTDNS_RULES) and b'address ' not in read(SMARTDNS_FILTER),
+                'Clearing all lists left old filter configuration or generated rules.')
+        save_dns(lists)
+        before = dns_state()
+        post_error({'upstream_port': 6054}, 400, 'invalid_config')
+        require(dns_state() == before, 'Changing the fixed port mutated active SmartDNS state.')
+
+    with h.case('SmartDNS named subscriptions preserve disabled entries and the legacy URL view'):
+        active = {'name': 'Primary list', 'url': lists['blacklist_urls'][0], 'enabled': True}
+        disabled = {'name': 'Paused list', 'url': 'https://lists.example.com/paused.txt', 'enabled': False}
+        save_dns({'blacklist_subscriptions': [active, disabled]})
+        data = settings()
+        actual = [{key: item.get(key) for key in active} for item in data['blacklist_subscriptions']]
+        smart = uci_section(parse_uci_export(read('etc/config/smartdns')), 'smartdns', 'main')
+        require(actual == [active, disabled] and data['blacklist_urls'] == [active['url']] and
+                smart['lists'].get('r3g_blacklist_urls') == [active['url']] and
+                smart['lists'].get('r3g_blacklist_disabled_urls') == [disabled['url']],
+                'Named subscription state disagrees with the legacy API or committed UCI.')
+        # Seed an offline cache for the paused entry only. A successful status
+        # read after unlocking must bind its metadata to that URL, not row 0.
+        source = hashlib.sha256(disabled['url'].encode()).hexdigest()
+        metadata = (f'# r3g-cache {source} paused.example\n'
+                    f'# r3g-meta {source} 1 1735689600\n').encode()
+        h.rewrite_fixture(SMARTDNS_FILTER, read(SMARTDNS_FILTER) + metadata)
+        first, paused = settings()['blacklist_subscriptions']
+        require(first['count'] is None and first['updated_at'] is None and
+                paused['count'] == 1 and paused['updated_at'] == 1735689600,
+                'Subscription status did not report cached metadata for the paused URL alone.')
+        before = dns_state()
+        post_error({'blacklist_subscriptions': [active, {**disabled, 'url': active['url']}]},
+                   400, 'invalid_config')
+        post_error({'blacklist_subscriptions': [active], 'blacklist_urls': [active['url']]},
+                   400, 'invalid_config')
+        post_error({'blacklist_urls': max_lists['blacklist_urls']}, 400, 'invalid_config')
+        require(dns_state() == before, 'Rejected subscription writes mutated DNS state.')
+        save_dns({'blacklist_urls': [active['url']]})
+        require([{key: item.get(key) for key in disabled}
+                 for item in settings()['blacklist_subscriptions']] == [active, disabled],
+                'A legacy URL save removed a named disabled subscription.')
+        require(b'address /paused.example/#' not in read(SMARTDNS_FILTER) and
+                source.encode() in read(SMARTDNS_FILTER),
+                'A disabled subscription must retain cached data without applying its rules.')
+        save_dns({'blacklist_subscriptions': [active]})
+        require(source.encode() not in read(SMARTDNS_FILTER), 'Deleted subscription left cached entries.')
+
+    with h.case('SmartDNS filter and service failures report committed state without a transaction'):
+        before = dns_state()
+        with h.failing_smartdns('filter'):
+            post_error({'blacklist_domains': ['new.blocked.example']},
+                       500, 'reload_failed_committed', (filter_call,))
+        h.unchanged(before, changed=('dhcp',))
+        require(settings().get('blacklist_domains') == ['new.blocked.example'] and
+                read(SMARTDNS_FILTER) == before[SMARTDNS_FILTER] and
+                read(SMARTDNS_RULES) == before[SMARTDNS_RULES],
+                'Filter failure did not keep the previous rules alongside committed list settings.')
+        with h.failing_smartdns('init'):
+            post_error({'cache_size': 2048}, 500, 'reload_failed_committed', dns_calls)
+        require(settings().get('cache_size') == 2048 and
+                b'address /new.blocked.example/#' in read(SMARTDNS_FILTER).splitlines(),
+                'Reload failure reverted UCI or failed to render the previously committed list.')
+
+    with h.case('SmartDNS interception follows DHCP, VLAN, LAN and firewall commits'):
+        save_dns({'intercept': True}, managed_calls)
+        baseline = verify_interception()
+        dhcp_calls = (*SAVE_CALLS['dhcp'][:2], intercept_call, *SAVE_CALLS['dhcp'][2:])
+        h.save('dhcp', session, {'disabled': True}, changed=('dhcp',), expected_calls=dhcp_calls)
+        require(verify_interception() == baseline, 'Disabling the DHCP pool changed LAN interception.')
+        h.save('dhcp', session, {'disabled': False}, changed=('dhcp',), expected_calls=dhcp_calls)
+        require(verify_interception() == baseline, 'Re-enabling the DHCP pool changed LAN interception.')
+        vlan = {'ports': [
+            {'id': 'lan1', 'enabled': True, 'vid': 10, 'ipaddr': h.lan_ip,
+             'netmask': '255.255.255.0', 'macaddr': ''},
+            {'id': 'lan2', 'enabled': True, 'vid': 13, 'ipaddr': '192.168.9.1',
+             'netmask': '255.255.255.0', 'macaddr': ''},
+            {'id': 'wan', 'enabled': True, 'vid': 12, 'ipaddr': '203.0.113.2',
+             'netmask': '255.255.255.0', 'macaddr': ''},
+        ]}
+        vlan_calls = (*SAVE_CALLS['vlan'][:2], intercept_call, *SAVE_CALLS['vlan'][2:])
+        h.save('vlan', session, vlan, changed=('network', 'dhcp', 'firewall'), expected_calls=vlan_calls)
+        verify_interception('eth0.13')
+        vlan['ports'][1]['vid'] = 11
+        h.save('vlan', session, vlan, changed=('network', 'dhcp', 'firewall'), expected_calls=vlan_calls)
+        verify_interception()
+        network_calls = (*SAVE_CALLS['network'][:2], intercept_call, firewall_call,
+                         *SAVE_CALLS['network'][2:])
+        for address in ('192.168.8.2', '192.168.8.1'):
+            # The VLAN fixture assigns a static WAN address without a gateway.
+            h.save('network', session, {'wan': {'gateway': '203.0.113.1'},
+                                        'lan': {'ipaddr': address, 'netmask': '255.255.255.0'}},
+                   changed=('network', 'uhttpd'), lan_ip=address, expected_calls=network_calls)
+            verify_interception()
+        firewall = h.cgi('firewall', session=session).data
+        h.save('firewall', session, {'flow_offloading': firewall['flow_offloading'],
+                                    'flow_offloading_hw': firewall['flow_offloading_hw']},
+               changed=('firewall',), expected_calls=(intercept_call, firewall_call))
+        verify_interception()
+        h.save('nat', session, {'rules': [], 'dmz': {'enabled': False, 'host': ''}},
+               changed=('firewall',), expected_calls=(SAVE_CALLS['nat'][0], intercept_call, firewall_call))
+        verify_interception()
+
+    with h.case('SmartDNS interception discards stale rules on failure and restores active rules on legacy recovery'):
+        with h.failing_smartdns('intercept'):
+            post_error({'cache_size': 3072}, 500, 'reload_failed_committed', managed_calls)
+        require(settings().get('cache_size') == 3072 and settings().get('intercept') is True and
+                not os.path.lexists(h.root / DNS_INTERCEPT_RULES),
+                'Failed rendering reverted UCI or left stale interception rules.')
+        save_dns({'intercept': True}, managed_calls)
+        verify_interception()
+        active = dns_state()
+
+        with h.failing_smartdns('intercept'), h.boot_syslog() as log:
+            offset = len(h.calls())
+            h.recover()
+            h.assert_calls_since(offset, (intercept_call,))
+            require(b'LAN DNS interception could not be prepared at boot' in log.recv(4096),
+                    'Boot recovery did not log the interception failure.')
+            require(not os.path.lexists(h.root / DNS_INTERCEPT_RULES),
+                    'Boot recovery retained stale rules after a renderer failure.')
+        offset = len(h.calls())
+        h.recover()
+        h.assert_calls_since(offset, (intercept_call,))
+        require(dns_state() == active, 'Boot recovery did not regenerate active interception.')
+
+        save_dns({'intercept': False}, (*dns_calls, firewall_call))
+        verify_interception_off()
+        files = {'network': False, 'wireless': False, 'uhttpd': False, 'dhcp': True,
+                 'firewall': False, 'smartdns': True, 'smartdns-rules': True}
+        for name, path in (('dhcp', 'dhcp'), ('smartdns', 'etc/config/smartdns'),
+                           ('smartdns-rules', SMARTDNS_RULES)):
+            h.create_legacy_file(f'etc/r3g-ui/rollback/{name}', active[path])
+        marker = {'version': 3, 'created': int(time.monotonic()), 'kind': 'dns',
+                  'confirmed': False, 'files': files}
+        h.create_legacy_file('etc/r3g-ui/rollback/marker.json', json.dumps(marker).encode())
+        offset = len(h.calls())
+        h.recover()
+        h.assert_calls_since(offset, (intercept_call,))
+        require(dns_state() == active, 'Legacy DNS recovery did not restore the active configuration.')
+        h.no_pending(session)
+
+    with h.case('Static DHCP DNS survives interception and removing the reservation clears its tag'):
+        baseline = verify_interception()
+        leases = h.cgi('dhcp', session=session).data['leases']
+        client = {'name': 'dns-override', 'mac': '02:00:00:00:53:01',
+                  'ip': '192.168.8.53', 'dns': ['192.0.2.53', '198.51.100.53']}
+        h.save('dhcp', session, {'leases': [*leases, client]}, changed=('dhcp',), expected_calls=dhcp_calls)
+        saved = h.cgi('dhcp', session=session).data['leases']
+        require(any(row['ip'] == client['ip'] and row['dns'] == client['dns'] for row in saved) and
+                verify_interception() == baseline, 'Static DNS was lost or changed LAN interception.')
+        h.save('dhcp', session, {'leases': leases}, changed=('dhcp',), expected_calls=dhcp_calls)
+        require(h.cgi('dhcp', session=session).data['leases'] == leases and
+                not any(s['type'] == 'tag' and s['lists'].get('dhcp_option') ==
+                        ['6,192.0.2.53,198.51.100.53'] for s in
+                        parse_uci_export(read('etc/config/dhcp'))) and verify_interception() == baseline,
+                'Removing the DNS reservation left stale UCI or changed the interception rules.')
+
+    with h.case('Disabling SmartDNS withdraws interception and restores native forwarding'):
+        save_dns({'enabled': False}, (*service_calls, firewall_call))
+        verify_interception_off()
+        data = settings()
+        require(data.get('mode') == 'udp' and data.get('enabled') is False and
+                'server' not in dnsmasq()['lists'] and dnsmasq()['options'].get('noresolv') == '0',
+                'Disabling SmartDNS did not restore native dnsmasq forwarding.')
+
+
 def run(h):
     with h.case('unauthenticated session and request boundary'):
         response = h.cgi('session')
@@ -1238,6 +1653,162 @@ def run(h):
         h.save('network', session, network_change, changed=('network',))
         h.restore_configs(before)
 
+    # Exercise the full 45-character IPv6 presentation length as the fourth entry.
+    long_ipv6_dns = '2001:0db8:0123:4567:89ab:cdef:192.168.100.123'
+    with h.case('network WAN saves four ordered custom DNS addresses'):
+        before = h.snapshot()
+        wan_dns = ['192.0.2.53', '2001:db8::53', '198.51.100.53', long_ipv6_dns]
+        h.save('network', session, {'wan': dict(network_change['wan'], dns=wan_dns)}, changed=('network',))
+        stored_wan = uci_section(parse_uci_export(read_private(h.root / 'etc/config/network')),
+                                 'interface', 'wan')
+        wan = h.cgi('network', session=session).data['wan']
+        require(wan['peerdns'] is False and wan['dns'] == wan_dns and stored_wan['lists'].get('dns') == wan_dns,
+                'Custom WAN DNS did not round-trip in order through UCI and GET.')
+
+        saved, metadata, calls = h.snapshot(), h.transaction_files(), len(h.calls())
+        for addresses, message in (
+            (wan_dns + ['203.0.113.53'], 'At most four DNS addresses are allowed.'),
+            (wan_dns[:3] + [wan_dns[0]], 'Duplicate DNS addresses are not allowed.'),
+            (wan_dns[:3] + ['fe80::53'], 'DNS entries must be unicast IPv4 or unscoped global/ULA IPv6 addresses.'),
+        ):
+            response = h.cgi('network', method='POST', session=session, expected=400,
+                             payload={'wan': {'dns': addresses}})
+            error = response.document['error']
+            require(error['code'] == 'invalid_config' and error['message'] == message,
+                    f'Invalid WAN DNS returned an unexpected error: {addresses!r}.')
+            h.unchanged(saved)
+            require(h.transaction_files() == metadata, 'Invalid WAN DNS created transaction metadata.')
+        h.assert_calls_since(calls, ())
+        h.restore_configs(before)
+
+    def wan_settings():
+        sections = parse_uci_export(h.snapshot()['network'])
+        interface = uci_section(sections, 'interface', 'wan')['options']
+        devices = {s['options']['name']: s['options'] for s in sections if s['type'] == 'device'}
+        return h.cgi('network', session=session).data['wan'], interface, devices
+
+    with h.case('PPPoE uses configured wan6 DNS and follows WAN protocol and VLAN changes'):
+        before = h.snapshot()
+        def uplinks():
+            config = parse_uci_export(h.snapshot()['network'])
+            return uci_section(config, 'interface', 'wan')['options'], uci_section(config, 'interface', 'wan6')
+
+        fixture = before['network'].replace(b"option device '@wan'", b"option device 'eth0.2'")
+        h.rewrite_fixture('etc/config/network', fixture)
+        h.save('network', session, {'wan': {'proto': 'pppoe', 'mtu': 1492}}, changed=('network',))
+        stored, v6 = uplinks()
+        require(stored.get('ipv6') == '1' and v6['options']['device'] == '@wan',
+                'PPPoE must use the named IPv6 interface instead of auto-creating wan_6.')
+        dns6 = ['2001:db8::1', 'fd00::2', '2001:db8::3', 'fd00::4']
+        h.save('ipv6', session, {'wan': {'enabled': True, 'dns': dns6}, 'lan': {'enabled': True}},
+               changed=('network', 'dhcp'))
+        stored, v6 = uplinks()
+        require(stored.get('ipv6') == '1' and v6['options']['device'] == '@wan' and v6['lists']['dns'] == dns6,
+                'IPv6 save lost PPPoE binding or ordered DNS.')
+        ports = h.cgi('vlan', session=session).data['ports']
+        ports[2]['vid'] = 12
+        h.save('vlan', session, {'ports': ports}, changed=('network', 'dhcp', 'firewall'))
+        stored, v6 = uplinks()
+        require(stored['device'] == 'eth0.12' and stored['ipv6'] == '1' and v6['options']['device'] == '@wan',
+                'VLAN move detached PPPoE IPv6.')
+        h.save('network', session, {'wan': {'proto': 'dhcp'}}, changed=('network',))
+        stored, v6 = uplinks()
+        require(stored['ipv6'] == 'auto' and v6['options']['device'] == 'eth0.12' and
+                v6['lists']['dns'] == dns6 and wan_settings()[2]['eth0.12']['mtu'] == '1492',
+                'DHCP did not restore IPv6 and MTU on the current WAN VLAN.')
+        h.restore_configs(before)
+        for binding, disabled, expected in ((b'@wan', b'1', '0'), (b'eth0.99', b'0', None)):
+            fixture = before['network'].replace(b"option device '@wan'", b"option device '" + binding + b"'")
+            fixture = fixture.replace(b"option proto 'dhcpv6'\n option disabled '0'",
+                                      b"option proto 'dhcpv6'\n option disabled '" + disabled + b"'")
+            h.rewrite_fixture('etc/config/network', fixture)
+            h.save('network', session, {'wan': {'proto': 'pppoe'}}, changed=('network',))
+            stored, v6 = uplinks()
+            require(stored.get('ipv6') == expected and v6['options']['device'] == binding.decode() and
+                    v6['options']['disabled'] == disabled.decode(), 'Disabled or external wan6 was overridden.')
+            h.restore_configs(before)
+
+    with h.case('WAN MTU and redial persist across protocols and clear explicitly'):
+        before = h.snapshot()
+        wan, _, _ = wan_settings()
+        require(wan['mtu'] is None and wan['redial_enabled'] is False and wan['redial_time'] == '04:30',
+                'WAN defaults did not round-trip.')
+        h.save('network', session, {'wan': {'mtu': 1500, 'redial_enabled': True}}, changed=('network',))
+        wan, stored, devices = wan_settings()
+        require(wan['mtu'] == 1500 and wan['redial_enabled'] is True and wan['redial_time'] == '04:30' and
+                stored.get('mtu') == '1500' and stored.get('r3g_redial') == '1' and
+                stored.get('r3g_redial_time') == '04:30' and devices['eth0.2'].get('mtu') == '1500' and
+                'eth0' not in devices and 'mtu' not in devices['br-lan'],
+                'DHCP MTU and default redial schedule were not stored correctly.')
+        saved, calls = h.snapshot(), len(h.calls())
+        h.cgi('network', method='POST', session=session, expected=400, payload={'wan': {'proto': 'pppoe'}})
+        h.unchanged(saved)
+        h.assert_calls_since(calls, ())
+        h.save('network', session, {'wan': {'proto': 'pppoe', 'mtu': 1492, 'redial_time': '23:59'}},
+               changed=('network',))
+        wan, stored, devices = wan_settings()
+        require(wan['mtu'] == 1492 and stored.get('mtu') == '1492' and
+                'mtu' not in devices['eth0.2'] and wan['redial_enabled'] is True and wan['redial_time'] == '23:59',
+                'PPPoE interface MTU, carrier headroom or redial persistence is incorrect.')
+        h.save('network', session, network_change, changed=('network',))
+        wan, stored, devices = wan_settings()
+        require(stored.get('ipv6') == 'auto' and
+                uci_section(parse_uci_export(h.snapshot()['network']), 'interface', 'wan6')['options']['device'] == 'eth0.2' and
+                wan['mtu'] == 1492 and devices['eth0.2'].get('mtu') == '1492' and
+                wan['redial_enabled'] is True and wan['redial_time'] == '23:59',
+                'Static WAN did not retain the override and schedule after the protocol switch.')
+        h.save('network', session, {'wan': {'mtu': None, 'redial_enabled': False}}, changed=('network',))
+        wan, stored, devices = wan_settings()
+        require(wan['mtu'] is None and 'mtu' not in stored and 'eth0.2' not in devices and
+                stored.get('r3g_redial') == '0' and wan['redial_enabled'] is False and wan['redial_time'] == '23:59',
+                'Clearing MTU or disabling the saved schedule did not round-trip.')
+        h.restore_configs(before)
+
+    with h.case('WAN MTU rejects invalid input and shared devices without mutating configuration'):
+        before, metadata, calls = h.snapshot(), h.transaction_files(), len(h.calls())
+        for edit in ({'mtu': 1279}, {'mtu': 1501}, {'mtu': '1400'}, {'mtu': 1400.0}, {'mtu': True},
+                     {'mtu': 1493, 'proto': 'pppoe'}, {'redial_enabled': 1}, {'redial_enabled': None},
+                     {'redial_time': '24:00'}, {'redial_time': '00:60'}, {'redial_time': '4:30'},
+                     {'redial_time': '04:30\x00'}, {'redial_time': None}):
+            response = h.cgi('network', method='POST', session=session, expected=400,
+                             payload={'wan': dict(edit, peerdns=False)})
+            # Embedded NUL is rejected by the strict JSON reader before WAN validation.
+            code = 'JSON' if edit.get('redial_time') == '04:30\x00' else 'invalid_config'
+            require(response.document['error']['code'] == code, f'Unexpected error for WAN edit {edit!r}.')
+            h.unchanged(before)
+        h.rewrite_fixture('etc/config/network', before['network'] +
+                          b"\nconfig interface 'shared_wan'\n option device 'eth0.2'\n option proto 'none'\n")
+        shared = h.snapshot()
+        response = h.cgi('network', method='POST', session=session, expected=409,
+                         payload={'wan': {'mtu': 1400}})
+        require(response.document['error']['code'] == 'unsupported_device', 'Shared WAN device was not rejected.')
+        h.unchanged(shared)
+        require(h.transaction_files() == metadata, 'Rejected WAN edit created transaction metadata.')
+        h.assert_calls_since(calls, ())
+        h.restore_configs(before)
+
+    with h.case('Unrelated WAN writes retain an unsupported legacy MTU'):
+        before = h.snapshot()
+        original = before['network'].replace(b"option proto 'dhcp'\n", b"option proto 'dhcp'\n option mtu '9000'\n", 1)
+        h.rewrite_fixture('etc/config/network', original)
+        h.save('network', session, {'wan': {'peerdns': False}}, changed=('network',))
+        wan, stored, devices = wan_settings()
+        require(wan['mtu'] == 9000 and stored.get('mtu') == '9000' and 'eth0.2' not in devices,
+                'An edit that omitted MTU did not preserve the legacy WAN setting.')
+        h.restore_configs(before)
+
+    with h.case('Managed WAN MTU follows the WAN VLAN when its ID changes'):
+        before = h.snapshot()
+        h.save('network', session, {'wan': {'mtu': 1280}}, changed=('network',))
+        ports = h.cgi('vlan', session=session).data['ports']
+        ports[2]['vid'] = 12
+        h.save('vlan', session, {'ports': ports}, changed=('network', 'dhcp', 'firewall'))
+        wan, stored, devices = wan_settings()
+        require(stored.get('device') == 'eth0.12' and wan['mtu'] == 1280 and
+                devices['eth0.12'].get('mtu') == '1280' and 'eth0.2' not in devices,
+                'WAN MTU did not move to the new VLAN or remained on the old VLAN.')
+        h.restore_configs(before)
+
     with h.case('CSRF, unknown fields and invalid configurations are non-mutating'):
         before = h.snapshot()
         metadata, initial_calls = h.transaction_files(), len(h.calls())
@@ -1352,7 +1923,22 @@ def run(h):
                 firewall['wan_input'] == 'DROP', 'Offload write did not preserve WAN policy.')
         h.start_watchdog()
         dns_payload = h.cgi('dns', session=session).data
-        h.save('dns', session, dns_payload, changed=('dhcp',))
+        require(dns_payload.get('mode') == 'udp' and dns_payload.get('cache_size') == 1500 and
+                dns_payload.get('upstream_port') == 6053 and dns_payload.get('dualstack') is False and
+                dns_payload.get('intercept') is False and
+                all(dns_payload.get(key) == [] for key in DNS_FILTER_KEYS),
+                'Native DNS did not disclose the default cache, fixed port and inactive SmartDNS settings.')
+        dns_before, dns_calls = h.snapshot(), len(h.calls())
+        missing = h.cgi('dns', method='POST', session=session, expected=409,
+                        payload={'enabled': True, 'mode': 'multi', 'upstreams': ['1.1.1.1']})
+        require(missing.document['error']['code'] == 'dns_acceleration_unavailable',
+                'Saving an accelerated DNS mode without SmartDNS did not fail closed.')
+        h.unchanged(dns_before)
+        h.assert_calls_since(dns_calls, ())
+        # The read API returns both subscription views; a save accepts one.
+        native_save = {key: value for key, value in dns_payload.items()
+                       if key not in ('blacklist_urls', 'whitelist_urls')}
+        h.save('dns', session, native_save, changed=('dhcp',))
         require(h.cgi('dns', session=session).data == dns_payload,
                 'Native dnsmasq direct save did not round-trip.')
         nat_payload = {'rules': [], 'dmz': {'enabled': False, 'host': ''}}
@@ -1411,12 +1997,15 @@ def run(h):
 
         ipv6_before = h.snapshot()
         h.start_watchdog()
+        ipv6_wan_dns = ['2001:db8::A1', 'fd00::53', '2001:db8::53', long_ipv6_dns]
+        ipv6_lan_dns = ['2001:db8::B1', 'fd00::54', '2001:db8::54',
+                        '2001:0db8:0123:4567:89ab:cdef:192.168.100.124']
         ipv6_payload = {
             'wan': {'enabled': True, 'interface': 'wan6', 'mode': 'dhcpv6', 'prefix': '64',
                     'duid': 'random', 'ipaddr': '', 'prefixlen': '', 'gateway': '',
-                    'dns': ['2001:4860:4860::8888']},
+                    'dns': ipv6_wan_dns},
             'lan': {'enabled': True, 'mode': 'both', 'type': 'static', 'interface': 'lan', 'prefix': '64',
-                    'ra_bind': 'lan', 'dns': ['2001:4860:4860::8844'],
+                    'ra_bind': 'lan', 'dns': ipv6_lan_dns,
                     'ipaddr': '2001:db8:1::1'},
         }
         invalid_calls = len(h.calls())
@@ -1430,7 +2019,23 @@ def run(h):
                     f'Missing {omitted}.enabled did not fail IPv6 POST validation.')
             h.unchanged(ipv6_before)
             require(h.transaction_files() == invalid_metadata,
-                    f'Missing {omitted}.enabled created transaction metadata.')
+                     f'Missing {omitted}.enabled created transaction metadata.')
+        for side in ('wan', 'lan'):
+            addresses = ipv6_payload[side]['dns']
+            for invalid_dns, message in (
+                (addresses + ['2001:db8::99'], 'At most four IPv4 or IPv6 DNS addresses are allowed.'),
+                (addresses[:3] + ['192.0.2.53'], 'IPv6 DNS entries must be usable unicast IPv6 addresses.'),
+                (addresses[:3] + [addresses[0].lower()], 'Duplicate DNS addresses are not allowed.'),
+            ):
+                invalid_payload = dict(ipv6_payload)
+                invalid_payload[side] = dict(ipv6_payload[side], dns=invalid_dns)
+                response = h.cgi('ipv6', method='POST', session=session, payload=invalid_payload, expected=400)
+                error = response.document['error']
+                require(error['code'] == 'invalid_config' and error['message'] == message,
+                        f'Invalid IPv6 {side} DNS returned an unexpected error: {invalid_dns!r}.')
+                h.unchanged(ipv6_before)
+                require(h.transaction_files() == invalid_metadata,
+                        f'Invalid IPv6 {side} DNS created transaction metadata.')
         h.unchanged(ipv6_before)
         h.no_pending(session)
         h.assert_calls_since(invalid_calls, ())
@@ -1444,11 +2049,12 @@ def run(h):
         dhcp_lan = uci_section(dhcp_config, 'dhcp', 'lan')
         require(wan6['options'].get('clientid', '').startswith('0004') and
                 wan6['options'].get('reqprefix') == '64' and
+                wan6['lists'].get('dns') == ipv6_wan_dns and
                 lan['options'].get('ip6addr') == '2001:db8:1::1/64' and
                 'ip6assign' not in lan['options'] and
                 dhcp_lan['options'].get('dhcpv6') == 'server' and
                 dhcp_lan['options'].get('ra') == 'server' and
-                dhcp_lan['lists'].get('dns') == ['2001:4860:4860::8844'],
+                dhcp_lan['lists'].get('dns') == ipv6_lan_dns,
                 'IPv6 static LAN address/prefix or independent WAN/LAN settings were not committed.')
         h.stop_watchdog()
         h.assert_calls_since(ipv6_calls, (
@@ -1459,16 +2065,16 @@ def run(h):
         require(ipv6 == {
             'wan': {'enabled': True, 'interface': 'wan6', 'mode': 'dhcpv6', 'prefix': '64', 'duid': 'random',
                     'ipaddr': '', 'prefixlen': '', 'gateway': '',
-                    'dns': ['2001:4860:4860::8888']},
+                    'dns': ipv6_wan_dns},
             'lan': {'enabled': True, 'mode': 'both', 'type': 'static', 'interface': 'lan', 'prefix': '64',
                     'ipaddr': '2001:db8:1::1', 'ra_bind': 'lan',
-                    'dns': ['2001:4860:4860::8844']},
+                    'dns': ipv6_lan_dns},
         }, 'IPv6 enabled state, static LAN address/prefix, or WAN/LAN DNS did not round-trip.')
         h.no_pending(session)
 
         ipv6_disable_calls = len(h.calls())
         disabled_payload = {
-            'wan': dict(ipv6_payload['wan'], enabled=False),
+            'wan': dict(ipv6_payload['wan'], enabled=False, dns=[]),
             'lan': dict(ipv6_payload['lan']),
         }
         h.start_watchdog()
@@ -1480,9 +2086,19 @@ def run(h):
         disabled_ipv6 = h.cgi('ipv6', session=session).data
         require(disabled_ipv6['wan']['enabled'] is False and disabled_ipv6['lan']['enabled'] is True and
                 disabled_ipv6['wan']['mode'] == 'dhcpv6' and
+                disabled_ipv6['wan']['dns'] == ipv6_wan_dns and disabled_ipv6['lan']['dns'] == ipv6_lan_dns and
                 disabled_ipv6['lan']['ipaddr'] == '2001:db8:1::1',
                 'WAN IPv6 disable did not remain independent of the configured LAN IPv6.')
         h.no_pending(session)
+
+        disabled_payload['lan'] = dict(ipv6_payload['lan'], enabled=False, dns=[])
+        h.save('ipv6', session, disabled_payload, changed=('network', 'dhcp'))
+        disabled_ipv6 = h.cgi('ipv6', session=session).data
+        dhcp_lan = uci_section(parse_uci_export(read_private(h.root / 'etc/config/dhcp')), 'dhcp', 'lan')
+        require(disabled_ipv6['lan']['enabled'] is False and disabled_ipv6['lan']['dns'] == ipv6_lan_dns and
+                'dns' not in dhcp_lan['lists'] and 'dns' not in dhcp_lan['options'] and
+                dhcp_lan['lists'].get('r3g_ipv6_saved_dns') == ipv6_lan_dns,
+                'Disabling LAN IPv6 did not retain all four saved DNS addresses without advertising them.')
 
         relay_payload = {
             'wan': {'enabled': True, 'interface': 'wan6', 'mode': 'relay', 'prefix': 'auto',
@@ -1509,8 +2125,9 @@ def run(h):
             '/etc/init.d/odhcpd reload', '/etc/init.d/uhttpd restart'))
         relay_ipv6 = h.cgi('ipv6', session=session).data
         require(relay_ipv6['wan']['enabled'] is True and relay_ipv6['lan']['enabled'] is True and
-                relay_ipv6['wan']['mode'] == 'relay' and relay_ipv6['lan']['type'] == 'relay',
-                'IPv6 relay settings did not round-trip.')
+                relay_ipv6['wan']['mode'] == 'relay' and relay_ipv6['lan']['type'] == 'relay' and
+                relay_ipv6['wan']['dns'] == [] and relay_ipv6['lan']['dns'] == [],
+                'IPv6 relay settings or cleared DNS lists did not round-trip.')
         h.no_pending(session)
 
         route_specs = [
@@ -1565,6 +2182,8 @@ def run(h):
                 'The synthetic fixture must begin with active IPv4 and IPv6 blacklist rules.')
         initial_dhcp = h.cgi('dhcp', session=session).data
         require(len(initial_dhcp['servers']) == 1 and
+                initial_dhcp['servers'][0]['id'] == 'lan' and
+                initial_dhcp['servers'][0]['name'] == 'DHCP_1' and
                 initial_dhcp['servers'][0]['interface'] == 'lan' and
                 all(server['interface'] != 'r3g_legacy' for server in initial_dhcp['servers']) and
                 initial_dhcp['blacklist'] == {
@@ -1627,13 +2246,13 @@ def run(h):
         server_by_interface = {entry['interface']: entry for entry in dhcp['servers']}
         require(len(dhcp['servers']) == 2 and set(server_by_interface) == {'lan', 'r3g_lan2'} and
                 server_by_interface['lan'] == {
-                    'id': 'lan', 'interface': 'lan', 'ipaddr': '192.168.8.1',
+                    'id': 'lan', 'name': 'DHCP_1', 'interface': 'lan', 'ipaddr': '192.168.8.1',
                     'netmask': '255.255.255.0', 'gateway': '192.168.8.1',
                     'dns': ['1.1.1.1'], 'start': 100, 'limit': 50,
                     'leasetime': '12h', 'disabled': False} and
                 bool(server_by_interface['r3g_lan2']['id']) and
                 {key: value for key, value in server_by_interface['r3g_lan2'].items() if key != 'id'} == {
-                    'interface': 'r3g_lan2', 'ipaddr': '192.168.9.1',
+                    'name': 'DHCP_2', 'interface': 'r3g_lan2', 'ipaddr': '192.168.9.1',
                     'netmask': '255.255.255.0', 'gateway': '192.168.9.1',
                      'dns': ['9.9.9.9'], 'start': 100, 'limit': 50,
                     'leasetime': '6h', 'disabled': False} and
@@ -1674,6 +2293,220 @@ def run(h):
             'ipv6': [{'mac': '02:00:00:00:00:32', 'disabled': False}]},
             'Reenabled IPv4/IPv6 blacklist entries did not round-trip as active.')
         h.no_pending(session)
+
+    with h.case('DHCP display names preserve native pool identities and old API clients'):
+        before = h.snapshot()
+        initial = h.cgi('dhcp', session=session).data
+        first, second = initial['servers']
+        calls = len(h.calls())
+        for bad in ('', 'bad name', 'x' * 33, second['name'], None):
+            h.cgi('dhcp', method='POST', session=session, expected=400,
+                  payload={'servers': [dict(first, name=bad), second]})
+        h.unchanged(before)
+        h.assert_calls_since(calls, ())
+        try:
+            renamed = [dict(first, name='Office_1'), dict(second, name='Guest_2')]
+            h.save('dhcp', session, {'servers': renamed}, changed=('network', 'dhcp'))
+            require(uci_section(parse_uci_export(h.snapshot()['dhcp']), 'dhcp', 'lan')['options'].get(
+                    'r3g_name') == 'Office_1', 'The LAN label did not persist on the original UCI section.')
+            old_client = [{k: v for k, v in row.items() if k != 'name'} for row in renamed]
+            h.save('dhcp', session, {'servers': old_client}, changed=('network', 'dhcp'))
+            result = h.cgi('dhcp', session=session).data
+            require(result['servers'] == renamed and result['leases'] == initial['leases'],
+                    'Saving an old client payload changed names, pool IDs or reservations.')
+        finally:
+            h.restore_configs(before)
+
+    with h.case('DHCP lease DNS repairs owned legacy values and keeps pool DNS separate'):
+        before = h.snapshot()
+        fixture_path = 'etc/config/dhcp'
+        initial = h.cgi('dhcp', session=session).data
+        pool = initial['servers'][0]
+        legacy_pool = ['2001:DB8:1111:2222:3333:4444:5555:aaaa',
+                       '2001:DB8:1111:2222:3333:4444:5555:bbbb',
+                       '2001:DB8:1111:2222:3333:4444:5555:cccc']
+        legacy_lease = ['192.0.2.53', '2001:DB8::53', '198.51.100.53']
+        pool_dns = ['198.100.100.101', '198.100.100.102', '198.100.100.103', '198.100.100.104']
+        lease_dns = ['203.0.113.53', '192.0.2.53']
+        # Replace the LAN pool option saved by the earlier multi-pool case;
+        # leave the second pool and the existing option 1/3 markers alone.
+        lines, in_lan, found_lan = [], False, False
+        for line in before['dhcp'].splitlines(keepends=True):
+            fields = shlex.split(line.decode())
+            if fields and fields[0] == 'config':
+                in_lan = fields == ['config', 'dhcp', 'lan']
+                if in_lan:
+                    found_lan = True
+                    lines.append(line)
+                    lines.append((" list dhcp_option '15,fixture.test'\n" +
+                                  ''.join(f" list r3g_dns '{value}'\n" for value in legacy_pool) +
+                                  f" list dhcp_option '6,{','.join(legacy_pool)}'\n").encode())
+                    continue
+            if in_lan and len(fields) == 3 and fields[0] in ('option', 'list') and (
+                    fields[1] == 'r3g_dns' or (fields[1] == 'dhcp_option' and fields[2].startswith('6,'))):
+                continue
+            lines.append(line)
+        require(found_lan, 'The fixture is missing the managed LAN pool.')
+        fixture = b''.join(lines) + (
+            "\nconfig host 'legacy_dns_host'\n"
+            " option name 'legacy-dns'\n option ip '192.168.8.53'\n"
+            " option mac '02:00:00:00:53:01'\n option r3g_managed '1'\n"
+            " option r3g_dns_tag 'legacy_dns_tag'\n list tag 'legacy_dns_tag'\n"
+            " list tag 'external_tag'\n"
+            "config tag 'legacy_dns_tag'\n option r3g_lease_dns '1'\n"
+            " option r3g_host 'legacy_dns_host'\n"
+            f" list dhcp_option '6,{','.join(legacy_lease)}'\n"
+            "config tag 'external_tag'\n list dhcp_option '15,external.test'\n"
+        ).encode()
+
+        def write(raw):
+            h.rewrite_fixture(fixture_path, raw)
+
+        def get():
+            return h.cgi('dhcp', session=session).data
+
+        def lease(data):
+            return next(row for row in data['leases'] if row['id'] == 'legacy_dns_host')
+
+        def payload(dns):
+            return {'leases': [*initial['leases'], dict(lease(get()), dns=dns)]}
+
+        def reject(body, status, code):
+            snapshot, calls = h.snapshot(), len(h.calls())
+            response = h.cgi('dhcp', method='POST', payload=body, session=session, expected=status)
+            require(response.document['error']['code'] == code, 'Unexpected DHCP DNS rejection.')
+            h.unchanged(snapshot)
+            h.assert_calls_since(calls, ())
+
+        try:
+            write(fixture)
+            data = get()
+            require(lease(data)['dns'] == legacy_lease and data['servers'][0]['dns'] == legacy_pool,
+                    'DHCP GET altered the old address spelling, list length or order.')
+            three_v4 = ['192.0.2.53', '198.51.100.53', '203.0.113.53']
+            write(fixture.replace(','.join(legacy_lease).encode(), ','.join(three_v4).encode()))
+            require(lease(get())['dns'] == three_v4, 'DHCP GET dropped the old third IPv4 address.')
+            write(fixture.replace(','.join(legacy_lease).encode(), b'2001:DB8::53'))
+            require(lease(get())['dns'] == ['2001:DB8::53'], 'DHCP GET rejected an old IPv6-only list.')
+            write(fixture)
+            for bad in (three_v4, ['2001:db8::53'], legacy_lease[:2],
+                        ['192.0.2.53', '192.0.2.53'], ['0.0.0.0'], None):
+                reject(payload(bad), 400, 'invalid_config')
+            for bad in ([*pool_dns, '192.0.2.13'], ['2001:db8::53'], legacy_lease[:2],
+                        [*pool_dns[:3], pool_dns[0]], [*pool_dns[:3], '2001:db8::53']):
+                reject({'servers': [dict(pool, dns=bad), *initial['servers'][1:]]}, 400, 'invalid_config')
+
+            clear = payload([])
+            for suffix in (b"\nconfig host 'outside_host'\n option ip '192.168.10.53'\n"
+                           b" option mac '02:00:00:00:53:02'\n list tag 'legacy_dns_tag'\n",
+                           b"\nconfig match 'external_match'\n option networkid 'legacy_dns_tag'\n",
+                           b"\nconfig host 'dependent_host'\n list match_tag '!legacy_dns_tag'\n"):
+                write(fixture + suffix)
+                reject(clear, 409, 'unsupported_dhcp_host_dns')
+                reject({'leases': initial['leases']}, 409, 'unsupported_dhcp_host_dns')
+            write(fixture.replace(b"config tag 'legacy_dns_tag'\n",
+                                  b"config tag 'legacy_dns_tag'\n list dhcp_option '15,keep.test'\n"))
+            reject(clear, 409, 'unsupported_dhcp_host_dns')
+            write(fixture.replace(b"config tag 'external_tag'\n",
+                                  b"config tag 'external_tag'\n list dhcp_option 'option:dns-server,192.0.2.88'\n"))
+            require(lease(get())['dns'] == legacy_lease, 'A separate external tag hid owned legacy values.')
+            reject(clear, 409, 'dhcp_host_dns_conflict')
+            write(fixture.replace(b" list dhcp_option '15,fixture.test'\n",
+                                  b" list dhcp_option '15,fixture.test'\n"
+                                  b" list dhcp_option_force '6,192.0.2.88'\n"))
+            reject({'servers': [dict(pool, dns=[]), *initial['servers'][1:]]},
+                   409, 'unsupported_dhcp_options')
+            write(fixture.replace(('6,' + ','.join(legacy_pool)).encode(), b'6,192.0.2.88'))
+            reject({'servers': [dict(pool, dns=pool_dns), *initial['servers'][1:]]},
+                   409, 'unsupported_dhcp_options')
+
+            # A DHCP save without a lease list migrates eligible managed rows,
+            # while leaving an unmanaged reservation and external host DNS alone.
+            old_rows = (
+                "\nconfig host 'untagged_managed'\n option r3g_managed '1'\n"
+                " option ip '192.168.8.55'\n option mac '02:00:00:00:53:05'\n"
+                "config host 'untagged_external'\n"
+                " option ip '192.168.8.56'\n option mac '02:00:00:00:53:06'\n"
+                "config host 'external_dns_host'\n option r3g_managed '1'\n"
+                " option ip '192.168.8.57'\n option mac '02:00:00:00:53:07'\n"
+                " option networkid 'external_dns'\n"
+                "config tag 'external_dns'\n list dhcp_option '6,192.0.2.89'\n"
+            ).encode()
+            write(fixture.replace(('6,' + ','.join(legacy_pool)).encode(), b'6,192.0.2.88') + old_rows)
+            no_pool_dns_field = {key: value for key, value in pool.items() if key != 'dns'}
+            h.save('dhcp', session, {'servers': [no_pool_dns_field, *initial['servers'][1:]]},
+                   changed=('network', 'dhcp'))
+            sections = parse_uci_export(h.snapshot()['dhcp'])
+            managed = uci_section(sections, 'host', 'untagged_managed')
+            require(uci_section(sections, 'tag', managed['options']['r3g_dns_tag'])['lists']['dhcp_option'] ==
+                    ['6,0.0.0.0'] and
+                    all('r3g_dns_tag' not in uci_section(sections, 'host', name)['options']
+                        for name in ('untagged_external', 'external_dns_host')) and
+                    uci_section(sections, 'tag', 'external_dns')['lists']['dhcp_option'] == ['6,192.0.2.89'] and
+                    '6,192.0.2.88' in uci_section(sections, 'dhcp', 'lan')['lists']['dhcp_option'],
+                    'Migration changed external DNS or missed a blank managed reservation.')
+
+            write(fixture)
+            omitted = {key: value for key, value in lease(get()).items() if key != 'dns'}
+            h.save('dhcp', session, {'leases': [*initial['leases'], omitted]}, changed=('dhcp',))
+            require(lease(get())['dns'] == legacy_lease, 'Omitting lease DNS rewrote legacy preferences.')
+            h.save('dhcp', session, payload(lease_dns), changed=('dhcp',))
+            require(lease(get())['dns'] == lease_dns, 'Replacing a legacy mixed lease list lost its new values.')
+            write(fixture)
+            h.save('dhcp', session, clear, changed=('dhcp',))
+            sections = parse_uci_export(h.snapshot()['dhcp'])
+            require(lease(get())['dns'] == [] and
+                    uci_section(sections, 'tag', 'legacy_dns_tag')['lists']['dhcp_option'] == ['6,0.0.0.0'] and
+                    uci_section(sections, 'tag', 'external_tag')['lists']['dhcp_option'] == ['15,external.test'],
+                    'Clearing owned lease DNS did not select the local resolver or preserve the external tag.')
+
+            h.save('dhcp', session, {'servers': [dict(pool, dns=pool_dns), *initial['servers'][1:]]},
+                   changed=('network', 'dhcp'))
+            sections = parse_uci_export(h.snapshot()['dhcp'])
+            pool_options = uci_section(sections, 'dhcp', 'lan')['lists']['dhcp_option']
+            require(get()['servers'][0]['dns'] == pool_dns and
+                    uci_section(sections, 'dhcp', 'lan')['lists']['r3g_dns'] == pool_dns and
+                    [v for v in pool_options if v.startswith('6,')] == ['6,' + ','.join(pool_dns)] and
+                    '15,fixture.test' in pool_options and '6,' + ','.join(legacy_pool) not in pool_options and
+                    uci_section(sections, 'tag', 'legacy_dns_tag')['lists']['dhcp_option'] == ['6,0.0.0.0'],
+                    'Updating the pool changed the lease default or lost an unrelated pool option.')
+            blank = {'name': 'router-dns', 'mac': '02:00:00:00:53:03', 'ip': '192.168.8.54'}
+            h.save('dhcp', session, {'leases': [*get()['leases'], blank]}, changed=('dhcp',))
+            blank_row = next(row for row in get()['leases'] if row['mac'] == blank['mac'])
+            sections = parse_uci_export(h.snapshot()['dhcp'])
+            blank_host = uci_section(sections, 'host', blank_row['id'])
+            blank_tag = uci_section(sections, 'tag', blank_host['options']['r3g_dns_tag'])
+            require(blank_row['dns'] == [] and blank_tag['lists']['dhcp_option'] == ['6,0.0.0.0'],
+                    'A new lease omitting DNS did not select the router despite the configured pool DNS.')
+            repaired = payload(lease_dns)
+            repaired['leases'][-1]['netmask'] = '255.255.255.128'
+            h.save('dhcp', session, repaired, changed=('dhcp',))
+            data = get()
+            sections = parse_uci_export(h.snapshot()['dhcp'])
+            host = uci_section(sections, 'host', 'legacy_dns_host')
+            mask_tag = uci_section(sections, 'tag', host['options']['r3g_mask_tag'])
+            require(lease(data)['dns'] == lease_dns and lease(data)['netmask'] == '255.255.255.128' and
+                    mask_tag['options'].get('force') == '1' and
+                    mask_tag['lists']['dhcp_option'] == ['1,255.255.255.128'] and
+                    uci_section(sections, 'tag', 'legacy_dns_tag')['lists']['dhcp_option'] ==
+                    ['6,' + ','.join(lease_dns)], 'DHCP mask and ordered lease DNS did not round-trip separately.')
+            h.save('dhcp', session, {'leases': initial['leases']}, changed=('dhcp',))
+            sections = parse_uci_export(h.snapshot()['dhcp'])
+            require({s['name'] for s in sections}.isdisjoint({'legacy_dns_host', 'legacy_dns_tag', mask_tag['name']}) and
+                    uci_section(sections, 'tag', 'external_tag')['lists']['dhcp_option'] == ['15,external.test'],
+                    'Deleting an adjacent host and its owned tags removed an external tag or left managed tags.')
+
+            write(fixture)
+            h.save('dhcp', session, {'servers': [no_pool_dns_field, *initial['servers'][1:]]},
+                   changed=('network', 'dhcp'))
+            require(next(row for row in get()['servers'] if row['id'] == 'lan')['dns'] == legacy_pool,
+                    'Omitting pool DNS rewrote legacy preferences.')
+            h.save('dhcp', session, {'servers': [dict(pool, dns=[]), *initial['servers'][1:]]},
+                   changed=('network', 'dhcp'))
+            require(get()['servers'][0]['dns'] == [] and lease(get())['dns'] == legacy_lease,
+                    'Clearing old pool DNS altered the legacy lease preferences.')
+        finally:
+            h.restore_configs(before)
 
     with h.case('VLAN LAN address direct save commits network and HTTPS listener'):
         before = h.snapshot()
@@ -1853,6 +2686,8 @@ def run(h):
         h.unchanged(committed)
         h.no_pending(session)
         h.restore_configs(before)
+
+    exercise_smartdns(h, session)
 
     with h.case('password change revokes old sessions and logout revokes server state'):
         other = h.session_from(h.cgi('login', method='POST', payload={'password': PASSWORD}))

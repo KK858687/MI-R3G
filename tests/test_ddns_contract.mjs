@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// DDNS source contracts and the real frontend validator in a non-started VM.
+// DDNS source contracts and frontend handlers with test DOM and transport doubles.
 // No CGI, UCI, service, target package, DNS update or hardware is executed.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import vm from 'node:vm';
 
 const read = path => fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const config = read('package/r3g-ui/src/config.c');
@@ -64,23 +63,22 @@ function jsonFields(source, object) {
     `\\b(?:add_(?:string|bool|int)|json_object_object_add)\\(\\s*${object},\\s*"([^"]+)"`, 'g'))]
     .map(match => match[1]);
 }
-function frontend() {
+function loadFrontend(exports, { window = {}, document = {}, ...globals } = {}, setup = '') {
   const startup = /\r?\n  createCharts\(\);\r?\n  bindEvents\(\);\r?\n  void bootstrap\(\);(?=\r?\n\}\)\(\);)/;
   assert(startup.test(app), 'Strip the explicit startup tail; never bootstrap the device frontend.');
-  const isolated = app.replace(startup, '\n  globalThis.contract = { state, validConfig, DDNS_PROVIDERS };');
   const context = {
-    URLSearchParams, TextEncoder, window: { location: { search: '', protocol: 'https:' } },
-    navigator: { onLine: true }, document: {}
+    window: { location: { search: '', protocol: 'https:' }, ...window },
+    navigator: { onLine: true }, document,
+    fetch() { assert.fail('A DDNS frontend test must not send a real request.'); }, ...globals
   };
-  vm.runInNewContext(isolated, context, { timeout: 1000 });
-  return context.contract;
+  const isolated = app.replace(startup, `\n${setup}\n  return { ${exports} };`);
+  return new Function(...Object.keys(context), `return ${isolated}`)(...Object.values(context));
+}
+function frontend() {
+  return loadFrontend('state, validConfig, DDNS_PROVIDERS');
 }
 function ddnsTransferFrontend() {
   for (const name of ['validateDdnsImport', 'exportDdnsTemplate', 'importDdnsFile']) jsFunction(name);
-  const startup = /\r?\n  createCharts\(\);\r?\n  bindEvents\(\);\r?\n  void bootstrap\(\);(?=\r?\n\}\)\(\);)/;
-  assert(startup.test(app), 'Strip the explicit startup tail; never bootstrap the device frontend.');
-  const isolated = app.replace(startup,
-    '\n  globalThis.contract = { state, validateDdnsImport, exportDdnsTemplate, importDdnsFile };');
   const blobs = [];
   const nodes = new Map();
   const node = () => ({
@@ -104,15 +102,13 @@ function ddnsTransferFrontend() {
       blobs.push(this);
     }
   }
-  const context = {
-    URLSearchParams, TextEncoder, window: { location: { search: '', protocol: 'https:' } },
+  const frontend = loadFrontend('state, validateDdnsImport, exportDdnsTemplate, importDdnsFile', {
+    window: { setTimeout: () => 0 },
     Blob: CapturedBlob,
     URL: { createObjectURL: () => 'blob:ddns-test', revokeObjectURL() {} },
-    navigator: { onLine: true }, document
-  };
-  context.window.setTimeout = () => 0;
-  vm.runInNewContext(isolated, context, { timeout: 1000 });
-  return { ...context.contract, blobs };
+    document
+  });
+  return { ...frontend, blobs };
 }
 function serviceFixture(index = 0) {
   return {
@@ -136,6 +132,125 @@ function getFixture(count = 1) {
       reason: ['cloudflare', 'dnspod', 'custom'].includes(id) ? '' : 'Pinned secure provider is unavailable.'
     })),
     interfaces: ['wan', 'wan6'], services: Array.from({ length: count }, (_, index) => serviceFixture(index))
+  };
+}
+
+// The DDNS table and editor need a small tree with bubbling input/change events.
+class TestNode {
+  children = [];
+  attributes = new Map();
+  listeners = new Map();
+  className = '';
+  dataset = {};
+  value = '';
+  textContent = '';
+  checked = false;
+  disabled = false;
+  classList = {
+    contains: name => this.className.split(/\s+/).includes(name),
+    toggle: (name, enabled) => {
+      const names = new Set(this.className.split(/\s+/).filter(Boolean));
+      if (enabled ?? !names.has(name)) names.add(name); else names.delete(name);
+      this.className = [...names].join(' ');
+      return names.has(name);
+    }
+  };
+
+  constructor(tagName) { this.tagName = tagName; }
+  get options() { return this.children.filter(node => node.tagName === 'option'); }
+  append(...nodes) { nodes.forEach(node => { node.parent = this; this.children.push(node); }); }
+  replaceChildren(...nodes) {
+    this.children.forEach(node => { node.parent = null; });
+    this.children = [];
+    this.append(...nodes);
+  }
+  setAttribute(key, value) { this.attributes.set(key, String(value)); }
+  getAttribute(key) { return this.attributes.get(key) ?? null; }
+  hasAttribute(key) { return this.attributes.has(key); }
+  querySelectorAll(selector) {
+    const matches = node => selector.startsWith('.') ? node.classList.contains(selector.slice(1)) :
+      selector.startsWith('[id="') ? node.id === selector.slice(5, -2) :
+        selector === '[data-secret]' ? 'secret' in node.dataset : node.tagName === selector;
+    return this.children.flatMap(node => [ ...(matches(node) ? [node] : []), ...node.querySelectorAll(selector) ]);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  focus() {}
+  addEventListener(type, handler) {
+    this.listeners.set(type, [...(this.listeners.get(type) || []), handler]);
+  }
+  dispatch(type, { force = false } = {}) {
+    if (this.disabled && !force) return;
+    const path = [];
+    for (let ancestor = this; ancestor; ancestor = ancestor.parent) path.push(ancestor);
+    const event = { target: this, preventDefault() {} };
+    for (const node of path) for (const handler of node.listeners.get(type) || []) handler(event);
+  }
+}
+
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+function ddnsDraftFrontend() {
+  const root = new TestNode('document');
+  const form = new TestNode('form');
+  form.id = 'ddns-form';
+  root.append(form);
+  for (const id of ['ddns-body', 'ddns-editor', 'ddns-save', 'ddns-add', 'ddns-import', 'ddns-export',
+    'ddns-import-file', 'ddns-providers', 'ddns-unavailable']) {
+    const node = new TestNode('div');
+    node.id = id;
+    form.append(node);
+  }
+  const fallback = new Map();
+  const findId = id => root.querySelector(`[id="${id}"]`);
+  const document = {
+    getElementById(id) {
+      const node = findId(id);
+      if (node) return node;
+      if (!fallback.has(id)) fallback.set(id, new TestNode('div'));
+      return fallback.get(id);
+    },
+    querySelector: selector => root.querySelector(selector),
+    querySelectorAll: selector => root.querySelectorAll(selector),
+    createElement: tag => new TestNode(tag),
+    createElementNS: (_, tag) => new TestNode(tag),
+    createTextNode: text => Object.assign(new TestNode('#text'), { textContent: text }),
+    addEventListener() {}
+  };
+  const calls = { posts: [], dialogs: [], reloads: [], flashes: [], fetches: [] };
+  let resolveDialog;
+  const doubles = {
+    api(action, options) {
+      calls.posts.push({ action, ...copy(options) });
+      return Promise.resolve({ applied: true });
+    },
+    askConfirm(options) {
+      calls.dialogs.push(options);
+      return new Promise(resolve => { resolveDialog = resolve; });
+    },
+    loadConfiguration(view) { calls.reloads.push(view); },
+    flash(message, kind) { calls.flashes.push({ message, kind }); },
+    noop() {}
+  };
+  const helpers = loadFrontend('state, renderDdns, syncDdnsControls, immediateDraftClear', {
+    window: { addEventListener() {} }, document, doubles,
+    fetch(...args) { calls.fetches.push(args); assert.fail('Unexpected fetch in DDNS test.'); }
+  }, `
+    ({ api, askConfirm, loadConfiguration, flash } = doubles);
+    scheduleStatus = doubles.noop;
+    syncWriteAccess = () => syncDdnsControls();
+    initTrafficView = () => null;
+    bindNtpControls = bindArpControls = bindDnsSubscriptionControls = bindWolControls = setIPv6Tab = doubles.noop;
+    bindEvents();`);
+  const baseline = getFixture(2);
+  baseline.services[1].enabled = true;
+  Object.assign(helpers.state, { session: { authenticated: true }, view: 'ddns' });
+  helpers.state.ready.add('ddns');
+  helpers.state.config.ddns = baseline;
+  helpers.renderDdns(baseline);
+  helpers.syncDdnsControls();
+  return { ...helpers, baseline, calls, findId,
+    row: index => helpers.state.ddnsRows[index],
+    confirm() { assert.equal(typeof resolveDialog, 'function'); resolveDialog(true); }
   };
 }
 
@@ -566,4 +681,166 @@ test('DDNS import strictly rejects secret, unknown, oversized and unavailable-pr
     'The selected file size must be bounded before reading/parsing.');
   assert.match(handler, /bytesOf\(content\)\s*<=\s*MAX_BODY/,
     'Decoded JSON must also be bounded by UTF-8 byte length.');
+});
+
+test('DDNS selection and opening the editor leave a saved baseline eligible for an immediate toggle', async () => {
+  const h = ddnsDraftFrontend();
+  const saved = copy(h.baseline);
+  h.row(0).select.checked = true;
+  for (const type of ['input', 'change']) {
+    h.row(0).select.dispatch(type);
+    assert.equal(h.state.dirty.has('ddns'), false, `Row selection (${type}) is not a config edit.`);
+  }
+  h.row(0).edit.dispatch('click');
+  assert(h.state.ddnsEditor, 'The saved row opened in the editor.');
+  assert.equal(h.row(0).select.checked, true);
+  assert.equal(h.state.dirty.has('ddns'), false, 'Opening the editor leaves the form clean.');
+  assert.equal(h.immediateDraftClear('ddns'), true);
+  h.row(0).toggle.dispatch('click');
+  await settled();
+
+  assert.equal(h.calls.posts.length, 1);
+  const [{ action, method, body }] = h.calls.posts;
+  assert.equal(action, 'ddns');
+  assert.equal(method, 'POST');
+  assert.deepEqual(body.services.map(({ id, enabled }) => [id, enabled]),
+    [[saved.services[0].id, true], [saved.services[1].id, true]]);
+  assert.deepEqual(h.baseline, saved);
+  assert.deepEqual(h.calls.reloads, ['ddns']);
+  assert.deepEqual(h.calls.fetches, []);
+});
+
+test('DDNS clean baseline allows an enabled service to be disabled immediately', async () => {
+  const h = ddnsDraftFrontend();
+  h.row(1).toggle.dispatch('click');
+  await settled();
+
+  assert.equal(h.calls.posts.length, 1);
+  assert.deepEqual(h.calls.posts[0].body.services.map(({ id, enabled }) => [id, enabled]),
+    h.baseline.services.map(({ id }) => [id, false]));
+  assert.deepEqual(h.calls.fetches, []);
+});
+
+test('DDNS clean deletion waits for confirmation and submits only the remaining saved services', async () => {
+  const h = ddnsDraftFrontend();
+  h.row(0).remove.dispatch('click');
+  assert.equal(h.calls.dialogs.length, 1);
+  assert.deepEqual(h.calls.posts, []);
+  h.confirm();
+  await settled();
+
+  assert.equal(h.calls.posts.length, 1);
+  const [{ action, method, body }] = h.calls.posts;
+  assert.equal(action, 'ddns');
+  assert.equal(method, 'POST');
+  assert.deepEqual(body.services.map(({ id }) => id), [h.baseline.services[1].id]);
+  assert.deepEqual(h.calls.reloads, ['ddns']);
+  assert.deepEqual(h.calls.fetches, []);
+});
+
+const draftChanges = {
+  add(h) {
+    h.findId('ddns-add').dispatch('click');
+    assert.equal(h.state.ddnsDraft.length, 3);
+    assert.equal(h.state.ddnsDraft[2].id, '');
+  },
+  async import(h) {
+    const content = JSON.stringify({ format: 'r3g-lite-ddns-template', version: 1, services: [
+      { name: 'imported', provider: 'cloudflare', domain: 'extra@example.org',
+        lookup_host: 'extra.example.org', use_ipv6: false }
+    ] });
+    const picker = h.findId('ddns-import-file');
+    picker.files = [{ size: Buffer.byteLength(content), text: async () => content }];
+    picker.dispatch('change');
+    await settled();
+    assert.equal(h.state.ddnsDraft.length, 3);
+    assert.equal(h.state.ddnsDraft[2].name, 'imported');
+    assert.equal(h.state.ddnsDraft[2].enabled, false);
+  },
+  edit(h) {
+    h.row(1).edit.dispatch('click');
+    const domain = h.findId('ddns-domain');
+    domain.value = 'edited.example.org';
+    domain.dispatch('input');
+    assert.equal(h.state.ddnsDraft[1].domain, domain.value);
+  },
+  'edit credentials'(h) {
+    h.row(1).edit.dispatch('click');
+    const password = h.findId('ddns-password');
+    password.value = 'test-only-secret';
+    password.dispatch('input');
+  }
+};
+
+for (const [name, change] of Object.entries(draftChanges)) {
+  test(`DDNS ${name} keeps the draft and blocks immediate changes to saved rows`, async () => {
+    const h = ddnsDraftFrontend();
+    const saved = copy(h.baseline);
+    await change(h);
+    const draft = copy(h.state.ddnsDraft);
+    const editor = h.state.ddnsEditor;
+    assert(editor);
+    const password = editor.fields.password.value;
+    assert.equal(h.state.dirty.has('ddns'), true);
+    assert.equal(h.immediateDraftClear('ddns'), false);
+
+    // Exercise the guards even if the page disables these controls while dirty.
+    h.row(0).toggle.dispatch('click', { force: true });
+    h.row(0).remove.dispatch('click', { force: true });
+    await settled();
+
+    assert.deepEqual(h.calls.posts, []);
+    assert.deepEqual(h.calls.dialogs, []);
+    assert.deepEqual(h.calls.reloads, []);
+    assert.deepEqual(h.calls.fetches, []);
+    assert.equal(h.state.config.ddns, h.baseline);
+    assert.deepEqual(h.baseline, saved);
+    assert.deepEqual(h.state.ddnsDraft, draft);
+    assert.equal(h.state.ddnsEditor, editor);
+    assert.equal(editor.fields.password.value, password);
+    assert.equal(h.state.dirty.has('ddns'), true);
+  });
+}
+
+test('DDNS deletion declines a confirmation if a draft appeared while the dialog was open', async () => {
+  const h = ddnsDraftFrontend();
+  h.row(1).edit.dispatch('click');
+  assert.equal(h.state.dirty.has('ddns'), false);
+  h.row(0).remove.dispatch('click');
+  assert.equal(h.calls.dialogs.length, 1);
+  const row = h.row(0);
+  const password = h.findId('ddns-password');
+  password.value = 'concurrent-draft';
+  password.dispatch('input');
+  assert.equal(h.state.dirty.has('ddns'), true);
+  h.confirm();
+  await settled();
+
+  assert.equal(h.row(0), row);
+  assert.equal(h.state.config.ddns, h.baseline);
+  assert.equal(h.findId('ddns-password').value, 'concurrent-draft');
+  assert.equal(h.state.dirty.has('ddns'), true);
+  assert.deepEqual(h.calls.posts, []);
+  assert.deepEqual(h.calls.reloads, []);
+  assert.deepEqual(h.calls.fetches, []);
+});
+
+test('DDNS deletion declines a confirmation after its saved configuration object is replaced', async () => {
+  const h = ddnsDraftFrontend();
+  h.row(0).remove.dispatch('click');
+  assert.equal(h.calls.dialogs.length, 1);
+  const row = h.row(0);
+  // The visible row and its saved ID/domain still match the replacement.
+  const replacement = copy(h.baseline);
+  replacement.services[1].enabled = false;
+  h.state.config.ddns = replacement;
+  h.confirm();
+  await settled();
+
+  assert.equal(h.row(0), row);
+  assert.equal(h.state.config.ddns, replacement);
+  assert.equal(h.state.dirty.has('ddns'), false);
+  assert.deepEqual(h.calls.posts, []);
+  assert.deepEqual(h.calls.reloads, []);
+  assert.deepEqual(h.calls.fetches, []);
 });

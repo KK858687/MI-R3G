@@ -53,7 +53,7 @@ test('firewall GET/POST use the real config action and direct bounded firewall r
   assert.match(set, /!strcmp\(action,\s*"firewall"\)\s*\)\s*prepared\s*=\s*prepare_firewall\(ctx,\s*body,\s*&ch,\s*e\)/);
   assert.match(reload,
     /const\s+char\s*\*const\s+firewall\[\]\s*=\s*\{\s*"\/etc\/init\.d\/firewall",\s*"reload",\s*NULL\s*\}/);
-  assert.match(reload, /if\s*\(!strcmp\(kind,\s*"firewall"\)\)\s*return\s+run_command\(firewall,\s*NULL,\s*0,\s*RELOAD_TIMEOUT\)\s*==\s*0/);
+  assert.match(reload, /if\s*\(!strcmp\(kind,\s*"firewall"\)\s*\|\|\s*!strcmp\(kind,\s*"nat"\)\)\s*\{\s*ok\s*=\s*prepare_dns_interception\(&intercept_reload\);\s*return\s*\(run_command\(firewall,\s*NULL,\s*0,\s*RELOAD_TIMEOUT\)\s*==\s*0\)\s*&&\s*ok;/);
 });
 
 test('MAC access is a strictly bounded deny-only API that writes fixed src_mac firewall rules', () => {

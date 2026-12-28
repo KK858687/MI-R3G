@@ -16,14 +16,14 @@ assert(startup.test(source), 'Locate the explicit startup tail; never accidental
 const isolated = source.replace(startup, `
    globalThis.app = { state, api, bootstrap, bindEvents, finishDialog, askConfirm,
       loadConfiguration, saveConfiguration, savePassword, login, logout, reboot,
-       navigate, refreshCurrent, syncWriteAccess, resetSessionState, showAuth, renderDhcpServers, collectDhcpServers,
+        navigate, syncWriteAccess, resetSessionState, showAuth, renderDhcpServers, collectDhcpServers,
       renderDhcpStatic, collectDhcpStatic, renderDhcpBlacklist, collectDhcpBlacklist, appendBlacklistRow,
         renderDhcpClients, collectDhcpClients, changeDhcpClient, refreshStatus, renderStatus,
         renderDeviceTraffic, renderIPv6Traffic,
-     renderVlan, collectVlan, renderIPv6, collectIPv6, renderRouteTables, renderStaticRoutes, collectRoutes, appendRoute,
+      renderVlan, collectVlan, renderIPv6, collectIPv6, renderRouteTables, renderStaticRoutes, collectRoutes,
      renderWifi, collectWifi, collectNetwork, validConfig, sampleTraffic, createCharts, renderLogs,
         renderDdns, collectDdns, appendDdnsRow, exportDdnsTemplate, importDdnsFile,
-         renderDns, collectDns, renderNat, collectNat, collectNtp, collectArp,
+          renderDns, collectDns, validDnsListUrl, validDnsListDomain, renderNat, collectNat, collectNtp, collectArp,
         renderArp, renderWol,
     demoData, hasDemoStore: () => Boolean(demoStore) };`);
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -200,6 +200,10 @@ class Node extends Events {
   }
   replaceChildren(...nodes) { this.children.forEach(node => { node.parent = null; }); this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); this.parent = null; }
+  closest(selector) {
+    for (let node = this; node; node = node.parent) if (node.matches(selector)) return node;
+    return null;
+  }
   matches(selector) {
     const parts = selector.trim().split(/\s+/);
     if (parts.length > 1) {
@@ -233,6 +237,11 @@ class Node extends Events {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   focus() { this.owner.activeElement = this; }
+  blur() {
+    if (this.owner.activeElement !== this) return;
+    this.owner.activeElement = this.owner.body;
+    void this.emit('blur');
+  }
   click() {
     if (this.tagName === 'a' && this.download) this.owner.downloads.push({ href: this.href, download: this.download });
     return this.emit('click');
@@ -273,7 +282,7 @@ function documentFixture() {
       node.setAttribute(attribute[1].toLowerCase(), decode(attribute[2] ?? attribute[3] ?? attribute[4] ?? ''));
     }
     stack.at(-1).append(node);
-    if (!voids.has(node.tagName)) stack.push(node);
+    if (!voids.has(node.tagName) && !match[0].endsWith('/>')) stack.push(node);
   }
   assert.equal(stack.length, 1, 'HTML test fixture must close every non-void tag');
   document.body = document.querySelector('body');
@@ -318,12 +327,27 @@ const DHCP_STATIC_DNS_DEVICE = {
   ...copy(DEVICE.dhcp),
   leases: [
     { id: 'dns_three', name: 'Dns-Three', mac: '02:11:22:33:44:70', ip: '192.168.8.20', netmask: '',
-      disabled: false, dns: ['1.1.1.1', '8.8.8.8', '9.9.9.9'] },
+      disabled: false, dns: ['1.1.1.1', '8.8.8.8', '2001:4860:4860::8888'] },
     { id: 'dns_one', name: 'Dns-One', mac: '02:11:22:33:44:71', ip: '192.168.8.21', netmask: '255.255.255.128',
       disabled: false, dns: ['223.5.5.5'] },
     { id: 'dns_empty', name: 'Dns-Empty', mac: '02:11:22:33:44:72', ip: '192.168.8.22', netmask: '',
       disabled: false, dns: [] }
   ]
+};
+const preserveOmittedDhcpDns = (baseline, wire) => {
+  const next = copy(wire);
+  for (const lease of next.leases) {
+    if (Object.hasOwn(lease, 'dns')) continue;
+    const previous = baseline.leases.find(item => item.id === lease.id);
+    assert(previous, 'Only a known saved lease can keep DNS by omitting the field.');
+    lease.dns = copy(previous.dns);
+  }
+  return next;
+};
+const withoutLegacyDhcpDns = (data, ids = ['dns_three']) => {
+  const wire = copy(data);
+  for (const lease of wire.leases) if (ids.includes(lease.id)) delete lease.dns;
+  return wire;
 };
 const NTP_DEVICE = {
   available: true, reason: '', enabled: true, use_dhcp: true, enable_server: false, interface: '',
@@ -384,11 +408,17 @@ const WIFI_FOUR_PAIR_DEVICE = {
     ]
   }))
 };
-const DNS_DEVICE = {
+const DNS_SETTINGS = {
   enabled: true, primary: '1.1.1.1', secondary: '8.8.8.8', block_aaaa: false,
-  mode: 'multi', force_proxy: false, serve_expired: false,
-  upstream_port: 6053, cache_size: 150, rules: [], overrides: []
+  mode: 'multi', force_proxy: false, serve_expired: false, dualstack: false, intercept: false,
+  upstream_port: 6053, cache_size: 1500, rules: [], overrides: [],
+  blacklist_domains: [], whitelist_domains: []
 };
+const DNS_DEVICE = { ...DNS_SETTINGS, blacklist_urls: [], whitelist_urls: [] };
+const DNS_SUBSCRIPTION_DEVICE = { ...DNS_SETTINGS, blacklist_subscriptions: [], whitelist_subscriptions: [] };
+const dnsSubscription = (name, path, metadata = {}) => ({ name, url: `https://lists.example.org/${path}`,
+  enabled: true, count: null, updated_at: null, ...metadata });
+const dnsSubscriptionPayload = ({ name, url, enabled }) => ({ name, url, enabled });
 const DDNS_PROVIDERS = [
   ['cloudflare', 'Cloudflare', true, true],
   ['3322', '3322', false, false],
@@ -481,6 +511,44 @@ async function confirm(h, operation) {
 }
 async function settle() { for (let index = 0; index < 24; index++) await Promise.resolve(); }
 const posts = h => h.requests.filter(request => request.method === 'POST');
+const dnsAction = (h, list, action, index = 0) => {
+  const selector = `[data-dns-subscription-action="${action}"]`;
+  const button = h.$(`dns-${list}-subscriptions`).querySelectorAll(selector)[index];
+  assert(button, `Missing ${list} ${action} button at row ${index + 1}`);
+  return button;
+};
+async function stageDnsSubscription(h, list, { name, url }, index) {
+  if (index === undefined) await h.$(`dns-add-${list}-subscription`).emit('click');
+  else await dnsAction(h, list, 'edit', index).emit('click');
+  h.$(`dns-${list}-subscription-name`).value = name;
+  h.$(`dns-${list}-subscription-url`).value = url;
+  await h.$(`dns-${list}-subscription-stage`).emit('click');
+}
+const dnsHarness = (fixture, refreshMetadata) => {
+  let current = copy(fixture);
+  return harness({ demo: false, fetchImpl: (action, options) => {
+    if (action === 'dns' && options.method === 'GET') return jsonResponse(copy(current));
+    if (action === 'dns' && options.method === 'POST') {
+      const payload = JSON.parse(options.body);
+      for (const list of ['blacklist', 'whitelist']) {
+        const key = `${list}_subscriptions`;
+        if (Array.isArray(payload[key])) payload[key] = payload[key].map(item => ({
+          count: null, updated_at: null, ...current[key].find(entry => entry.url === item.url), ...item
+        }));
+      }
+      current = { ...current, ...payload };
+      return jsonResponse({ applied: true });
+    }
+    if (action === 'dns.refresh' && options.method === 'POST') {
+      const { list, url } = JSON.parse(options.body);
+      const key = `${list}_subscriptions`;
+      const item = current[key].find(entry => entry.url === url);
+      Object.assign(item, refreshMetadata);
+      return jsonResponse({ updated: true });
+    }
+    return defaultDeviceFetch(action, options);
+  } });
+};
 function assertNoApplyUI(h) {
   for (const id of ['apply-banner', 'confirm-apply', 'revert-apply', 'apply-seconds'])
     assert.equal(h.document.querySelector(`[id="${id}"]`), null, `Direct-save UI must not deploy #${id}.`);
@@ -622,6 +690,37 @@ const staticLeaseRow = (h, id) => {
   assert(row, `Missing static DHCP lease ${id}`);
   return row;
 };
+const rowButton = (row, label) => {
+  const button = row.querySelectorAll('button').find(node => node.textContent === label || node.getAttribute('aria-label') === label);
+  assert(button, `Missing row action: ${label}`);
+  assert.equal(button.type, 'button');
+  return button;
+};
+const visibleTableRows = table => table.querySelectorAll('tbody tr')
+  .filter(row => !row.hidden && !row.parent.hidden);
+const expectSameRows = (table, savedRows) => {
+  const visible = visibleTableRows(table);
+  assert.equal(visible.length, savedRows.length);
+  savedRows.forEach((row, i) => assert(visible[i] === row, `Row ${i + 1} must retain its original tr and position`));
+};
+const rowDataText = row => row.children.filter(node => node.tagName === 'td').slice(0, -1)
+  .map(node => node.textContent);
+const expectReadOnlyRow = row => {
+  assert.equal(row.tagName, 'tr');
+  assert.equal(row.querySelectorAll('input, select, textarea').length, 0);
+  rowButton(row, '编辑');
+};
+const openTopAddRow = async (button, table, savedRows) => {
+  await button.emit('click');
+  const visible = visibleTableRows(table);
+  const editor = visible[0];
+  assert(editor, 'Add must open a visible row in the table.');
+  assert.equal(editor.tagName, 'tr');
+  expectSameRows(table, [editor, ...savedRows]);
+  rowButton(editor, '加入列表');
+  rowButton(editor, '取消');
+  return editor;
+};
 const arpRowControls = row => {
   assert.equal(row.tr.children.length, 6, 'ARP bindings have five data cells and one action cell.');
   const actions = row.tr.children[5].querySelector('.arp-row-actions');
@@ -647,7 +746,9 @@ test('demo-only static guidance changes in memory, leaving device guidance intac
   const device = harness({ demo: false });
   for (const node of demo.document.querySelectorAll('[data-demo-text]')) assert.equal(node.textContent, node.dataset.demoText);
   assert.match(demo.$('network-form').querySelector('.save-bar').textContent, /本页内存/);
-  assert.match(device.$('network-form').querySelector('.save-bar').textContent, /保存.*设备|提交设备/);
+  const networkGuidance = device.$('network-form').querySelector('.save-bar p').textContent;
+  assert.match(networkGuidance, /保存.*立即应用.*短暂断开.*管理连接/);
+  assert.doesNotMatch(networkGuidance, /本页内存|演示/);
   assert.match(demo.$('view-reboot').textContent, /不会重启设备/);
   assert.match(demo.$('reconnect-button').textContent, /本地演示/);
   assert.equal(demo.$('demo-banner').hidden, false);
@@ -659,10 +760,13 @@ test('demo-only static guidance changes in memory, leaving device guidance intac
 test('demo DHCP add/save is immediate, local-only, and reports only page-memory changes', async () => {
   const h = harness();
   await load(h, 'dhcp-static');
-  const before = h.app.state.leaseRows.length;
-  await h.$('add-lease').emit('click');
-  const row = h.app.state.leaseRows.at(-1);
-  row.name.value = 'Test-NAS'; row.mac.value = '02:11:22:33:44:55'; row.ip.value = '192.168.8.20';
+  const table = h.$('leases-body').parent;
+  const savedRows = visibleTableRows(table);
+  const before = h.app.collectDhcpStatic().leases.length;
+  const editor = await openTopAddRow(h.$('add-lease'), table, savedRows);
+  const [name, mac, ip] = editor.querySelectorAll('input');
+  name.value = 'Test-NAS'; mac.value = '02:11:22:33:44:55'; ip.value = '192.168.8.20';
+  await rowButton(editor, '加入列表').emit('click');
   assert(h.app.state.dirty.has('dhcp-static'));
   assert.match(h.$('dhcp-static-form').querySelector('.save-bar').textContent, /本页内存/);
   await h.app.saveConfiguration(event(), 'dhcp-static');
@@ -700,6 +804,22 @@ test('demo LAN changes save immediately without real management links or pending
   assert.equal(h.window.location.hostname, '192.168.8.1');
   assert.equal((await h.app.api('network')).lan.ipaddr, '192.168.9.1');
   assert.match(h.$('notice-text').textContent, /演示配置.*本页内存.*未写入真实设备/);
+  assert.equal(h.requests.length, 0);
+});
+
+test('demo IPv6 status keeps the sample learned route separate from editable static routes', async () => {
+  const h = harness();
+  const before = await h.app.api('routes');
+  assert.deepEqual(copy(before.ipv6), [{ protocol: 'ra', target: '2001:db8:1234:5678::', mask: '64',
+    distance: '1', metric: '1024', gateway: 'fe80::a2b3:4cff:fe5d:6e7f', interface: 'wan6' }]);
+  assert(!before.routes.some(route => route.family === 'ipv6'));
+  const route = { family: 'ipv6', target: '2001:db8:42::', mask: '64', gateway: 'fe80::1', metric: 1, interface: 'lan', enabled: true };
+  await h.app.api('routes', { method: 'POST', body: { routes: [route] } });
+  const after = await h.app.api('routes');
+  assert.deepEqual(copy(after.ipv6.map(row => row.protocol)), ['ra', 'static']);
+  assert.equal(after.routes[0].target, route.target);
+  await h.app.api('routes', { method: 'POST', body: { routes: [] } });
+  assert.deepEqual(copy((await h.app.api('routes')).ipv6), copy(before.ipv6));
   assert.equal(h.requests.length, 0);
 });
 
@@ -777,13 +897,11 @@ test('demo reboot is explicit, cancelable and never sends a request; reconnect o
   assert.equal(h.requests.length, 0);
 });
 
-test('demo refresh and logout remain local-only, while dirty page switch discards directly', async () => {
+test('demo logout remains local-only, while dirty page switch discards directly', async () => {
   const h = harness();
   await load(h, 'dhcp');
   await h.$('dhcp-form').emit('input');
-  const refreshing = h.app.refreshCurrent();
-  assert.equal(h.app.state.dialogOpen, false, 'Refreshing a dirty page is not a destructive operation and needs no dialog.');
-  h.app.finishDialog(false); await refreshing;
+  assert(h.app.state.dirty.has('dhcp'));
   const navigating = h.app.navigate('network');
   assert.equal(h.app.state.dialogOpen, false, 'Dirty page switches discard without a prompt.');
   await navigating;
@@ -849,19 +967,161 @@ test('navigation remains compatible with a window that has no scrollTo method', 
   assert.equal(h.$('view-network').hidden, false);
 });
 
+const navGroups = [
+  ['status', 'overview', 'traffic'],
+  ['network', 'network', 'ipv6'],
+  ['dhcp', 'dhcp', 'dhcp-static'],
+  ['nat', 'nat', 'nat'],
+  ['security', 'firewall', 'arp'],
+  ['apps', 'dns', 'ddns'],
+  ['system', 'system', 'logs']
+];
+
+function expectNavGroup(h, group, expanded) {
+  const toggle = h.$(`${group}-nav-toggle`);
+  const items = h.$(`${group}-nav-items`);
+  assert.equal(toggle.getAttribute('aria-controls'), items.id);
+  assert.equal(toggle.getAttribute('aria-expanded'), String(expanded), group);
+  assert.equal(items.hidden, !expanded, group);
+}
+
+for (const [group, firstView, secondView] of navGroups) {
+  test(`navigation group ${group} opens its first page, collapses without navigating and opens on direct entry`, async () => {
+    const h = harness();
+    const toggle = h.$(`${group}-nav-toggle`);
+    const items = h.$(`${group}-nav-items`);
+    const [first, second] = items.querySelectorAll('[data-view]');
+    assert.equal(first.dataset.view, firstView);
+    assert.equal(second.dataset.view, secondView);
+    assert.equal(h.$('sidebar').querySelectorAll('.nav-group-toggle').length, navGroups.length);
+    expectNavGroup(h, group, group === 'status');
+
+    // Wi-Fi stands alone, so every group starts closed for the click under test.
+    await h.app.navigate('wifi');
+    expectNavGroup(h, group, false);
+    toggle.focus();
+    await toggle.click();
+    assert.equal(h.app.state.view, firstView);
+    assert.equal(h.$(`view-${firstView}`).hidden, false);
+    assert.equal(first.getAttribute('aria-current'), 'page');
+    assert.equal(h.document.activeElement, toggle, 'Opening a group keeps keyboard focus in the sidebar.');
+    assert(toggle.classList.contains('has-current'));
+    for (const [other] of navGroups) expectNavGroup(h, other, other === group);
+
+    const viewEpoch = h.app.state.viewEpoch;
+    const scrollCount = h.scrollCalls.length;
+    await toggle.click();
+    expectNavGroup(h, group, false);
+    assert.equal(h.app.state.view, firstView);
+    assert.equal(h.app.state.viewEpoch, viewEpoch);
+    assert.equal(h.scrollCalls.length, scrollCount);
+    assert.equal(h.$(`view-${firstView}`).hidden, false);
+    assert.equal(first.getAttribute('aria-current'), 'page');
+
+    await h.app.navigate('wifi');
+    await h.app.navigate(secondView, group === 'nat' ? { natSubview: 'ports' } : {});
+    assert.equal(h.app.state.view, secondView);
+    assert.equal(h.$(`view-${secondView}`).hidden, false);
+    assert.equal(second.getAttribute('aria-current'), 'page');
+    assert.equal(first.getAttribute('aria-current'), null);
+    assert.equal(h.document.activeElement, h.$('page-title'));
+    for (const [other] of navGroups) expectNavGroup(h, other, other === group);
+    assert.equal(h.requests.length, 0);
+  });
+}
+
+test('NAT navigation selects one panel and reopens on rules after collapsing on another subpage', async () => {
+  const h = harness();
+  const toggle = h.$('nat-nav-toggle');
+  const check = (subview, title, canSave) => {
+    assert.equal(h.app.state.view, 'nat');
+    assert.equal(h.app.state.natSubview, subview);
+    assert.equal(h.$('page-title').textContent, title);
+    assert.equal(h.$('breadcrumb-page').textContent, title);
+    assert.equal(h.$('nat-save-bar').hidden, !canSave);
+    for (const panel of h.$('view-nat').querySelectorAll('[data-nat-panel]')) {
+      assert.equal(panel.hidden, panel.dataset.natPanel !== subview);
+    }
+    for (const link of h.$('nat-nav-items').querySelectorAll('[data-nat-subview]')) {
+      assert.equal(link.getAttribute('aria-current'), link.dataset.natSubview === subview ? 'page' : null);
+    }
+  };
+  await toggle.click();
+  check('rules', 'NAT规则', false);
+  for (const [id, subview, title, canSave] of [
+    ['nat-nav-port-mapping', 'ports', '端口映射', true],
+    ['nat-nav-dmz', 'dmz', 'DMZ主机', true],
+    ['nat-nav-upnp', 'upnp', 'UPnP', false]
+  ]) {
+    await h.$(id).click();
+    check(subview, title, canSave);
+  }
+  await toggle.click();
+  expectNavGroup(h, 'nat', false);
+  check('upnp', 'UPnP', false);
+  await toggle.click();
+  expectNavGroup(h, 'nat', true);
+  check('rules', 'NAT规则', false);
+});
+
+test('mobile menu stays open for group toggles and closes on child or direct page navigation', async () => {
+  const h = harness();
+  const menu = h.$('menu-toggle');
+  const group = h.$('status-nav-toggle');
+  const expectMenu = open => {
+    assert.equal(menu.getAttribute('aria-controls'), 'sidebar');
+    assert.equal(menu.getAttribute('aria-expanded'), String(open));
+    assert.equal(h.$('app-shell').classList.contains('nav-open'), open);
+  };
+  expectMenu(false);
+  await menu.click();
+  expectMenu(true);
+  await menu.click();
+  expectMenu(false);
+  await menu.click();
+  await group.click();
+  expectNavGroup(h, 'status', false);
+  expectMenu(true);
+  await group.click();
+  expectNavGroup(h, 'status', true);
+  expectMenu(true);
+  await h.$('status-nav-items').querySelector('[data-view="overview"]').click();
+  assert.equal(h.app.state.view, 'overview');
+  expectMenu(false);
+  assert.equal(h.document.activeElement, h.$('page-title'));
+  await menu.click();
+  await h.$('view-overview').querySelector('[data-go="dhcp-static"]').click();
+  await settle();
+  assert.equal(h.app.state.view, 'dhcp-static');
+  expectNavGroup(h, 'dhcp', true);
+  expectNavGroup(h, 'status', false);
+  expectMenu(false);
+  await menu.click();
+  await h.$('nat-nav-toggle').click();
+  assert.equal(h.app.state.natSubview, 'rules');
+  expectMenu(true);
+  await h.$('nat-nav-dmz').click();
+  assert.equal(h.app.state.natSubview, 'dmz');
+  expectNavGroup(h, 'nat', true);
+  expectMenu(false);
+  assert.equal(h.document.activeElement, h.$('page-title'));
+});
+
 test('NTP preset and custom payloads use returned configuration without claiming reachability', async () => {
   const h = harness({ demo: false, fetchImpl: (action, options) =>
     action === 'ntp' ? jsonResponse(copy(NTP_DEVICE)) : defaultDeviceFetch(action, options) });
   await load(h, 'system');
   assert.equal(h.app.state.ntpPreset, 'ntp.tencent.com');
   assert.equal(h.$('ntp-server-preset').value, 'ntp.tencent.com');
+  assert.equal(h.document.querySelector('[id="ntp-mode"]'), null);
+  assert.doesNotMatch(h.$('view-system').textContent, /配置方式/);
   assert.equal(h.$('ntp-custom-server').hidden, true);
   assert.match(h.$('ntp-capability-notice').textContent, /^$/);
+  assert.deepEqual(copy(h.app.collectNtp().servers), ['ntp.tencent.com']);
 
   h.$('ntp-server-preset').value = 'custom';
   await h.$('ntp-server-preset').emit('change');
   assert.equal(h.app.state.ntpPreset, 'custom');
-  assert.equal(h.$('ntp-mode').value, 'manual');
   assert.equal(h.$('ntp-server').disabled, false);
   h.$('ntp-server').value = 'time.example.net';
   const payload = h.app.collectNtp();
@@ -895,15 +1155,16 @@ test('DNS mode changes immediately enable only the controls supported by the sel
   assert.equal(usable(h.$('dns-primary')), true,
     'Initial rendering from a returned enabled mode must leave the primary field editable.');
   assert.equal(usable(h.$('dns-secondary')), true);
-  assert.match(h.$('dns-mode-help').textContent, /未提供 SmartDNS 安装能力字段|能力未知|无法核验/i,
-    'The mode help must disclose unverified SmartDNS capability rather than claim service availability.');
+  assert.match(h.$('dns-mode-help').textContent, /保存时会检查 SmartDNS 是否可用/);
+  assert.equal(h.document.querySelector('[id="dns-upstream-port"]'), null, 'The fixed service port has no editable field.');
 
   await setMode('udp');
   assert.equal(usable(h.$('dns-primary')), true, 'The native DNS server stays editable in UDP mode.');
   assert.equal(usable(h.$('dns-secondary')), true);
   assert.equal(usable(h.$('dns-force-proxy')), false, 'Proxy-only controls must not be active in UDP mode.');
   assert.equal(usable(h.$('dns-serve-expired')), false, 'Expired-cache controls require SmartDNS.');
-  assert.equal(usable(h.$('dns-upstream-port')), false, 'SmartDNS port is not active in native UDP mode.');
+  assert.equal(usable(h.$('dns-dualstack')), false);
+  assert.equal(usable(h.$('dns-intercept')), false);
   assert.equal(h.$('dns-primary-label').textContent, '首选DNS');
   assert.match(h.$('dns-primary-help').textContent, /IPv4 或 IPv6/);
 
@@ -911,9 +1172,10 @@ test('DNS mode changes immediately enable only the controls supported by the sel
   assert.equal(usable(h.$('dns-primary')), true);
   assert.equal(usable(h.$('dns-secondary')), true);
   assert.equal(usable(h.$('dns-serve-expired')), true);
-  assert.equal(usable(h.$('dns-upstream-port')), true);
+  assert.equal(usable(h.$('dns-dualstack')), true);
+  assert.equal(usable(h.$('dns-intercept')), true);
   assert.equal(usable(h.$('dns-force-proxy')), false, 'Multi-upstream mode must not expose forced proxy control.');
-  assert.match(h.$('dns-mode-help').textContent, /多上游/);
+  assert.match(h.$('dns-mode-help').textContent, /多个上游查询.*1–4 个 IPv4 或 IPv6 地址/);
   assert.equal(h.$('dns-primary').type, 'text');
   assert.match(h.$('dns-primary').placeholder, /223\.5\.5\.5/);
   assert.equal(h.$('dns-primary-label').textContent, '上游DNS1');
@@ -922,7 +1184,6 @@ test('DNS mode changes immediately enable only the controls supported by the sel
   assert.equal(h.$('dns-upstream-4-label').textContent, '上游DNS4');
 
   await setMode('doh');
-  assert.equal(usable(h.$('dns-upstream-port')), true);
   assert.equal(usable(h.$('dns-force-proxy')), true, 'DoH may use an explicitly optional proxy.');
   assert.equal(h.$('dns-primary-label').textContent, '上游DoH1');
   assert.equal(h.$('dns-secondary-label').textContent, '上游DoH2');
@@ -931,13 +1192,12 @@ test('DNS mode changes immediately enable only the controls supported by the sel
   assert.match(h.$('dns-primary').placeholder, /^https:\/\//);
   assert.match(h.$('dns-primary-help').textContent, /HTTPS.*URL/);
   await setMode('proxy');
-  assert.equal(usable(h.$('dns-upstream-port')), true);
   assert.equal(usable(h.$('dns-serve-expired')), true);
   assert.equal(h.$('dns-force-proxy').checked, true, 'Proxy mode enforces its required proxy setting.');
   assert.equal(h.$('dns-force-proxy-row').hidden, false);
   assert.equal(h.$('dns-force-proxy').disabled, true,
     'The required proxy toggle is fixed on in proxy mode rather than user-editable.');
-  assert.match(h.$('dns-mode-help').textContent, /代理.*必需/);
+  assert.match(h.$('dns-mode-help').textContent, /通过已配置的代理查询.*1–2 个上游 DNS/);
 
   h.$('dns-enabled').checked = false;
   await h.$('dns-enabled').emit('change');
@@ -946,13 +1206,46 @@ test('DNS mode changes immediately enable only the controls supported by the sel
   assert.equal(usable(h.$('dns-mode')), false);
   assert.equal(h.$('dns-force-proxy-row').hidden, true);
   assert.equal(h.$('dns-serve-expired-row').hidden, true);
-  assert.equal(h.$('dns-upstream-port-row').hidden, true);
+  assert.equal(usable(h.$('dns-intercept')), false);
   assert.equal(posts(h).length, 0, 'Changing DNS modes updates local controls only.');
 });
 
+for (const [type, body] of [['rule', 'rules'], ['override', 'overrides']]) {
+  test(`DNS new ${type} offers join and cancel and preserves saved entries`, async () => {
+    const old = type === 'rule' ? { domain: 'old.example', mode: 'forward', target: 'default' } :
+      { domain: 'old.example', ip: '192.0.2.1' };
+    const h = dnsHarness({ ...DNS_DEVICE, [body]: [old] });
+    await load(h, 'dns');
+    const table = h.$(`dns-${body}-body`);
+    const saved = table.children[0];
+    const add = h.$(`dns-add-${type}`);
+    await add.emit('click');
+    const row = table.children[1];
+    const actions = row.querySelectorAll('button').filter(button => !button.hidden);
+    assert.deepEqual(actions.map(button => button.textContent), ['加入列表', '取消']);
+    await actions[0].emit('click');
+    assert.equal(table.children.length, 2);
+    await actions[1].emit('click');
+    assert.equal(table.children.length, 1);
+    assert(table.children[0] === saved);
+    assert.equal(h.app.state.dirty.has('dns'), false);
+    await add.emit('click');
+    const next = table.children[1];
+    const [domain, ip] = next.querySelectorAll('input');
+    domain.value = 'new.example';
+    if (ip) ip.value = '192.0.2.2';
+    await h.app.saveConfiguration(event(), 'dns');
+    assert.equal(posts(h).length, 0);
+    await next.querySelectorAll('button').find(button => button.textContent === '加入列表').emit('click');
+    assert.equal(h.app.state.dirty.has('dns'), true);
+    assert.equal(posts(h).length, 0);
+    await h.app.saveConfiguration(event(), 'dns');
+    assert.deepEqual(posts(h)[0].body[body], [old, { ...old, domain: 'new.example', ...(ip ? { ip: ip.value } : {}) }]);
+  });
+}
+
 test('DNS domain overrides validate and submit the current {domain,ip} API shape without inventing lookup results', async () => {
-  const h = harness({ demo: false, fetchImpl: (action, options) =>
-    action === 'dns' ? jsonResponse(copy(DNS_DEVICE)) : defaultDeviceFetch(action, options) });
+  const h = dnsHarness(DNS_DEVICE);
   await load(h, 'dns');
   const add = h.$('dns-add-override');
   await add.emit('click');
@@ -977,6 +1270,7 @@ test('DNS domain overrides validate and submit the current {domain,ip} API shape
   }
   domain.value = expectedOverride.domain;
   address.value = expectedOverride.ip;
+  await row.querySelectorAll('button').find(button => button.textContent === '加入列表').emit('click');
   const expected = copy(h.app.collectDns());
   await h.app.saveConfiguration(event(), 'dns');
   assert.equal(posts(h).length, 1);
@@ -987,7 +1281,231 @@ test('DNS domain overrides validate and submit the current {domain,ip} API shape
     'The current frontend/backend contract uses ip; address remains an unresolved request/schema mismatch.');
   assert.doesNotMatch(h.$('notice-text').textContent, /解析结果|查询成功|响应地址/,
     'Saving a static mapping must not claim a fabricated DNS lookup or client response.');
-  assert.equal(h.requests.filter(request => request.method === 'GET' && request.action === 'dns').length, 1);
+  assert.equal(h.requests.filter(request => request.method === 'GET' && request.action === 'dns').length, 2);
+});
+
+test('SmartDNS list validation enforces URL syntax, manual domain limits and domain duplicates', () => {
+  const h = harness({ demo: false });
+  const { validDnsListUrl: url, validDnsListDomain: domain } = h.app;
+  for (const value of ['https://sub.example.com/list%20a?q=a+b&v=%2F', 'https://EXAMPLE.COM',
+    'https://example.com/' + 'a'.repeat(492)]) assert.equal(url(value), true, value);
+  for (const value of ['http://example.com/a', 'HTTPS://example.com/a', 'https://example.com:443/a',
+    'https://user@example.com/a', 'https://192.0.2.10/a', 'https://foo.home.arpa/a', 'https://foo.local/a',
+    'https://a.123/a', 'https://example.com/a#fragment', 'https://example.com/a%zz', 'https://example.com/a%0',
+    'https://example.com/a b', 'https://example.com/' + 'a'.repeat(493)]) assert.equal(url(value), false, value);
+  for (const value of ['EXAMPLE.com', 'xn--bcher-kva.example', 'host-1', '123.example']) assert.equal(domain(value), true, value);
+  for (const value of ['123.456', '12345', 'example.com.', '*.example.com', '-bad.example',
+    'bücher.example', 'bad_name.example', 'a'.repeat(64) + '.com']) assert.equal(domain(value), false, value);
+
+  h.app.renderDns(copy(DNS_DEVICE));
+  const domains = h.$('dns-whitelist-domains');
+  domains.value = 'Example.com\nexample.COM';
+  assert.throws(() => h.app.collectDns(), /域名第 2 行重复/);
+  assert.equal(h.$('dns-panel-lists').hidden, false, 'Invalid manual domains reveal their tab.');
+  assert.equal(h.document.activeElement, domains);
+  domains.value = Array.from({ length: 65 }, (_, i) => `d${i}.example`).join('\n');
+  assert.throws(() => h.app.collectDns(), /最多 64 条/);
+});
+
+test('SmartDNS tabs preserve legacy subscription URLs and AAAA priority in the saved payload', async () => {
+  const blacklist = ['https://example.com/Block', 'https://example.com/alternate'];
+  const whitelist = ['https://example.com/Allow'];
+  const h = dnsHarness({ ...DNS_DEVICE, blacklist_urls: blacklist, whitelist_urls: whitelist });
+  await load(h, 'dns');
+  assert.equal(h.$('dns-cache-size').value, '1500');
+  assert.equal(h.$('dns-panel-settings').hidden, false);
+  assert.equal(h.$('dns-panel-lists').hidden, true);
+  await h.$('dns-tab-lists').emit('click');
+  assert.equal(h.$('dns-tab-lists').getAttribute('aria-selected'), 'true');
+  assert.equal(h.$('dns-panel-settings').hidden, true);
+  for (const [list, urls] of [['blacklist', blacklist], ['whitelist', whitelist]]) {
+    const table = h.$(`dns-${list}-subscriptions`);
+    for (const url of urls) assert(table.textContent.includes(url), `${list} must display the legacy URL`);
+    const add = h.$(`dns-add-${list}-subscription`);
+    assert(add.disabled || add.hidden, 'Legacy URLs must be read-only');
+    for (const button of table.querySelectorAll('[data-dns-subscription-action]')) assert(button.disabled || button.hidden);
+  }
+  h.$('dns-blacklist-domains').value = 'Block.Example';
+  h.$('dns-whitelist-domains').value = 'Allow.Example';
+  await h.$('dns-tab-settings').emit('click');
+  h.$('dns-dualstack').checked = true;
+  h.$('dns-intercept').checked = true;
+  h.$('dns-block-aaaa').checked = true;
+  await h.$('dns-block-aaaa').emit('change');
+  assert.match(h.$('dns-dualstack-help').textContent, /AAAA 过滤.*保存后暂停双栈优选.*保留本项设置/);
+  assert.equal(h.$('dns-dualstack').checked, true);
+  h.$('dns-mode').value = 'udp';
+  await h.$('dns-mode').emit('change');
+  assert.equal(h.app.collectDns().intercept, false);
+  h.$('dns-mode').value = 'multi';
+  await h.$('dns-mode').emit('change');
+  await h.app.saveConfiguration(event(), 'dns');
+  assert.equal(posts(h).length, 1);
+  const { body } = posts(h)[0];
+  assert.equal(Object.hasOwn(body, 'upstream_port'), false);
+  assert.deepEqual([body.block_aaaa, body.dualstack, body.intercept], [true, true, true]);
+  assert.deepEqual(body.blacklist_urls, blacklist);
+  assert.deepEqual(body.whitelist_urls, whitelist);
+  assert.equal(Object.hasOwn(body, 'blacklist_subscriptions'), false);
+  assert.equal(Object.hasOwn(body, 'whitelist_subscriptions'), false);
+  assert.deepEqual(body.blacklist_domains, []);
+  assert.deepEqual(body.whitelist_domains, []);
+  await h.$('dns-tab-lists').emit('click');
+  await h.$('dns-save-domains').emit('click');
+  assert.deepEqual(posts(h)[1].body.blacklist_domains, ['block.example']);
+  assert.deepEqual(posts(h)[1].body.whitelist_domains, ['allow.example']);
+});
+
+for (const list of ['blacklist', 'whitelist']) {
+  test(`DNS subscription ${list} edits the second tr in place and cancel restores the original row`, async () => {
+    const subscriptions = ['First', 'Second', 'Third'].map((name, i) =>
+      dnsSubscription(name, `${list}-${i}.txt`, { count: i + 10, updated_at: 1800000000 + i }));
+    const key = `${list}_subscriptions`;
+    const h = dnsHarness({ ...DNS_SUBSCRIPTION_DEVICE, [key]: subscriptions });
+    await load(h, 'dns');
+    await h.$('dns-tab-lists').emit('click');
+    const table = h.$(`dns-${list}-subscriptions`).parent;
+    const savedRows = visibleTableRows(table);
+    assert.equal(savedRows.length, 3);
+    const original = savedRows.map(rowDataText);
+    const second = savedRows[1];
+    await dnsAction(h, list, 'edit', 1).emit('click');
+    expectSameRows(table, savedRows);
+    const name = h.$(`dns-${list}-subscription-name`);
+    const url = h.$(`dns-${list}-subscription-url`);
+    assert(name.closest('tr') === second && url.closest('tr') === second);
+    assert.equal(name.value, subscriptions[1].name);
+    assert.equal(url.value, subscriptions[1].url);
+    name.value = 'Discarded name';
+    url.value = 'https://lists.example.org/discard.txt';
+    for (const index of [0, 2]) {
+      assert.deepEqual(rowDataText(savedRows[index]), original[index]);
+      assert.equal(savedRows[index].querySelectorAll('input').length, 0);
+    }
+    const cancel = h.$(`dns-${list}-subscription-cancel`);
+    assert(cancel.closest('tr') === second);
+    await cancel.emit('click');
+    expectSameRows(table, savedRows);
+    assert.deepEqual(savedRows.map(rowDataText), original);
+    assert.equal(second.querySelectorAll('input').length, 0);
+    assert(dnsAction(h, list, 'edit', 1).closest('tr') === second);
+    assert.deepEqual(copy(h.app.collectDns()[key]), subscriptions.map(dnsSubscriptionPayload));
+    assert.equal(h.app.state.dirty.has('dns'), false);
+    assert.equal(posts(h).length, 0);
+  });
+}
+
+test('DNS subscription forms immediately save each add, rename, disable and confirmed removal', async () => {
+  const saved = dnsSubscription('Block', 'Block.txt', { count: 12, updated_at: 1800000000 });
+  const removed = dnsSubscription('Remove me', 'remove.txt');
+  const allow = dnsSubscription('Allow', 'allow.txt');
+  const added = dnsSubscription('Case-sensitive path', 'block.txt');
+  const h = dnsHarness({ ...DNS_SUBSCRIPTION_DEVICE, blacklist_subscriptions: [saved, removed] });
+  await load(h, 'dns');
+  await h.$('dns-tab-lists').emit('click');
+  await h.$('dns-add-whitelist-subscription').emit('click');
+  h.$('dns-whitelist-subscription-name').value = 'Discarded name';
+  h.$('dns-whitelist-subscription-url').value = 'https://lists.example.org/discard.txt';
+  await h.$('dns-whitelist-subscription-cancel').emit('click');
+  assert.deepEqual(copy(h.app.collectDns().whitelist_subscriptions), []);
+  await stageDnsSubscription(h, 'whitelist', allow);
+  await stageDnsSubscription(h, 'blacklist', added);
+  await stageDnsSubscription(h, 'blacklist', { ...saved, name: 'Renamed block' }, 0);
+  await dnsAction(h, 'blacklist', 'toggle').emit('click');
+  const deleting = dnsAction(h, 'blacklist', 'delete', 1).emit('click');
+  if (h.app.state.dialogOpen) h.app.finishDialog(true);
+  await deleting;
+  await settle();
+  assert.deepEqual(posts(h).map(request => request.action), Array(5).fill('dns'));
+  assert.equal(h.app.state.dirty.has('dns'), false);
+  assert.deepEqual(copy(h.app.state.config.dns.blacklist_subscriptions).map(item => item.url), [saved.url, added.url]);
+  h.$('dns-blacklist-domains').value = 'Ads.Example';
+  await h.$('dns-save-domains').emit('click');
+  assert.equal(posts(h).length, 6);
+  const { body } = posts(h)[5];
+  assert.deepEqual(body.blacklist_subscriptions, [dnsSubscriptionPayload({ ...saved, name: 'Renamed block', enabled: false }),
+    dnsSubscriptionPayload(added)]);
+  assert.deepEqual(body.whitelist_subscriptions, [dnsSubscriptionPayload(allow)]);
+  assert.deepEqual(body.blacklist_domains, ['ads.example']);
+  assert.equal(Object.hasOwn(body, 'blacklist_urls'), false);
+  assert.equal(Object.hasOwn(body, 'whitelist_urls'), false);
+});
+
+test('DNS subscription editor rejects duplicate and invalid URLs and caps each list at four entries', async () => {
+  const saved = dnsSubscription('Block', 'Block.txt');
+  const h = dnsHarness({ ...DNS_SUBSCRIPTION_DEVICE, blacklist_subscriptions: [saved] });
+  await load(h, 'dns');
+  await h.$('dns-tab-lists').emit('click');
+  for (const candidate of [{ name: 'Bad address', url: 'http://lists.example.org/invalid.txt' },
+    { ...saved, name: 'Same address' }]) {
+    await stageDnsSubscription(h, 'blacklist', candidate);
+    assert.equal(h.$('dns-blacklist-subscription-editor').hidden, false);
+    assert.equal(posts(h).length, 0);
+    await h.$('dns-blacklist-subscription-cancel').emit('click');
+    assert.deepEqual(copy(h.app.collectDns().blacklist_subscriptions), [dnsSubscriptionPayload(saved)]);
+  }
+  for (const i of [2, 3, 4]) await stageDnsSubscription(h, 'blacklist', dnsSubscription(`Block ${i}`, `${i}.txt`));
+  assert.equal(h.app.collectDns().blacklist_subscriptions.length, 4);
+  assert.equal(h.$('dns-add-blacklist-subscription').disabled, true);
+  assert.equal(h.$('dns-add-whitelist-subscription').disabled, false);
+  assert.equal(posts(h).length, 3);
+});
+
+test('DNS refresh updates saved subscription metadata while preserving unsaved DNS fields and rows', async () => {
+  const saved = dnsSubscription('Block', 'block.txt', { count: 12, updated_at: 1799000000 });
+  const disabled = dnsSubscription('Disabled', 'disabled.txt', { enabled: false });
+  const draft = dnsSubscription('Draft', 'new.txt');
+  const refreshed = { count: 47, updated_at: 1800000000 };
+  const displayTime = seconds => new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false });
+  const h = dnsHarness({ ...DNS_SUBSCRIPTION_DEVICE, blacklist_subscriptions: [saved, disabled] }, refreshed);
+  await load(h, 'dns');
+  await h.$('dns-tab-lists').emit('click');
+  const body = h.$('dns-blacklist-subscriptions');
+  assert.deepEqual(rowDataText(body.children[0]), [saved.name, saved.url, String(saved.count), displayTime(saved.updated_at)]);
+  const expectRefreshBlocked = async (list, index) => {
+    const refresh = dnsAction(h, list, 'refresh', index);
+    assert.equal(refresh.disabled, true);
+    const requestCount = h.requests.length;
+    await refresh.emit('click');
+    assert.equal(h.requests.length, requestCount);
+  };
+  await expectRefreshBlocked('blacklist', 1);
+  await h.$('dns-add-whitelist-subscription').emit('click');
+  h.$('dns-whitelist-subscription-name').value = draft.name;
+  h.$('dns-whitelist-subscription-url').value = draft.url;
+  h.$('dns-blacklist-domains').value = 'draft.example';
+  await h.$('dns-form').emit('input', { target: h.$('dns-blacklist-domains') });
+  h.$('dns-primary').value = '9.9.9.9';
+  const before = copy(h.app.collectDns());
+  const refresh = dnsAction(h, 'blacklist', 'refresh').emit('click');
+  if (h.app.state.dialogOpen) h.app.finishDialog(true);
+  await refresh;
+  await settle();
+  assert.deepEqual(h.requests.map(({ action, method }) => [action, method]),
+    [['dns', 'GET'], ['dns.refresh', 'POST'], ['dns', 'GET']]);
+  assert.deepEqual(posts(h)[0].body, { list: 'blacklist', url: saved.url });
+  assert.deepEqual(rowDataText(body.children[0]), [saved.name, saved.url, String(refreshed.count), displayTime(refreshed.updated_at)],
+    'The row must display the freshly read domain count and update time');
+  assert.deepEqual(copy(h.app.collectDns()), before);
+  assert.equal(h.app.state.dirty.has('dns'), true);
+  h.$('dns-mode').value = 'udp';
+  await h.$('dns-mode').emit('change');
+  assert.equal(dnsAction(h, 'blacklist', 'refresh').disabled, false);
+  assert.equal(h.$('dns-whitelist-subscription-url').value, draft.url);
+});
+
+test('Demo DNS cannot refresh subscriptions or send them to the router', async () => {
+  const h = harness();
+  const block = dnsSubscription('Demo block', 'demo.txt');
+  const dns = h.app.demoData().dns;
+  Object.assign(dns, { enabled: true, mode: 'multi', blacklist_subscriptions: [block], whitelist_subscriptions: [] });
+  await load(h, 'dns');
+  await h.$('dns-tab-lists').emit('click');
+  const refresh = dnsAction(h, 'blacklist', 'refresh');
+  assert.equal(refresh.disabled, true);
+  await refresh.emit('click');
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.app.state.dirty.has('dns'), false);
 });
 
 test('DDNS empty list has no result polling; populated rows remain unknown without exact backend result evidence', async () => {
@@ -1003,15 +1521,30 @@ test('DDNS empty list has no result polling; populated rows remain unknown witho
   assert.equal([...h.timers.values()].some(timer => timer.action && /ddns/i.test(timer.action)), false,
     'No DDNS-specific status/update timer may be scheduled for an empty list.');
 
+  const ipv6 = { ...DDNS_SERVICE, id: 'fixture_ddns_v6', name: 'Home-IPv6', provider: 'cloudflare',
+    domain: 'home@example.test', use_ipv6: true, interface: 'wan6', ip_network: 'wan6' };
   const populated = harness({ demo: false, fetchImpl: (action, options) =>
-    action === 'ddns' ? jsonResponse(ddnsDevice([DDNS_SERVICE])) : defaultDeviceFetch(action, options) });
+    action === 'ddns' ? jsonResponse(ddnsDevice([DDNS_SERVICE, ipv6])) : defaultDeviceFetch(action, options) });
   await populated.app.navigate('ddns');
-  const row = populated.$('ddns-body').children[0];
-  assert.equal(row.children.length, 10);
-  assert.match(row.children[8].textContent, /未知|未提供运行证据/);
-  assert.doesNotMatch(row.children[8].textContent, /成功|已更新|在线/);
+  const rows = populated.$('ddns-body').children;
+  assert.equal(rows.length, 2);
+  for (const [index, [recordType, iface]] of [['A（IPv4）', 'wan'], ['AAAA（IPv6）', 'wan6']].entries()) {
+    const cells = rows[index].children;
+    assert.equal(cells.length, 10);
+    assert.equal(cells[5].textContent, recordType);
+    assert.equal(cells[6].textContent, iface);
+    assert.match(cells[8].textContent, /未知|未提供运行证据/);
+    assert.doesNotMatch(cells[8].textContent, /成功|已更新|在线/);
+  }
   assert.deepEqual(populated.requests.map(request => [request.action, request.method]), [['ddns', 'GET']]);
   assert.equal(populated.app.state.ddnsRows[0].service.id, DDNS_SERVICE.id);
+  await populated.app.state.ddnsRows[1].edit.emit('click');
+  const { family } = populated.app.state.ddnsEditor;
+  assert.equal(family.getAttribute('aria-label'), 'DDNS 记录类型');
+  assert.equal(family.value, 'ipv6');
+  assert.deepEqual(Array.from(family.options, option => [option.value, option.textContent]),
+    [['ipv4', 'A（IPv4）'], ['ipv6', 'AAAA（IPv6）']]);
+  assert.equal(posts(populated).length, 0);
 });
 
 test('DDNS status toggle and confirmed removal immediately use the saved services baseline', async () => {
@@ -1033,6 +1566,23 @@ test('DDNS status toggle and confirmed removal immediately use the saved service
     return jsonResponse(copy(current));
   } });
   await h.app.navigate('ddns');
+  const { edit, toggle, remove: deleteButton } = h.app.state.ddnsRows[0];
+  for (const [button, action] of [[edit, '编辑'], [toggle, '停用'], [deleteButton, '删除']]) {
+    const label = button.querySelector('.row-icon-label');
+    assert.equal(label.textContent, action);
+    if (button === toggle) {
+      assert.equal(button.classList.contains('table-status-toggle'), true);
+      assert.equal(button.querySelector('svg'), null);
+      assert.equal(button.getAttribute('aria-label'), '停用 DDNS 条目状态');
+      assert.equal(button.getAttribute('aria-pressed'), 'true');
+      assert.match(button.title, /状态/);
+    } else {
+      assert.equal(button.querySelector('svg').getAttribute('aria-hidden'), 'true');
+      assert.ok(button.querySelector('svg path').getAttribute('d'));
+      assert.equal(button.getAttribute('aria-label'), `${action} DDNS 条目 ${saved.name}`);
+      assert.equal(button.title, action);
+    }
+  }
   h.app.state.dirty.add('network');
   await h.app.state.ddnsRows[0].toggle.emit('click');
   await settle();
@@ -1046,6 +1596,8 @@ test('DDNS status toggle and confirmed removal immediately use the saved service
   assert.deepEqual(copy(posts(h)[0].body), { services: [disabled] },
     'The full service identity is retained while only enabled changes; secrets are not submitted.');
   assert.equal(current.services[0].enabled, false);
+  assert.equal(h.app.state.ddnsRows[0].toggle.getAttribute('aria-label'), '启用 DDNS 条目状态');
+  assert.equal(h.app.state.ddnsRows[0].toggle.getAttribute('aria-pressed'), 'false');
   assert.equal(h.app.state.dirty.has('network'), true);
 
   const remove = h.app.state.ddnsRows[0].remove;
@@ -1141,7 +1693,7 @@ test('WOL omits IPv4 while retaining online tri-state and one real wake action i
     { id: 'unknown', name: 'Unknown-Host', ip: '192.168.8.22', mac: '02:11:22:33:44:56', interface: 'lan', online: null }
   ] });
   assert.deepEqual(h.$('wol-devices-table').querySelectorAll('thead th').map(node => node.textContent),
-    ['设备名称', 'MAC地址', '接口', '在线状态', '操作']);
+    ['设备名称', 'MAC 地址', '接口', '在线状态', '操作']);
   const rows = h.$('wol-devices-body').children;
   assert.equal(rows.length, 3);
   assert.deepEqual(rows.map(row => row.children[3].textContent), ['在线', '离线', '未知']);
@@ -1161,6 +1713,143 @@ test('WOL omits IPv4 while retaining online tri-state and one real wake action i
     'The empty WOL state spans the five visible columns after IPv4 removal.');
 });
 
+test('WOL row action posts that row MAC without changing the manual target or selection', async () => {
+  const h = harness({ demo: false, fetchImpl: (action, options, requests) =>
+    action === 'wol' && options.method === 'POST'
+      ? jsonResponse({ sent: requests.filter(request => request.method === 'POST').length !== 2 })
+      : action === 'wol' ? jsonResponse({ available: true, known_devices: [
+        { id: 'row-one', name: 'NAS', mac: '02:11:22:33:44:54', interface: 'lan', online: true }
+      ] }) : defaultDeviceFetch(action, options) });
+  await h.app.navigate('wol');
+  const manual = h.$('wol-mac');
+  manual.value = '02:AA:BB:CC:DD:EE';
+  h.app.state.wolSelectedMac = '02:AA:BB:CC:DD:EE';
+  const rowButton = h.$('wol-devices-body').querySelector('[data-wol-action="wake"]');
+  await rowButton.emit('click');
+  assert.deepEqual(copy(posts(h).map(request => request.body)), [{ mac: '02:11:22:33:44:54' }]);
+  assert.equal(posts(h)[0].headers['X-CSRF-Token'], 'initial-test-csrf');
+  assert.equal(manual.value, '02:AA:BB:CC:DD:EE');
+  assert.equal(h.app.state.wolSelectedMac, '02:AA:BB:CC:DD:EE');
+  assert.equal(posts(h).length, 1, 'The row action sends exactly one POST.');
+
+  await rowButton.emit('click');
+  assert.match(h.$('notice-text').textContent, /未自动重试|不会自动重试/);
+  assert.equal(posts(h).length, 2, 'An unconfirmed send produces no additional POST.');
+
+  const form = h.$('wol-form');
+  manual.value = 'ff:ff:ff:ff:ff:ff';
+  await manual.emit('input');
+  assert.equal((await form.emit('submit')).defaultPrevented, true);
+  assert.equal(posts(h).length, 2, 'Invalid manual MACs produce no POST.');
+  manual.value = '02:AA:BB:CC:DD:EE';
+  await manual.emit('input');
+  await form.emit('submit');
+  assert.deepEqual(posts(h)[2].body, { mac: '02:AA:BB:CC:DD:EE' });
+});
+
+test('live status uses 3-second polling and DHCP keeps 5 seconds with a collapsed initial menu', async () => {
+  const h = harness({ demo: false, fetchImpl: clientFetch });
+  const toggle = h.$('dhcp-nav-toggle');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.$('dhcp-nav-items').hidden, true);
+  await toggle.emit('click');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.$('dhcp-nav-items').hidden, false);
+  const statusReads = () => h.requests.filter(request => request.action === 'status').length;
+  for (const [view, delay] of Object.entries({ overview: 3000, traffic: 3000, 'dhcp-clients': 5000, 'dhcp-blacklist': 5000 })) {
+    await h.app.navigate(view, { initial: view === 'overview' });
+    const id = h.app.state.statusTimer;
+    const timer = h.timers.get(id);
+    assert.equal(timer?.delay, delay, view);
+    const before = statusReads();
+    h.advance(delay);
+    await timer.callback();
+    assert.equal(statusReads(), before + 1, view);
+    assert.equal(h.timers.has(id), false);
+    assert.equal(h.timers.get(h.app.state.statusTimer).delay, delay);
+  }
+  const timer = h.timers.get(h.app.state.statusTimer);
+  const before = statusReads();
+  h.document.hidden = true;
+  await timer.callback();
+  assert.equal(statusReads(), before, 'A timer that races with visibility changes makes no request.');
+  assert.equal(h.app.state.statusTimer, null);
+});
+
+for (const [view, tab, bodyId, failed] of [
+  ['overview', null, 'clients-body', false],
+  ['traffic', 'ipv4', 'traffic-ipv4-body', false],
+  ['traffic', 'ipv6', 'traffic-ipv6-body', false],
+  ['traffic', 'ipv4', 'traffic-ipv4-body', true]
+]) {
+  test(`live status preserves page and table scroll on ${view}${tab ? ' ' + tab : ''} ${failed ? 'read failure' : 'refresh'}`, async () => {
+    const status = name => ({
+      clients: [{ ...CLIENT_STATUS.clients[0], name }],
+      device_traffic_status: { status: 'available' },
+      device_traffic: [{ name, ip: '192.168.8.21', online: true }],
+      device_traffic_ipv6_status: { identity_status: 'available', conntrack_status: 'available' },
+      device_traffic_ipv6: [{ name, ip: '2001:db8::21', online: true, evidence: 'fixture' }]
+    });
+    let pollResponse;
+    const h = harness({ demo: false, fetchImpl: (action, options) => action === 'status'
+      ? pollResponse || jsonResponse(status('Before-poll')) : defaultDeviceFetch(action, options) });
+    h.$('app-shell').hidden = false;
+    await h.app.navigate(view, { initial: view === 'overview' });
+    if (tab) await h.$('traffic-tab-' + tab).emit('click');
+
+    const page = h.document.scrollingElement = h.document.querySelector('html');
+    const body = h.$(bodyId);
+    const table = body.closest('.table-scroll');
+    assert(table, 'The rendered table has a scroll container.');
+    assert.match(body.textContent, /Before-poll/);
+    const setScroll = (node, left, top) => { node.scrollLeft = left; node.scrollTop = top; };
+    const getScroll = node => [node.scrollLeft, node.scrollTop];
+    const shifts = new Set();
+    const shiftOnReplace = (target, scroller, left, top) => {
+      const replace = target.replaceChildren.bind(target);
+      target.replaceChildren = (...nodes) => {
+        replace(...nodes);
+        setScroll(scroller, left, top);
+        shifts.add(scroller);
+      };
+    };
+    // Simulate layout moving the table scroll when rows are replaced and the
+    // page scroll when the connection banner is updated later in the render.
+    shiftOnReplace(body, table, 2, 0);
+    shiftOnReplace(h.$('connection-banner'), page, 0, 29);
+    setScroll(page, 12, 140);
+    setScroll(table, 9, 37);
+
+    let respond;
+    pollResponse = new Promise(resolve => { respond = resolve; });
+    const timer = h.timers.get(h.app.state.statusTimer);
+    assert.equal(timer?.delay, 3000);
+    const priorReads = h.requests.length;
+    h.advance(timer.delay);
+    const refreshing = timer.callback();
+    assert.equal(h.requests.length, priorReads + 1);
+    assert.equal(h.requests.at(-1).action, 'status');
+    assert.match(body.textContent, /Before-poll/);
+
+    // Scroll again while the response is pending. The new positions must win.
+    setScroll(page, 47, 281);
+    setScroll(table, 101, 73);
+    respond(failed ? {
+      ok: false, status: 400,
+      text: async () => JSON.stringify({ ok: false, error: { code: 'FIXTURE_STATUS_UNAVAILABLE', message: 'fixture read failed' } })
+    } : jsonResponse(status('After-poll')));
+    await refreshing;
+
+    assert(shifts.has(page) && shifts.has(table), 'Both scroll positions changed during the render.');
+    assert.deepEqual(getScroll(page), [47, 281], 'Restore both page coordinates captured when the response arrived.');
+    assert.deepEqual(getScroll(table), [101, 73], 'Restore both table coordinates captured when the response arrived.');
+    assert.match(body.textContent, failed ? /Before-poll/ : /After-poll/);
+    assert.equal(h.$('connection-banner').hidden, !failed);
+    if (failed) assert.match(h.$('connection-banner').textContent, /fixture read failed/);
+    assert.equal(h.timers.get(h.app.state.statusTimer)?.delay, 3000);
+  });
+}
+
 test('ARP rows use only VLAN-derived LAN interfaces and keep six columns with all binding actions together', async () => {
   const h = harness({ demo: false, fetchImpl: (action, options) => {
     if (action === 'arp') return jsonResponse(copy(ARP_DEVICE));
@@ -1168,14 +1857,14 @@ test('ARP rows use only VLAN-derived LAN interfaces and keep six columns with al
     return defaultDeviceFetch(action, options);
   } });
   const headers = () => h.$('arp-bindings-table').querySelectorAll('thead th').map(node => node.textContent);
-  assert.deepEqual(headers(), ['设备名称', 'IP地址', 'MAC地址', '接口', '绑定类型', '操作']);
+  assert.deepEqual(headers(), ['设备名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作']);
   assert.equal(h.$('arp-bindings-body').getAttribute('data-empty-colspan'), '6');
   assert.equal(h.$('arp-bindings-body').children[0].children[0].getAttribute('colspan'), '6');
   await h.app.navigate('arp');
   assert.deepEqual(copy(h.app.state.arpInterfaces), ['lan', 'r3g_lan2']);
   assert.equal(h.app.state.arpAvailable, true);
   assert.deepEqual(copy(h.$('arp-entry-interface').options.map(option => option.value)), ['lan', 'r3g_lan2']);
-  assert.deepEqual(headers(), ['设备名称', 'IP地址', 'MAC地址', '接口', '绑定类型', '操作']);
+  assert.deepEqual(headers(), ['设备名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作']);
   assert(!headers().includes('状态') && !headers().includes('在线状态'),
     'An ARP enable flag is configuration, not an online-status column.');
   assert.equal(h.app.state.arpRows.length, 1);
@@ -1325,34 +2014,76 @@ test('demo ARP row toggle immediately updates page memory without a device POST 
   assert.equal(h.requests.length, 0);
 });
 
-test('ARP immediate toggle uses the loaded baseline and never leaks staged ARP or unrelated page edits', async () => {
+test('ARP Add opens the inline editor and cancel leaves the saved table rows unchanged', async () => {
+  const h = arpClientHarness(ARP_TOGGLE_DEVICE);
+  await load(h, 'arp');
+  const table = h.$('arp-bindings-table');
+  const savedRows = visibleTableRows(table);
+  savedRows.forEach(expectReadOnlyRow);
+  const editor = await openTopAddRow(h.$('arp-add-binding'), table, savedRows);
+  assert.equal(editor, h.$('arp-entry-editor'));
+  assert.notEqual(editor.parent, h.$('arp-bindings-body'));
+  h.$('arp-entry-name').value = 'Discarded ARP name';
+  await rowButton(editor, '取消').emit('click');
+  expectSameRows(table, savedRows);
+  assert.deepEqual(copy(h.app.collectArp()), { entries: ARP_TOGGLE_DEVICE.entries });
+  assert.equal(h.app.state.dirty.has('arp'), false);
+  assert.equal(posts(h).length, 0);
+});
+
+test('ARP Edit stays in place and protects the staged draft until Save enables other row actions', async () => {
   const h = arpClientHarness(ARP_TOGGLE_DEVICE);
   await h.app.navigate('arp');
   assert(h.app.state.ready.has('arp'));
   h.app.state.dirty.add('network');
   const edited = arpEntryRow(h, 'arp_lan2');
+  const table = h.$('arp-bindings-table');
+  const savedRows = visibleTableRows(table);
+  assert.equal(savedRows[1], edited.tr);
+  savedRows.forEach(expectReadOnlyRow);
+  const originalCells = rowDataText(edited.tr);
   const unsaved = copy(ARP_TOGGLE_DEVICE.entries);
   unsaved[1].name = 'LAN2-Draft';
   await arpRowControls(edited).edit.emit('click');
-  assert.equal(h.$('arp-entry-editor').hidden, false);
+  expectSameRows(table, savedRows);
+  assert.equal(h.$('arp-entry-name').closest('tr'), edited.tr);
   assert.equal(h.$('arp-entry-interface').value, 'r3g_lan2');
+  h.$('arp-entry-name').value = 'Discard-Me';
+  await rowButton(edited.tr, '取消').emit('click');
+  expectSameRows(table, savedRows);
+  expectReadOnlyRow(edited.tr);
+  assert.deepEqual(rowDataText(edited.tr), originalCells);
+  assert.equal(h.app.state.dirty.has('arp'), false);
+
+  await arpRowControls(edited).edit.emit('click');
+  assert.equal(h.$('arp-entry-name').value, ARP_TOGGLE_DEVICE.entries[1].name);
   h.$('arp-entry-name').value = 'LAN2-Draft';
-  await h.$('arp-entry-save').emit('click');
+  await rowButton(edited.tr, '更新条目').emit('click');
+  expectSameRows(table, savedRows);
+  expectReadOnlyRow(edited.tr);
+  assert.deepEqual(rowDataText(edited.tr), ['LAN2-Draft', ...originalCells.slice(1)]);
   assert.deepEqual(copy(h.app.collectArp()), { entries: unsaved },
     'Editing an enabled binding must preserve enabled=true and all sibling data.');
   assert.equal(h.app.state.dirty.has('arp'), true);
+  assert.equal(posts(h).length, 0);
 
-  const expected = copy(ARP_TOGGLE_DEVICE.entries);
+  await arpRowControls(arpEntryRow(h)).toggle.emit('click');
+  await settle();
+  await arpRowControls(arpEntryRow(h)).remove.emit('click');
+  assert.equal(h.app.state.dialogOpen, false);
+  assert.equal(posts(h).length, 0);
+  assert.deepEqual(copy(h.app.collectArp()), { entries: unsaved });
+  assert.deepEqual(h.arpState().entries, ARP_TOGGLE_DEVICE.entries);
+  assert.equal(h.app.state.dirty.has('arp'), true);
+  await h.$('arp-form').emit('submit');
+  assert.deepEqual(posts(h).map(request => request.body), [{ entries: unsaved }]);
+  const expected = copy(unsaved);
   expected[0].enabled = false;
   await arpRowControls(arpEntryRow(h)).toggle.emit('click');
   await settle();
-  assert.equal(posts(h).length, 1);
-  assert.equal(posts(h)[0].action, 'arp',
-    'A row toggle writes only ARP, regardless of unrelated dirty form state.');
-  assert.deepEqual(copy(posts(h)[0].body), { entries: expected },
-    'The immediate toggle uses the last loaded server baseline and excludes the unstaged name edit.');
-  assert.equal(h.app.state.arpRows[1].entry.name, 'LAN2-NAS',
-    'The immediate action reloads the server row, not an unsaved name edit.');
+  assert.equal(posts(h).length, 2);
+  assert.equal(posts(h)[1].action, 'arp');
+  assert.deepEqual(copy(posts(h)[1].body), { entries: expected });
   assert.equal(h.app.state.dirty.has('arp'), false);
   assert.equal(h.app.state.dirty.has('network'), true,
     'The row action must not clear an unrelated network draft.');
@@ -1376,7 +2107,8 @@ test('ARP confirmed row delete immediately saves the exact baseline without leak
   assert.deepEqual(copy(h.app.collectArp()), { entries: edited });
   assert.deepEqual(copy(h.app.state.config.arp.entries), ARP_TOGGLE_DEVICE.entries,
     'Editing the row must not mutate the loaded saved baseline.');
-  await h.app.saveConfiguration(event(), 'arp');
+  assert.equal(posts(h).length, 0, 'Updating the row only stages the edit.');
+  await h.$('arp-form').emit('submit');
   assert.equal(posts(h).length, 1, 'Explicit Save first establishes the renamed row as server baseline.');
   assert.deepEqual(copy(posts(h)[0].body), { entries: edited });
   assert.deepEqual(h.arpState().entries, edited);
@@ -1423,6 +2155,7 @@ test('ARP entries can mix LAN1 and dedicated LAN2, with each IP constrained to i
   } });
   await h.app.navigate('arp');
 
+  await h.$('arp-add-binding').emit('click');
   h.$('arp-entry-name').value = 'LAN2-NAS';
   h.$('arp-entry-ip').value = '192.168.9.20';
   h.$('arp-entry-mac').value = '02:11:22:33:44:70';
@@ -1434,6 +2167,7 @@ test('ARP entries can mix LAN1 and dedicated LAN2, with each IP constrained to i
     ['lan', '192.168.8.20'], ['r3g_lan2', '192.168.9.20']
   ]);
 
+  await h.$('arp-add-binding').emit('click');
   h.$('arp-entry-name').value = 'Wrong-LAN1-Subnet';
   h.$('arp-entry-ip').value = '192.168.9.30';
   h.$('arp-entry-mac').value = '02:11:22:33:44:71';
@@ -1447,6 +2181,7 @@ test('ARP entries can mix LAN1 and dedicated LAN2, with each IP constrained to i
   h.$('arp-entry-interface').value = 'r3g_lan2';
   await h.$('arp-entry-save').emit('click');
   assert.equal(h.app.state.arpRows.length, 2, 'LAN2 must reject an address from the LAN1 subnet.');
+  await h.$('arp-entry-cancel').emit('click');
   assert.deepEqual(copy(h.app.collectArp().entries.map(entry => entry.interface)), ['lan', 'r3g_lan2']);
   assert.equal(posts(h).length, 0, 'Staging mixed entries must not submit the ARP configuration.');
 });
@@ -1571,6 +2306,220 @@ test('independent IPv6 action returns enabled and posts enabled, WAN and LAN tog
   assert.equal(posts(h)[0].body.wan.enabled, false);
   assert.equal(posts(h)[0].body.lan.enabled, true);
   assertNoApplyUI(h);
+});
+
+const isVisible = node => {
+  for (let current = node; current; current = current.parent) if (current.hidden) return false;
+  return true;
+};
+
+for (const [id, view, side, addresses] of [
+  ['wan-dns', 'network', 'wan', ['1.1.1.1', '2001:4860:4860::8888', '9.9.9.9', '8.8.8.8']],
+  ['ipv6-wan-dns', 'ipv6', 'wan', ['2001:db8::1', '2001:db8::2', '2001:db8::3', '2001:db8::4']],
+  ['ipv6-lan-dns', 'ipv6', 'lan', ['2001:db8::5', '2001:db8::6', '2001:db8::7', '2001:db8::8']]
+]) test(`${id} edits 1–4 individual addresses and posts them in order`, async () => {
+  let saved = copy(DEVICE[view]);
+  saved[side].dns = addresses.slice(0, 2);
+  if (view === 'ipv6') saved[side].enabled = true;
+  const h = interfaceHarness(view, saved);
+  await load(h, view);
+  await h.$(view === 'network' ? 'tab-wan' : `ipv6-tab-${side}`).emit('click');
+  if (view === 'network') {
+    const peerDns = h.$('wan-peerdns');
+    peerDns.checked = false;
+    await peerDns.emit('change');
+  }
+
+  const root = () => h.$(id).closest('[data-dns-address-list]');
+  const inputs = () => root().querySelectorAll('input');
+  const available = selector => root().querySelectorAll(selector).filter(node => !node.disabled && isVisible(node));
+  assert.deepEqual(inputs().map(input => input.value), addresses.slice(0, 2));
+  assert.equal(inputs()[0], h.$(id));
+  const remove = available('[data-dns-remove]').at(-1);
+  assert(remove, 'A visible remove button is available for an additional DNS row.');
+  assert.equal(remove.type, 'button');
+  await remove.emit('click');
+  assert.deepEqual(inputs().map(input => input.value), [addresses[0]]);
+  assert.equal(inputs()[0], h.$(id));
+  assert.equal(available('[data-dns-remove]').length, 0);
+  for (const address of addresses.slice(1)) {
+    const count = inputs().length;
+    const add = available('[data-dns-add]')[0];
+    assert(add, 'A DNS row can be added until the list reaches four addresses.');
+    assert.equal(add.type, 'button');
+    await add.emit('click');
+    assert.equal(inputs().length, count + 1);
+    inputs().at(-1).value = address;
+    await inputs().at(-1).emit('input');
+  }
+  assert.equal(available('[data-dns-add]').length, 0);
+  assert.equal(posts(h).length, 0);
+  if (view === 'ipv6') {
+    const last = inputs().at(-1);
+    last.value = '1.1.1.1';
+    assert.throws(() => h.app.collectIPv6(), /单播 IPv6/);
+    last.value = addresses.at(-1);
+  }
+  await h.$(`${view}-form`).emit('submit');
+  assert.equal(posts(h).length, 1);
+  assert.equal(posts(h)[0].action, view);
+  assert.deepEqual(posts(h)[0].body[side].dns, addresses);
+  assert.equal(h.app.state.ready.has(view), true);
+  assert.deepEqual(copy(h.app.state.config[view][side].dns), addresses);
+  assert.deepEqual(inputs().map(input => input.value), addresses, 'All saved values survive the authoritative reread.');
+  if (view === 'ipv6') {
+    const toggle = h.$(`ipv6-${side}-enabled`);
+    const focusedDns = inputs().at(-1);
+    focusedDns.focus();
+    assert.equal(h.document.activeElement, focusedDns);
+    toggle.checked = false;
+    await toggle.emit('change');
+    assert.notEqual(h.document.activeElement, focusedDns, 'Disabled DNS inputs relinquish focus.');
+    assert.equal(available('[data-dns-add], [data-dns-remove]').length, 0);
+    assert(inputs().every(input => input.disabled), 'Disabling IPv6 prevents editing its DNS addresses.');
+    await h.$('ipv6-form').emit('submit');
+    assert.equal(posts(h).length, 2);
+    assert.equal(posts(h)[1].body[side].enabled, false);
+    assert.deepEqual(posts(h)[1].body[side].dns, addresses);
+    assert.deepEqual(inputs().map(input => input.value), addresses);
+  }
+});
+
+function interfaceHarness(view, saved) {
+  return harness({ demo: false, fetchImpl: (action, options) => {
+    if (action !== view) return defaultDeviceFetch(action, options);
+    if (options.method === 'POST') {
+      saved = JSON.parse(options.body);
+      if (view === 'network') {
+        saved.wan.password_set = false;
+        delete saved.wan.password;
+        delete saved.wan.password_clear;
+      }
+      return jsonResponse({ applied: true });
+    }
+    return jsonResponse(copy(saved));
+  } });
+}
+
+test('WAN MTU and PPPoE redial render, validate and post their API fields', async () => {
+  const saved = copy(DEVICE.network);
+  Object.assign(saved.wan, { mtu: null, redial_enabled: false, redial_time: '04:30' });
+  const h = interfaceHarness('network', saved);
+  await load(h, 'network');
+  await h.$('tab-wan').emit('click');
+  const mtu = h.$('wan-mtu'), proto = h.$('wan-proto');
+  const enabled = h.$('wan-redial-enabled'), time = h.$('wan-redial-time');
+  assert(mtu.type === 'number' || mtu.getAttribute('inputmode') === 'numeric');
+  assert.equal(mtu.value, '1500');
+  assert.equal(h.app.collectNetwork().wan.mtu, null);
+  assert.equal(isVisible(enabled), false);
+  assert.equal(isVisible(time), false);
+  assert.equal(enabled.checked, false);
+  assert.equal(time.value, '04:30');
+  proto.value = 'pppoe';
+  await proto.emit('change');
+  h.$('wan-username').value = 'provider-user';
+  assert.equal(mtu.value, '1492');
+  assert.equal(h.app.collectNetwork().wan.mtu, null);
+  assert.equal(isVisible(enabled), true);
+  enabled.checked = true;
+  await enabled.emit('change');
+  assert.equal(isVisible(time), true);
+  assert.equal(time.disabled, false);
+  time.value = '06:07';
+  mtu.value = '1492.5';
+  await mtu.emit('input');
+  await h.$('network-form').emit('submit');
+  assert.equal(posts(h).length, 0);
+  mtu.value = '1450';
+  await mtu.emit('input');
+  for (const protocol of ['dhcp', 'static', 'pppoe']) {
+    proto.value = protocol;
+    await proto.emit('change');
+    assert.equal(mtu.value, '1450', `The custom MTU survives switching to ${protocol}.`);
+  }
+  mtu.value = '1492';
+  await mtu.emit('input');
+  time.value = '';
+  await h.$('network-form').emit('submit');
+  assert.equal(posts(h).length, 0, 'An enabled daily redial needs a time.');
+  time.value = '06:07';
+  await h.$('network-form').emit('submit');
+  assert.equal(posts(h).length, 1);
+  assert.equal(posts(h)[0].body.wan.mtu, 1492);
+  assert.equal(posts(h)[0].body.wan.redial_enabled, true);
+  assert.equal(posts(h)[0].body.wan.redial_time, '06:07');
+  assert.equal(mtu.value, '1492');
+  assert.equal(enabled.checked, true);
+  assert.equal(time.value, '06:07');
+  mtu.value = '';
+  await mtu.emit('input');
+  await h.$('network-form').emit('submit');
+  assert.equal(posts(h).length, 2);
+  assert.equal(posts(h)[1].body.wan.mtu, null);
+  assert.equal(mtu.value, '1492', 'Saving an empty override restores the PPPoE default.');
+  for (const protocol of ['dhcp', 'static']) {
+    proto.value = protocol;
+    await proto.emit('change');
+    assert.equal(mtu.value, '1500');
+    assert.equal(isVisible(enabled), false);
+    assert.equal(isVisible(time), false);
+  }
+});
+
+test('PPPoE redial picker supports apply, Escape and disabling the schedule', async () => {
+  const saved = copy(DEVICE.network);
+  Object.assign(saved.wan, { proto: 'pppoe', username: 'provider-user', mtu: null,
+    redial_enabled: true, redial_time: '04:30' });
+  const h = interfaceHarness('network', saved);
+  await load(h, 'network');
+  await h.$('tab-wan').emit('click');
+  const [time, picker, options, hour, minute, apply, enabled] =
+    ['time', 'picker', 'options', 'hour', 'minute', 'apply', 'enabled'].map(id => h.$('wan-redial-' + id));
+  const choices = count => Array.from({ length: count }, (_, n) => String(n).padStart(2, '0'));
+  assert.deepEqual(hour.options.map(option => option.value), choices(24));
+  assert.deepEqual(minute.options.map(option => option.value), choices(60));
+  assert.equal(options.hidden, true);
+  await picker.emit('click');
+  assert.equal(options.hidden, false);
+  assert.equal(picker.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.document.activeElement, hour);
+  assert.deepEqual([hour.value, minute.value], ['04', '30']);
+  hour.value = '23';
+  minute.value = '59';
+  await apply.emit('click');
+  assert.equal(time.value, '23:59');
+  assert.equal(h.document.activeElement, time);
+  assert.equal(options.hidden, true);
+  assert.equal(picker.getAttribute('aria-expanded'), 'false');
+  await picker.emit('click');
+  assert.deepEqual([hour.value, minute.value], ['23', '59']);
+  hour.value = '00';
+  assert.equal((await options.emit('keydown', { key: 'Escape', target: hour })).defaultPrevented, true);
+  assert.equal(options.hidden, true);
+  assert.equal(h.document.activeElement, picker);
+  assert.equal(time.value, '23:59');
+  await picker.emit('click');
+  enabled.checked = false;
+  await enabled.emit('change');
+  assert.equal(options.hidden, true);
+  assert.equal(picker.getAttribute('aria-expanded'), 'false');
+  for (const control of [time, picker, hour, minute, apply]) assert.equal(control.disabled, true);
+  enabled.checked = true;
+  await enabled.emit('change');
+  await h.$('network-form').emit('submit');
+  assert.equal(posts(h).length, 1);
+  assert.equal(posts(h)[0].body.wan.redial_enabled, true);
+  assert.equal(posts(h)[0].body.wan.redial_time, '23:59');
+});
+
+test('legacy network configuration omits unchanged unsupported WAN options', async () => {
+  const h = harness({ demo: false, fetchImpl: defaultDeviceFetch });
+  await load(h, 'network');
+  await h.$('network-form').emit('submit');
+  assert.equal(posts(h).length, 1);
+  for (const key of ['mtu', 'redial_enabled', 'redial_time'])
+    assert.equal(Object.hasOwn(posts(h)[0].body.wan, key), false, `${key} is absent from the legacy API.`);
 });
 
 test('WAN/LAN MAC clone fields remain separate and reject invalid or identical unicast values', async () => {
@@ -1717,30 +2666,39 @@ test('route GET rows become family-explicit static POST rows without GET-only fi
   assert.equal(payload.routes[0].id, 'route_lan', 'Existing managed routes retain their stable editor identifier.');
   assert.equal(payload.routes[0].family, 'ipv4');
   const routeRow = h.app.state.routeRows[0];
+  expectReadOnlyRow(routeRow.row);
   assert.equal(routeRow.row.children.length, 7, 'Static routes have six data fields plus 操作.');
   const routeActions = routeRow.row.children[6];
   const routeDelete = routeActions.querySelector('.table-delete-toggle');
-  assert.deepEqual(routeActions.querySelectorAll('button'), [routeRow.enabled, routeDelete],
-    'The static-route enabled toggle and delete share the final 操作 cell.');
+  assert.deepEqual(routeActions.querySelectorAll('button'), [routeRow.enabled, rowButton(routeActions, '编辑'), routeDelete],
+    'The static-route enabled toggle, edit and delete share the final 操作 cell.');
   assert.equal(routeRow.row.children.slice(0, 6).some(cell =>
     cell.querySelectorAll('.table-status-toggle').length > 0), false);
-  const interfaceSelect = routeRow.interface;
+  await rowButton(routeRow.row, '编辑').emit('click');
+  const interfaceSelect = routeRow.row.children[5].querySelector('select');
+  assert(interfaceSelect);
   assert.equal(interfaceSelect.tagName, 'select', 'Static route interface must be a VLAN-backed selector.');
   assert.deepEqual(copy(interfaceSelect.options.map(option => [option.value, option.textContent])), [
     ['wan', 'WAN（wan）'], ['lan', 'LAN 1（lan）'], ['r3g_lan2', 'LAN 2（r3g_lan2）']
   ]);
   interfaceSelect.value = 'r3g_lan2';
+  await rowButton(routeRow.row, '更新条目').emit('click');
   assert.equal(h.app.collectRoutes().routes[0].interface, 'r3g_lan2',
     'The API interface field stays unchanged and identifies the separate LAN2 network.');
-  h.app.appendRoute({ family: 'ipv6', target: '2001:db8:1::', mask: '64',
-    gateway: '2001:db8::1', metric: 10, interface: 'wan' });
+  const table = h.$('routes-editor').querySelector('table');
+  const editor = await openTopAddRow(h.$('add-route'), table, [routeRow.row]);
+  const [family, iface] = editor.querySelectorAll('select');
+  const [target, mask, gateway, metric] = editor.querySelectorAll('input');
+  family.value = 'ipv6'; iface.value = 'wan'; target.value = '2001:db8:1::';
+  mask.value = '64'; gateway.value = '2001:db8::1'; metric.value = '10';
+  await rowButton(editor, '加入列表').emit('click');
   payload = h.app.collectRoutes();
-  assert.equal(payload.routes[1].family, 'ipv6');
-  assert.equal(payload.routes[1].enabled, true);
-  assert.deepEqual(Object.keys(payload.routes[1]).sort(),
+  const added = payload.routes.find(route => !route.id);
+  assert.equal(added?.family, 'ipv6');
+  assert.equal(added.enabled, true);
+  assert.deepEqual(Object.keys(added).sort(),
     ['enabled', 'family', 'gateway', 'interface', 'mask', 'metric', 'target']);
-  assert.equal(Object.hasOwn(payload.routes[1], 'protocol'), false);
-  assert.equal(Object.hasOwn(payload.routes[1], 'distance'), false);
+  assert.equal(posts(h).length, 0);
   await h.app.saveConfiguration(event(), 'static-routes');
   assert.equal(h.app.state.dialogOpen, false);
   assert.equal(posts(h).length, 1);
@@ -1748,7 +2706,7 @@ test('route GET rows become family-explicit static POST rows without GET-only fi
   assertNoApplyUI(h);
 });
 
-test('saved static-route toggle and confirmed delete use only the loaded route baseline', async () => {
+test('saved static-route actions protect drafts and write only the loaded baseline', async () => {
   let current = copy(DEVICE.routes);
   const h = harness({ demo: false, fetchImpl: (action, options) => {
     if (action !== 'routes') return defaultDeviceFetch(action, options);
@@ -1765,6 +2723,21 @@ test('saved static-route toggle and confirmed delete use only the loaded route b
     id: original.id, family: original.family, target: original.target, mask: original.mask,
     gateway: original.gateway, metric: original.metric, interface: original.interface, enabled: false
   };
+  const stageMetric = async value => {
+    const { row } = h.app.state.routeRows[0];
+    await rowButton(row, '编辑').emit('click');
+    row.children[4].querySelector('input').value = value;
+    await rowButton(row, '更新条目').emit('click');
+    assert.equal(h.app.collectRoutes().routes[0].metric, Number(value));
+  };
+  await stageMetric('15');
+  assert.equal(posts(h).length, 0);
+  await h.app.state.routeRows[0].enabled.emit('click');
+  await settle();
+  assert.equal(posts(h).length, 0);
+  assert.equal(h.app.collectRoutes().routes[0].metric, 15);
+  assert.equal(h.app.state.dirty.has('static-routes'), true);
+  await h.app.loadConfiguration('static-routes');
   await h.app.state.routeRows[0].enabled.emit('click');
   await settle();
   assert.equal(posts(h).length, 1, 'A saved route status click immediately POSTs once.');
@@ -1773,6 +2746,12 @@ test('saved static-route toggle and confirmed delete use only the loaded route b
     'The route payload changes only the selected stable ID and omits GET-only runtime fields.');
   assert.deepEqual(current.routes, [expectedRow]);
 
+  await stageMetric('20');
+  await h.app.state.routeRows[0].row.querySelector('.table-delete-toggle').emit('click');
+  assert.equal(h.app.state.dialogOpen, false);
+  assert.equal(posts(h).length, 1);
+  assert.equal(h.app.collectRoutes().routes[0].metric, 20);
+  await h.app.loadConfiguration('static-routes');
   const remove = h.app.state.routeRows[0].row.querySelector('.table-delete-toggle');
   const cancelled = remove.emit('click');
   assert(h.app.state.dialogOpen);
@@ -1794,7 +2773,57 @@ test('saved static-route toggle and confirmed delete use only the loaded route b
   assertNoApplyUI(h);
 });
 
-test('DNAT port-mapping config toggle is in the final operation cell', () => {
+test('static route Edit stays on the second row and preserves IPv6 and LAN2 across cancel, update and Save', async () => {
+  const ipv6Route = { id: 'route_ipv6', family: 'ipv6', target: '2001:db8:1::', mask: '64',
+    gateway: '2001:db8::1', metric: 20, interface: 'r3g_lan2', enabled: true };
+  const device = { ...copy(DEVICE.routes), routes: [...copy(DEVICE.routes.routes), ipv6Route] };
+  const h = harness({ demo: false, fetchImpl: (action, options) =>
+    action === 'routes' && options.method === 'GET' ? jsonResponse(copy(device)) : defaultDeviceFetch(action, options) });
+  await h.app.navigate('static-routes');
+  const table = h.$('routes-editor').querySelector('table');
+  const savedRows = visibleTableRows(table);
+  assert.equal(savedRows.length, 2);
+  const [, second] = savedRows;
+  savedRows.forEach(expectReadOnlyRow);
+  const originalCells = rowDataText(second);
+  const baseline = copy(h.app.collectRoutes());
+  assert.deepEqual(baseline.routes[1], ipv6Route);
+
+  const add = await openTopAddRow(h.$('add-route'), table, savedRows);
+  add.children[1].querySelector('input').value = '192.0.2.0';
+  await rowButton(add, '取消').emit('click');
+  expectSameRows(table, savedRows);
+  assert.deepEqual(copy(h.app.collectRoutes()), baseline);
+
+  const edit = async () => {
+    await rowButton(second, '编辑').emit('click');
+    expectSameRows(table, savedRows);
+    assert.equal(second.children[0].querySelector('select').value, 'ipv6');
+    assert.equal(second.children[5].querySelector('select').value, 'r3g_lan2');
+    return second.children[4].querySelector('input');
+  };
+  (await edit()).value = '30';
+  await rowButton(second, '取消').emit('click');
+  expectSameRows(table, savedRows);
+  expectReadOnlyRow(second);
+  assert.deepEqual(rowDataText(second), originalCells);
+  assert.deepEqual(copy(h.app.collectRoutes()), baseline);
+  assert.equal(h.app.state.dirty.has('static-routes'), false);
+
+  (await edit()).value = '40';
+  await rowButton(second, '更新条目').emit('click');
+  expectSameRows(table, savedRows);
+  expectReadOnlyRow(second);
+  const draft = { routes: [baseline.routes[0], { ...ipv6Route, metric: 40 }] };
+  assert.deepEqual(copy(h.app.collectRoutes()), draft);
+  assert.equal(h.app.state.config['static-routes'].routes[1].metric, 20);
+  assert.equal(h.app.state.dirty.has('static-routes'), true);
+  assert.equal(posts(h).length, 0);
+  await h.$('routes-form').emit('submit');
+  assert.deepEqual(posts(h).map(({ action, body }) => [action, body]), [['routes', draft]]);
+});
+
+test('DNAT groups three actions in the final cell and stages reflection changes only on update', async () => {
   const h = harness({ demo: false });
   h.app.state.view = 'nat';
   h.app.state.ready.add('nat');
@@ -1810,23 +2839,39 @@ test('DNAT port-mapping config toggle is in the final operation cell', () => {
   };
   h.app.renderNat(copy(data));
   assert.deepEqual(h.$('nat-rules-body').parent.querySelectorAll('thead th').map(node => node.textContent),
-    ['名称', '协议', 'WAN端口', 'LAN地址', 'LAN端口', '回环', '操作']);
+    ['名称', '协议', 'WAN 端口', 'LAN IPv4 地址', 'LAN 端口', '回环', '操作']);
   const row = h.app.state.natRows[0];
   assert.equal(row.tr.children.length, 7);
   const operation = row.tr.children[6];
+  const edit = operation.querySelector('.table-edit-toggle');
   const remove = operation.querySelector('.table-delete-toggle');
-  assert.deepEqual(operation.querySelectorAll('button'), [row.status, remove],
-    'The DNAT enabled toggle and delete action share the final 操作 cell.');
+  const buttons = operation.querySelectorAll('button');
+  assert.equal(buttons.length, 3);
+  assert(buttons[0] === row.status && buttons[1] === edit && buttons[2] === remove);
   assert.equal(row.tr.children.slice(0, 6).some(cell =>
     cell.querySelectorAll('.table-status-toggle').length > 0), false);
-  assert.equal(h.app.collectNat().rules[0].enabled, true);
+  assert.equal(row.tr.children[5].textContent, '停用');
+  await edit.emit('click');
+  assert.equal(row.tr.children.length, 7);
+  assert(row.tr.children[5].children[0] === row.reflection);
+  assert.equal(row.reflection.type, 'checkbox');
+  assert.equal(row.reflection.getAttribute('aria-label'), '启用回环');
+  row.reflection.checked = true;
+  await row.tr.children[6].querySelectorAll('button')[1].emit('click');
+  assert.deepEqual(copy(h.app.collectNat().rules[0]), rule);
+  await edit.emit('click');
+  assert.equal(row.reflection.checked, false);
+  row.reflection.checked = true;
+  await row.tr.children[6].querySelector('.table-edit-toggle').emit('click');
+  assert.equal(row.tr.children[5].textContent, '启用');
+  assert.deepEqual(copy(h.app.collectNat().rules[0]), { ...rule, reflection: true });
   h.app.renderNat({ ...copy(data), rules: [] });
   assert.equal(h.$('nat-rules-body').children[0].children[0].colSpan, 7,
     'The empty port-mapping row spans the same seven visible columns.');
   assert.equal(posts(h).length, 0);
 });
 
-test('saved port-mapping toggle and confirmed deletion preserve sibling rules and DMZ baseline', async () => {
+test('saved port-mapping actions protect drafts and preserve sibling rules and DMZ', async () => {
   const first = {
     id: 'http_mapping', name: 'HTTP', enabled: true, protocol: 'tcp',
     src_zone: 'wan', src_port: '8080', dest_zone: 'lan', dest_ip: '192.168.8.20',
@@ -1853,6 +2898,19 @@ test('saved port-mapping toggle and confirmed deletion preserve sibling rules an
   } });
   await h.app.navigate('nat');
   h.app.state.dirty.add('network');
+  const draft = h.app.state.natRows[1];
+  await draft.tr.querySelector('.table-edit-toggle').emit('click');
+  draft.name.value = 'Edited mapping';
+  await draft.tr.querySelector('.table-edit-toggle').emit('click');
+  assert.equal(h.app.collectNat().rules[1].name, 'Edited mapping');
+  await h.app.state.natRows[0].status.emit('click');
+  await settle();
+  await h.app.state.natRows[0].tr.querySelector('.table-delete-toggle').emit('click');
+  assert.equal(h.app.state.dialogOpen, false);
+  assert.equal(h.app.state.dirty.has('nat'), true);
+  assert.equal(h.app.collectNat().rules[1].name, 'Edited mapping');
+  assert.equal(posts(h).length, 0);
+  await h.app.loadConfiguration('nat');
   await h.app.state.natRows[0].status.emit('click');
   await settle();
   const disabledFirst = { ...copy(first), enabled: false };
@@ -1871,6 +2929,13 @@ test('saved port-mapping toggle and confirmed deletion preserve sibling rules an
   await cancelled;
   await settle();
   assert.equal(posts(h).length, 1, 'Canceling port-mapping deletion does not POST.');
+  const stale = remove.emit('click');
+  assert(h.app.state.dialogOpen);
+  await h.app.loadConfiguration('nat');
+  h.app.finishDialog(true);
+  await stale;
+  await settle();
+  assert.equal(posts(h).length, 1, 'A confirmation targeting the previous baseline does not POST.');
   const deleting = h.app.state.natRows.find(row => row.rule.id === first.id).tr
     .querySelector('.table-delete-toggle').emit('click');
   assert(h.app.state.dialogOpen);
@@ -1920,10 +2985,10 @@ test('readonly route tables separate target/mask for IPv4 and target/prefix for 
 test('DHCP service navigation groups exactly four working children with real static and dynamic header cells', async () => {
   const initial = documentFixture();
   const expectedHeaders = [
-    ['view-dhcp-static', ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选DNS', '备选DNS', '操作']],
-    ['dhcp-blacklist-ipv4-panel', ['客户端 MAC 地址', '设备名称', '操作']],
-    ['dhcp-blacklist-ipv6-panel', ['客户端 MAC 地址', '设备名称', '操作']],
-    ['view-dhcp-clients', ['状态', '设备名称', 'IPv4 地址', 'MAC 地址', '租约剩余', '接口', '操作']]
+    ['view-dhcp-static', ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']],
+    ['dhcp-blacklist-ipv4-panel', ['设备名称', 'MAC 地址', '操作']],
+    ['dhcp-blacklist-ipv6-panel', ['设备名称', 'MAC 地址', '操作']],
+    ['view-dhcp-clients', ['分配类型', '设备名称', 'IPv4 地址', 'MAC 地址', '剩余租期', '接口', '操作']]
   ];
   for (const [id, labels] of expectedHeaders) {
     assert.deepEqual(initial.getElementById(id).querySelectorAll('thead th').map(node => node.textContent), labels,
@@ -1960,7 +3025,7 @@ test('DHCP client table uses returned status, expiry and interface with static, 
   assert.equal(h.$('page-title').textContent, 'DHCP客户端');
   assert.equal(h.$('dhcp-clients-count').textContent, '4');
   assert.deepEqual(copy(h.app.collectDhcpClients()), CLIENT_DHCP);
-  assert.notEqual(h.app.state.dhcpClientDraft, h.app.state.config['dhcp-clients']);
+  assert.equal(h.$('dhcp-clients-form').querySelector('button[type="submit"]'), null);
   const dynamic = clientEntry(h);
   const activeStatic = clientEntry(h, '192.168.8.20');
   const reserved = clientEntry(h, '192.168.8.22');
@@ -1983,6 +3048,7 @@ test('DHCP client table uses returned status, expiry and interface with static, 
       item.interface === entry.client.interface && item.ip === entry.client.ip &&
       item.mac.toUpperCase() === entry.client.mac.toUpperCase());
     assert.equal(entry.arpButton.textContent, bound ? '移除ARP绑定' : '加入ARP绑定');
+    assert.equal(entry.arpButton.getAttribute('aria-label'), `${entry.arpButton.textContent}：${entry.client.name || entry.client.ip || entry.client.mac}`);
     assert.equal(entry.staticButton.disabled, false);
     assert.equal(entry.blacklistButton.disabled, false);
   }
@@ -1994,8 +3060,10 @@ test('DHCP client table uses returned status, expiry and interface with static, 
   assert.deepEqual(dynamic.row.querySelectorAll('button'),
     [dynamic.staticButton, dynamic.blacklistButton, dynamic.arpButton],
     'The add-static action keeps the same first slot on dynamic rows.');
-  assert.match(h.$('dhcp-clients-help').textContent, /不代表客户端在线/);
-  assert.match(h.$('dhcp-clients-warning').textContent, /IPv4 DHCP.*不是全流量封禁.*不会添加 IPv6 或 DUID/);
+  assert.match(h.$('dhcp-clients-help').textContent, /租约与静态分配.*不能据此判断设备是否在线/);
+  const warning = h.$('dhcp-clients-warning');
+  assert.match(warning.textContent, /黑名单.*只更改本机 IPv4 DHCP 规则.*不会封禁普通流量/);
+  assert.match(warning.dataset.demoText, /不添加 IPv6 或 DUID 规则/);
   assert.equal(h.app.state.dirty.has('dhcp-clients'), false);
   assert.equal(posts(h).length, 0);
   assert.equal(h.app.hasDemoStore(), false);
@@ -2010,8 +3078,8 @@ test('DHCP client action trio stays in one non-wrapping row and all table action
   assert.deepEqual(controls.querySelectorAll('button'), [
     entry.staticButton, entry.blacklistButton, entry.arpButton
   ]);
-  assert.match(css, /\.client-quick-actions\s*\{[^}]*display\s*:\s*grid[^}]*grid-template-columns\s*:\s*118px\s+104px\s+118px[^}]*gap\s*:\s*7px[^}]*white-space\s*:\s*nowrap/i);
-  assert.match(css, /\.dhcp-clients-table[^{}]*(?:client-actions-column|client-actions)[^{}]*\{[^}]*width\s*:\s*382px/i);
+  assert.match(css, /\.client-quick-actions\s*\{[^}]*display\s*:\s*grid[^}]*grid-template-columns\s*:\s*84px\s+74px\s+88px[^}]*gap\s*:\s*7px[^}]*white-space\s*:\s*nowrap/i);
+  assert.match(css, /\.dhcp-clients-table[^{}]*(?:client-actions-column|client-actions)[^{}]*\{[^}]*width\s*:\s*280px/i);
   assert.match(css, /\.client-quick-actions \.table-action-button\s*\{[^}]*white-space\s*:\s*nowrap/i);
 
   const geometry = /\.table-action-button,\s*\.table-status-toggle,\s*\.table-delete-toggle\s*\{([^}]*)\}/g;
@@ -2194,39 +3262,55 @@ test('DHCP client ARP write timeout is never retried automatically', async () =>
   assert.match(h.$('notice-text').textContent, /没有自动重试|不会自动重试/);
 });
 
-test('DHCP client quick additions remain draft-only until 保存 sends one complete direct dhcp POST', async () => {
-  const h = harness({ demo: false, fetchImpl: clientFetch });
+test('DHCP client quick additions immediately submit complete DHCP configuration and wait for applied state', async () => {
+  let current = copy(CLIENT_DHCP);
+  let complete;
+  const h = harness({ demo: false, fetchImpl: (action, options) => {
+    if (action !== 'dhcp') return clientFetch(action, options);
+    if (options.method === 'GET') return jsonResponse(copy(current));
+    return new Promise(resolve => { complete = () => {
+      current = preserveOmittedDhcpDns(current, JSON.parse(options.body));
+      if (!current.leases.at(-1).id) current.leases.at(-1).id = 'new_lease';
+      resolve(jsonResponse({ applied: true }));
+    }; });
+  } });
   await load(h, 'dhcp-clients');
-  const before = copy(h.app.state.config['dhcp-clients']);
-  await clientEntry(h).staticButton.emit('click');
+  const before = copy(current);
+  const entry = clientEntry(h);
+  const addingStatic = entry.staticButton.emit('click');
   assert.equal(h.app.state.dialogOpen, false);
-  assert(h.app.state.dirty.has('dhcp-clients'));
-  assert.equal(posts(h).length, 0);
-  let draft = copy(h.app.collectDhcpClients());
-  assert.deepEqual(draft.leases.slice(0, -1), before.leases, 'Unrelated leases retain IDs, disabled flags and DNS overrides.');
-  assert.deepEqual(draft.leases.at(-1), { id: '', name: 'Dynamic-Client', mac: '02:11:22:33:44:55',
+  assert.equal(posts(h).length, 1);
+  assert.deepEqual(copy(h.app.collectDhcpClients()), before);
+  assert.equal(entry.staticButton.textContent, '加入静态分配');
+  assert.equal(entry.staticButton.disabled, true);
+  await entry.staticButton.emit('click');
+  await entry.blacklistButton.emit('click');
+  assert.equal(posts(h).length, 1);
+  const first = copy(posts(h)[0].body);
+  assert.deepEqual(first.leases.slice(0, -1), withoutLegacyDhcpDns(before, ['nas']).leases);
+  assert.deepEqual(first.leases.at(-1), { id: '', name: 'Dynamic-Client', mac: '02:11:22:33:44:55',
     ip: '192.168.8.21', netmask: '', disabled: false, dns: [] });
-  await clientEntry(h).blacklistButton.emit('click');
-  draft = copy(h.app.collectDhcpClients());
-  assert.deepEqual(draft.servers, before.servers, 'All service instances and service DNS must survive client edits.');
-  assert.deepEqual(draft.blacklist.ipv6, before.blacklist.ipv6, 'IPv4 quick blocking must not alter IPv6 rules.');
-  assert.deepEqual(draft.blacklist.ipv4, [...before.blacklist.ipv4, { mac: '02:11:22:33:44:55', disabled: false }]);
-  assert.deepEqual(copy(h.app.state.config['dhcp-clients']), before, 'Quick actions cannot mutate the loaded configuration snapshot.');
-  assert.equal(posts(h).length, 0, 'Neither quick action may POST.');
-  assert.match(clientEntry(h).row.textContent, /草稿/);
-  const saving = h.$('dhcp-clients-form').emit('submit');
-  assert.equal(posts(h).length, 1, '保存 sends the direct POST immediately, without a pre-save dialog.');
-  await saving;
+  assert.deepEqual(first.blacklist, before.blacklist);
+  complete();
+  await addingStatic;
+  assert.equal(clientEntry(h).staticButton.textContent, '移除静态分配');
+  const addingBlacklist = clientEntry(h).blacklistButton.emit('click');
+  assert.equal(posts(h).length, 2);
+  assert.equal(clientEntry(h).blacklistButton.textContent, '加入黑名单');
+  const second = copy(posts(h)[1].body);
+  assert.deepEqual(second.leases, withoutLegacyDhcpDns(current, ['nas']).leases);
+  assert.deepEqual(second.servers, before.servers);
+  assert.deepEqual(second.blacklist.ipv6, before.blacklist.ipv6);
+  assert.deepEqual(second.blacklist.ipv4, [...before.blacklist.ipv4, { mac: '02:11:22:33:44:55', disabled: false }]);
+  complete();
+  await addingBlacklist;
   assert.equal(h.app.state.dialogOpen, false);
-  assert.deepEqual(posts(h).map(request => request.action), ['dhcp']);
-  assert.deepEqual(copy(posts(h)[0].body), draft, 'The only submitted body is the complete validated DHCP draft.');
-  assert.equal(posts(h)[0].headers['X-CSRF-Token'], 'initial-test-csrf');
+  assert.deepEqual(posts(h).map(request => request.action), ['dhcp', 'dhcp']);
+  for (const post of posts(h)) assert.equal(post.headers['X-CSRF-Token'], 'initial-test-csrf');
   assertNoApplyUI(h);
-  assert.deepEqual(copy(h.app.collectDhcpClients()), CLIENT_DHCP,
-    'The post-save GET replaces the draft with returned device data, not invented persistence.');
+  assert.deepEqual(copy(h.app.collectDhcpClients()), current);
   assert.equal(h.app.state.dirty.has('dhcp-clients'), false);
-  assert.equal(clientEntry(h).staticButton.disabled, false);
-  assert.equal(clientEntry(h).blacklistButton.disabled, false);
+  assert.equal(clientEntry(h).blacklistButton.textContent, '移除黑名单');
 });
 
 test('DHCP client confirmed static removal immediately POSTs only the baseline target and preserves siblings', async () => {
@@ -2237,37 +3321,33 @@ test('DHCP client confirmed static removal immediately POSTs only the baseline t
     if (action === 'arp' && options.method === 'GET') return jsonResponse(copy(ARP_DEVICE));
     if (action !== 'dhcp') return defaultDeviceFetch(action, options);
     if (options.method === 'POST') {
-      current = copy(JSON.parse(options.body));
+      current = preserveOmittedDhcpDns(current, JSON.parse(options.body));
       return jsonResponse({ applied: true });
     }
     return jsonResponse(copy(current));
   } });
   await load(h, 'dhcp-clients');
-  const original = copy(current);
   h.app.state.dirty.add('network');
   await clientEntry(h).staticButton.emit('click');
-  assert(h.app.state.dirty.has('dhcp-clients'),
-    'The unrelated add-static action remains a local draft while preparing a remove action.');
-  assert.equal(posts(h).length, 0);
+  assert.equal(posts(h).length, 1);
+  const original = copy(current);
   const cancelled = clientEntry(h, '192.168.8.20').staticButton.emit('click');
   assert(h.app.state.dialogOpen);
-  assert.match(h.$('dialog-description').textContent, /确认后将立即提交这一项的删除/);
+  assert.match(h.$('dialog-description').textContent, /确认后将立即提交这一项的删除.*无需在页底再次保存/);
   h.app.finishDialog(false);
   await cancelled;
-  assert.equal(h.app.state.dirty.has('dhcp-clients'), true,
-    'Cancel leaves the independent add-static draft untouched.');
-  assert.equal(posts(h).length, 0);
+  assert.deepEqual(current, original);
+  assert.equal(posts(h).length, 1);
   const removing = clientEntry(h, '192.168.8.20').staticButton.emit('click');
   assert(h.app.state.dialogOpen);
   h.app.finishDialog(true);
   await removing;
   await settle();
   const expected = { ...copy(original), leases: original.leases.filter(lease => lease.id !== 'nas') };
-  assert.equal(posts(h).length, 1,
-    'The second confirmation immediately writes one complete DHCP payload; bottom Save is not needed.');
-  assert.equal(posts(h)[0].action, 'dhcp');
-  assert.deepEqual(copy(posts(h)[0].body), expected,
-    'Only the exact saved MAC/IP reservation is removed; the earlier unsaved add is not leaked.');
+  assert.equal(posts(h).length, 2);
+  assert.equal(posts(h)[1].action, 'dhcp');
+  assert.deepEqual(copy(posts(h)[1].body), expected,
+    'Only the targeted MAC/IP reservation is removed; the earlier saved addition survives.');
   assert.deepEqual(current, expected);
   assert.deepEqual(copy(h.app.state.config['dhcp-clients']), expected);
   assert.equal(h.app.state.dirty.has('dhcp-clients'), false);
@@ -2302,25 +3382,31 @@ test('DHCP client add actions reactivate saved reservation identity/DNS and blac
     ip: '192.168.8.21', netmask: '', disabled: true, dns: ['8.8.8.8', '2001:4860:4860::8844'] };
   dhcp.leases.push(reservation);
   dhcp.blacklist.ipv4.push({ mac: reservation.mac.toLowerCase(), disabled: true });
-  const h = harness({ demo: false, fetchImpl: (action, options) =>
-    action === 'dhcp' && options.method === 'GET' ? jsonResponse(copy(dhcp)) : clientFetch(action, options) });
+  let current = copy(dhcp);
+  const h = harness({ demo: false, fetchImpl: (action, options) => {
+    if (action !== 'dhcp') return clientFetch(action, options);
+    if (options.method === 'GET') return jsonResponse(copy(current));
+    current = preserveOmittedDhcpDns(current, JSON.parse(options.body));
+    return jsonResponse({ applied: true });
+  } });
   await load(h, 'dhcp-clients');
   await clientEntry(h).staticButton.emit('click');
   await clientEntry(h).blacklistButton.emit('click');
-  const draft = copy(h.app.collectDhcpClients());
-  assert.equal(draft.leases.length, dhcp.leases.length);
-  assert.deepEqual(draft.leases.at(-1), { ...reservation, disabled: false });
-  assert.deepEqual(draft.blacklist.ipv4, [...dhcp.blacklist.ipv4.slice(0, -1),
+  const saved = copy(h.app.collectDhcpClients());
+  assert.equal(saved.leases.length, dhcp.leases.length);
+  assert.deepEqual(saved.leases.at(-1), { ...reservation, disabled: false });
+  assert.deepEqual(saved.blacklist.ipv4, [...dhcp.blacklist.ipv4.slice(0, -1),
     { ...dhcp.blacklist.ipv4.at(-1), disabled: false }]);
-  assert.deepEqual(draft.servers, dhcp.servers);
-  assert.deepEqual(draft.blacklist.ipv6, dhcp.blacklist.ipv6);
+  assert.deepEqual(saved.servers, dhcp.servers);
+  assert.deepEqual(saved.blacklist.ipv6, dhcp.blacklist.ipv6);
   assert.equal(clientEntry(h).blacklistButton.disabled, false);
   assert.equal(clientEntry(h).blacklistButton.textContent, '移除黑名单');
-  assert(h.app.state.dirty.has('dhcp-clients'));
-  assert.equal(posts(h).length, 0);
+  assert.equal(h.app.state.dirty.has('dhcp-clients'), false);
+  assert.equal(posts(h).length, 2);
+  assert.deepEqual(copy(posts(h)[1].body), withoutLegacyDhcpDns(saved, ['nas', 'disabled_client']));
 });
 
-test('DHCP client quick-static guards reject duplicate MAC/IP, invalid address or nonunicast MAC without dirtying the draft', async () => {
+test('DHCP client quick-static guards reject duplicate MAC/IP, invalid address or nonunicast MAC without writing', async () => {
   const cases = [
     ['MAC conflict', { mac: '02:11:22:33:44:54' }],
     ['IP conflict', { ip: '192.168.8.20' }],
@@ -2353,7 +3439,7 @@ test('DHCP client quick operations enforce independent 64-entry reservation and 
   const h = harness({ demo: false, fetchImpl: clientFetch });
   await load(h, 'dhcp-clients');
   const original = copy(CLIENT_DHCP);
-  h.app.state.dhcpClientDraft = { ...copy(original), leases: Array.from({ length: 64 }, (_, index) => ({
+  h.app.state.config['dhcp-clients'] = { ...copy(original), leases: Array.from({ length: 64 }, (_, index) => ({
     id: 'full_' + index, name: 'Host-' + index, mac: mac(index), ip: '192.168.8.' + (index + 100),
     netmask: '', disabled: false, dns: [] })) };
   h.app.renderDhcpClients(h.app.state.status);
@@ -2363,7 +3449,7 @@ test('DHCP client quick operations enforce independent 64-entry reservation and 
   await h.app.changeDhcpClient(clientEntry(h), 'add-static');
   assert.deepEqual(copy(h.app.collectDhcpClients()), fullLeases);
   assert.match(h.$('notice-text').textContent, /64 条/);
-  h.app.state.dhcpClientDraft = { ...copy(original), blacklist: { ...copy(original.blacklist),
+  h.app.state.config['dhcp-clients'] = { ...copy(original), blacklist: { ...copy(original.blacklist),
     ipv4: Array.from({ length: 64 }, (_, index) => ({ mac: mac(index), disabled: false })) } };
   h.app.renderDhcpClients(h.app.state.status);
   assert.equal(clientEntry(h).staticButton.disabled, false);
@@ -2376,7 +3462,7 @@ test('DHCP client quick operations enforce independent 64-entry reservation and 
   assert.equal(posts(h).length, 0);
 });
 
-test('DHCP client status refresh preserves drafts and a failed read disables actions without replacing real data with demos', async () => {
+test('DHCP client status refresh preserves saved configuration and a failed read disables actions', async () => {
   let failStatus = false;
   let refreshed = copy(CLIENT_STATUS);
   const h = harness({ demo: false, fetchImpl: (action, options) => {
@@ -2392,25 +3478,24 @@ test('DHCP client status refresh preserves drafts and a failed read disables act
     return clientFetch(action, options);
   } });
   await load(h, 'dhcp-clients');
-  await clientEntry(h).staticButton.emit('click');
-  const draft = copy(h.app.collectDhcpClients());
+  const saved = copy(h.app.collectDhcpClients());
   refreshed.clients[0].expires = 1800001800;
   await h.app.refreshStatus();
-  assert.deepEqual(copy(h.app.collectDhcpClients()), draft);
+  assert.deepEqual(copy(h.app.collectDhcpClients()), saved);
   assert.equal(clientEntry(h).row.children[4].textContent, '30 分 0 秒');
-  assert.equal(clientEntry(h).row.children[0].textContent, '动态', 'A draft cannot relabel device-returned allocation status.');
-  assert.match(clientEntry(h).row.textContent, /草稿/);
-  assert(h.app.state.dirty.has('dhcp-clients'));
+  assert.equal(clientEntry(h).row.children[0].textContent, '动态');
+  assert.doesNotMatch(clientEntry(h).row.textContent, /草稿/);
+  assert.equal(h.app.state.dirty.has('dhcp-clients'), false);
   const lastGood = copy(h.app.state.status);
   failStatus = true;
   await h.app.refreshStatus();
   assert.deepEqual(copy(h.app.state.status), lastGood);
-  assert.deepEqual(copy(h.app.collectDhcpClients()), draft);
+  assert.deepEqual(copy(h.app.collectDhcpClients()), saved);
   assert(h.app.state.statusError);
   assert.equal(clientEntry(h).staticButton.disabled, true);
   assert.equal(clientEntry(h).blacklistButton.disabled, true);
   await h.app.changeDhcpClient(clientEntry(h), 'blacklist');
-  assert.deepEqual(copy(h.app.collectDhcpClients()), draft);
+  assert.deepEqual(copy(h.app.collectDhcpClients()), saved);
   failStatus = false;
   await h.app.refreshStatus();
   assert.equal(h.app.state.statusError, '');
@@ -2432,8 +3517,8 @@ test('DHCP client initial reads fail closed for incomplete DHCP or invalid statu
     await h.app.loadConfiguration('dhcp-clients');
     assert.equal(h.app.state.ready.has('dhcp-clients'), false);
     assert(h.$('view-dhcp-clients').classList.contains('is-unavailable'));
-    assert.equal(h.app.state.dhcpClientDraft, null);
-    assert.equal(h.$('dhcp-clients-form').querySelector('button[type="submit"]').disabled, true);
+    assert.equal(h.app.state.dhcpClientRows.length, 0);
+    assert.equal(h.$('dhcp-clients-form').querySelector('button[type="submit"]'), null);
     assert.equal(h.app.hasDemoStore(), false);
     assert.equal(posts(h).length, 0);
   }
@@ -2450,7 +3535,12 @@ test('DHCP client table bounds display to 256 rows, renders unknown expiry safel
   assert.equal(h.app.state.dhcpClientRows.length, 256);
   assert.equal(h.$('dhcp-clients-count').textContent, '前 256 / 257');
   assert.equal(h.$('dhcp-clients-body').querySelectorAll('img,script').length, 0);
-  assert.equal(h.app.state.dhcpClientRows[0].row.children[1].textContent, clients[0].name);
+  const [deviceName] = h.app.state.dhcpClientRows[0].row.children[1].children;
+  assert.equal(deviceName.tagName, 'span');
+  assert.equal(deviceName.classList.contains('table-device-name'), true);
+  assert.equal(deviceName.textContent, clients[0].name.slice(0, 19) + '…');
+  assert.equal(deviceName.title, clients[0].name);
+  assert.equal(deviceName.getAttribute('aria-label'), clients[0].name);
   assert.equal(h.app.state.dhcpClientRows[0].row.children[5].textContent, clients[0].interface);
   assert.equal(h.app.state.dhcpClientRows[1].row.children[4].textContent, '—');
   assert.equal(h.app.state.dhcpClientRows[1].row.children[5].textContent, '—');
@@ -2478,7 +3568,7 @@ test('DHCP client removal confirmations cannot mutate a newer session or a newly
     if (transition === 'session') {
       h.app.showAuth({ authenticated: false, needs_password: false });
       await removing;
-      assert.equal(h.app.state.dhcpClientDraft, null);
+      assert.equal(h.app.state.config['dhcp-clients'], undefined);
       assert.equal(h.app.state.dhcpClientRows.length, 0);
       assert.equal(h.app.state.session.authenticated, false);
     } else {
@@ -2506,7 +3596,6 @@ test('late DHCP client load/status responses cannot overwrite another view or re
     await loading;
     assert.equal(h.app.state.ready.has('dhcp-clients'), false);
     assert.equal(h.app.state.config['dhcp-clients'], undefined);
-    assert.equal(h.app.state.dhcpClientDraft, null);
     assert.equal(h.app.state.status, null);
     assert.equal(h.app.hasDemoStore(), false);
     assert.equal(posts(h).length, 0);
@@ -2515,15 +3604,15 @@ test('late DHCP client load/status responses cannot overwrite another view or re
   }
 });
 
-test('uncertain DHCP client apply sends no retry and never submits the draft on online or visibility events', async () => {
+test('uncertain DHCP client apply keeps the saved label and sends no retry on online or visibility events', async () => {
   const h = harness({ demo: false, fetchImpl: (action, options) => {
     if (options.method === 'POST') throw new Error('fixture lost apply response');
     return clientFetch(action, options);
   } });
   await load(h, 'dhcp-clients');
   await clientEntry(h).blacklistButton.emit('click');
-  assert.equal(posts(h).length, 0);
-  await h.app.saveConfiguration(event(), 'dhcp-clients');
+  assert.equal(posts(h).length, 1);
+  assert.equal(clientEntry(h).blacklistButton.textContent, '加入黑名单');
   await h.window.emit('online');
   await h.document.emit('visibilitychange');
   await settle();
@@ -2533,7 +3622,19 @@ test('uncertain DHCP client apply sends no retry and never submits the draft on 
   assert.equal(h.app.hasDemoStore(), false);
 });
 
-test('demo DHCP client quick edits remain draft-only until direct save, then update page memory without pending UI', async () => {
+test('DHCP client rejects an unconfirmed apply without switching the action label', async () => {
+  const h = harness({ demo: false, fetchImpl: (action, options) =>
+    options.method === 'POST' ? jsonResponse({ applied: false }) : clientFetch(action, options) });
+  await load(h, 'dhcp-clients');
+  await clientEntry(h).staticButton.emit('click');
+  assert.equal(posts(h).length, 1);
+  assert.deepEqual(copy(h.app.collectDhcpClients()), CLIENT_DHCP);
+  assert.equal(clientEntry(h).staticButton.textContent, '加入静态分配');
+  assert.equal(clientEntry(h).row.children[0].textContent, '动态');
+  assert.match(h.$('notice-text').textContent, /无法核实配置已保存/);
+});
+
+test('demo DHCP client quick edits immediately update page memory and never use the network', async () => {
   const h = harness();
   await load(h, 'dhcp-clients');
   const original = copy(await h.app.api('dhcp'));
@@ -2542,34 +3643,146 @@ test('demo DHCP client quick edits remain draft-only until direct save, then upd
   const ip = entry.client.ip;
   await entry.staticButton.emit('click');
   await clientEntry(h, ip).blacklistButton.emit('click');
-  assert.deepEqual(copy(await h.app.api('dhcp')), original, 'Quick buttons only update a draft, even in demo.');
-  assert.match(h.$('notice-text').textContent, /本页演示草稿.*未操作真实设备/);
-  const draft = copy(h.app.collectDhcpClients());
-  await h.app.saveConfiguration(event(), 'dhcp-clients');
+  assert.match(h.$('notice-text').textContent, /本页内存.*未写入真实设备/);
   assert.equal(h.app.state.dialogOpen, false);
   assertNoApplyUI(h);
   const saved = copy(await h.app.api('dhcp'));
-  const normalized = copy(saved);
-  for (const expected of draft.leases) {
-    const actual = normalized.leases.find(lease => lease.mac === expected.mac && lease.ip === expected.ip);
-    assert(actual, `Saved demo lease is missing ${expected.mac}/${expected.ip}.`);
-    if (!expected.id) {
-      assert(actual.id, 'A newly created demo lease must receive a stable generated ID.');
-      actual.id = '';
-    }
+  assert.deepEqual(saved, copy(h.app.collectDhcpClients()));
+  assert.ok(saved.leases.find(lease => lease.ip === ip)?.id);
+  assert.equal(saved.blacklist.ipv4.length, original.blacklist.ipv4.length + 1);
+  for (const button of ['staticButton', 'blacklistButton']) {
+    const removing = clientEntry(h, ip)[button].emit('click');
+    assert.equal(h.app.state.dialogOpen, true);
+    h.app.finishDialog(true);
+    await removing;
   }
-  assert.deepEqual(normalized, draft,
-    'Demo persistence may assign a device-side ID only to a newly created reservation.');
-  assert.notDeepEqual(copy(await h.app.api('dhcp')), original);
+  assert.deepEqual(copy(await h.app.api('dhcp')), original);
   assert.equal(h.requests.length, 0);
 });
 
-test('DHCP server instances render as horizontal tabs with one active panel per instance', async () => {
+test('DHCP server rename keeps its id and disabling retains four ordered DNS addresses', async () => {
+  const h = interfaceHarness('dhcp', copy(DEVICE.dhcp));
+  await load(h, 'dhcp');
+  const [row] = h.app.state.dhcpServerRows;
+  assert.equal(row.enabled.checked, true);
+  assert.equal(row.id.value, 'DHCP_1');
+  row.id.value = 'Office_1';
+  await row.id.emit('input');
+  assert.equal(row.tab.textContent, 'Office_1');
+  const list = row.dns.closest('[data-dns-address-list]');
+  const inputs = () => list.querySelectorAll('input');
+  const add = list.querySelector('[data-dns-add]');
+  const addresses = ['192.168.8.1', '1.1.1.1', '8.8.8.8', '9.9.9.9'];
+  assert.deepEqual(inputs().map(input => input.value), [addresses[0], '']);
+  inputs()[1].value = addresses[0];
+  assert.throws(() => h.app.collectDhcpServers(), /重复/);
+  inputs()[1].value = '2001:db8::1';
+  assert.throws(() => h.app.collectDhcpServers(), /IPv4/);
+  inputs()[1].value = addresses[1];
+  for (let index = 2; index < addresses.length; index++) {
+    assert.equal(add.disabled, false);
+    await add.emit('click');
+    assert.equal(inputs().length, index + 1);
+    inputs()[index].value = addresses[index];
+  }
+  assert.equal(add.disabled, true);
+  await add.emit('click');
+  assert.equal(inputs().length, 4);
+  row.enabled.checked = false;
+  await row.enabled.emit('change');
+  assert.equal(posts(h).length, 0);
+  await h.$('dhcp-form').emit('submit');
+  assert.equal(posts(h).length, 1);
+  const server = { ...DEVICE.dhcp.servers[0], name: 'Office_1', disabled: true, dns: addresses };
+  assert.deepEqual(posts(h)[0].body, { ...DEVICE.dhcp, disabled: true, servers: [server] });
+  const [reloaded] = h.app.state.dhcpServerRows;
+  assert.equal(reloaded.id.value, server.name);
+  assert.equal(reloaded.enabled.checked, false);
+  const savedList = reloaded.dns.closest('[data-dns-address-list]');
+  assert.deepEqual(savedList.querySelectorAll('input').map(input => input.value), addresses);
+  assert.equal(savedList.querySelector('[data-dns-add]').disabled, true);
+  reloaded.enabled.checked = true;
+  await reloaded.enabled.emit('change');
+  assert.deepEqual(copy(h.app.collectDhcpServers()), { ...DEVICE.dhcp, servers: [{ ...server, disabled: false }] });
+});
+
+test('new DHCP_2 starts disabled with two blank DNS fields and no assigned id', async () => {
+  const h = harness({ demo: false, fetchImpl: defaultDeviceFetch });
+  await load(h, 'dhcp');
+  await h.$('add-dhcp-server').emit('click');
+  const [first, second] = h.app.state.dhcpServerRows;
+  assert.equal(second.id.value, 'DHCP_2');
+  assert.equal(second.tab.textContent, 'DHCP_2');
+  assert.equal(second.enabled.checked, false);
+  const list = second.dns.closest('[data-dns-address-list]');
+  assert.deepEqual(list.querySelectorAll('input').map(input => input.value), ['', '']);
+  await first.tab.emit('click');
+  assert(list.querySelectorAll('input,button').every(control => control.disabled));
+  await second.tab.emit('click');
+  assert(list.querySelectorAll('input,button').every(control => !control.disabled));
+  second.interface.value = 'r3g_lan2';
+  second.ipaddr.value = '192.168.9.1';
+  second.netmask.value = '255.255.255.0';
+  second.enabled.checked = true;
+  await second.enabled.emit('change');
+  second.start.value = '10';
+  second.limit.value = '50';
+  await h.$('dhcp-form').emit('submit');
+  assert.equal(posts(h).length, 1);
+  assert.deepEqual(posts(h)[0].body.servers, [DEVICE.dhcp.servers[0], {
+    id: '', name: 'DHCP_2', interface: 'r3g_lan2', ipaddr: '192.168.9.1', netmask: '255.255.255.0',
+    gateway: '', dns: [], start: 10, limit: 50, leasetime: '12h', disabled: false
+  }]);
+});
+
+for (const keepDraft of [false, true]) {
+  test(`DHCP server cancel-add ${keepDraft ? 'preserves a saved-instance draft' : 'clears dirty when no draft remains'} and focuses the remaining tab`, async () => {
+    const h = harness({ demo: false, fetchImpl: defaultDeviceFetch });
+    await h.app.navigate('dhcp');
+    const form = h.$('dhcp-form');
+    const saveBar = form.querySelector('.save-bar');
+    const [saved] = h.app.state.dhcpServerRows;
+    if (keepDraft) {
+      saved.leasetime.value = '24h';
+      await form.emit('input', { target: saved.leasetime });
+    }
+    const expected = copy(h.app.collectDhcpServers());
+    assert.equal(expected.servers[0].leasetime, keepDraft ? '24h' : DEVICE.dhcp.servers[0].leasetime);
+    assert.equal(h.app.state.dirty.has('dhcp'), keepDraft);
+    const add = h.$('add-dhcp-server');
+    await add.click();
+    const [, draft] = h.app.state.dhcpServerRows;
+    assert.equal(h.document.activeElement, draft.id);
+    assert.equal(h.app.state.dirty.has('dhcp'), true);
+    assert.equal(saveBar.classList.contains('has-changes'), true);
+    draft.id.value = 'Discard-Me';
+    const cancel = draft.panel.querySelector('.dhcp-cancel-add');
+    assert.equal(cancel.textContent, '取消添加');
+    cancel.focus();
+    await cancel.click();
+    assert.equal(h.app.state.dhcpServerRows.length, 1);
+    assert.equal(h.app.state.dhcpActiveServer, saved);
+    assert.equal(h.$('dhcp-server-tabs').querySelectorAll('[role="tab"]').length, 1);
+    assert.equal(saved.tab.getAttribute('aria-selected'), 'true');
+    assert.equal(saved.panel.hidden, false);
+    assert.equal(h.document.activeElement, saved.tab);
+    assert.equal(h.app.state.dirty.has('dhcp'), keepDraft);
+    assert.equal(saveBar.classList.contains('has-changes'), keepDraft);
+    assert.deepEqual(copy(h.app.collectDhcpServers()), expected);
+    assert.equal(posts(h).length, 0);
+  });
+}
+
+test('DHCP server tabs keep the selected instance across reads and Save', async () => {
   const second = { ...copy(DEVICE.dhcp.servers[0]), id: 'lan2_server', interface: 'r3g_lan2',
     ipaddr: '192.168.9.1', gateway: '192.168.9.1', dns: ['192.168.9.1'] };
+  let saved = { ...copy(DEVICE.dhcp), servers: [...copy(DEVICE.dhcp.servers), second] };
   const h = harness({ demo: false, fetchImpl: (action, options) => {
-    if (options.method === 'POST') return jsonResponse({ applied: true });
-    if (action === 'dhcp') return jsonResponse({ ...copy(DEVICE.dhcp), servers: [...copy(DEVICE.dhcp.servers), second] });
+    if (action === 'dhcp' && options.method === 'POST') {
+      saved = JSON.parse(options.body);
+      return jsonResponse({ applied: true });
+    }
+    if (action === 'dhcp') return jsonResponse(copy(saved));
     return defaultDeviceFetch(action, options);
   } });
   await load(h, 'dhcp');
@@ -2601,6 +3814,19 @@ test('DHCP server instances render as horizontal tabs with one active panel per 
   assert.equal(panels[0].hidden, true);
   assert.equal(panels[1].hidden, false);
   assert.equal(h.requests.find(request => request.method !== 'POST')?.action, 'dhcp');
+  const selectedTab = () => container.querySelectorAll('[role=tab]').find(tab => tab.getAttribute('aria-selected') === 'true');
+  const keepSecond = () => {
+    const active = selectedTab();
+    assert.equal(active?.textContent, 'lan2_server');
+    assert.equal(h.$(active.getAttribute('aria-controls')).hidden, false);
+  };
+  await h.app.loadConfiguration('dhcp');
+  keepSecond();
+  h.app.state.dhcpServerRows[1].leasetime.value = '2h';
+  await h.$('dhcp-form').emit('submit');
+  keepSecond();
+  assert.equal(posts(h).length, 1);
+  assert.deepEqual(copy(saved), { ...copy(DEVICE.dhcp), servers: [copy(DEVICE.dhcp.servers[0]), { ...second, leasetime: '2h' }] });
 });
 
 test('shared LAN1/LAN2 VID exposes only one DHCP and route logical interface', async () => {
@@ -2621,8 +3847,9 @@ test('shared LAN1/LAN2 VID exposes only one DHCP and route logical interface', a
   await h.app.navigate('static-routes');
   assert.deepEqual(copy(h.app.state.routeInterfaces), [['wan', 'WAN（wan）'], ['lan', 'LAN 1（lan）']]);
   const route = h.app.state.routeRows[0];
-  assert.deepEqual(copy(route.interface.options.map(option => option.value)), ['wan', 'lan']);
   assert.equal(h.app.collectRoutes().routes[0].interface, 'lan');
+  await rowButton(route.row, '编辑').emit('click');
+  assert.deepEqual(copy(route.row.children[5].querySelector('select').options.map(option => option.value)), ['wan', 'lan']);
 });
 
 test('separate DHCP static page reads and directly saves through dhcp without a pending window', async () => {
@@ -2632,35 +3859,36 @@ test('separate DHCP static page reads and directly saves through dhcp without a 
   assert.equal(h.$('dhcp-static-form').getAttribute('data-config'), 'dhcp');
   assert.equal(h.requests.find(request => request.method !== 'POST')?.action, 'dhcp');
   assert.deepEqual(h.$('leases-body').parent.querySelectorAll('thead th').map(cell => cell.textContent),
-    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选DNS', '备选DNS', '操作']);
+    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
   h.app.renderDhcpStatic({ ...copy(DEVICE.dhcp), leases: [] });
   assert.equal(h.$('leases-body').children[0].children[0].colSpan, 7,
     'The empty static table spans all seven columns after adding the per-lease subnet mask.');
   h.app.renderDhcpStatic(copy(DEVICE.dhcp));
   const originalRow = h.app.state.leaseRows[0];
+  expectReadOnlyRow(originalRow.row);
   const actionCell = originalRow.row.children[6];
   const toggle = actionCell.querySelector('.table-status-toggle');
   const remove = actionCell.querySelector('.table-delete-toggle');
   assert(toggle && remove, 'The per-lease enable toggle and confirmed delete must share 操作.');
-  assert.deepEqual(actionCell.querySelectorAll('button'), [toggle, remove],
-    'The lease config toggle and delete both live in the final 操作 cell.');
+  assert.deepEqual(actionCell.querySelectorAll('button'), [toggle, rowButton(actionCell, '编辑'), remove],
+    'The lease config toggle, edit and delete share the final 操作 cell.');
   assert.equal(originalRow.row.querySelectorAll('.table-status-toggle').length, 1);
   assert.equal(originalRow.row.children[0].querySelectorAll('button').length, 0,
     'Enabled configuration must not be presented as a separate status column.');
   const minimum = /\.dhcp-static-lease-table\s*\{[^}]*min-width:\s*(\d+)px/i.exec(css);
-  assert(minimum, 'The widened static-lease table needs an explicit horizontally scrollable minimum width.');
-  assert(Number(minimum[1]) >= 1100,
-    'The subnet mask, two DNS cells and action group need a wider scrollable table.');
+  assert(Number(minimum?.[1]) > 0, 'The static-lease table has a minimum width for narrow viewports.');
   const before = h.app.collectDhcpStatic();
   assert.deepEqual(copy(before.servers), DEVICE.dhcp.servers,
     'Static lease page must retain DHCP server instances in the full payload.');
   assert.deepEqual(copy(before.blacklist), DEVICE.dhcp.blacklist,
     'Static lease page must retain blacklist families in the full payload.');
-  await h.$('add-lease').emit('click');
-  const row = h.app.state.leaseRows.at(-1);
-  row.name.value = 'Test-NAS';
-  row.mac.value = '02:11:22:33:44:55';
-  row.ip.value = '192.168.8.21';
+  const table = h.$('leases-body').parent;
+  const editor = await openTopAddRow(h.$('add-lease'), table, [originalRow.row]);
+  const [name, mac, ip] = editor.querySelectorAll('input');
+  name.value = 'Test-NAS'; mac.value = '02:11:22:33:44:55'; ip.value = '192.168.8.21';
+  await rowButton(editor, '加入列表').emit('click');
+  assert.equal(h.app.collectDhcpStatic().leases.length, before.leases.length + 1);
+  assert.equal(posts(h).length, 0);
   await h.app.saveConfiguration(event(), 'dhcp-static');
   assert.equal(h.app.state.dialogOpen, false);
   assert.equal(posts(h).length, 1);
@@ -2668,129 +3896,131 @@ test('separate DHCP static page reads and directly saves through dhcp without a 
   assertNoApplyUI(h);
 });
 
-test('DHCP static preferred and alternate DNS slots persist as distinct ordered dns[] values', async () => {
+test('DHCP static DNS fields accept one IPv4 address each and require correction when editing a legacy lease', async () => {
   const h = harness({ demo: false, fetchImpl: (action, options) =>
     action === 'dhcp' && options.method === 'GET'
       ? jsonResponse(copy(DHCP_STATIC_DNS_DEVICE)) : defaultDeviceFetch(action, options) });
   await h.app.navigate('dhcp-static');
   assert.deepEqual(h.$('leases-body').parent.querySelectorAll('thead th').map(cell => cell.textContent),
-    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选DNS', '备选DNS', '操作']);
-  const three = staticLeaseRow(h, 'dns_three');
-  const one = staticLeaseRow(h, 'dns_one');
-  const empty = staticLeaseRow(h, 'dns_empty');
-  const threeFields = staticLeaseDnsInputs(three);
-  const oneFields = staticLeaseDnsInputs(one);
-  const emptyFields = staticLeaseDnsInputs(empty);
-  const threeMask = staticLeaseMask(three);
-  const oneMask = staticLeaseMask(one);
-  const emptyMask = staticLeaseMask(empty);
-  assert.equal(threeMask.value, '');
-  assert.equal(oneMask.value, '255.255.255.128');
-  assert.equal(emptyMask.value, '', 'Blank netmask means inherit the matching DHCP server mask.');
-  assert.equal(threeFields.preferred.value, '1.1.1.1');
-  assert.equal(threeFields.alternate.value, '8.8.8.8, 9.9.9.9',
-    'The UI shows dns[1..2] in the alternate field without dropping the third API value.');
-  assert.equal(oneFields.preferred.value, '223.5.5.5');
-  assert.equal(oneFields.alternate.value, '', 'A single DNS address does not get copied into the alternate slot.');
-  assert.equal(emptyFields.preferred.value, '');
-  assert.equal(emptyFields.alternate.value, '');
-
-  threeFields.preferred.value = '4.2.2.1';
-  threeFields.alternate.value = '8.8.4.4, 9.9.9.10';
-  oneFields.preferred.value = '';
-  oneFields.alternate.value = '';
-  emptyFields.preferred.value = '223.5.5.5';
-  emptyFields.alternate.value = '';
-  threeMask.value = '255.255.255.128';
-  oneMask.value = '255.255.255.128';
-  emptyMask.value = '';
+    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
+  const edit = async id => {
+    const lease = staticLeaseRow(h, id);
+    await rowButton(lease.row, '编辑').emit('click');
+    return { lease, mask: staticLeaseMask(lease), ...staticLeaseDnsInputs(lease) };
+  };
+  const setFields = async (id, initial, values) => {
+    const { lease, preferred, alternate, mask } = await edit(id);
+    assert.deepEqual([preferred.value, alternate.value, mask.value], initial);
+    [preferred.value, alternate.value, mask.value] = values;
+    await rowButton(lease.row, '更新条目').emit('click');
+    expectReadOnlyRow(lease.row);
+  };
+  const legacy = staticLeaseRow(h, 'dns_three');
+  expectReadOnlyRow(legacy.row);
+  for (const value of DHCP_STATIC_DNS_DEVICE.leases[0].dns) {
+    assert(legacy.row.children.slice(4, 6).some(cell => cell.textContent.includes(value)), `Missing old DNS ${value}.`);
+  }
+  await setFields('dns_one', ['223.5.5.5', '', '255.255.255.128'], ['', '', '255.255.255.128']);
+  await setFields('dns_empty', ['', '', ''], ['223.5.5.5', '', '']);
   let payload = h.app.collectDhcpStatic();
   const dnsById = new Map(payload.leases.map(lease => [lease.id, lease.dns]));
-  assert.deepEqual(copy(dnsById.get('dns_three')), ['4.2.2.1', '8.8.4.4', '9.9.9.10']);
+  assert.deepEqual(copy(dnsById.get('dns_three')), DHCP_STATIC_DNS_DEVICE.leases[0].dns);
   assert.deepEqual(copy(dnsById.get('dns_one')), [],
     'Omitting both DNS fields submits an empty override and does not invent a default.');
   assert.deepEqual(copy(dnsById.get('dns_empty')), ['223.5.5.5'],
     'Only a preferred DNS address serializes once, without copying it into backup.');
   const leaseById = new Map(payload.leases.map(lease => [lease.id, lease]));
-  assert.equal(leaseById.get('dns_three').netmask, '255.255.255.128');
   assert.equal(leaseById.get('dns_one').netmask, '255.255.255.128');
   assert.equal(leaseById.get('dns_empty').netmask, '',
     'The API receives an explicit empty mask for inheritance, never a silent server-mask default.');
 
+  const { lease: three, preferred: threePrimary, alternate: threeAlternate, mask: threeMask } = await edit('dns_three');
+  assert.deepEqual([threePrimary.maxLength, threeAlternate.maxLength], [15, 15]);
+  const tryUpdate = () => rowButton(three.row, '更新条目').emit('click');
+  const rejectsUpdate = async message => {
+    await tryUpdate();
+    assert.equal(three.row.children[4].querySelector('input'), threePrimary, message);
+    assert.equal(posts(h).length, 0);
+  };
+  three.name.value = 'Dns-Three-Renamed';
+  await rejectsUpdate('Editing only the name must leave the legacy DNS editor open for an explicit change.');
   for (const [primary, alternate] of [
     ['224.0.0.1', ''],
     ['127.0.0.1', ''],
     ['0.0.0.0', ''],
     ['1.1.1.1, 8.8.8.8', ''],
     ['4.2.2.1', '4.2.2.1'],
-    ['1.1.1.1', '8.8.8.8, 8.8.8.8'],
-    ['1.1.1.1', '8.8.8.8, 9.9.9.9, 4.2.2.1']
+    ['', '8.8.8.8'],
+    ['1.1.1.1', '8.8.8.8, 9.9.9.9'],
+    ['2001:4860:4860::8888', ''],
+    ['1.1.1.1', '2606:4700:4700::1111']
   ]) {
-    threeFields.preferred.value = primary;
-    threeFields.alternate.value = alternate;
-    assert.throws(() => h.app.collectDhcpStatic(), /DNS|单播|地址|重复|最多/i,
-      `Static DHCP DNS must reject invalid, non-unicast, duplicate, or over-limit values: ${primary} / ${alternate}`);
+    threePrimary.value = primary;
+    threeAlternate.value = alternate;
+    await rejectsUpdate(`Static DHCP DNS must reject invalid, non-unicast, duplicate, or over-limit values: ${primary} / ${alternate}`);
   }
 
   for (const invalidMask of ['255.255.0.0', '255.0.255.0', '255.255.255.1', '255.255.255.256']) {
-    threeFields.preferred.value = '1.1.1.1';
-    threeFields.alternate.value = '';
+    threePrimary.value = '1.1.1.1';
+    threeAlternate.value = '';
     threeMask.value = invalidMask;
-    assert.throws(() => h.app.collectDhcpStatic(), /子网掩码|掩码|DHCP|子网/i,
-      `Unsafe per-lease mask must be rejected: ${invalidMask}`);
+    await rejectsUpdate(`Unsafe per-lease mask must be rejected: ${invalidMask}`);
   }
   threeMask.value = '255.255.255.128';
-  threeFields.preferred.value = '1.1.1.1';
-  threeFields.alternate.value = '';
+  threePrimary.value = '1.1.1.1';
+  threeAlternate.value = '';
   three.ip.value = '192.168.8.200';
-  assert.throws(() => h.app.collectDhcpStatic(), /子网|地址|同一/i,
-    'A narrower mask whose network does not contain both the lease and LAN1 server must be rejected.');
+  await rejectsUpdate('A narrower mask whose network does not contain both the lease and LAN1 server must be rejected.');
   three.ip.value = '192.168.8.20';
-  threeMask.value = '255.255.255.0';
-  payload = h.app.collectDhcpStatic();
-  assert.equal(payload.leases.find(lease => lease.id === 'dns_three').netmask, '255.255.255.0',
-    'A lease mask equal to the LAN1 server mask is valid and preserved exactly.');
-  threeMask.value = '255.255.255.128';
-  payload = h.app.collectDhcpStatic();
-  assert.equal(payload.leases.find(lease => lease.id === 'dns_three').netmask, '255.255.255.128',
-    'A valid narrower mask is preserved exactly.');
-
-  threeFields.preferred.value = '2001:4860:4860::8888';
-  threeFields.alternate.value = '8.8.8.8, 2606:4700:4700::1111';
-  payload = h.app.collectDhcpStatic();
-  assert.deepEqual(copy(payload.leases.find(lease => lease.id === 'dns_three').dns), [
-    '2001:4860:4860::8888', '8.8.8.8', '2606:4700:4700::1111'
-  ], 'Up to three valid IPv4/IPv6 unicast DNS entries retain their exact user-entered order.');
-  for (const [primary, alternate] of [
-    ['ff02::1', ''],
-    ['::', ''],
-    ['2001:4860:abcd::8888', '2001:4860:ABCD::8888']
-  ]) {
-    threeFields.preferred.value = primary;
-    threeFields.alternate.value = alternate;
-    assert.throws(() => h.app.collectDhcpStatic(), /DNS|单播|重复/i,
-      'IPv6 DNS must be unicast and duplicates must be rejected case-insensitively.');
-  }
   assert.equal(posts(h).length, 0, 'Collecting or rejecting values must not save without the explicit button.');
 
-  threeFields.preferred.value = '1.1.1.1';
-  threeFields.alternate.value = '8.8.8.8, 9.9.9.9';
+  threePrimary.value = '4.2.2.1';
+  threeAlternate.value = '8.8.4.4';
+  threeMask.value = '255.255.255.0';
+  await tryUpdate();
+  expectReadOnlyRow(three.row);
   payload = h.app.collectDhcpStatic();
+  const updated = payload.leases.find(lease => lease.id === 'dns_three');
+  assert.equal(updated.netmask, '255.255.255.0');
+  assert.deepEqual(copy(updated.dns), ['4.2.2.1', '8.8.4.4']);
   await h.app.saveConfiguration(event(), 'dhcp-static');
   assert.equal(posts(h).length, 1);
   assert.equal(posts(h)[0].action, 'dhcp');
-  assert.deepEqual(copy(posts(h)[0].body), copy(payload),
-    'An explicit save persists one ordered primary plus two distinct alternate values in the existing dns[] field.');
-  assert.deepEqual(copy(posts(h)[0].body.leases.find(lease => lease.id === 'dns_three').dns),
-    ['1.1.1.1', '8.8.8.8', '9.9.9.9']);
+  assert.deepEqual(copy(posts(h)[0].body), copy(payload));
 });
 
-test('DHCP static state toggle and unrelated lease edit preserve all three saved DNS values', async () => {
+test('DHCP static legacy DNS stays on cancel and can be explicitly cleared', async () => {
+  const initial = copy(DHCP_STATIC_DNS_DEVICE);
+  initial.leases[0].dns = ['2001:4860:4860::8888'];
+  const h = harness({ demo: false, fetchImpl: (action, options) =>
+    action === 'dhcp' && options.method === 'GET' ? jsonResponse(copy(initial)) : defaultDeviceFetch(action, options) });
+  await h.app.navigate('dhcp-static');
+  const legacy = staticLeaseRow(h, 'dns_three');
+  await rowButton(legacy.row, '编辑').emit('click');
+  let { preferred, alternate } = staticLeaseDnsInputs(legacy);
+  preferred.value = alternate.value = '';
+  await rowButton(legacy.row, '取消').emit('click');
+  assert.match(legacy.row.children[4].textContent, /2001:4860:4860::8888/);
+  assert.deepEqual(copy(h.app.collectDhcpStatic()), initial);
+  assert.equal(h.app.state.dirty.has('dhcp-static'), false);
+
+  await rowButton(legacy.row, '编辑').emit('click');
+  ({ preferred, alternate } = staticLeaseDnsInputs(legacy));
+  preferred.value = alternate.value = '';
+  await rowButton(legacy.row, '更新条目').emit('click');
+  expectReadOnlyRow(legacy.row);
+  assert.equal(posts(h).length, 0);
+  await h.$('dhcp-static-form').emit('submit');
+  assert.equal(posts(h).length, 1);
+  assert.deepEqual(posts(h)[0].body.leases[0].dns, [], 'An explicit clear sends an empty array.');
+});
+
+test('DHCP static saved status changes preserve both legacy DNS and a staged sibling edit', async () => {
   let current = copy(DHCP_STATIC_DNS_DEVICE);
   const h = harness({ demo: false, fetchImpl: (action, options) => {
     if (action !== 'dhcp') return defaultDeviceFetch(action, options);
     if (options.method === 'POST') {
-      current = copy(JSON.parse(options.body));
+      current = preserveOmittedDhcpDns(current, JSON.parse(options.body));
       return jsonResponse({ applied: true });
     }
     return jsonResponse(copy(current));
@@ -2798,14 +4028,17 @@ test('DHCP static state toggle and unrelated lease edit preserve all three saved
   await h.app.navigate('dhcp-static');
   h.app.state.dirty.add('network');
   const target = staticLeaseRow(h, 'dns_three');
-  staticLeaseDnsInputs(target);
-  const targetMask = staticLeaseMask(target);
-  targetMask.value = '255.255.255.128';
+  const sibling = staticLeaseRow(h, 'dns_one');
+  await rowButton(sibling.row, '编辑').emit('click');
+  sibling.name.value = 'Dns-One-Renamed';
+  await rowButton(sibling.row, '更新条目').emit('click');
+  assert.equal(h.app.collectDhcpStatic().leases[1].name, 'Dns-One-Renamed');
+  assert.equal(posts(h).length, 0);
   const actionCell = target.row.children[6];
   assert.equal(actionCell.querySelector('.table-status-toggle'), target.enabled);
   assert.equal(actionCell.querySelectorAll('.table-status-toggle').length, 1);
   assert.equal(target.row.children[0].querySelectorAll('button').length, 0);
-  const originalDns = ['1.1.1.1', '8.8.8.8', '9.9.9.9'];
+  const originalDns = DHCP_STATIC_DNS_DEVICE.leases[0].dns;
 
   await target.enabled.emit('click');
   await settle();
@@ -2813,30 +4046,17 @@ test('DHCP static state toggle and unrelated lease edit preserve all three saved
   assert.equal(posts(h)[0].action, 'dhcp');
   const disabled = copy(DHCP_STATIC_DNS_DEVICE);
   disabled.leases[0].disabled = true;
-  disabled.leases[0].netmask = '';
-  assert.deepEqual(copy(posts(h)[0].body), disabled);
-  assert.deepEqual(copy(posts(h)[0].body.leases.find(lease => lease.id === 'dns_three').dns), originalDns,
-    'Status-only writes must carry every original preferred/alternate DNS value, including dns[2].');
-  assert.equal(posts(h)[0].body.leases.find(lease => lease.id === 'dns_three').netmask, '',
-    'Immediate status toggles use the saved baseline mask, not an unrelated unsaved mask edit.');
-  assert.deepEqual(current.leases.map(lease => [lease.id, lease.dns]), [
-    ['dns_three', originalDns], ['dns_one', ['223.5.5.5']], ['dns_empty', []]
-  ]);
-
-  const edited = staticLeaseRow(h, 'dns_three');
-  const { preferred, alternate } = staticLeaseDnsInputs(edited);
-  assert.equal(preferred.value, '1.1.1.1');
-  assert.equal(alternate.value, '8.8.8.8, 9.9.9.9');
-  edited.name.value = 'Dns-Three-Renamed';
-  await h.$('dhcp-static-form').emit('input', { target: edited.name });
+  assert.deepEqual(copy(posts(h)[0].body), withoutLegacyDhcpDns(disabled));
+  assert.deepEqual(current, disabled);
   assert.equal(h.app.state.dirty.has('dhcp-static'), true);
   const expected = copy(disabled);
-  expected.leases[0].name = 'Dns-Three-Renamed';
+  expected.leases[1].name = 'Dns-One-Renamed';
+  assert.deepEqual(copy(h.app.collectDhcpStatic()), expected);
   await h.app.saveConfiguration(event(), 'dhcp-static');
   assert.equal(posts(h).length, 2);
   assert.equal(posts(h)[1].action, 'dhcp');
-  assert.deepEqual(copy(posts(h)[1].body), expected,
-    'Editing an unrelated lease field must preserve all three ordered DNS overrides for every lease.');
+  assert.deepEqual(copy(posts(h)[1].body), withoutLegacyDhcpDns(expected),
+    'The staged sibling edit and the immediately saved status coexist in the final payload.');
   assert.deepEqual(current.leases.map(lease => lease.dns), [
     originalDns, ['223.5.5.5'], []
   ]);
@@ -2845,7 +4065,7 @@ test('DHCP static state toggle and unrelated lease edit preserve all three saved
   assertNoApplyUI(h);
 });
 
-test('DHCP static confirmed deletion uses the saved subnet-mask baseline and does not invent defaults', async () => {
+test('DHCP static confirmed deletion keeps a staged sibling mask edit for the next Save', async () => {
   let current = copy(DHCP_STATIC_DNS_DEVICE);
   const h = harness({ demo: false, fetchImpl: (action, options) => {
     if (action !== 'dhcp') return defaultDeviceFetch(action, options);
@@ -2859,8 +4079,10 @@ test('DHCP static confirmed deletion uses the saved subnet-mask baseline and doe
   h.app.state.dirty.add('network');
   const removed = staticLeaseRow(h, 'dns_three');
   const sibling = staticLeaseRow(h, 'dns_one');
-  staticLeaseMask(removed).value = '255.255.255.128';
+  await rowButton(sibling.row, '编辑').emit('click');
   staticLeaseMask(sibling).value = '';
+  await rowButton(sibling.row, '更新条目').emit('click');
+  assert.equal(h.app.collectDhcpStatic().leases.find(lease => lease.id === 'dns_one').netmask, '');
   await removed.row.children[6].querySelector('.table-delete-toggle').emit('click');
   assert(h.app.state.dialogOpen);
   assert.equal(posts(h).length, 0);
@@ -2877,9 +4099,66 @@ test('DHCP static confirmed deletion uses the saved subnet-mask baseline and doe
   assert.deepEqual(current.leases.map(lease => [lease.id, lease.netmask]), [
     ['dns_one', '255.255.255.128'], ['dns_empty', '']
   ]);
+  assert.equal(h.app.state.dirty.has('dhcp-static'), true);
+  assert.equal(h.app.collectDhcpStatic().leases.find(lease => lease.id === 'dns_one').netmask, '');
+  await h.app.saveConfiguration(event(), 'dhcp-static');
+  assert.equal(posts(h).length, 2);
+  expected.leases[0].netmask = '';
+  assert.deepEqual(copy(posts(h)[1].body), expected);
   assert.equal(h.app.state.dirty.has('network'), true);
   assert.equal(posts(h).some(request => request.action === 'network'), false);
   assertNoApplyUI(h);
+});
+
+test('DHCP static Edit stays on the second row and preserves its mask and DNS across cancel, update and Save', async () => {
+  const h = harness({ demo: false, fetchImpl: (action, options) =>
+    action === 'dhcp' && options.method === 'GET' ? jsonResponse(copy(DHCP_STATIC_DNS_DEVICE)) : defaultDeviceFetch(action, options) });
+  await h.app.navigate('dhcp-static');
+  const table = h.$('leases-body').parent;
+  const savedRows = visibleTableRows(table);
+  const second = staticLeaseRow(h, 'dns_one');
+  assert.equal(savedRows[1], second.row);
+  savedRows.forEach(expectReadOnlyRow);
+  const originalCells = rowDataText(second.row);
+  const baseline = copy(h.app.collectDhcpStatic());
+
+  const add = await openTopAddRow(h.$('add-lease'), table, savedRows);
+  add.querySelector('input').value = 'Discard-Me';
+  await rowButton(add, '取消').emit('click');
+  expectSameRows(table, savedRows);
+  assert.deepEqual(copy(h.app.collectDhcpStatic()), baseline);
+
+  const edit = async () => {
+    await rowButton(second.row, '编辑').emit('click');
+    expectSameRows(table, savedRows);
+    assert.equal(staticLeaseMask(second).value, '255.255.255.128');
+    const { preferred, alternate } = staticLeaseDnsInputs(second);
+    assert.equal(preferred.value, '223.5.5.5');
+    assert.equal(alternate.value, '');
+  };
+  await edit();
+  second.name.value = 'Discard-Me';
+  await rowButton(second.row, '取消').emit('click');
+  expectSameRows(table, savedRows);
+  expectReadOnlyRow(second.row);
+  assert.deepEqual(rowDataText(second.row), originalCells);
+  assert.deepEqual(copy(h.app.collectDhcpStatic()), baseline);
+  assert.equal(h.app.state.dirty.has('dhcp-static'), false);
+
+  await edit();
+  second.name.value = 'Second-Renamed';
+  await rowButton(second.row, '更新条目').emit('click');
+  expectSameRows(table, savedRows);
+  expectReadOnlyRow(second.row);
+  assert.deepEqual(rowDataText(second.row), ['Second-Renamed', ...originalCells.slice(1)]);
+  const draft = copy(baseline);
+  draft.leases[1].name = 'Second-Renamed';
+  assert.deepEqual(copy(h.app.collectDhcpStatic()), draft);
+  assert.equal(h.app.state.config['dhcp-static'].leases[1].name, 'Dns-One');
+  assert.equal(h.app.state.dirty.has('dhcp-static'), true);
+  assert.equal(posts(h).length, 0);
+  await h.$('dhcp-static-form').emit('submit');
+  assert.deepEqual(posts(h).map(({ action, body }) => [action, body]), [['dhcp', withoutLegacyDhcpDns(draft)]]);
 });
 
 test('separate DHCP blacklist tabs immediately save only the selected rule status and preserve DHCP siblings', async () => {
@@ -2914,15 +4193,16 @@ test('separate DHCP blacklist tabs immediately save only the selected rule statu
   const ipv4Rule = h.app.state.blacklistRows.ipv4[0];
   const ipv6Rule = h.app.state.blacklistRows.ipv6[0];
   for (const [rule, enabled] of [[ipv4Rule, true], [ipv6Rule, false]]) {
-    assert.equal(rule.row.children.length, 3, 'Each blacklist row has MAC, name and operation cells only.');
-    assert.deepEqual(rule.row.children[2].querySelectorAll('button'), [
-      rule.enabled, rule.row.children[2].querySelector('.table-delete-toggle')
-    ], 'The blacklist config toggle and delete belong together in 操作.');
+    assert.equal(rule.row.children.length, 3, 'Each blacklist row has name, MAC and operation cells only.');
+    const buttons = rule.row.children[2].querySelectorAll('button');
+    assert.equal(buttons.length, 3);
+    for (const action of [rule.enabled, rowButton(rule.row, '编辑'), rowButton(rule.row, '删除')])
+      assert(buttons.includes(action), 'The blacklist config toggle, edit and delete all belong in 操作.');
     assert.equal(rule.row.children.slice(0, 2).some(cell => cell.querySelectorAll('button').length > 0), false);
     assert.equal(rule.enabled.tagName, 'button');
     assert.equal(rule.enabled.type, 'button');
     assert(rule.enabled.classList.contains('table-status-toggle'));
-    assert.equal(rule.enabled.textContent, enabled ? '启用' : '停用');
+    assert.match(rule.enabled.getAttribute('aria-label'), enabled ? /^停用/ : /^启用/);
     assert.equal(rule.enabled.getAttribute('aria-pressed'), String(enabled));
     assert.equal(rule.enabled.classList.contains('is-disabled'), !enabled);
     assert.equal(rule.enabled.querySelectorAll('option').length, 0);
@@ -2950,11 +4230,12 @@ test('separate DHCP blacklist tabs immediately save only the selected rule statu
   const second = copy(first);
   second.blacklist.ipv6[0].disabled = false;
   assert.deepEqual(copy(posts(h)[1].body), second, 'IPv6 status uses the reread baseline and preserves the prior IPv4 state.');
+  assert.equal(ipv6Tab.getAttribute('aria-selected'), 'true');
   assertNoApplyUI(h);
   assert.equal(h.requests.some(request => ['apply.confirm', 'apply.revert'].includes(request.action)), false);
   assert.equal(h.$('dhcp-blacklist-form').querySelector('button[type="submit"]').textContent, '保存');
-  assert.equal(h.app.state.blacklistRows.ipv4[0].enabled.textContent, '停用');
-  assert.equal(h.app.state.blacklistRows.ipv6[0].enabled.textContent, '启用');
+  assert.match(h.app.state.blacklistRows.ipv4[0].enabled.getAttribute('aria-label'), /^启用/);
+  assert.match(h.app.state.blacklistRows.ipv6[0].enabled.getAttribute('aria-label'), /^停用/);
   assert.deepEqual(copy(posts(h)[0].body.servers), DEVICE.dhcp.servers);
   assert.deepEqual(copy(posts(h)[0].body.leases), DEVICE.dhcp.leases);
   assert.deepEqual(copy(posts(h)[0].body.blacklist.ipv4),
@@ -2964,6 +4245,80 @@ test('separate DHCP blacklist tabs immediately save only the selected rule statu
     [{ mac: '02:11:22:33:44:63', disabled: false }]);
   assert.equal(h.app.state.dirty.has('network'), true);
   assert.equal(posts(h).some(request => request.action === 'network'), false);
+});
+
+test('DHCP blacklist additions use two top-row icons, wait for Save, and survive saved-rule deletion', async () => {
+  let saved = copy(DEVICE.dhcp);
+  const h = harness({ demo: false, fetchImpl: (action, options) => {
+    if (action === 'status') return jsonResponse(copy(CLIENT_STATUS));
+    if (action !== 'dhcp') return defaultDeviceFetch(action, options);
+    if (options.method === 'POST') {
+      saved = JSON.parse(options.body);
+      return jsonResponse({ applied: true });
+    }
+    return jsonResponse(copy(saved));
+  } });
+  await h.app.navigate('dhcp-blacklist');
+  const tab = h.$('dhcp-blacklist-tab-ipv6');
+  const panel = h.$('dhcp-blacklist-ipv6-panel');
+  await tab.emit('click');
+  await h.app.loadConfiguration('dhcp-blacklist');
+  assert.equal(tab.getAttribute('aria-selected'), 'true');
+  assert.equal(panel.hidden, false);
+  const table = panel.querySelector('table');
+  const originalRows = visibleTableRows(table);
+  const open = async () => {
+    const editor = await openTopAddRow(h.$('add-blacklist-ipv6'), table, originalRows);
+    const add = rowButton(editor, '加入列表');
+    const cancel = rowButton(editor, '取消');
+    assert.deepEqual(editor.querySelectorAll('button'), [add, cancel]);
+    for (const button of [add, cancel]) {
+      assert.equal(button.querySelector('svg')?.getAttribute('aria-hidden'), 'true');
+      assert(button.querySelector('svg path')?.getAttribute('d'));
+    }
+    return { editor, add, cancel };
+  };
+  const first = await open();
+  first.editor.querySelector('input').value = '02:11:22:33:44:55';
+  await first.cancel.emit('click');
+  expectSameRows(table, originalRows);
+  assert.equal(h.app.state.dirty.has('dhcp-blacklist'), false);
+
+  const second = await open();
+  const mac = second.editor.querySelector('input');
+  for (const value of ['01:11:22:33:44:55', DEVICE.dhcp.blacklist.ipv6[0].mac]) {
+    mac.value = value;
+    await second.add.emit('click');
+    assert.equal(visibleTableRows(table)[0], second.editor, 'Invalid and duplicate MACs must leave the editor open.');
+    assert.deepEqual(copy(h.app.collectDhcpBlacklist()), DEVICE.dhcp);
+  }
+  mac.value = '02:11:22:33:44:55';
+  await second.add.emit('click');
+  const staged = { mac: mac.value, disabled: false };
+  assert.equal(posts(h).length, 0);
+  assert.equal(h.app.state.dirty.has('dhcp-blacklist'), true);
+  assert.deepEqual(copy(h.app.collectDhcpBlacklist().blacklist.ipv6), [...DEVICE.dhcp.blacklist.ipv6, staged]);
+
+  const remove = originalRows[0].querySelector('.table-delete-toggle');
+  const removal = remove.emit('click');
+  assert(h.app.state.dialogOpen);
+  h.app.finishDialog(true);
+  await removal;
+  await settle();
+  const baseline = copy(DEVICE.dhcp);
+  baseline.blacklist.ipv6 = [];
+  assert.equal(posts(h).length, 1);
+  assert.deepEqual(copy(posts(h)[0].body), baseline);
+  assert.equal(h.app.state.dirty.has('dhcp-blacklist'), true);
+  assert.deepEqual(copy(h.app.collectDhcpBlacklist().blacklist.ipv6), [staged]);
+  assert.equal(tab.getAttribute('aria-selected'), 'true');
+
+  await h.$('dhcp-blacklist-form').emit('submit');
+  assert.equal(posts(h).length, 2);
+  baseline.blacklist.ipv6 = [staged];
+  assert.deepEqual(copy(posts(h)[1].body), baseline);
+  assert.equal(h.app.state.dirty.has('dhcp-blacklist'), false);
+  assert.equal(tab.getAttribute('aria-selected'), 'true');
 });
 
 test('DHCP blacklist names are derived from status without entering the {mac,disabled} API or changing empty colSpan', async () => {
@@ -2980,24 +4335,49 @@ test('DHCP blacklist names are derived from status without entering the {mac,dis
   h.app.renderStatus(h.app.state.status);
   h.app.renderDhcpBlacklist(data);
   for (const [id, labels] of [
-    ['dhcp-blacklist-ipv4-panel', ['客户端 MAC 地址', '设备名称', '操作']],
-    ['dhcp-blacklist-ipv6-panel', ['客户端 MAC 地址', '设备名称', '操作']]
+    ['dhcp-blacklist-ipv4-panel', ['设备名称', 'MAC 地址', '操作']],
+    ['dhcp-blacklist-ipv6-panel', ['设备名称', 'MAC 地址', '操作']]
   ]) assert.deepEqual(h.$(id).querySelectorAll('thead th').map(node => node.textContent), labels);
-  const known = h.app.state.blacklistRows.ipv4.find(row => row.mac.value === '02:11:22:33:44:55');
-  const unknown = h.app.state.blacklistRows.ipv4.find(row => row.mac.value === '02:11:22:33:44:62');
-  assert(known && unknown);
-   assert.equal(known.row.children.length, 3);
-   assert.equal(known.row.children[0].children[0], known.mac, 'The editable MAC occupies the first real cell.');
-   assert.equal(known.row.children[1], known.name, 'The derived device name occupies the second real cell.');
-   assert.equal(known.row.children[1].textContent, 'Dynamic-Client');
-   assert.equal(unknown.row.children[1].textContent, '—', 'Unknown MACs must have a safe derived-name fallback.');
-  known.mac.value = '02:11:22:33:44:57';
-  await known.mac.emit('input');
-   assert.equal(known.row.children[1].textContent, 'Unknown-Interface',
-    'Changing an editable MAC updates only the derived display name.');
+  const table = h.$('dhcp-blacklist-ipv4-panel').querySelector('table');
+  const [known, unknown] = visibleTableRows(table);
+  for (const row of [known, unknown]) expectReadOnlyRow(row);
+  assert.deepEqual(rowDataText(known), ['Dynamic-Client', '02:11:22:33:44:55']);
+  assert.deepEqual(rowDataText(unknown), ['—', '02:11:22:33:44:62']);
+  const edit = async () => {
+    await rowButton(known, '编辑').emit('click');
+    const [editor, unchanged] = visibleTableRows(table);
+    assert.equal(unchanged, unknown, 'Editing must leave the other row in place.');
+    const inputs = editor.querySelectorAll('input');
+    assert.equal(inputs.length, 1, 'The device name remains derived while editing the MAC.');
+    assert.equal(inputs[0].value, '02:11:22:33:44:55');
+    inputs[0].value = '02:11:22:33:44:57';
+    await inputs[0].emit('input');
+    return editor;
+  };
+  await rowButton(await edit(), '取消').emit('click');
+  expectSameRows(table, [known, unknown]);
+  expectReadOnlyRow(known);
+  assert.deepEqual(rowDataText(known), ['Dynamic-Client', '02:11:22:33:44:55']);
+  assert.equal(h.app.state.dirty.has('dhcp-blacklist'), false);
+  const editor = await edit();
+  const editedMac = editor.querySelector('input');
+  const update = rowButton(editor, '更新条目');
+  editedMac.value = data.blacklist.ipv4[1].mac;
+  await update.emit('click');
+  assert.equal(visibleTableRows(table)[0], editor, 'A duplicate MAC keeps the editor open.');
+  assert.equal(h.app.state.dirty.has('dhcp-blacklist'), false);
+  editedMac.value = '02:11:22:33:44:57';
+  await update.emit('click');
+  const [updated] = visibleTableRows(table);
+  expectReadOnlyRow(updated);
+  assert.deepEqual(rowDataText(updated), ['Unknown-Interface', '02:11:22:33:44:57']);
+  assert.equal(h.app.state.dirty.has('dhcp-blacklist'), true);
   const payload = h.app.collectDhcpBlacklist();
   assert.deepEqual(copy(payload.servers), CLIENT_DHCP.servers);
   assert.deepEqual(copy(payload.leases), CLIENT_DHCP.leases);
+  assert.deepEqual(copy(payload.blacklist.ipv4), [
+    { mac: '02:11:22:33:44:57', disabled: false }, data.blacklist.ipv4[1]
+  ]);
   for (const family of ['ipv4', 'ipv6']) {
     for (const entry of payload.blacklist[family])
       assert.deepEqual(Object.keys(entry).sort(), ['disabled', 'mac'],
@@ -3009,12 +4389,12 @@ test('DHCP blacklist names are derived from status without entering the {mac,dis
   h.app.renderDhcpBlacklist(empty);
   for (const family of ['ipv4', 'ipv6']) {
     const [row] = h.$('blacklist-' + family + '-body').children;
-     assert.equal(row.children[0].colSpan, 3);
+    assert.equal(row.children[0].colSpan, 3);
   }
   assert.equal(posts(h).length, 0);
 });
 
-test('DHCP client blacklist removal immediately saves after confirmation while additions remain draft-only', async () => {
+test('DHCP client blacklist removal saves after confirmation and reactivation saves immediately', async () => {
   let current = copy(CLIENT_TOGGLE_DHCP);
   const h = harness({ demo: false, fetchImpl: (action, options) => {
     if (action === 'status' && options.method === 'GET') return jsonResponse(copy(CLIENT_STATUS));
@@ -3022,7 +4402,7 @@ test('DHCP client blacklist removal immediately saves after confirmation while a
     if (action === 'arp' && options.method === 'GET') return jsonResponse(copy(ARP_DEVICE));
     if (action !== 'dhcp') return defaultDeviceFetch(action, options);
     if (options.method === 'POST') {
-      current = copy(JSON.parse(options.body));
+      current = preserveOmittedDhcpDns(current, JSON.parse(options.body));
       return jsonResponse({ applied: true });
     }
     return jsonResponse(copy(current));
@@ -3037,23 +4417,16 @@ test('DHCP client blacklist removal immediately saves after confirmation while a
   assert.equal(disabled.blacklistButton.getAttribute('data-dhcp-client-action'), 'blacklist');
   const before = copy(current);
   h.app.state.dirty.add('network');
-  await active.staticButton.emit('click');
-  assert.equal(h.app.state.dirty.has('dhcp-clients'), true,
-    'The unrelated add-static operation stays staged while the remove action uses the saved baseline.');
-  assert.equal(posts(h).length, 0);
-
-  const activeAfterStaticAdd = clientEntry(h, '192.168.8.21');
-  assert.equal(activeAfterStaticAdd.blacklistButton.disabled, false);
-  assert.equal(activeAfterStaticAdd.blacklistButton.dataset.dhcpClientAction, 'remove-blacklist');
-  const cancelled = activeAfterStaticAdd.blacklistButton.emit('click');
+  assert.equal(active.blacklistButton.disabled, false);
+  const cancelled = active.blacklistButton.emit('click');
   assert(h.app.state.dialogOpen, 'Removing an effective blacklist rule requires confirmation.');
   assert.match(h.$('dialog-title').textContent, /删除|移除/);
   assert.match(h.$('dialog-description').textContent, /确认后将立即提交这一项的删除/);
   assert.equal(posts(h).length, 0);
   h.app.finishDialog(false);
   await cancelled;
-  assert.equal(h.app.state.dirty.has('dhcp-clients'), true,
-    'Cancel must leave the independent add-static draft intact.');
+  assert.equal(h.app.state.dirty.has('dhcp-clients'), false);
+  assert.deepEqual(current, before);
 
   const activeForRemoval = clientEntry(h, '192.168.8.21');
   const removing = activeForRemoval.blacklistButton.emit('click');
@@ -3067,8 +4440,8 @@ test('DHCP client blacklist removal immediately saves after confirmation while a
   assert.equal(posts(h).length, 1,
     'The second confirmation immediately submits one exact complete DHCP baseline.');
   assert.equal(posts(h)[0].action, 'dhcp');
-  assert.deepEqual(copy(posts(h)[0].body), expected,
-    'The immediate remove drops only the selected blacklist MAC and excludes unrelated unsaved static additions.');
+  assert.deepEqual(copy(posts(h)[0].body), withoutLegacyDhcpDns(expected, ['nas']),
+    'The immediate remove drops only the selected blacklist MAC.');
   assert.deepEqual(current, expected);
   assert.deepEqual(copy(h.app.state.config['dhcp-clients']), expected);
   assert.equal(h.app.state.dirty.has('dhcp-clients'), false);
@@ -3078,14 +4451,15 @@ test('DHCP client blacklist removal immediately saves after confirmation while a
   assert.equal(clientEntry(h, '192.168.8.21').blacklistButton.textContent, '加入黑名单');
 
   await clientEntry(h, '192.168.8.23').blacklistButton.emit('click');
-  const draft = copy(h.app.collectDhcpClients());
-  assert.deepEqual(draft.blacklist.ipv4.find(rule => rule.mac === '02:11:22:33:44:57'),
+  const saved = copy(h.app.collectDhcpClients());
+  assert.deepEqual(saved.blacklist.ipv4.find(rule => rule.mac === '02:11:22:33:44:57'),
     { mac: '02:11:22:33:44:57', disabled: false },
     'Adding a disabled existing rule reenables it without duplicating the MAC.');
-  assert.deepEqual(draft.servers, expected.servers);
-  assert.deepEqual(draft.leases, expected.leases);
-  assert.deepEqual(draft.blacklist.ipv6, expected.blacklist.ipv6);
-  assert.equal(posts(h).length, 1, 'Adding or reenabling a blacklist entry still waits for bottom Save.');
+  assert.deepEqual(saved.servers, expected.servers);
+  assert.deepEqual(saved.leases, expected.leases);
+  assert.deepEqual(saved.blacklist.ipv6, expected.blacklist.ipv6);
+  assert.equal(posts(h).length, 2);
+  assert.deepEqual(copy(posts(h)[1].body), withoutLegacyDhcpDns(saved, ['nas']));
 });
 
 test('device uncertain configuration writes never retry or turn into demo on online/visibility events', async () => {
@@ -3159,7 +4533,7 @@ test('failed authentication, password and reboot requests are never automaticall
       h.app.state.view = 'reboot'; h.$('reboot-ack').checked = true;
       await confirm(h, h.app.reboot(event()));
       assert.equal(h.app.state.rebooting, true);
-      assert.match(h.$('reboot-result').textContent, /可能已开始重启/);
+      assert.match(h.$('reboot-result').textContent, /未收到设备确认.*可能正在重启.*勿反复发送重启命令/);
     }
     await h.window.emit('online');
     await h.document.emit('visibilitychange');
@@ -3920,9 +5294,10 @@ test('IPv4 and IPv6 device-traffic tabs switch only to their matching family pan
     const body = panel.querySelector('tbody');
     assert.equal(table.id, `traffic-${family}-table`);
     assert.equal(body.id, `traffic-${family}-body`);
+    assert.equal(h.$(`traffic-${family}-count`).textContent, '当前在线设备:1个');
     assert.deepEqual(table.querySelectorAll('thead th').map(node => node.textContent), [
-      '设备名称', family === 'ipv4' ? 'IPV4地址' : 'IPV6地址', 'MAC地址', '上行速度',
-      '下行速度', 'TCP/UDP连接数', '今日流量', '在线时长'
+      '设备名称', family === 'ipv4' ? 'IPv4 地址' : 'IPv6 地址', 'MAC 地址', '上行速率',
+      '下行速率', 'TCP/UDP 连接数', '今日流量', '在线时长'
     ]);
     const rows = body.children;
     assert.equal(rows.length, 1);
@@ -3936,6 +5311,14 @@ test('IPv4 and IPv6 device-traffic tabs switch only to their matching family pan
     assert.equal(h.$(other.getAttribute('aria-controls')).hidden, true);
   }
   assert.equal(posts(h).length, 0, 'Switching the address-family tabs is presentation-only.');
+  h.app.renderDeviceTraffic([{ online: false }, { online: true }, { online: true }]);
+  assert.equal(h.$('traffic-ipv4-count').textContent, '当前在线设备:2个');
+  assert.equal(h.$('traffic-ipv6-count').textContent, '当前在线设备:1个');
+  h.app.renderDeviceTraffic([]);
+  assert.equal(h.$('traffic-ipv4-count').textContent, '当前在线设备:0个');
+  h.app.renderIPv6Traffic({ device_traffic_ipv6_available: true, device_traffic_ipv6: [],
+    device_traffic_ipv6_status: { identity_status: 'available', conntrack_status: 'available' } });
+  assert.equal(h.$('traffic-ipv6-count').textContent, '当前在线设备:0个');
 });
 
 test('IPv6 traffic renderer distinguishes unavailable identity and rejects lease-less remote peers', () => {
@@ -3983,7 +5366,7 @@ test('demo-only status supplies three valid explicit IPv6 traffic rows including
   assert(status.device_traffic_ipv6.every(row => row.demo === true && row.online === true && isIPv6(row.ip)),
     'Each demo IPv6 row must be explicitly demo-only, online, and have a valid IPv6 address.');
   assert(status.device_traffic_ipv6.some(row => row.ip.split(':').every(group => group.length === 4)),
-    'Demo data must include a full-length IPv6 address to exercise narrow-column wrapping.');
+    'Demo data must include a full-length IPv6 address to exercise table sizing.');
   demo.app.renderIPv6Traffic(status.device_traffic_ipv6, status);
   assert.equal(demo.$('traffic-ipv6-body').children.length, status.device_traffic_ipv6.length);
   assert(status.device_traffic_ipv6.every(row => demo.$('traffic-ipv6-body').textContent.includes(row.ip)));

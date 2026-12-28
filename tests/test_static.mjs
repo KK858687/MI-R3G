@@ -30,6 +30,11 @@ const DIRECT_ACTIONS = ['session', 'login', 'setup', 'logout', 'status', 'logs',
   'password', 'reboot', 'wol'];
 const LEGACY_BACKEND_ACTIONS = ['apply.status', 'apply.confirm', 'apply.revert'];
 
+test('shared page heading keeps the breadcrumb, title and description in one column', () => {
+  assert.match(html, /<div class="page-heading">\s*<div class="page-heading-text">\s*<div class="breadcrumb">[^]*?<\/div>\s*<h1 id="page-title"[^>]*>[^<]*<\/h1>\s*<p id="page-description">[^<]*<\/p>\s*<\/div>\s*<\/div>/);
+  assert.doesNotMatch(html, /id="(?:last-updated|refresh-button)"/);
+});
+
 // This is a focused tag/attribute reader, not a general HTML parser. It handles
 // quoting and comments, so checks do not depend on indentation or attribute order.
 function tagsOf(source) {
@@ -203,13 +208,22 @@ test('configuration saves are direct 保存 actions without pre-save confirmatio
   'The exact data-config form inventory includes DDNS and all existing DHCP subpages; ARP/NTP have explicit separate bindings.');
   assert(formTags.some(tag => tag.attrs.get('data-config') === 'nat'),
     'The NAT submenu must expose a real nat-bound save form.');
-  assert.equal(forms.length, formTags.length, 'Every configuration form needs a save control.');
+  assert.equal(forms.length, formTags.length, 'Every configuration form must be closed.');
   for (const match of forms) {
     const submits = [...match[1].matchAll(/<button\b[^>]*\btype=["']submit["'][^>]*>([\s\S]*?)<\/button>/gi)]
       .map(button => button[1].replace(/<[^>]+>/g, '').trim());
-    assert.equal(submits.length, 1, 'Each config form must have exactly one submit control.');
-    assert(['保存', '保存 NAT'].includes(submits[0]),
-      'Every configuration save control must use the established 保存 label.');
+    if (/^<form\b[^>]*\bid="dhcp-clients-form"/.test(match[0])) {
+      assert.deepEqual(submits, [], 'Client quick actions have no second form-level save.');
+      assert.match(functionSource('saveConfiguration'), /\|\| key === 'dhcp-clients'\) return;/);
+      assert.match(functionSource('changeDhcpClient'), /if \(scope\) await confirmImmediateDelete\([\s\S]*else await commitImmediateToggle\(view, payload, successMessage\)/);
+      continue;
+    }
+    assert.equal(submits.length, 1, 'Each editable config form must have exactly one submit control.');
+    if (/^<form\b[^>]*\bdata-config="dns"/.test(match[0])) {
+      assert.equal(submits[0], '保存 DNS 设置');
+      assert.match(match[1], /<button\b(?=[^>]*id="dns-save-domains")(?=[^>]*type="button")[^>]*>保存手填域名<\/button>/,
+        'Manual domains have a separate save action that must not submit DNS settings.');
+    } else assert.equal(submits[0], '保存');
   }
   const specialForms = tags.filter(tag => tag.name === 'form' &&
     (tag.attrs.has('data-arp-form') || tag.attrs.has('data-ntp-form')));
@@ -360,6 +374,13 @@ test('HTML IDs, labels, accessibility references, JS literal lookups, and naviga
     assert(!ids.has(id), `Retired transaction control must not be deployed: ${id}`);
 });
 
+test('general refresh is removed while the log viewer retains its own automatic refresh', () => {
+  assert.doesNotMatch(htmlWithoutComments, /<button\b[^>]*(?:id="refresh(?:-button)?"|data-action="refresh")|<button\b[^>]*>\s*刷新\s*<\/button>/);
+  assert.doesNotMatch(js, /\brefreshCurrent\b/);
+  assert(tags.some(tag => tag.name === 'input' && tag.attrs.get('id') === 'logs-auto'));
+  assert.match(functionSource('bindEvents'), /\$\('logs-auto'\)\.addEventListener\('change'/);
+});
+
 test('routes and DHCP use separate Tomato-style subpages while retaining the existing API actions', () => {
   const ids = new Set(tags.filter(tag => tag.attrs.has('id')).map(tag => tag.attrs.get('id')));
   const navViews = new Set(tags.filter(tag => tag.attrs.has('data-view')).map(tag => tag.attrs.get('data-view')));
@@ -369,6 +390,12 @@ test('routes and DHCP use separate Tomato-style subpages while retaining the exi
   }
 
   const tabById = id => tags.find(tag => tag.attrs.get('id') === id);
+  const routeNav = html.match(/<button\b[^>]*data-view="routes"[^>]*>[\s\S]*?<\/button>/)?.[0];
+  assert(routeNav);
+  assert.match(routeNav, />\s*路由表\s*</);
+  const routeTitle = tabById('view-routes').attrs.get('aria-label');
+  assert.match(routeTitle, /^(?:IPv4\/IPv6)?路由表$/);
+  assert.equal(js.match(/\broutes:\s*\['([^']+)'/)?.[1], routeTitle);
   for (const [tabId, panelId, selected] of [
     ['routes-tab-ipv4', 'routes-ipv4-panel', 'true'],
     ['routes-tab-ipv6', 'routes-ipv6-panel', 'false']
@@ -444,7 +471,41 @@ test('routes and DHCP use separate Tomato-style subpages while retaining the exi
   assert.match(css, /#dhcp-blacklist-tab-ipv4,#dhcp-blacklist-tab-ipv6/);
 });
 
-test('traffic keeps 实时流量 in navigation and uses exact uppercase family tabs and headers', () => {
+test('data tables have named, keyboard-focusable scroll regions, including the generated route table', () => {
+  const names = new Set();
+  const checkRegion = attrs => {
+    const name = attrs.get('aria-label')?.trim();
+    assert(name && !names.has(name), `Missing or repeated table scroll region name: ${name}`);
+    names.add(name);
+    assert.equal(attrs.get('role'), 'region', name);
+    assert.equal(attrs.get('tabindex'), '0', name);
+  };
+  const hasClass = (tag, value) => tag?.attrs.get('class')?.split(/\s+/).includes(value);
+  for (const [index, tag] of tags.entries()) {
+    if (tag.name === 'table' && hasClass(tag, 'data-table')) {
+      assert(hasClass(tags[index - 1], 'table-scroll'), `Missing scroll wrapper for ${tag.attrs.get('class')}`);
+    }
+    if (hasClass(tag, 'table-scroll')) checkRegion(tag.attrs);
+  }
+  assert(tags.some(tag => hasClass(tag, 'interfaces-table')));
+  const h = editorHarness(['renderStaticRoutes', 'updateEmptyRoutes']);
+  h.state.inlineEditors = {};
+  h.renderStaticRoutes({ routes: [] });
+  const wrap = h.$('routes-editor').querySelector('.table-scroll');
+  assert(wrap?.querySelector('table'));
+  checkRegion(new Map([...wrap.attrs, ['tabindex', String(wrap.tabIndex)]]));
+});
+
+test('traffic keeps 实时流量 in navigation and labels family tabs and address headers', () => {
+  const h = editorHarness(['trafficHeader']);
+  for (const family of ['ipv4', 'ipv6']) {
+    const header = h.$('header-' + family);
+    h.trafficHeader({ querySelector: selector => selector === 'thead tr' ? header : null }, family);
+    assert.deepEqual(header.children.map(th => th.textContent), ['设备名称',
+      family === 'ipv4' ? 'IPv4 地址' : 'IPv6 地址', 'MAC 地址', '上行速率', '下行速率',
+      'TCP/UDP 连接数', '今日流量', '在线时长']);
+    assert(header.children.every(th => th.tagName === 'th' && th.scope === 'col'));
+  }
   const trafficNav = htmlWithoutComments.match(/<button\b(?=[^>]*data-view="traffic")[^>]*>[\s\S]*?<\/button>/)?.[0];
   assert(trafficNav, 'Missing traffic navigation entry.');
   assert.match(trafficNav, />实时流量</, 'The sidebar label must remain exactly 实时流量.');
@@ -467,7 +528,7 @@ test('traffic keeps 实时流量 in navigation and uses exact uppercase family t
       ? ['接口流量', '接口流量 / 曲线'].includes(actualLabel)
       : actualLabel === label, `Unexpected traffic tab label for ${id}.`);
   }
-  for (const [family, address] of [['ipv4', 'IPV4地址'], ['ipv6', 'IPV6地址']]) {
+  for (const [family, address] of [['ipv4', 'IPv4 地址'], ['ipv6', 'IPv6 地址']]) {
     const tables = tags.filter(tag => tag.name === 'table' &&
       tag.attrs.get('data-traffic-table') === family);
     assert.equal(tables.length, 1, `There must be exactly one static ${family} traffic table.`);
@@ -506,26 +567,55 @@ test('IPv6 traffic address CSS is wider than IPv4 and remains readable in a scro
   assert(Number(ipv6Width[1]) > Number(ipv4Width[1]),
     `IPv6 address column ${ipv6Width[1]}${ipv6Width[2]} must exceed IPv4 ${ipv4Width[1]}${ipv4Width[2]}.`);
   assert.match(css, /\.table-scroll\s*\{[^}]*overflow-x\s*:\s*auto/i);
-  assert.match(css, /\[data-device-traffic-table="ipv6"\]\s*td:nth-child\(2\)\{[^}]*overflow-wrap:anywhere/);
+  assert.match(ipv6.declarations, /white-space\s*:\s*nowrap/);
+  assert.doesNotMatch(ipv6.declarations, /overflow-wrap\s*:\s*anywhere|word-break\s*:\s*break-all/);
+  const table = rules.find(item => item.selector.endsWith('[data-device-traffic-table="ipv6"]'));
+  const minWidth = /min-width\s*:\s*([\d.]+)px/.exec(table?.declarations || '');
+  assert(minWidth, 'The IPv6 table needs a minimum width inside the horizontal scroller.');
+  const addressWidth = Number(ipv6Width[1]) * (ipv6Width[2] === '%' ? Number(minWidth[1]) / 100 : 1);
+  // Static layout budget: 39 monospace characters at 8px plus two 8px cell insets.
+  assert(addressWidth >= 39 * 8 + 16, 'Reserve space for a full IPv6 address on one line.');
 });
 
 test('ARP add/edit editor is hidden until explicit row or add triggers', () => {
   const editor = tags.find(tag => tag.attrs.get('id') === 'arp-entry-editor');
-  assert(editor && editor.name === 'article' && editor.attrs.has('hidden'),
-    'The ARP entry editor must start hidden in static HTML.');
+  assert(editor && editor.name === 'tr' && editor.attrs.has('hidden'),
+    'The inline ARP entry editor row must start hidden in static HTML.');
+  const table = htmlWithoutComments.match(/<table\b(?=[^>]*id="arp-bindings-table")[^>]*>[\s\S]*?<\/table>/)?.[0] || '';
+  const bodies = [...table.matchAll(/<tbody\b[^>]*>[\s\S]*?<\/tbody>/g)].map(match => match[0]);
+  assert.equal(bodies.length, 2, 'ARP editor rows and saved bindings need separate table bodies.');
+  assert(bodies.some(body => /id="arp-bindings-body"/.test(body) && !/id="arp-entry-editor"/.test(body)));
+  const editorBody = bodies.find(body => /<tbody\b[^>]*>\s*<tr\b[^>]*id="arp-entry-editor"/.test(body));
+  assert(editorBody, 'The inline editor is a direct child of its own table body.');
+  assert.equal([...editorBody.matchAll(/<td\b/g)].length, 6);
   const add = tags.find(tag => tag.attrs.get('id') === 'arp-add-binding');
   assert(add && add.name === 'button' && add.attrs.get('type') === 'button' &&
     add.attrs.get('data-arp-action') === 'add', 'ARP add is an explicit non-submit trigger.');
   assert.match(functionSource('bindArpControls'), /clearArpEditor\(true\)/);
-  assert.match(functionSource('editArpRow'), /editor\.hidden\s*=\s*false/);
+  assert.match(functionSource('editArpRow'), /canOpenInlineEditor\('arp'\)[\s\S]*?row\.tr\.classList\.add\('inline-entry-editor'\)/);
   assert.match(functionSource('updateArpRow'), /data-arp-action',\s*'edit'/);
+});
+
+test('DNS list panels use subscription table bodies and keep manual domain textareas', () => {
+  for (const list of ['blacklist', 'whitelist']) {
+    const body = tags.find(tag => tag.attrs.get('id') === `dns-${list}-subscriptions`);
+    assert.equal(body?.name, 'tbody');
+    assert.match(htmlWithoutComments,
+      new RegExp(`<table\\b[^>]*>(?:(?!<\\/table>)[\\s\\S])*?<tbody\\b[^>]*id="dns-${list}-subscriptions"`),
+      `The ${list} subscriptions body must be in a table.`);
+    const button = tags.find(tag => tag.attrs.get('id') === `dns-add-${list}-subscription`);
+    assert.equal(button?.name, 'button');
+    assert.equal(button.attrs.get('type'), 'button');
+    assert.equal(tags.find(tag => tag.attrs.get('id') === `dns-${list}-domains`)?.name, 'textarea');
+    assert.equal(tags.some(tag => tag.attrs.get('id') === `dns-${list}-urls`), false);
+  }
 });
 
 test('ARP has six real columns and configuration enable/disable lives with edit/delete actions', () => {
   const table = htmlWithoutComments.match(/<table\b(?=[^>]*id="arp-bindings-table")[^>]*>[\s\S]*?<\/table>/)?.[0];
   assert(table, 'Missing the ARP binding table.');
   assert.deepEqual([...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
-    ['设备名称', 'IP地址', 'MAC地址', '接口', '绑定类型', '操作'],
+    ['设备名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作'],
     'ARP configuration state must be an action toggle, not a standalone seventh status column.');
   const body = tags.find(tag => tag.attrs.get('id') === 'arp-bindings-body');
   assert.equal(body?.attrs.get('data-empty-colspan'), '6');
@@ -565,7 +655,7 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
   const assertRowToggle = (name, source, toggle) => {
     assert.match(source, /makeStatusToggle\(/, `${name} needs its per-row configuration toggle.`);
     assert.match(source, new RegExp(
-      `(?:actions|actionGroup|rowActions|operation|action)\\.append\\([^)]*\\b${toggle}\\b[^)]*\\b(?:remove|delete)\\b[^)]*\\)`),
+      `(actions|actionGroup|rowActions|operation|action)\\.append\\([^)]*\\b${toggle}\\b(?:\\);\\s*\\1\\.append\\(|[^)]*)\\b(?:remove|delete)\\b[^)]*\\)`),
     `${name} must put its configuration toggle and delete action together in 操作.`);
     assert.doesNotMatch(source, new RegExp(`\\[\\s*${toggle}\\s*,`),
       `${name} must not render the toggle as a standalone first/status cell.`);
@@ -575,7 +665,7 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
 
   const leaseTable = staticTable('leases-body', 'Missing DHCP static-lease table.');
   assertOperationHeaders('DHCP static leases', headersOf(leaseTable),
-    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选DNS', '备选DNS', '操作']);
+    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
   assert.match(leaseTable, /colspan="7"/i);
   assertRowToggle('DHCP static leases', functionSource('appendLease'), 'enabled');
   assert.match(functionSource('updateEmptyLeases'), /colSpan\s*=\s*7/);
@@ -583,7 +673,7 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
   for (const family of ['ipv4', 'ipv6']) {
     const table = staticTable(`blacklist-${family}-body`, `Missing DHCP ${family} blacklist table.`);
     assertOperationHeaders(`DHCP ${family} blacklist`, headersOf(table),
-      ['客户端 MAC 地址', '设备名称', '操作']);
+      ['设备名称', 'MAC 地址', '操作']);
     assert.match(table, /colspan="3"/i);
   }
   assertRowToggle('DHCP v4/v6 blacklists', functionSource('appendBlacklistRow'), 'enabled');
@@ -594,7 +684,7 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
   assert(routeHeader, 'Static-route header must be explicitly generated from its real column list.');
   const routeHeaders = [...routeHeader.matchAll(/'([^']*)'/g)].map(match => match[1]);
   assertOperationHeaders('Static routes', routeHeaders,
-    ['地址族', '目标地址', '掩码 / 前缀', '网关', '优先级', '接口', '操作']);
+    ['地址族', '目标地址', '子网掩码 / 前缀长度', '网关', '优先级', '接口', '操作']);
   assertRowToggle('Static routes', functionSource('appendRoute'), 'active');
   assert.match(functionSource('updateEmptyRoutes'), /colSpan\s*=\s*7/);
 
@@ -602,7 +692,7 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
     /<table\b(?=[^>]*class="[^"]*\bnat-rule-table\b[^"]*")[^>]*>[\s\S]*?<\/table>/)?.[0];
   assert(natTable, 'Missing NAT port-mapping table.');
   assertOperationHeaders('NAT port mappings', headersOf(natTable),
-    ['名称', '协议', 'WAN端口', 'LAN地址', 'LAN端口', '回环', '操作']);
+    ['名称', '协议', 'WAN 端口', 'LAN IPv4 地址', 'LAN 端口', '回环', '操作']);
   assert.match(natTable, /colspan="7"/i);
   assertRowToggle('NAT port mappings', functionSource('appendNatRule'), 'status');
 
@@ -621,8 +711,8 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
     'DDNS runtime update result stays separate from its configuration toggle.');
 
   const clientsTable = staticTable('dhcp-clients-body', 'Missing DHCP client runtime table.');
-  assert(headersOf(clientsTable).includes('状态'),
-    'DHCP client classification is runtime information and remains in 状态.');
+  assert(headersOf(clientsTable).includes('分配类型'),
+    'DHCP client classification is runtime information and remains in 分配类型.');
   assert.doesNotMatch(functionSource('renderDhcpClients'), /makeStatusToggle/,
     'Read-only DHCP client status must not be converted into a configuration toggle.');
 });
@@ -637,9 +727,8 @@ test('DDNS is list-first, has a real local import/export path, and never exports
   const table = ddnsView.match(/<table\b[^>]*class="data-table ddns-table"[^>]*>[\s\S]*?<\/table>/)?.[0];
   assert(table, 'Missing static DDNS service table.');
   const headers = [...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]);
-  assert.deepEqual(headers.slice(0, 8), ['选择', '序号', '名称', '服务商', '域名', '解析设置', '解析网卡', 'MAC']);
-  assert(['更新结果', '状态 / 更新结果'].includes(headers[8]));
-  assert.equal(headers[9], '操作');
+  assert.deepEqual(headers,
+    ['选择', '序号', '名称', '服务商', '域名', '记录类型', '地址来源接口', 'MAC 地址', '更新结果', '操作']);
   assert(ddnsView.indexOf('<table') < ddnsView.indexOf('<article id="ddns-editor"'),
     'DDNS must show the list before the add/edit editor.');
   assert(ddnsView.indexOf('id="ddns-add"') < ddnsView.indexOf('<article id="ddns-editor"'),
@@ -771,10 +860,17 @@ test('DNS labels follow upstream mode without changing input IDs or payload keys
 
   assert.doesNotMatch(html + '\n' + js, /主(?:\s*\/\s*备用)?\s*DNS|备用\s+DNS/,
     'Visible help, validation and summary text must use 首选DNS / 备用DNS instead of main/backup DNS.');
-  const payload = functionSource('collectDns');
-  assert.match(payload,
-    /return\s*\{\s*enabled,\s*primary,\s*secondary,\s*block_aaaa:\s*\$\('dns-block-aaaa'\)\.checked,\s*mode,\s*force_proxy:\s*forceProxy,\s*serve_expired:\s*serveExpired,\s*upstream_port:\s*upstreamPort,\s*cache_size:\s*cacheSize,\s*rules,\s*overrides,\s*upstreams\s*\};/,
-    'Changing labels must not rename DNS backend keys or alter the payload shape.');
+  assert.doesNotMatch(form, /dns-upstream-port|name="upstream_port"/);
+  for (const id of ['dns-dualstack', 'dns-intercept'])
+    assert.match(form, new RegExp(`<input\\b(?=[^>]*id="${id}")[^>]*type="checkbox"`));
+  for (const kind of ['blacklist', 'whitelist']) {
+    assert.match(form, new RegExp(`<textarea\\b[^>]*id="dns-${kind}-domains"`));
+    for (const field of ['url', 'name'])
+      assert.match(form, new RegExp(`<input\\b[^>]*id="dns-${kind}-subscription-${field}"`));
+  }
+  for (const name of ['collectDns', 'dnsPayloadFromBaseline'])
+    assert.doesNotMatch(functionSource(name), /upstream_port|dns-upstream-port/,
+      'The fixed SmartDNS port is response metadata only.');
 });
 
 test('DHCP static leases expose optional netmask inheritance without dropping DNS fields', () => {
@@ -782,7 +878,8 @@ test('DHCP static leases expose optional netmask inheritance without dropping DN
   assert.match(row, /makeInput\('',\s*'text',\s*(?:typeof lease\.netmask === 'string' \?\s*)?lease\.netmask/);
   assert.match(row, /静态租约子网掩码/);
   assert.match(row, /留空继承 DHCP/);
-  assert.match(row, /\[name,\s*mac,\s*ip,\s*netmask,\s*dnsPrimary,\s*dnsAlternate,\s*actions\]\.forEach/);
+  assert.match(row, /controls:\s*\[name,\s*mac,\s*ip,\s*netmask,\s*dnsPrimary,\s*dnsAlternate\],\s*validate:\s*collectDhcpStatic/);
+  assert.match(functionSource('openConfigRowEditor'), /\[\.\.\.controls,\s*actions\]\.forEach/);
   const collect = functionSource('collectDhcpStatic');
   assert.match(collect, /const leaseMask\s*=\s*row\.netmask\.value\.trim\(\)/);
   assert.match(collect, /return \{ id: row\.id, name, mac, ip, netmask:\s*leaseMask/);
@@ -858,7 +955,7 @@ test('WOL table never displays an IP address and keeps only name/MAC/interface/s
   const table = view.match(/<table\b(?=[^>]*id="wol-devices-table")[^>]*>[\s\S]*?<\/table>/)?.[0];
   assert(table, 'Missing WOL static-device table.');
   assert.deepEqual([...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
-    ['设备名称', 'MAC地址', '接口', '在线状态', '操作']);
+    ['设备名称', 'MAC 地址', '接口', '在线状态', '操作']);
   assert.doesNotMatch(view, /IP地址|IPv4|ipv4|data-wol-field="ip"/i,
     'WOL must not expose or render a static-target IP column.');
   const render = functionSource('renderWol');
@@ -913,7 +1010,7 @@ test('every required API action is wired in frontend and backend', () => {
   for (const entry of natEntries) assert.equal(configAction(entry.view), 'nat',
     `${entry.label} must route through the existing nat action.`);
   const bind = functionSource('bindEvents');
-  assert.match(bind, /\$\('nat-nav-toggle'\)\.addEventListener\('click'/,
+  assert.match(bind, /all\('\.nav-group-toggle'\)\.forEach\(toggle => toggle\.addEventListener\('click'/,
     'The collapsed NAT group needs a real expand/collapse click handler.');
   assert.match(bind, /button\.dataset\.view\s*===\s*'nat'\s*&&\s*button\.dataset\.natSubview[\s\S]*?navigate\('nat',\s*\{\s*natSubview:\s*button\.dataset\.natSubview\s*\}\)/,
     'Clicking a NAT child must select an in-page subview rather than navigate to a second page.');
@@ -1125,7 +1222,11 @@ function editorHarness(names, overrides = {}) {
     ready: new Set(['wifi', 'ddns']), dirty: new Set(), config: {}, wifiRows: [], wifiCombinedRows: [],
     ddnsProviders: [], ddnsDraft: [], ddnsRows: [], ddnsEditor: null
   };
-  const document = { body: element('body'), createTextNode: value => element('#text', '', value) };
+  const document = { body: element('body'), createTextNode: value => element('#text', '', value),
+    createElement: name => element(name), createElementNS: (namespace, name) => {
+      assert.equal(namespace, 'http://www.w3.org/2000/svg');
+      return element(name);
+    } };
   const context = {
     $, optionalId: id => nodes.get(id) || null, all: (selector, root = document.body) => root.querySelectorAll(selector),
     element, option, makeInput, makeSelect, makeCheck, document, state,
@@ -1241,6 +1342,59 @@ test('confirmed unsaved Wi-Fi SSID removal is local-only, not saved AP deletion,
   assert.equal(survivor.key.value, 'keep-this-password');
   assert.equal(survivor.macfilter.value, 'allow');
   assert.equal(survivor.maclist.value, '02:00:00:00:00:22');
+});
+
+test('DDNS row icons expose their actions and A/AAAA edits keep the update result independent', async () => {
+  const h = editorHarness(['element', 'svgNode', 'setRowIcon', 'makeStatusToggle', 'setStatusToggle',
+    'renderDdnsTable', 'appendDdnsRow', 'renderDdnsEditor'], { SVG_NS: 'http://www.w3.org/2000/svg' });
+  h.state.config.ddns = { available: true, interfaces: ['wan', 'wan6'] };
+  h.state.ddnsProviders = [{ id: 'cloudflare', available: true, ipv6: true }];
+  const service = { id: 'saved', name: 'home', provider: 'cloudflare', domain: 'home@example.test',
+    lookup_host: 'home.example.test', interface: 'wan', ip_network: 'wan', ip_source: 'network',
+    use_ipv6: false, enabled: true };
+  h.state.ddnsDraft = [service];
+  h.renderDdnsTable();
+  const checkRow = (type, iface, enabled) => {
+    const { tr, edit, toggle, remove } = h.state.ddnsRows[0];
+    assert.equal(tr.children.length, 10);
+    assert.deepEqual(tr.children.slice(5, 9).map(td => td.textContent), [type, iface, '—', '未知']);
+    assert.equal(tr.children[8].querySelector('button'), null);
+    const buttons = tr.children[9].querySelectorAll('button');
+    assert.equal(buttons.length, 3);
+    const paths = new Set();
+    const actions = ['编辑', enabled ? '停用' : '启用', '删除'];
+    buttons.forEach((button, index) => {
+      assert.equal(button, [edit, toggle, remove][index]);
+      assert.equal(button.type, 'button');
+      assert(button.getAttribute('aria-label')?.startsWith(actions[index]));
+      assert(button.events.has('click'));
+      const svg = button.querySelector('svg');
+      if (button === toggle) {
+        assert.equal(svg, null);
+        assert(button.classList.contains('table-status-toggle'));
+        return;
+      }
+      assert.equal(button.getAttribute('data-row-icon'), actions[index]);
+      assert.equal(svg.getAttribute('aria-hidden'), 'true');
+      const path = svg.querySelector('path').getAttribute('d');
+      assert.match(path, /^M\d/);
+      paths.add(path);
+    });
+    assert.equal(paths.size, 2);
+    assert.equal(toggle.getAttribute('aria-pressed'), String(enabled));
+    return toggle.getAttribute('aria-label');
+  };
+  const pause = checkRow('A（IPv4）', 'wan', true);
+  await h.state.ddnsRows[0].edit.click();
+  const family = h.$('ddns-family');
+  assert.deepEqual(family.options.map(item => item.textContent), ['A（IPv4）', 'AAAA（IPv6）']);
+  family.value = 'ipv6';
+  await family.emit('change');
+  assert.equal(service.ip_network, 'wan6');
+  checkRow('AAAA（IPv6）', 'wan6', true);
+  h.$('ddns-enabled').checked = false;
+  await h.$('ddns-enabled').emit('change');
+  assert.notEqual(checkRow('AAAA（IPv6）', 'wan6', false), pause);
 });
 
 test('DDNS selection survives editor-driven table rerenders and selected export stays restricted', async () => {

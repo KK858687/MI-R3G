@@ -199,8 +199,8 @@ test('IPv4 traffic is the first active horizontal tab with an eight-column stabl
     return after.slice(0, after.toLowerCase().indexOf('</th>')).replace(/<[^>]*>/g, '')
       .replace(/\s+/g, ' ').trim();
   });
-  assert.deepEqual(headings, ['设备名称', 'IPV4地址', 'MAC地址', '上行速度', '下行速度',
-    'TCP/UDP连接数', '今日流量', '在线时长'],
+  assert.deepEqual(headings, ['设备名称', 'IPv4 地址', 'MAC 地址', '上行速率', '下行速率',
+    'TCP/UDP 连接数', '今日流量', '在线时长'],
   'IPv4 traffic columns must keep the screenshot order and exact eight-column contract.');
   const bodies = tags(tableBlock, 'tbody');
   assert.equal(bodies.length, 1, 'Device traffic must have exactly one stable tbody.');
@@ -211,7 +211,8 @@ test('IPv4 traffic is the first active horizontal tab with an eight-column stabl
   assert.equal(table.attrs['data-traffic-scope'], 'online');
   assert.equal(table.attrs['data-online-only'], 'true',
     'The device traffic table must explicitly be online-only.');
-  assert.match(panel, /仅当前在线设备/);
+  assert.match(panel, /data-traffic-count="ipv[46]"/);
+  assert.match(panel, /data-online-only="true"/);
   assert.match(panel, /不包含离线 DHCP 租约/,
     'The device traffic panel must not present DHCP leases as online devices.');
   assert.doesNotMatch(panel, /id=["'](?:clients|dhcp-clients)-body["']/,
@@ -264,8 +265,8 @@ test('IPv4 and IPv6 traffic tabs identify their family and provide family-specif
             ? attrs['aria-label'] === familyTable.attrs['aria-label']
             : true);
     const headings = tags(table, 'th').map((_item, index) => tagText(table, 'th', index));
-    assert.deepEqual(headings, ['设备名称', family === 'ipv4' ? 'IPV4地址' : 'IPV6地址',
-      'MAC地址', '上行速度', '下行速度', 'TCP/UDP连接数', '今日流量', '在线时长'],
+    assert.deepEqual(headings, ['设备名称', family === 'ipv4' ? 'IPv4 地址' : 'IPv6 地址',
+      'MAC 地址', '上行速率', '下行速率', 'TCP/UDP 连接数', '今日流量', '在线时长'],
     `${family.toUpperCase()} table must retain its exact address-family-specific eight-column contract.`);
     const body = tags(table, 'tbody')[0];
     assert(body, `${family.toUpperCase()} traffic needs a real tbody.`);
@@ -275,6 +276,14 @@ test('IPv4 and IPv6 traffic tabs identify their family and provide family-specif
     assert(emptyColspans.every(value => value === headerCount),
       `${family.toUpperCase()} empty rows must span the actual family-specific headers.`);
   }
+});
+
+test('interface traffic keeps totals and rates in separate receive and transmit columns', () => {
+  const table = elementBlock(html, 'table', attrs => attrs.class?.split(/\s+/).includes('interfaces-table'));
+  assert(table);
+  assert.deepEqual(tags(table, 'th').map((_, index) => tagText(table, 'th', index)),
+    ['接口', '接收总量', '发送总量', '接收速率', '发送速率']);
+  assert.equal(tags(table, 'tbody')[0].attrs.id, 'interfaces-body');
 });
 
 test('IPv6 traffic address column is wider than IPv4 and narrow screens retain horizontal table scrolling', () => {
@@ -324,6 +333,8 @@ test('frontend renders the backend device-traffic fields and fails closed on nul
 
   assert.match(statusRenderer, /renderDeviceTraffic\s*\(\s*data\.device_traffic\b/,
     'Status rendering must pass the backend device_traffic field to the device table.');
+  assert.match(render, /deviceNameCell\(trafficDeviceLabel\(row\)\)/,
+    'Both traffic families must use the shared device-name display for their backend label.');
   for (const name of ['device', 'ip', 'mac']) assert.match(renderSource, fieldPattern(fields[name]),
     `Device ${name} must be rendered from the backend row.`);
   assert.match(render, /row\.online\s*===\s*true/,
@@ -366,9 +377,9 @@ test('frontend renders the backend device-traffic fields and fails closed on nul
     'Device traffic rows must never be generated from demo or fabricated samples.');
 });
 
-test('device traffic polling is three seconds and pauses for every unsafe state', () => {
-  assert.match(app, /const\s+TRAFFIC_POLL_MS\s*=\s*3000\b/,
-    'Device traffic polling must use the three-second interval.');
+test('overview and traffic poll every three seconds, DHCP every five, with shared pause guards', () => {
+  assert.match(app, /const\s+LIVE_STATUS_POLL_MS\s*=\s*3000\b/);
+  assert.match(app, /const\s+DHCP_POLL_MS\s*=\s*5000\b/);
   assert.doesNotMatch(app, /\bsetInterval\s*\(/,
     'Polling must remain cancellable timeout-based polling, not an unbounded interval.');
   const canPoll = jsFunction('canPoll');
@@ -381,10 +392,11 @@ test('device traffic polling is three seconds and pauses for every unsafe state'
     /!state\.dialogOpen/
   ]) assert.match(canPoll, condition, `Polling guard missing ${condition}.`);
   const schedule = jsFunction('scheduleStatus');
-  assert.match(schedule, /TRAFFIC_POLL_MS/);
-  assert.match(schedule, /state\.view\s*===\s*['"]traffic['"]/);
-  assert.match(schedule, /traffic/);
-  assert.match(schedule, /canPoll\(\)/);
+  assert.match(schedule, /clearTimeout\(state\.statusTimer\)/);
+  assert.match(schedule, /!canPoll\(\)\s*\|\|\s*!\['overview',\s*'traffic',\s*'dhcp-clients',\s*'dhcp-blacklist'\]\.includes\(state\.view\)\)\s*return/);
+  assert.match(schedule, /const delay\s*=\s*\['overview',\s*'traffic'\]\.includes\(state\.view\)\s*\?\s*LIVE_STATUS_POLL_MS\s*:\s*DHCP_POLL_MS/);
+  assert.match(schedule, /setTimeout\([^;]*await refreshStatus\(\);\s*scheduleStatus\(\);\s*\},\s*delay\)/,
+    'Wait for each status read to finish before scheduling another one.');
   const refresh = jsFunction('refreshStatus');
   for (const condition of [/!online\(\)/, /document\.hidden/, /state\.rebooting/, /state\.writing/])
     assert.match(refresh, condition, `Status refresh must pause on ${condition}.`);

@@ -280,7 +280,7 @@ test('wol GET derives a bounded DHCP static-host list and presents five explicit
   assert.match(html, /id=["']wol-devices-body["'][^>]*data-wol-static-targets/);
   const table = html.match(/<table\b[^>]*\bid=["']wol-devices-table["'][\s\S]*?<\/table>/i)?.[0] || '';
   assert.deepEqual([...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
-    ['设备名称', 'MAC地址', '接口', '在线状态', '操作'],
+    ['设备名称', 'MAC 地址', '接口', '在线状态', '操作'],
     'WOL static DHCP table must keep the current five-column order without an IP column.');
   assert.match(table, /<tbody\b[^>]*\bid=["']wol-devices-body["'][^>]*\bdata-empty-colspan=["']5["']/);
   assert.match(table, /<td\b[^>]*\bcolspan=["']5["']/,
@@ -335,16 +335,20 @@ test('WOL frontend renders null online as unknown and row wake calls only the re
   assert.match(render, /wolOnlineLabel\(row\)/);
   assert.match(render, /cell\(wolOnlineLabel\(row\)\)/);
   assert.match(render, /data-wol-action/);
-  assert.match(render, /wolSetSelection\(mac\);\s*void\s+sendWol\(\)/,
-    'The row button must use the real sendWol path, not a local success simulation.');
-  assert.match(app,
+  assert.match(render, /const mac = wolDeviceMac\(row\);[\s\S]*?\.addEventListener\(['"]click['"],\s*\(\)\s*=>\s*sendWol\(mac\)\)/,
+    'Each row button must pass its own device MAC directly to sendWol.');
+  assert.doesNotMatch(render, /wolSetSelection\(|state\.wolSelectedMac\s*=(?!=)/,
+    'The row action must leave the manual target untouched.');
+  const send = app.match(/async function sendWol\(rowMac\)[\s\S]*?\n  \}/)?.[0] || '';
+  assert.match(send, /const mac = rowMac === undefined \? wolCurrentMac\(\) : rowMac;/);
+  assert.match(send,
     /api\(\s*['"]wol['"]\s*,\s*\{\s*method:\s*['"]POST['"]\s*,\s*body:\s*\{\s*mac\s*\}\s*\}\s*\)/,
     'The real WOL POST must send only the selected MAC.');
   assert.match(app,
-    /function\s+wolHeader[\s\S]*?\[['"]设备名称['"],\s*['"]MAC地址['"],\s*['"]接口['"],\s*['"]在线状态['"],\s*['"]操作['"]\]/,
+    /function\s+wolHeader[\s\S]*?\[['"]设备名称['"],\s*['"]MAC 地址['"],\s*['"]接口['"],\s*['"]在线状态['"],\s*['"]操作['"]\]/,
     'Dynamic WOL rendering must preserve the current five column labels.');
   assert.match(render,
-    /tr\.append\(cell\(wolDeviceName\(row\)\),\s*cell\(mac\s*\|\|\s*['"]—['"],\s*['"]mono['"]\),\s*cell\(wolDeviceInterface\(row\),\s*['"]mono['"]\),\s*cell\(wolOnlineLabel\(row\)\),\s*action\)/,
+    /tr\.append\(deviceNameCell\(wolDeviceName\(row\)\),\s*cell\(mac\s*\|\|\s*['"]—['"],\s*['"]mono['"]\),\s*cell\(wolDeviceInterface\(row\),\s*['"]mono['"]\),\s*cell\(wolOnlineLabel\(row\)\),\s*action\)/,
     'Dynamic WOL rows must match the five-column name/MAC/interface/online/action layout.');
   assert.doesNotMatch(render, /wolDeviceIp\(row\)/,
     'Dynamic WOL rows must not render the removed IP-address column.');
@@ -463,8 +467,14 @@ test('ARP preserves external neighbor sections and does not claim whole-network 
   assert.match(arpSource, /r3g_managed/);
   assert.match(arpSource, /(?:continue|keep|external|unmanaged)/i,
     'Unmanaged/external neighbor entries must remain untouched.');
-  assert.match(html, /不等同于\s*ARP\s*防欺骗|不是全网\s*ARP\s*防欺骗/,
-    'ARP UI must state the narrow binding scope rather than claim whole-network protection.');
+  assert.match(html, /<div\b[^>]*id="arp-capability-notice"[^>]*role="status"/);
+  const render = app.match(/function renderArp\(data\)[\s\S]*?\n  \}/)?.[0] || '';
+  assert.match(render, /const unavailable = optionalId\('arp-capability-notice'\)/);
+  const availableNotice = render.match(/unavailable\.textContent = state\.arpAvailable\s*\?\s*'([^']+)'/)?.[1];
+  assert(availableNotice, 'ARP UI must explain the binding scope when the feature is available.');
+  assert.match(availableNotice, /路由器.*IPv4.*MAC.*对应关系/);
+  assert.match(availableNotice, /不提供全网 ARP 防护/);
+  assert.match(render, /unavailable\.hidden = false/);
   assert.doesNotMatch(arpSource, /\b(?:arptables|ebtables)\b/i,
     'ARP binding must not silently become an unrequested whole-network anti-spoofing firewall.');
 });
