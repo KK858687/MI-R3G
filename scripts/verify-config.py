@@ -51,11 +51,21 @@ uclient-fetch urandom-seed urngd
 IMPLICIT_PACKAGES = {"kernel"}
 REQUIRED_CONFIG_PACKAGES = USER_PACKAGES | PLATFORM_PACKAGES
 REQUIRED_PACKAGES = REQUIRED_CONFIG_PACKAGES | IMPLICIT_PACKAGES
-# These two pinned recipes publish the same name. Neither driver is used by
-# the R3G v1; keep that symbol disabled and reject all other duplicate sources.
-DUPLICATE_PACKAGE_SOURCES = {"kmod-dsa-rtl837x": {
-    "package/kernel/rtl837x/Makefile", "package/kernel/rtl837x-dsa/Makefile",
-}}
+# The full package scan of the locked LEDE tree/installed packages feed emits
+# these four duplicate names. R3G v1 uses neither this Qualcomm firmware nor
+# these Realtek switch drivers. Keep the symbols disabled and require the exact
+# reviewed pair of source paths whenever any of these names occurs.
+ATH11K_FIRMWARE_SOURCES = frozenset({
+    "package/firmware/ath11k-firmware/Makefile", "package/firmware/linux-firmware/Makefile",
+})
+DUPLICATE_PACKAGE_SOURCES = {
+    "ath11k-firmware-ipq5018": ATH11K_FIRMWARE_SOURCES,
+    "ath11k-firmware-ipq8074": ATH11K_FIRMWARE_SOURCES,
+    "ath11k-firmware-qcn9074": ATH11K_FIRMWARE_SOURCES,
+    "kmod-dsa-rtl837x": frozenset({
+        "package/kernel/rtl837x/Makefile", "package/kernel/rtl837x-dsa/Makefile",
+    }),
+}
 PACKAGE_NAME = re.compile(r"[A-Za-z0-9_+.-]+")
 FEED_PACKAGES = {
     "smartdns", "ddns-scripts", "ddns-scripts-services",
@@ -257,7 +267,8 @@ def parse_packageinfo(path):
                 raise ValueError(f"invalid package name in metadata: {name!r}")
             current = {}
             prior = seen.setdefault(name, set())
-            if prior and (source in prior or prior | {source} != DUPLICATE_PACKAGE_SOURCES.get(name)):
+            expected = DUPLICATE_PACKAGE_SOURCES.get(name)
+            if (prior and (expected is None or source in prior)) or (expected and source not in expected):
                 raise ValueError(f"duplicate package metadata: {name}")
             prior.add(source)
             packages.setdefault(name, current)
@@ -271,6 +282,13 @@ def parse_packageinfo(path):
                 current[field] = value.strip().decode("ascii")
             except UnicodeDecodeError as exc:
                 raise ValueError(f"invalid ASCII metadata for {name}: {field}") from exc
+    for name, expected in DUPLICATE_PACKAGE_SOURCES.items():
+        if name in seen:
+            if seen[name] != expected:
+                raise ValueError(f"duplicate package metadata: {name}: incomplete reviewed source pair")
+            # Keep the symbol for normalization, with no ambiguous metadata
+            # available to the dependency or origin audits.
+            packages[name] = {}
     if not packages:
         raise ValueError(f"empty package metadata: {path}")
     return packages
@@ -422,6 +440,9 @@ def verify(config, packages=None, seed=None):
 
 def normalize(path, seed_path, packageinfo, initialize):
     seed = parse_config(seed_path)
+    for name in sorted(DUPLICATE_PACKAGE_SOURCES):
+        if seed.get("CONFIG_PACKAGE_" + name, "n") != "n":
+            raise ValueError(f"seed selects forbidden package with duplicate metadata: {name}")
     packages = parse_packageinfo(packageinfo)
     config = {} if initialize else parse_config(path)
     if initialize:
