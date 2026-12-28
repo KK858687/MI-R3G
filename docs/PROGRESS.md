@@ -4,6 +4,12 @@
 
 > 本轮 CI 日志和修复见下节。2026-12-26 的源码包和测试记录只适用于其当时的源码快照。
 
+## 2026-12-28：第三轮 Tests 修复
+
+- `logs_141179919056.zip`：Node 317/317 通过。Python 中 4 个 watchdog 用例报 `AttributeError: 'Harness' object has no attribute 'watchdog_runs'`，后续原生构建与隔离步骤尚未执行。第二轮记录的 141 项 Python 通过发生在最后一次修改测试驱动之前，不能代表第二轮交付包。
+- `tests/test_sandbox.py` 的测试替身绕过 `Harness.__init__`，本轮为它补齐 `watchdog_runs = 0`，并新增连续两次启动的回归，检查无 CGI 请求时也会独占创建、分别关闭两个日志。未更改生产代码、工作流或固件配置。
+- Ubuntu 24.04 在独立目录按原始源码及前两轮包复现相同的 4 个错误，修复后按 `test.yml` 的 Python 命令通过 142/142；Windows 同样通过 142/142。第三轮增量 `r3g-lite-v1-ci-fixes-round3-20261228.zip` 覆盖到已应用前两轮的源码根目录。GitHub 新提交的 Tests 和完整固件构建结果待确认。
+
 ## 2026-12-28：第二轮 CI 日志修复
 
 - `logs_141155633477.zip`：前端、Python 和原生 C 构建步骤通过；首个失败位于隔离 CGI 步骤，`GET action=ipv6` 返回 `400 ACTION`。Ubuntu 隔离环境复现同一错误。CGI 查询解析原先只允许小写字母和点，导致已注册的 `ipv6` 被拒绝；现在允许 ASCII 数字，现有路由、登录与 CSRF 校验保持不变。已有集成测试覆盖登录后的 IPv6 GET/POST，另补未登录和无效查询回归。
