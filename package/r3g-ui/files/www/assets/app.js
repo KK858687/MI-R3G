@@ -3,8 +3,8 @@
 
   const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
   const API = '/cgi-bin/r3g-api';
-  const POLL_MS = 5000;
-  const TRAFFIC_POLL_MS = 3000;
+  const DHCP_POLL_MS = 5000;
+  const LIVE_STATUS_POLL_MS = 3000;
   const MAX_BODY = 16384;
   const MAX_LEASES = 64;
   const MAX_DHCP_SERVERS = 8;
@@ -12,6 +12,12 @@
   const MAX_ARP_ENTRIES = 64;
   const MAX_DNS_RULES = 32;
   const MAX_DNS_OVERRIDES = 32;
+  const DNS_LISTS = ['blacklist', 'whitelist'];
+  const MAX_DNS_SUBSCRIPTIONS = 4;
+  const DNS_LIST_FIELDS = [
+    ['blacklist_domains', 'dns-blacklist-domains', '黑名单域名', 64],
+    ['whitelist_domains', 'dns-whitelist-domains', '白名单域名', 64]
+  ];
   const MAX_DDNS_SERVICES = 8;
   const DDNS_PROVIDERS = [
     ['cloudflare', 'Cloudflare'], ['3322', '3322'], ['oray', '花生壳'],
@@ -20,27 +26,27 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const CONFIG_VIEWS = ['network', 'dns', 'ddns', 'nat', 'vlan', 'ipv6', 'static-routes', 'wifi', 'dhcp', 'dhcp-static', 'dhcp-blacklist', 'dhcp-clients', 'firewall', 'system', 'arp'];
   const PAGES = {
-    overview: ['运行概览', '设备状态与网络活动，一目了然。'],
-    traffic: ['实时流量', '轻量采样，了解每一条连接的流动。'],
-    network: ['网络设置', '管理 WAN、LAN 与 IPv6 连接。'],
-    dns: ['DNS 加速', '先使用 dnsmasq；仅在固件契约可用时启用 SmartDNS。'],
-    ddns: ['动态 DNS', '仅在设备返回明确 DDNS 契约与可用服务商时管理动态域名。'],
-    nat: ['NAT设置', '端口映射与 DMZ 使用已核验的设备 API；通用 NAT 策略待接口合同确认，UPnP 当前不可用。'],
+    overview: ['运行概览', '查看设备运行时间、内存、WAN 接口状态和 DHCP 租约。'],
+    traffic: ['实时流量', '查看已观测到的终端、接口收发统计和 WAN 近 5 分钟流量曲线。'],
+    network: ['上网设置', '设置上网方式、WAN 参数和 LAN 1 管理地址。'],
+    dns: ['DNS 加速', '设置上游 DNS、本地解析和域名黑白名单。'],
+    ddns: ['动态 DNS', '让域名记录随外网接口的 IP 地址变化，最多可配置 8 条。'],
+    nat: ['NAT设置', '配置 IPv4 端口映射和 DMZ。'],
     vlan: ['端口VLAN', '管理 LAN 与 WAN 物理端口的二层配置。'],
     ipv6: ['IPv6设置', '分别配置 WAN 获取方式与 LAN IPv6 通告。'],
-    routes: ['IPv4/IPv6路由表', '只读查看设备当前返回的 IPv4 与 IPv6 路由状态。'],
-    'static-routes': ['静态路由', '管理明确配置的 IPv4 与 IPv6 静态路由。'],
-    wifi: ['无线网络', '让每一台设备，连接得恰到好处。'],
+    routes: ['路由表', '只读查看设备当前返回的 IPv4 与 IPv6 路由状态。'],
+    'static-routes': ['静态路由', '为指定的 IPv4 或 IPv6 网段设置转发路径。保存后可在路由表查看实际路由。'],
+    wifi: ['无线设置', '设置无线名称、密码和接入控制，可分别管理两个频段或使用双频合一。'],
     dhcp: ['DHCP服务器', '管理 DHCP 服务实例、地址池与服务状态。'],
     'dhcp-static': ['DHCP静态分配', '为常用设备保留地址，保留当前 DHCP 服务与黑名单设置。'],
     'dhcp-blacklist': ['DHCP黑名单', '按客户端 MAC 地址管理 IPv4 DHCP 与 IPv6 DHCPv6 黑名单。'],
-    'dhcp-clients': ['DHCP客户端', '查看真实租约与静态分配记录，快捷操作先存入 DHCP 草稿。'],
-    firewall: ['防火墙与加速', '保持安全边界，按需释放转发性能。'],
-    system: ['系统设置', '设备身份、时区与管理员安全。'],
+    'dhcp-clients': ['DHCP客户端', '查看租约与静态分配记录；加入立即提交，移除在确认后立即提交。'],
+    firewall: ['防火墙与加速', '查看 WAN 默认策略，设置软件和硬件转发加速。'],
+    system: ['系统设置', '设置主机名、时区和 NTP 对时，或更改本机管理员密码。'],
     wol: ['网络唤醒', '仅向设备返回的已知 MAC 地址发送一次 Wake-on-LAN 请求。'],
     arp: ['ARP绑定', '管理局域网 IPv4 与 MAC 的一对一绑定策略；不等同于 ARP 防欺骗。'],
-    logs: ['系统日志', '在设备的运行记录里，找到线索。'],
-    reboot: ['重启设备', '计划一次维护，让设备重新开始。']
+    logs: ['系统日志', '查看近期系统日志，可按接口名、服务名或报错关键词排查问题。'],
+    reboot: ['重启设备', '重启会暂时中断网络连接，请在方便中断时操作。']
   };
   const $ = id => document.getElementById(id);
   const all = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -95,19 +101,20 @@
   const state = {
     session: null, epoch: 0, view: 'overview', viewEpoch: 0, ready: new Set(), dirty: new Set(), config: {},
     authBusy: false, writing: false, macCloneBusy: false, dialogOpen: false, dialogResolve: null, rebooting: false,
-    status: null, statusEpoch: 0, lastUpdated: null, statusError: '', statusPromise: null, statusController: null, statusTimer: null,
+    status: null, statusEpoch: 0, statusError: '', statusPromise: null, statusController: null, statusTimer: null,
     viewController: null, viewLoading: false, logs: [], logsTimer: null, logsBusy: false,
     legacyPending: false,
     wifiRows: [], wifiCombinedRows: [], wifiCombinedAdd: null, wifiCombinedEnable: null, wifiCombinedActive: false, wifiTab: '', wifiCounter: 0, leaseRows: [], dhcpServerRows: [], dhcpInterfaces: [], blacklistRows: { ipv4: [], ipv6: [] },
     ddnsRows: [], ddnsProviders: [], ddnsDraft: [], ddnsEditor: null,
-    natRows: [], natSubview: 'rules',
+    natRows: [], natSubview: 'rules', dnsSubscriptions: {}, dnsDirty: new Set(),
     ntpAvailable: false, ntpSyncing: false, ntpPreset: 'manual',
     arpAvailable: false, arpRows: [], arpInterfaces: [], arpVlanInterfaces: [], arpMode: 'normal',
     arpEditing: null, arpCounter: 0, arpRequireInterface: false,
     wolData: null, wolAvailable: false, wolReady: false, wolSelectedMac: '',
     wolLoading: false, wolSending: false, wolController: null,
-    dhcpClientDraft: null, dhcpClientRows: [], dhcpClientNames: new Map(),
+    dhcpClientRows: [], dhcpClientNames: new Map(),
     vlanRows: [], vlanTab: 'wan', ipv6Tab: 'wan', dnsRows: [], dnsOverrides: [], routeRows: [], routeInterfaces: [], routeCounter: 0, routeTab: 'ipv4', routeEditorBody: null, dhcpBlacklistTab: 'ipv4',
+    inlineEditors: {},
     dhcpServerCounter: 0, dhcpActiveServer: null, chartNodes: [], demoSeeded: false,
     trafficTab: 'ipv4',
     traffic: {
@@ -125,6 +132,7 @@
 
   async function api(action, options = {}) {
     const method = options.method || 'GET';
+    const dnsTimeout = method === 'POST' && (action === 'dns' ? 90000 : action === 'dns.refresh' ? 130000 : 0);
     const headers = { Accept: 'application/json' };
     let body;
     if (method === 'POST') {
@@ -171,7 +179,7 @@
         const abortRequest = () => controller.abort();
         if (lifetime.signal.aborted) controller.abort();
         else lifetime.signal.addEventListener('abort', abortRequest, { once: true });
-        const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, options.timeout || 12000);
+        const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, dnsTimeout || options.timeout || 12000);
         let retry = false;
         try {
           const response = await fetch(API + '?action=' + encodeURIComponent(action), {
@@ -255,7 +263,13 @@
     return link;
   }
 
-  function authMessage(message) { $('auth-message').textContent = message; $('auth-message').hidden = !message; }
+  function authMessage(message, info = false) {
+    const node = $('auth-message');
+    node.className = info ? 'notice notice-info' : 'notice notice-error';
+    node.setAttribute('role', info ? 'status' : 'alert');
+    node.textContent = message;
+    node.hidden = !message;
+  }
   function clearSecrets(root = document) { all('[data-secret]', root).forEach(input => { input.value = ''; }); }
   function authError(error) { return error.status === 401 || ['UNAUTHORIZED', 'UNAUTHENTICATED', 'NOT_AUTHENTICATED', 'AUTH_REQUIRED', 'AUTH', 'LOGIN_REQUIRED', 'SESSION_EXPIRED', 'SESSION_INVALID', 'NO_SESSION'].includes(str(error.code).toUpperCase()); }
   function describeError(error) { return error.message + (error.code ? ' [' + error.code + ']' : ''); }
@@ -302,17 +316,42 @@
     if (n > 1000000000) n -= Date.now() / 1000;
     return n <= 0 ? '已到期' : formatDuration(n);
   }
-  function timeLabel(date = new Date()) { return date.toLocaleTimeString('zh-CN', { hour12: false }); }
   function formatLocalTime(value) {
     if (number(value) === null) return str(value) || '—';
     const date = new Date(Number(value) * 1000);
     return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '—';
   }
   function cell(value, className = '') { const td = document.createElement('td'); td.textContent = str(value) || '—'; if (className) td.className = className; return td; }
+  const deviceNameSegments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh-CN', { granularity: 'grapheme' }) : null;
+  function displayDeviceName(node, value) {
+    const full = str(value) || '—';
+    const chars = full.length <= 20 ? null : deviceNameSegments ? Array.from(deviceNameSegments.segment(full), part => part.segment) : Array.from(full);
+    const limited = chars && chars.length > 20;
+    node.textContent = limited ? chars.slice(0, 19).join('') + '…' : full;
+    if (limited) {
+      node.title = full;
+      node.setAttribute('aria-label', full);
+    } else {
+      node.removeAttribute('title');
+      node.removeAttribute('aria-label');
+    }
+    return node;
+  }
+  function deviceNameCell(value, className = '') {
+    const td = cell('', className);
+    td.replaceChildren(displayDeviceName(element('span', 'table-device-name'), value));
+    return td;
+  }
   function emptyRow(body, columns, message) { const tr = document.createElement('tr'); const td = cell(message, 'table-empty'); td.colSpan = columns; tr.append(td); body.replaceChildren(tr); }
   function inputValue(id, value) { $(id).value = str(value); }
   function fail(condition, message, element, networkTab) {
     if (condition) return;
+    const dnsPanel = element?.closest?.('[data-dns-panel]');
+    if (dnsPanel) setDnsTab(dnsPanel.dataset.dnsPanel);
+    for (let parent = nodeParent(element); parent; parent = nodeParent(parent)) {
+      if (parent.id === 'ipv6-wan-panel') setIPv6Tab('wan');
+      if (parent.id === 'ipv6-lan-panel') setIPv6Tab('lan');
+    }
     if (networkTab) setNetworkTab(networkTab);
     const vlanRow = state.vlanRows.find(row => element && [row.enabled, row.vid, row.ipaddr, row.netmask, row.macaddr].includes(element));
     if (vlanRow) setVlanTab(vlanRow.id);
@@ -347,7 +386,6 @@
     state.wifiCombinedActive = false;
     state.wifiTab = '';
     state.wifiCounter = 0;
-    state.dhcpClientDraft = null;
     state.dhcpClientRows = [];
     state.dhcpClientNames = new Map();
     state.ddnsRows = [];
@@ -359,6 +397,8 @@
     state.ntpAvailable = false;
     state.ntpSyncing = false;
     state.ntpPreset = 'manual';
+    clearArpEditor();
+    state.inlineEditors = {};
     state.arpAvailable = false;
     state.arpRows = [];
     state.arpInterfaces = [];
@@ -379,21 +419,25 @@
     state.ipv6Tab = 'wan';
     state.dnsRows = [];
     state.dnsOverrides = [];
+    state.dnsDirty.clear();
+    DNS_LISTS.forEach(list => { if (state.dnsSubscriptions[list]) closeDnsSubscriptionEditor(list); });
+    state.dnsSubscriptions = {};
+    setDnsTab('settings');
+    showNavGroup(null);
     state.authBusy = false;
     $('auth-form').removeAttribute('aria-busy');
     CONFIG_VIEWS.forEach(key => {
       const form = configForm(key);
       if (!form) return;
       const submit = form.querySelector('button[type="submit"]');
-      if (submit.dataset.idleText) submit.textContent = submit.dataset.idleText;
+      if (submit?.dataset.idleText) submit.textContent = submit.dataset.idleText;
     });
-    all('[data-clone-mac]').forEach(button => { button.textContent = '克隆客户端 MAC'; });
+    all('[data-clone-mac]').forEach(button => { button.textContent = '克隆当前客户端 MAC'; });
     state.writing = false;
     state.macCloneBusy = false;
     state.rebooting = false;
     state.status = null;
     state.statusError = '';
-    state.lastUpdated = null;
     state.traffic.previous.clear();
     state.traffic.rates.clear();
     state.traffic.samples = [];
@@ -417,7 +461,7 @@
     resetReadouts();
   }
 
-  function showAuth(session, message = '') {
+  function showAuth(session, message = '', info = false) {
     resetSessionState();
     state.session = session;
     $('app-shell').hidden = true;
@@ -425,8 +469,8 @@
     $('auth-form').hidden = false;
     $('auth-retry').hidden = true;
     const setup = Boolean(session.needs_password);
-    $('auth-heading').textContent = modeText(setup ? '为设备设置第一个密码' : '欢迎回来', setup ? '本地演示 · 首次设密' : '本地演示 · 登录');
-    $('auth-description').textContent = modeText(setup ? '此设备尚无管理员密码。请先设置密码，再进入管理界面。' : '输入管理员密码，登录本地管理控制台。', '仅演示本页交互，不会设置或验证设备密码。请勿输入真实密码。');
+    $('auth-heading').textContent = modeText(setup ? '首次设置管理员密码' : '管理员登录', setup ? '本地演示 · 首次设密' : '本地演示 · 登录');
+    $('auth-description').textContent = modeText(setup ? '此设备尚无管理员密码。请先设置密码，再进入管理界面。' : '本机管理账号为 root，登录只需输入管理密码。', '仅演示本页交互，不会设置或验证设备密码。请勿输入真实密码。');
     $('auth-password-label').textContent = setup ? '新管理员密码' : '管理员密码';
     $('auth-confirm-row').hidden = !setup;
     $('auth-confirm').required = setup;
@@ -436,11 +480,11 @@
     $('auth-password').autocomplete = setup ? 'new-password' : 'current-password';
     $('auth-confirm').minLength = 1;
     $('auth-confirm').maxLength = 128;
-    $('auth-password-help').textContent = modeText(setup ? 'UTF-8 编码 12–128 字节，不能含冒号或控制字符。密码不会回填或写入浏览器存储。' : '闲置会话会自动退出。请确认 HTTPS 地址及设备证书。', setup ? '演示输入仍需为 UTF-8 编码 12–128 字节，不含冒号或控制字符；不会保存密码。' : '填写任意非空演示密码即可，不验证设备密码，也不保存输入。');
+    $('auth-password-help').textContent = modeText(setup ? 'UTF-8 编码 12–128 字节，不能含冒号或控制字符。密码不会回填或写入浏览器存储。' : '请在可信局域网使用 HTTPS，确认管理地址和设备证书。闲置会话会自动退出。', setup ? '演示输入仍需为 UTF-8 编码 12–128 字节，不含冒号或控制字符；不会保存密码。' : '填写任意非空演示密码即可，不验证设备密码，也不保存输入。');
     $('auth-submit').textContent = modeText(setup ? '设置密码并登录' : '登录', setup ? '演示设密并登录' : '登录本地演示');
     $('auth-submit').disabled = !secureTransport();
-    authMessage(message || (!secureTransport() ? '真实设备仅允许 HTTPS 登录。请使用 HTTPS 管理地址并核验浏览器证书；开发预览请显式使用 ?demo=1。' : ''));
-    document.title = (setup ? '首次设密' : '管理员登录') + ' · R3G Lite';
+    authMessage(message || (!secureTransport() ? '真实设备仅允许 HTTPS 登录。请使用 HTTPS 管理地址并核验浏览器证书；开发预览请显式使用 ?demo=1。' : ''), info);
+    document.title = (setup ? '首次设密' : '管理员登录') + ' · VenCI（闻西）';
   }
 
   async function bootstrap() {
@@ -479,7 +523,6 @@
     $('session-timeout').textContent = Math.round((number(session.timeout) || 900) / 60) + ' 分钟闲置退出';
     $('footer-mode').textContent = DEMO ? '演示数据（非设备） · 本页内存' : '实时设备数据 · 流量 3 秒采样';
     text('header-hostname', '正在读取');
-    text('header-model', '设备管理控制台');
     updateConnection();
     if (DEMO) seedDemoTraffic();
     await Promise.all([navigate(state.view, { initial: true }), refreshStatus()]);
@@ -535,12 +578,12 @@
     const offline = !online();
     const stale = Boolean(state.statusError);
     $('header-dot').className = 'small-dot ' + (offline || stale || state.rebooting ? 'is-offline' : 'is-online');
-    text('header-state', offline ? '浏览器离线' : state.rebooting ? DEMO ? '模拟重启' : '设备重启中' : stale ? '读取失败' : DEMO ? '演示模式' : state.status ? '设备已连接' : '正在读取');
+    text('header-state', offline ? '浏览器离线' : state.rebooting ? DEMO ? '模拟重启' : '等待重新连接' : stale ? '读取失败' : DEMO ? '演示模式' : state.status ? '管理连接正常' : '正在读取');
     const banner = $('connection-banner');
     let message = '';
     if (!secureTransport()) message = '当前并非 HTTPS 连接。真实设备的登录与所有写入均已禁用，请核验设备证书后使用 HTTPS 管理地址。';
     else if (offline) message = '浏览器已离线，数据刷新已暂停。现有数据可能过时；网络恢复后会重新读取，不会自动重发保存操作。';
-    else if (stale) message = '设备状态读取失败：' + state.statusError + (state.lastUpdated ? ' 当前显示上次成功读取的数据（' + timeLabel(state.lastUpdated) + '）。' : ' 尚无有效设备数据。');
+    else if (stale) message = '设备状态读取失败：' + state.statusError + (state.status ? ' 当前显示上次成功读取的数据。' : ' 尚无有效设备数据。');
     else if (state.legacyPending) message = '检测到旧版未结束的配置事务，写入已禁用。请通过原管理界面或可信本地维护通道完成恢复后重新登录。当前页面不会自动确认或重发写入。';
     banner.textContent = message;
     banner.hidden = !message;
@@ -551,8 +594,28 @@
     window.clearTimeout(state.statusTimer);
     state.statusTimer = null;
     if (!canPoll() || !['overview', 'traffic', 'dhcp-clients', 'dhcp-blacklist'].includes(state.view)) return;
-    const delay = state.view === 'traffic' ? TRAFFIC_POLL_MS : POLL_MS;
-    state.statusTimer = window.setTimeout(async () => { await refreshStatus(); scheduleStatus(); }, delay);
+    const delay = ['overview', 'traffic'].includes(state.view) ? LIVE_STATUS_POLL_MS : DHCP_POLL_MS;
+    state.statusTimer = window.setTimeout(async () => {
+      if (canPoll()) await refreshStatus();
+      scheduleStatus();
+    }, delay);
+  }
+
+  function keepLiveScroll(render) {
+    if (state.view !== 'overview' && state.view !== 'traffic') return render();
+    const view = $('view-' + state.view);
+    const positions = [document.scrollingElement, ...all('.table-scroll,.traffic-tabs', view)]
+      .filter(Boolean)
+      .map(node => ({ node, left: node.scrollLeft, top: node.scrollTop }));
+    // Capture after the request, so scrolling while waiting for data is respected.
+    // Restore before the browser paints the updated rows.
+    try { return render(); }
+    finally {
+      positions.forEach(({ node, left, top }) => {
+        if (node.scrollLeft !== left) node.scrollLeft = left;
+        if (node.scrollTop !== top) node.scrollTop = top;
+      });
+    }
   }
 
   async function refreshStatus() {
@@ -573,17 +636,20 @@
           throw new ApiError('INVALID_RESPONSE', '设备返回的 DHCP 客户端状态含有不受支持的状态值，相关快捷操作已暂停。');
         }
         state.status = data;
-        state.lastUpdated = new Date();
         state.statusError = '';
-        renderStatus(data);
-        updateConnection();
+        keepLiveScroll(() => {
+          renderStatus(data);
+          updateConnection();
+        });
       } catch (error) {
         if (epoch !== state.epoch || statusEpoch !== state.statusEpoch || error.code === 'ABORTED') return;
         if (authError(error)) handleError(error);
         else {
           state.statusError = describeError(error);
           if (state.view === 'dhcp-blacklist') updateDhcpClientNameMap(null);
-          state.traffic.rates.clear(); renderRates(); drawCharts(); renderDeviceTraffic(null); renderIPv6Traffic(null); updateConnection();
+          keepLiveScroll(() => {
+            state.traffic.rates.clear(); renderRates(); drawCharts(); renderDeviceTraffic(null); renderIPv6Traffic(null); updateConnection();
+          });
         }
       } finally {
         if (epoch === state.epoch && statusEpoch === state.statusEpoch) {
@@ -604,11 +670,10 @@
     const conn = data.conntrack || {};
     const clients = Array.isArray(data.clients) ? data.clients : [];
     text('header-hostname', data.hostname);
-    text('header-model', data.model);
     text('sidebar-firmware', data.firmware);
     ['hostname', 'model', 'board', 'firmware', 'kernel'].forEach(key => text('status-' + key, data[key]));
     text('status-localtime', formatLocalTime(data.localtime));
-    $('status-localtime').title = '设备时间戳，按浏览器本地时区显示';
+    $('status-localtime').title = '设备时间按当前浏览器的时区显示';
     text('status-load', Array.isArray(data.load) ? data.load.map(value => number(value) === null ? '—' : Number(value).toFixed(2)).join('  /  ') : '—');
     const uptime = number(data.uptime);
     text('metric-uptime', uptime !== null && uptime >= 86400 ? Math.floor(uptime / 86400) + ' 天 ' + Math.floor(uptime % 86400 / 3600) + ' 小时' : formatDuration(data.uptime));
@@ -621,24 +686,24 @@
     $('memory-meter').hidden = !(total > 0 && available !== null);
     if (total > 0 && available !== null) $('memory-meter').value = Math.max(0, Math.min(100, (total - available) / total * 100));
     text('metric-connections', number(conn.count) === null ? '—' : Number(conn.count).toLocaleString('zh-CN'));
-    text('metric-connections-detail', number(conn.max) === null ? '设备未提供上限' : '上限 ' + Number(conn.max).toLocaleString('zh-CN') + ' 条');
-    text('metric-wan', wan.up ? listAddresses(wan.ipv4)[0] || '已连接' : '未连接');
-    text('metric-wan-detail', (str(wan.proto).toUpperCase() || '未知协议') + ' · ' + (wan.up ? '链路已就绪' : '请检查上联'));
+    text('metric-connections-detail', number(conn.max) === null ? '设备未提供上限' : '系统表上限 ' + Number(conn.max).toLocaleString('zh-CN') + ' 条');
+    text('metric-wan', wan.up ? listAddresses(wan.ipv4)[0] || '接口已就绪' : '未连接');
+    text('metric-wan-detail', (str(wan.proto).toUpperCase() || '未知协议') + ' · ' + (wan.up ? '接口已就绪 · 未检测互联网可达性' : '请检查上联'));
     const tag = $('status-wan-state');
-    tag.textContent = wan.up ? '已连接' : '未连接';
+    tag.textContent = wan.up ? '接口已就绪' : '未连接';
     tag.className = 'status-tag ' + (wan.up ? 'is-up' : 'is-down');
     text('status-wan-proto', [str(wan.proto).toUpperCase(), wan.device].filter(Boolean).join(' / '));
     text('status-wan-ipv4', addresses(wan.ipv4));
     text('status-wan-ipv6', addresses(wan.ipv6));
     text('status-wan-uptime', formatDuration(wan.uptime));
     text('status-lan', [addresses(lan.ipv4), lan.device].filter(Boolean).join(' / '));
-    text('status-client-count', clients.length + ' 个租约（不代表全部在线）');
+    text('status-client-count', clients.length + ' 条租约（含可能已离线的设备）');
     text('clients-count', clients.length > 256 ? '前 256 / ' + clients.length : clients.length);
     const body = $('clients-body');
     body.replaceChildren();
     clients.slice(0, 256).forEach(client => {
       const tr = document.createElement('tr');
-      tr.append(cell(client.name || '未命名设备'), cell(client.ip, 'mono'), cell(client.mac, 'mono'), cell(expiry(client.expires)));
+      tr.append(deviceNameCell(client.name || '未命名设备'), cell(client.ip, 'mono'), cell(client.mac, 'mono'), cell(expiry(client.expires)));
       body.append(tr);
     });
     if (!clients.length) emptyRow(body, 4, '设备当前没有客户端租约');
@@ -646,7 +711,6 @@
     sampleTraffic(data);
     renderDeviceTraffic(data.device_traffic, data);
     renderIPv6Traffic(data.device_traffic_ipv6, data);
-    if (['overview', 'traffic', 'dhcp-clients'].includes(state.view)) text('last-updated', '更新于 ' + timeLabel(state.lastUpdated));
   }
 
   function sampleTraffic(data) {
@@ -675,9 +739,9 @@
     state.traffic.device = device;
     const current = rates.get(device);
     if (current) state.traffic.samples.push({ t: now, rx: current.rx, tx: current.tx });
-    state.traffic.samples = state.traffic.samples.filter(sample => sample.t >= now - 300000).slice(-80);
-    state.traffic.note = !device || !interfaces.some(item => item.name === device) ? 'WAN 未提供可匹配的接口计数，无法计算速率。' : current ? '仅显示实际采样区间；空白区域没有有效数据。' : '正在等待下一次连续采样；暂停后不补造历史数据。';
-    if (DEMO) state.traffic.note = '演示曲线（非设备历史） · 每 5 秒更新。';
+    state.traffic.samples = state.traffic.samples.filter(sample => sample.t >= now - 300000).slice(-101);
+    state.traffic.note = !device || !interfaces.some(item => item.name === device) ? '缺少 WAN 接口计数，暂无法计算速率。' : current ? '曲线只显示有效采样，空白不表示零流量。' : '正在等待连续采样，暂停期间的曲线会留空。';
+    if (DEMO) state.traffic.note = '演示曲线（非设备历史） · 每 3 秒更新。';
     const body = $('interfaces-body');
     body.replaceChildren();
     interfaces.forEach(item => {
@@ -745,8 +809,8 @@
   function trafficHeader(table, family = 'ipv4') {
     const labels = [
       '设备名称',
-      family === 'ipv6' ? 'IPV6地址' : 'IPV4地址',
-      'MAC地址', '上行速度', '下行速度', 'TCP/UDP连接数', '今日流量', '在线时长'
+      family === 'ipv6' ? 'IPv6 地址' : 'IPv4 地址',
+      'MAC 地址', '上行速率', '下行速率', 'TCP/UDP 连接数', '今日流量', '在线时长'
     ];
     let header = table && table.querySelector('thead tr');
     if (!header) {
@@ -764,7 +828,10 @@
       });
     }
   }
+  let trafficViewParts = null;
   function initTrafficView() {
+    // Keep the tab panels mounted while live data updates their rows.
+    if (trafficViewParts) return trafficViewParts;
     const view = optionalId('view-traffic');
     if (!view) return null;
     let tabs = trafficTabContainer();
@@ -815,13 +882,6 @@
       ipv6Panel = element('section', 'traffic-tabpanel');
       ipv6Panel.id = 'traffic-ipv6-panel';
       ipv6Panel.setAttribute('data-traffic-panel', 'ipv6');
-      const article = element('article', 'panel');
-      const heading = element('div', 'panel-heading');
-      const title = element('h2', '', 'IPV6流量');
-      const panelNote = element('span', 'panel-note', '仅当前在线设备');
-      heading.append(title, panelNote);
-      article.append(heading);
-      ipv6Panel.append(article);
     }
     if (!interfacePanel) {
       interfacePanel = element('section');
@@ -839,17 +899,15 @@
     });
     existingInterfaceContent.forEach(node => interfacePanel.append(node));
     view.append(devicePanel, ipv6Panel, interfacePanel);
-    const deviceHeading = devicePanel.querySelector('h2');
-    if (deviceHeading) deviceHeading.textContent = 'IPV4流量';
-    all('.traffic-panel .panel-note', view).forEach(note => {
-      if (note.textContent.includes('5 秒')) note.textContent = note.textContent.replace('5 秒', '3 秒');
-    });
 
     const ensureDeviceTable = (panel, family) => {
       let body = trafficBody(family);
       let table = body ? tableForBody(body) : null;
       if (!table) {
         const scroll = element('div', 'table-scroll');
+        scroll.tabIndex = 0;
+        scroll.setAttribute('role', 'region');
+        scroll.setAttribute('aria-label', (family === 'ipv6' ? 'IPv6' : 'IPv4') + ' 流量表格滚动区域');
         table = element('table', 'data-table device-traffic-table');
         const thead = element('thead');
         thead.append(element('tr'));
@@ -888,8 +946,9 @@
     devicePanel.setAttribute('aria-labelledby', deviceTab.id);
     ipv6Panel.setAttribute('aria-labelledby', ipv6Tab.id);
     interfacePanel.setAttribute('aria-labelledby', interfaceTab.id);
-    return { view, tabs, deviceTab, ipv6Tab, interfaceTab, devicePanel, ipv6Panel, interfacePanel,
+    trafficViewParts = { view, tabs, deviceTab, ipv6Tab, interfaceTab, devicePanel, ipv6Panel, interfacePanel,
       ipv4Body: ipv4Table.body, ipv4Note: ipv4Table.note, ipv6Body: ipv6Table.body, ipv6Note: ipv6Table.note };
+    return trafficViewParts;
   }
   function trafficSource(data) {
     if (!data || typeof data !== 'object') return null;
@@ -1147,16 +1206,16 @@
     const sourceAvailable = family === 'ipv6' ? state.traffic.ipv6SourceAvailable : state.traffic.deviceSourceAvailable;
     const body = family === 'ipv6' ? parts.ipv6Body : parts.ipv4Body;
     const count = optionalId('traffic-' + family + '-count');
-    if (count) count.textContent = sourceAvailable ? String(rows.length) : '—';
+    if (count) count.textContent = sourceAvailable ? '当前在线设备:' + rows.length + '个' : '—';
     body.replaceChildren();
     if (!rows.length) {
       const message = state.statusError
         ? '读取失败，设备在线流量表停止更新；没有生成替代数据。'
         : sourceAvailable
-          ? '设备未返回 online=true 的当前在线设备；未显示仅有 DHCP 租约的设备。'
+          ? '本次未观测到符合条件的在线终端。'
           : family === 'ipv6'
-            ? state.traffic.ipv6UnavailableReason || '设备未提供 IPv6 本地客户端来源；未显示 DHCPv6 租约或远端 conntrack 推测。'
-            : '设备未提供 IPv4 在线设备流量字段；未显示 DHCP 租约或接口推测数据。';
+            ? state.traffic.ipv6UnavailableReason || '设备暂未提供可用的本地 IPv6 终端观测数据。'
+            : '设备未提供可用的 IPv4 在线流量数据。';
       emptyRow(body, 8, message);
     } else {
       rows.forEach(row => {
@@ -1165,7 +1224,7 @@
           ? trafficField(row, ['ip', 'ipv6', 'ip_address', 'address'])
           : trafficField(row, ['ip', 'ipv4', 'ip_address', 'address']);
         const mac = trafficField(row, ['mac', 'macaddr', 'mac_address']);
-        const nameCell = cell(trafficDeviceLabel(row));
+        const nameCell = deviceNameCell(trafficDeviceLabel(row));
         const macCell = cell(mac.present ? mac.value : '—', 'mono');
         if (family === 'ipv4' && !DEMO) {
           const nameSource = str(row.name_source);
@@ -1204,15 +1263,15 @@
       message = state.statusError ? '演示数据（非设备）读取失败；没有生成替代数据。'
         : (family === 'ipv6' ? 'IPv6 演示数据（非设备）' : 'IPv4 演示数据（非设备）') + ' · 仅显示 online=true；缺失字段显示“—”。';
     } else if (state.statusError) {
-      message = '读取失败，保留上次成功的在线设备数据；没有生成替代数据。';
+      message = '读取失败，若仍有终端数据，则来自上一次成功读取。';
     } else if (rows.length) {
-      message = '仅显示后端明确返回 online=true 的当前在线设备；缺失或不可用字段显示“—”。';
+      message = '仅显示路由器已观测到的在线终端。速率、今日流量或在线时长无可靠数据时显示“—”。';
     } else if (sourceAvailable) {
-      message = '设备流量数据已读取，但没有 online=true 的行；仅有 DHCP 租约的设备不会显示。';
+      message = '本次未观测到符合条件的在线终端；仅有 DHCP 租约的设备不会列入。';
     } else {
       message = family === 'ipv6'
-        ? state.traffic.ipv6UnavailableReason || '设备未确认权威的本地 IPv6 客户端数据源；不把远端 conntrack 端点显示为 LAN 设备。'
-        : '设备未返回 IPv4 在线流量字段；在线状态、速度、连接数和日流量范围未知。';
+        ? state.traffic.ipv6UnavailableReason || '设备暂无法确认本地 IPv6 终端；只有 DHCPv6 租约或远端连接记录的设备不列入。'
+        : '设备暂未提供 IPv4 在线流量数据，无法判断终端状态。';
     }
     note.textContent = message;
   }
@@ -1223,7 +1282,7 @@
   function renderRates() {
     const rate = state.traffic.rates.get(state.traffic.device);
     all('[data-rate]').forEach(node => { node.textContent = formatRate(rate && rate[node.dataset.rate]); });
-    all('[data-chart-note]').forEach(node => { node.textContent = state.statusError ? '读取失败，曲线停止更新；没有生成替代数据。' : state.traffic.note || '正在等待连续采样，不会填充历史数据。'; });
+    all('[data-chart-note]').forEach(node => { node.textContent = state.statusError ? '读取失败，保留已有曲线；速率暂停更新。' : state.traffic.note || '正在等待两次有效采样。'; });
   }
 
   function svgNode(name, attributes = {}, content) {
@@ -1291,17 +1350,21 @@
     if (demoStore) return demoStore;
     demoStore = {
       started: Date.now(), session: { authenticated: true, needs_password: false, csrf: 'demo-only-not-a-device-token', timeout: 900 },
-        network: { wan: { proto: 'dhcp', username: '', password_set: false, ipaddr: '', netmask: '', gateway: '', macaddr: '02:11:22:33:44:50', dns: ['223.5.5.5', '1.1.1.1'], peerdns: true }, lan: { ipaddr: '192.168.8.1', netmask: '255.255.255.0', macaddr: '02:11:22:33:44:51' } },
+        network: { wan: { proto: 'dhcp', mtu: null, redial_enabled: false, redial_time: '04:30', username: '', password_set: false, ipaddr: '', netmask: '', gateway: '', macaddr: '02:11:22:33:44:50', dns: ['223.5.5.5', '1.1.1.1'], peerdns: true }, lan: { ipaddr: '192.168.8.1', netmask: '255.255.255.0', macaddr: '02:11:22:33:44:51' } },
        vlan: { ports: [
          { id: 'lan1', enabled: true, vid: 1, ipaddr: '192.168.8.1', netmask: '255.255.255.0', macaddr: '02:11:22:33:44:51' },
           { id: 'lan2', enabled: true, vid: 3, ipaddr: '192.168.9.1', netmask: '255.255.255.0', macaddr: '02:11:22:33:44:52' },
          { id: 'wan', enabled: true, vid: 2, ipaddr: '', netmask: '', macaddr: '02:11:22:33:44:53' }
        ] },
          ipv6: { wan: { enabled: true, interface: 'wan6', mode: 'dhcpv6', prefix: 'auto', duid: 'default', ipaddr: '', prefixlen: '', gateway: '', dns: [] }, lan: { enabled: true, mode: 'stateful', type: 'auto', interface: 'lan', prefix: 'auto', ipaddr: '', ra_bind: '', dns: [] } },
-          dns: { enabled: false, primary: '223.5.5.5', secondary: '1.1.1.1', block_aaaa: false, mode: 'udp', force_proxy: false, serve_expired: false, upstream_port: 6053, cache_size: 150, rules: [], overrides: [] },
+          dns: { enabled: false, primary: '223.5.5.5', secondary: '1.1.1.1', block_aaaa: false,
+            dualstack: false, intercept: false, mode: 'udp', force_proxy: false, serve_expired: false,
+            upstream_port: 6053, cache_size: 1500, rules: [], overrides: [],
+            blacklist_urls: [], whitelist_urls: [], blacklist_subscriptions: [], whitelist_subscriptions: [],
+            blacklist_domains: [], whitelist_domains: [] },
         routes: {
          ipv4: [{ protocol: 'static', target: '192.168.20.0', mask: '255.255.255.0', distance: '1', metric: '0', gateway: '192.168.8.2', interface: 'lan' }],
-         ipv6: [],
+         ipv6: [{ protocol: 'ra', target: '2001:db8:1234:5678::', mask: '64', distance: '1', metric: '1024', gateway: 'fe80::a2b3:4cff:fe5d:6e7f', interface: 'wan6' }],
          routes: [{ id: 'demo_route_1', family: 'ipv4', target: '192.168.20.0', mask: '255.255.255.0', gateway: '192.168.8.2', metric: 0, interface: 'lan', enabled: true }]
        },
        wifi: { combined: [], radios: [
@@ -1332,7 +1395,7 @@
        dhcp: {
          start: 100, limit: 100, leasetime: '12h', disabled: false,
           leases: [{ id: 'demo_lease_1', name: 'Home-NAS', mac: '24:5E:BE:82:41:A0', ip: '192.168.8.10', netmask: '', disabled: false, dns: [] }],
-         servers: [{ id: 'lan_server', interface: 'lan', ipaddr: '192.168.8.1', netmask: '255.255.255.0', gateway: '192.168.8.1', dns: ['192.168.8.1'], start: 100, limit: 100, leasetime: '12h', disabled: false }],
+         servers: [{ id: 'lan_server', name: 'DHCP_1', interface: 'lan', ipaddr: '192.168.8.1', netmask: '255.255.255.0', gateway: '192.168.8.1', dns: ['192.168.8.1'], start: 100, limit: 100, leasetime: '12h', disabled: false }],
          blacklist: { ipv4: [], ipv6: [] }
        },
       firewall: { enabled: true, flow_offloading: true, flow_offloading_hw: false, wan_input: 'DROP', wan_forward: 'REJECT' },
@@ -1459,19 +1522,27 @@
     }
     if (method === 'POST' && action === 'dns') {
       const before = clone(store.dns);
-      const next = clone(payload);
+      const next = { ...before, ...clone(payload), upstream_port: 6053 };
+      DNS_LISTS.forEach(list => {
+        const key = list + '_subscriptions';
+        next[key] = next[key].map(row => ({ ...row, count: null, updated_at: null }));
+        next[list + '_urls'] = next[key].filter(row => row.enabled).map(row => row.url);
+      });
       if (!next.enabled) {
         next.mode = 'udp'; next.force_proxy = false; next.serve_expired = false;
-        next.primary = ''; next.secondary = '';
+        next.primary = ''; next.secondary = ''; next.upstreams = [];
       }
-      if (next.mode === 'udp') next.rules = clone(before.rules);
+      if (next.mode === 'udp') {
+        next.intercept = false;
+        next.rules = clone(before.rules);
+      }
       store.dns = next;
       return { applied: true };
     }
     if (method === 'POST' && (action === 'network' || action === 'wifi')) {
       const before = clone(store[action]);
       if (action === 'network') {
-        const wan = payload.wan;
+        const wan = { ...before.wan, ...payload.wan };
         store.network = { ...before, ...clone(payload), wan: { ...wan, password_set: wan.password_clear ? false : Boolean(wan.password) || before.wan.password_set } };
         delete store.network.wan.password; delete store.network.wan.password_clear;
       } else {
@@ -1565,7 +1636,7 @@
     }
     if (method === 'POST' && ['vlan', 'ipv6', 'routes', 'dhcp'].includes(action)) {
       if (action === 'routes') {
-        const ipv4 = []; const ipv6 = [];
+        const ipv4 = []; const ipv6 = store.routes.ipv6.filter(route => route.protocol === 'ra');
         const configured = payload.routes.map((route, index) => ({ ...route, id: route.id || 'demo_route_' + (index + 1) }));
         payload.routes.forEach(route => {
           if (!route.enabled) return;
@@ -1574,8 +1645,22 @@
         });
         store.routes = { ipv4, ipv6, routes: configured };
       } else if (action === 'dhcp') {
+        const previous = store.dhcp;
         store.dhcp = clone(payload);
-        store.dhcp.leases.forEach((lease, index) => { if (!lease.id) lease.id = 'demo_lease_' + (index + 1); });
+        const ids = new Set(store.dhcp.leases.map(lease => lease.id));
+        let nextId = 1;
+        store.dhcp.leases.forEach(lease => {
+          if (!lease.id) {
+            while (ids.has('demo_lease_' + nextId)) nextId++;
+            lease.id = 'demo_lease_' + nextId++;
+            ids.add(lease.id);
+          }
+          if (!Array.isArray(lease.dns)) lease.dns = clone(previous.leases.find(item => item.id === lease.id)?.dns || []);
+        });
+        store.dhcp.servers.forEach(server => {
+          if (!server.id) server.id = 'demo_' + server.interface;
+          if (!Array.isArray(server.dns)) server.dns = clone(previous.servers.find(item => item.interface === server.interface)?.dns || []);
+        });
         const lan = payload.servers.find(server => ['lan', 'br-lan'].includes(server.interface));
         if (lan && validIPv4(lan.ipaddr) && validMask(lan.netmask)) {
           store.network.lan.ipaddr = lan.ipaddr;
@@ -1671,7 +1756,7 @@
       const form = configForm(key);
       if (!form) return;
       const unavailable = blocked || !state.ready.has(key);
-      all('input,select,button', form).forEach(control => { control.disabled = unavailable; });
+      all('input,select,textarea,button', form).forEach(control => { control.disabled = unavailable; });
       form.setAttribute('aria-busy', state.writing ? 'true' : 'false');
     });
     setVlanTab(state.vlanTab);
@@ -1681,11 +1766,11 @@
     state.dhcpServerRows.forEach(server => {
       const unavailable = blocked || !state.ready.has('dhcp') || server !== state.dhcpActiveServer;
       all('input,select,button', server.panel).forEach(control => { control.disabled = unavailable; });
+      updateDnsAddressList(server.dns.id, unavailable);
     });
     all('input,button', $('password-form')).forEach(control => { control.disabled = blocked; });
     all('input,button', $('reboot-form')).forEach(control => { control.disabled = blocked; });
     $('logout-button').disabled = state.writing || state.dialogOpen;
-    $('refresh-button').disabled = state.writing || state.dialogOpen || state.viewLoading || state.rebooting;
     if (state.ready.has('network')) updateWANControls(blocked || !state.ready.has('network'));
     if (state.ready.has('wifi')) updateWifiControls(blocked || !state.ready.has('wifi'));
     if (state.ready.has('ipv6')) updateIPv6Controls(blocked || !state.ready.has('ipv6'));
@@ -1699,8 +1784,9 @@
     syncWolControls();
     if (!state.wifiRows.length) $('wifi-save').disabled = true;
   }
-  function markDirty(key) {
+  function markDirty(key, scope = 'settings') {
     if (!state.ready.has(key) || state.writing) return;
+    if (key === 'dns') state.dnsDirty.add(scope);
     state.dirty.add(key);
     updateDirty(key);
     if (key === 'wifi') updateWifiControls();
@@ -1708,6 +1794,18 @@
   function updateDirty(key) {
     const form = configForm(key);
     if (!form) return;
+    if (key === 'dns') {
+      for (const scope of ['settings', 'lists']) {
+        const bar = optionalId('dns-panel-' + scope)?.querySelector('.save-bar');
+        const note = bar?.querySelector('p');
+        if (!note) continue;
+        const dirty = state.dirty.has(key) && state.dnsDirty.has(scope);
+        if (!note.dataset.defaultText) note.dataset.defaultText = note.textContent;
+        bar.classList.toggle('has-changes', dirty);
+        note.textContent = (dirty ? modeText('有尚未写入设备的更改。', '有尚未保存到本页内存的演示更改。') : '') + note.dataset.defaultText;
+      }
+      return;
+    }
     const bar = form.querySelector('.save-bar');
     if (!bar) return;
     const note = bar.querySelector('p');
@@ -1727,12 +1825,14 @@
     if (!optionalId('view-' + view)) return;
     if (state.rebooting) { flash(modeText('设备正在重启。请等待启动完成，再点击“重新连接管理界面”。', '本地演示已模拟重启，未操作设备；请点击“重新打开本地演示”。'), 'warning'); return; }
     if (view === state.view && !options.initial) {
+      showNavGroup(view, options.fromGroup);
       if (view === 'nat') setNatSubview(options.natSubview || state.natSubview);
       scrollPageTop();
+      if (!options.fromGroup) $('page-title').focus({ preventScroll: true });
       return;
     }
-    if (view === 'nat' && options.natSubview) state.natSubview = options.natSubview;
     if (state.writing) { flash(modeText('正在写入设备，请等待结果后再切换页面。', '正在保存本页内存中的演示更改，请等待结果；不会写入设备。'), 'warning'); return; }
+    if (view === 'nat') state.natSubview = options.natSubview || 'rules';
     abortReadRequests();
     const epoch = state.epoch;
     const viewEpoch = state.viewEpoch;
@@ -1747,11 +1847,25 @@
     }
     if (epoch !== state.epoch || !state.session || !state.session.authenticated) return;
     state.view = view;
+    showNavGroup(view, options.fromGroup);
     state.viewEpoch++;
     if (state.viewController) state.viewController.abort();
     state.viewLoading = false;
     $('view-loading').hidden = true;
     Object.keys(PAGES).forEach(key => { $('view-' + key).hidden = key !== view; });
+    if (view === 'dns') setDnsTab('settings');
+    if (view === 'network') setNetworkTab('wan');
+    if (view === 'traffic') setTrafficTab('ipv4');
+    if (view === 'routes') setRoutesTab('ipv4');
+    if (view === 'dhcp-blacklist') setDhcpBlacklistTab('ipv4');
+    if (view === 'dhcp') setDhcpServerTab(state.dhcpServerRows[0]);
+    if (view === 'vlan') setVlanTab('wan');
+    if (view === 'ipv6') setIPv6Tab('wan');
+    if (view === 'wifi') {
+      state.wifiTab = '';
+      const firstRadio = state.wifiRows[0];
+      if (firstRadio) setWifiBandTab(firstRadio.original.id);
+    }
     scrollPageTop();
     if (['vlan', 'ipv6', 'routes'].includes(view)) $('view-' + view).setAttribute('aria-label', PAGES[view][0]);
     all('[data-view]').forEach(button => {
@@ -1764,11 +1878,11 @@
     text('breadcrumb-page', PAGES[view][0]);
     text('page-description', DEMO && view === 'reboot' ? '本地演示：仅模拟重启与退出演示会话，不会操作设备。' : PAGES[view][1]);
     if (view === 'nat') setNatSubview(state.natSubview);
-    text('last-updated', ['overview', 'traffic'].includes(view) ? state.lastUpdated ? '更新于 ' + timeLabel(state.lastUpdated) : '尚未读取' : view === 'reboot' ? '维护操作' : '正在读取…');
-    document.title = PAGES[view][0] + ' · R3G Lite';
-    $('app-shell').classList.remove('nav-open');
-    $('menu-toggle').setAttribute('aria-expanded', 'false');
-    if (!options.initial) { $('notice').hidden = true; $('page-title').focus({ preventScroll: true }); }
+    else document.title = PAGES[view][0] + ' · VenCI（闻西）';
+    if (!options.initial) {
+      $('notice').hidden = true;
+      if (!options.fromGroup) $('page-title').focus({ preventScroll: true });
+    }
     window.clearTimeout(state.statusTimer);
     window.clearTimeout(state.logsTimer);
     if (CONFIG_VIEWS.includes(view)) await loadConfiguration(view);
@@ -1863,7 +1977,7 @@
   function ntpPresetControl() {
     const view = viewNode('system');
     if (!view) return null;
-    return ['ntp-preset', 'ntp-server-preset', 'ntp-server-select', 'ntp-preset-server', 'ntp-server-choice', 'ntp-server', 'ntp-mode'].map(optionalId).find(node =>
+    return ['ntp-preset', 'ntp-server-preset', 'ntp-server-select', 'ntp-preset-server', 'ntp-server-choice', 'ntp-server'].map(optionalId).find(node =>
       node && node.tagName === 'select' &&
       node && view.querySelector('[id="' + node.id + '"]')) ||
       view.querySelector('[data-ntp-preset]');
@@ -1893,7 +2007,7 @@
   }
   function isNtpControl(control) {
     return Boolean(control && (control.dataset.ntpField || NTP_FIELD_BY_ID[control.id] ||
-      ['ntp-preset', 'ntp-server-preset', 'ntp-mode'].includes(control.id) ||
+      ['ntp-preset', 'ntp-server-preset'].includes(control.id) ||
       control.hasAttribute('data-ntp-preset') || control.hasAttribute('data-ntp-save') ||
       control.hasAttribute('data-ntp-sync') || ntpSaveButtons().includes(control) || ntpSyncButtons().includes(control)));
   }
@@ -1921,20 +2035,6 @@
     if (!view) return null;
     return view.querySelector('[data-ntp-bind]') || optionalId('ntp-bind-note') || optionalId('ntp-scope');
   }
-  function updateNtpModePanels() {
-    const mode = optionalId('ntp-mode');
-    const builtin = optionalId('ntp-builtin-config');
-    const manual = optionalId('ntp-manual-config');
-    const custom = state.ntpPreset === 'custom' || Boolean(mode && mode.value === 'manual');
-    /*
-     * The custom address row lives in the same NTP panel as the preset
-     * selector.  Hiding that parent panel for custom would hide the only
-     * editable address as well; the row itself is toggled by
-     * updateNtpControls().
-     */
-    if (builtin) builtin.hidden = false;
-    if (manual) manual.hidden = !custom;
-  }
   function setNtpControl(control, value) {
     if (control.type === 'checkbox') control.checked = Boolean(value);
     else if (Array.isArray(value)) control.value = value.map(item => {
@@ -1953,8 +2053,6 @@
     ntpSyncButtons().forEach(button => { button.disabled = disabled; });
     const preset = ntpPresetControl();
     if (preset) preset.disabled = disabled;
-    const mode = optionalId('ntp-mode');
-    if (mode) mode.disabled = disabled;
     const lanOnly = optionalId('ntp-server-lan-only');
     if (lanOnly) { lanOnly.checked = true; lanOnly.disabled = true; }
     ntpManualControls().forEach(control => {
@@ -2004,16 +2102,14 @@
         const match = NTP_PRESETS.find(([value, address]) => value !== 'custom' && servers.length === 1 && servers[0] === address);
         state.ntpPreset = match ? match[0] : 'custom';
         preset.value = state.ntpPreset;
-        const mode = optionalId('ntp-mode');
-        if (mode) mode.value = state.ntpPreset === 'custom' ? 'manual' : 'builtin';
         ntpApplyPreset(state.ntpPreset, false);
       }
     }
     hideNtpIntervalControls();
     const schedule = ntpScheduleNote();
-    if (schedule) schedule.textContent = '设备使用 BusyBox sysntpd 自动调度；本界面不暴露自定义同步间隔。';
+    if (schedule) schedule.textContent = '自动对时由设备内置服务调度，页面暂不能设置对时间隔。';
     const bind = ntpBindNote();
-    if (bind) bind.textContent = DEMO ? '本地演示仅展示 LAN 绑定说明；设备实际监听与同步状态未验证。' : 'NTP 服务器只绑定 LAN；设备实际监听与同步状态未验证。';
+    if (bind) bind.textContent = DEMO ? '本地演示仅展示 LAN 绑定说明；设备实际监听与同步状态未验证。' : '本机授时仅绑定管理 LAN；实际监听和同步状态需单独核实。';
     const iface = optionalId('ntp-interface');
     if (iface) {
       iface.replaceChildren();
@@ -2021,7 +2117,6 @@
       option(iface, 'lan', 'LAN（lan）');
       iface.value = ntpField(data, 'interface') || '';
     }
-    updateNtpModePanels();
     updateNtpControls(Boolean(writeBlocked()));
   }
   function ntpServerList(value) {
@@ -2082,9 +2177,6 @@
     const preset = NTP_PRESETS.find(item => item[0] === value);
     if (!preset) return;
     state.ntpPreset = value;
-    const mode = optionalId('ntp-mode');
-    if (mode) mode.value = value === 'custom' ? 'manual' : 'builtin';
-    updateNtpModePanels();
     updateNtpControls(Boolean(writeBlocked()));
     if (focus) markDirty('system');
   }
@@ -2109,7 +2201,7 @@
       const result = await api('ntp', { method: 'POST', body: payload });
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || state.view !== 'system') return false;
       requireApplied(result);
-      flash(DEMO ? '演示 NTP 配置已保存到本页内存，未写入真实设备。' : 'NTP 配置已保存到设备；实际对时状态仍需单独核验。', 'success');
+      flash(DEMO ? '演示 NTP 配置已保存到本页内存，未写入真实设备。' : 'NTP 设置已保存，可用“立即对时”检查。', 'success');
       state.config.ntp = { ...state.config.ntp, ...clone(payload) };
       return true;
     } catch (error) {
@@ -2142,9 +2234,9 @@
       const result = await api(action, { method: 'POST', body: {} });
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || state.view !== 'system') return false;
       if (!result || result.synced !== true) {
-        throw new ApiError('NTP_SYNC_FAILED', '设备未确认真实对时命令成功，不会显示成功，也不会自动重试。');
+        throw new ApiError('NTP_SYNC_FAILED', '设备未确认本次对时成功。请先核对服务器地址、DNS 与网络；不会自动重试。');
       }
-      flash(DEMO ? '演示对时已记录到本页内存，未执行真实设备命令。' : '设备已确认立即对时命令成功。', 'success');
+      flash(DEMO ? '演示对时已记录到本页内存，未执行真实设备命令。' : '设备确认本次对时命令执行成功。', 'success');
       return true;
     } catch (error) {
       if (epoch === state.epoch && viewEpoch === state.viewEpoch) handleError(error, '立即对时失败，未自动重试');
@@ -2282,7 +2374,7 @@
     if (!table) return null;
     const head = table.querySelector('thead tr');
     if (head && !head.children.length) {
-      ['设备名称', 'IP地址', 'MAC地址', '接口', '绑定类型', '操作'].forEach(label => {
+      ['设备名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作'].forEach(label => {
         const th = element('th', '', label); th.scope = 'col'; head.append(th);
       });
     }
@@ -2334,46 +2426,52 @@
     select.value = requireChoice ? '' : state.arpInterfaces.includes(selected) ? selected : state.arpInterfaces[0] || '';
   }
   function clearArpEditor(show = false, requireInterface = false) {
+    const editor = optionalId('arp-entry-editor');
+    const previous = state.arpEditing;
+    if (previous && editor) {
+      editor.replaceChildren(...previous.tr.children);
+      previous.tr.classList.remove('inline-entry-editor');
+      updateArpRow(previous);
+    }
     state.arpEditing = null;
     state.arpRequireInterface = Boolean(requireInterface);
-    const editor = optionalId('arp-entry-editor');
     if (editor) editor.hidden = !show;
     ['arp-entry-name', 'arp-entry-ip', 'arp-entry-mac'].forEach(id => {
       const control = arpEditorControl(id); if (control) control.value = '';
     });
     populateArpInterfaces('', state.arpRequireInterface);
     const mode = arpModeControl(); if (mode) mode.value = state.arpMode;
-    const stateNode = optionalId('arp-entry-state'); if (stateNode) stateNode.textContent = '新增条目';
-    const save = arpEditorControl('arp-entry-save'); if (save) save.textContent = '加入列表';
+    const save = arpEditorControl('arp-entry-save'); if (save) setRowIcon(save, '加入列表');
   }
   function editArpRow(row) {
+    if (writeBlocked() || !state.arpAvailable || !state.ready.has('arp') || !state.arpRows.includes(row)) return;
+    const editor = optionalId('arp-entry-editor');
+    if (!editor || !canOpenInlineEditor('arp')) return;
     state.arpEditing = row;
     state.arpRequireInterface = false;
-    const editor = optionalId('arp-entry-editor');
-    if (editor) editor.hidden = false;
+    row.tr.replaceChildren(...editor.children);
+    row.tr.classList.add('inline-entry-editor');
     const entry = row.entry;
     const name = arpEditorControl('arp-entry-name'); if (name) name.value = entry.name;
     const ip = arpEditorControl('arp-entry-ip'); if (ip) ip.value = entry.ip;
     const mac = arpEditorControl('arp-entry-mac'); if (mac) mac.value = entry.mac;
     populateArpInterfaces(entry.interface);
     const mode = arpModeControl(); if (mode) mode.value = entry.mode;
-    const stateNode = optionalId('arp-entry-state'); if (stateNode) stateNode.textContent = '编辑条目';
-    const save = arpEditorControl('arp-entry-save'); if (save) save.textContent = '更新条目';
+    const save = arpEditorControl('arp-entry-save'); if (save) setRowIcon(save, '更新条目');
     if (name) name.focus();
   }
   function updateArpRow(row) {
     const entry = row.entry;
     row.tr.replaceChildren(
-          cell(entry.name, 'arp-device-name'), cell(entry.ip, 'mono'), cell(entry.mac, 'mono'),
+      deviceNameCell(entry.name, 'arp-device-name'), cell(entry.ip, 'mono'), cell(entry.mac, 'mono'),
       cell(arpInterfaceLabel(entry.interface)), cell(entry.mode === 'unique' ? '唯一' : '普通')
     );
     const actions = element('td');
     const actionGroup = element('div', 'arp-row-actions');
     const toggle = makeStatusToggle(entry.enabled, (entry.enabled ? '停用' : '启用') + ' ARP 绑定 ' + entry.ip);
-    toggle.textContent = entry.enabled ? '停用' : '启用';
     toggle.classList.toggle('is-disabled', !entry.enabled);
     toggle.setAttribute('data-arp-action', 'toggle');
-    toggle.title = (row.persisted ? '当前配置' : '未保存草稿') + (entry.enabled ? '已启用' : '已停用') +
+    toggle.title = (entry.enabled ? '停用' : '启用') + ' · ' + (row.persisted ? '当前配置' : '未保存草稿') + (entry.enabled ? '已启用' : '已停用') +
       '；' + (row.persisted ? '点击后立即提交此绑定状态。' : '点击只改草稿，保存后生效。') +
       '不代表邻居可达状态。';
     toggle.addEventListener('click', () => {
@@ -2462,6 +2560,7 @@
   function renderArp(data) {
     const view = arpViewNode();
     if (!view) return;
+    clearArpEditor();
     const backendInterfaces = arpBackendInterfaces(data);
     state.arpInterfaces = state.arpVlanInterfaces.filter(value => backendInterfaces.includes(value));
     state.arpAvailable = arpCapabilityAvailable(data) && state.arpInterfaces.length > 0;
@@ -2469,9 +2568,9 @@
     const unavailable = optionalId('arp-capability-notice') || view.querySelector('[data-arp-unavailable]');
     if (unavailable) {
       unavailable.textContent = state.arpAvailable
-        ? 'ARP 绑定能力已读取。唯一模式只表示一对一配置策略，不是 ARP 防欺骗。'
+        ? 'ARP 绑定为路由器设置固定的 IPv4 与 MAC 对应关系，不提供全网 ARP 防护。'
         : (arpCapabilityAvailable(data) && !state.arpInterfaces.length
-          ? '端口VLAN没有与设备 ARP 能力交集的 LAN 接口，添加与保存已禁用。'
+          ? '没有可用于 ARP 绑定的 LAN 接口，请检查端口VLAN设置。'
           : (DEMO ? '本地演示未提供可用 ARP 能力；不会操作真实设备。' : arpReason(data)));
       unavailable.hidden = false;
     }
@@ -2484,11 +2583,11 @@
       if (state.arpAvailable) (data.entries || []).forEach(entry => appendArpRow(entry, true));
       if (!state.arpRows.length) emptyRow(body, 6, state.arpAvailable ? '尚未添加 ARP 绑定。' : 'ARP 绑定不可用，未生成替代条目。');
     }
-    updateArpCount(); clearArpEditor();
+    updateArpCount();
     const help = optionalId('arp-save-help');
     if (help) help.textContent = state.arpAvailable
-      ? '已保存绑定的启用/停用与删除会立即应用；新增/编辑仍由“保存”提交。不表示邻居可达或在线。'
-      : 'ARP 绑定能力或端口VLAN接口未确认；保存与添加保持禁用。';
+      ? '启用或停用已保存绑定会立即提交，删除须确认。新增和编辑点击“保存”应用。'
+      : '暂不可添加或保存，请先确认可用的 LAN 接口。';
     syncArpControls();
   }
   async function readArpSnapshot(signal = undefined) {
@@ -2538,23 +2637,34 @@
         (row.entry.id === id || row.entry.name === name || row.entry.interface + '|' + row.entry.ip === iface + '|' + ip));
       fail(!duplicate, 'ARP 绑定的 ID、设备名称或接口/IP 已存在。');
       if (mode === 'unique') {
-        fail(!state.arpRows.some(row => row !== state.arpEditing && row.entry.ip === ip), '唯一模式下 IPv4 地址不能重复。');
-        fail(!state.arpRows.some(row => row !== state.arpEditing && row.entry.mac.toUpperCase() === mac), '唯一模式下 MAC 地址不能重复。');
+        const others = state.arpRows.filter(row => row !== state.arpEditing).map(row => row.entry);
+        fail(new Set([ip, ...others.map(item => item.ip)]).size === others.length + 1, '唯一模式下 IPv4 地址不能重复。');
+        fail(new Set([mac, ...others.map(item => item.mac.toUpperCase())]).size === others.length + 1, '唯一模式下 MAC 地址不能重复。');
       }
+      const edited = state.arpEditing;
       if (state.arpEditing) {
-        state.arpEditing.entry = entry; updateArpRow(state.arpEditing);
+        state.arpEditing.entry = entry;
       } else {
         if (state.arpRows.length >= MAX_ARP_ENTRIES) { flash('ARP 绑定最多 64 条。', 'warning'); return; }
         appendArpRow(entry);
       }
-      state.arpMode = mode; markDirty('arp'); updateArpCount(); clearArpEditor(); syncArpControls();
+      state.arpMode = mode;
+      clearArpEditor();
+      state.arpRows.forEach(row => { row.entry.mode = mode; updateArpRow(row); });
+      markDirty('arp'); updateArpCount(); syncArpControls();
+      if (edited) edited.tr.querySelector('[data-arp-action="edit"]')?.focus({ preventScroll: true });
+      else arpAddButtons()[0]?.focus({ preventScroll: true });
     } catch (error) { flash(error.message, 'error'); }
   }
   function bindArpControls() {
     arpAddButtons().forEach(button => {
       if (button.hasAttribute('data-arp-bound')) return;
       button.setAttribute('data-arp-bound', '1');
-      button.addEventListener('click', () => { if (!writeBlocked() && state.arpAvailable) clearArpEditor(true); });
+      button.addEventListener('click', () => {
+        if (writeBlocked() || !state.arpAvailable || state.arpRows.length >= MAX_ARP_ENTRIES || !canOpenInlineEditor('arp')) return;
+        clearArpEditor(true);
+        arpEditorControl('arp-entry-name')?.focus();
+      });
     });
     const stage = arpEditorControl('arp-entry-save');
     if (stage && !stage.hasAttribute('data-arp-bound')) {
@@ -2562,15 +2672,12 @@
     }
     const cancel = arpEditorControl('arp-entry-cancel');
     if (cancel && !cancel.hasAttribute('data-arp-bound')) {
-      cancel.setAttribute('data-arp-bound', '1'); cancel.addEventListener('click', () => clearArpEditor(false));
-    }
-    const mode = arpModeControl();
-    if (mode && !mode.hasAttribute('data-arp-bound')) {
-      mode.setAttribute('data-arp-bound', '1');
-      mode.addEventListener('change', () => {
-        state.arpMode = mode.value;
-        state.arpRows.forEach(row => { row.entry.mode = state.arpMode; updateArpRow(row); });
-        if (state.ready.has('arp')) markDirty('arp');
+      setRowIcon(cancel, '取消');
+      cancel.setAttribute('data-arp-bound', '1'); cancel.addEventListener('click', () => {
+        const edited = state.arpEditing;
+        clearArpEditor();
+        if (edited) edited.tr.querySelector('[data-arp-action="edit"]')?.focus({ preventScroll: true });
+        else arpAddButtons()[0]?.focus({ preventScroll: true });
       });
     }
     arpSaveButtons().forEach(button => {
@@ -2581,12 +2688,9 @@
         void saveConfiguration({ preventDefault() {} }, 'arp');
       });
     });
-    ['arp-entry-name', 'arp-entry-ip', 'arp-entry-mac', 'arp-entry-interface'].forEach(id => {
+    ['arp-entry-name', 'arp-entry-ip', 'arp-entry-mac', 'arp-entry-interface', 'arp-binding-type'].forEach(id => {
       const control = arpEditorControl(id);
-      if (control && !control.hasAttribute('data-arp-bound')) {
-        control.setAttribute('data-arp-bound', '1');
-        control.addEventListener('input', () => {});
-      }
+      if (control) control.setAttribute('data-inline-field', '');
     });
   }
   function collectArp() {
@@ -2983,18 +3087,6 @@
     }
     return str(control.value).trim().toUpperCase();
   }
-  function wolSetSelection(mac) {
-    state.wolSelectedMac = str(mac).trim().toUpperCase();
-    const control = wolTargetControl();
-    if (control) {
-      if (control.tagName === 'select') {
-        control.value = state.wolSelectedMac;
-      } else {
-        control.value = state.wolSelectedMac;
-      }
-    }
-    syncWolControls();
-  }
   function wolDeviceName(row) {
     return str(row.name || row.hostname || row.device_name || row.label) || '—';
   }
@@ -3020,7 +3112,7 @@
     const header = table && table.querySelector('thead tr');
     if (!header) return;
     header.replaceChildren();
-    ['设备名称', 'MAC地址', '接口', '在线状态', '操作'].forEach(label => {
+    ['设备名称', 'MAC 地址', '接口', '在线状态', '操作'].forEach(label => {
       const th = element('th', '', label);
       th.scope = 'col';
       header.append(th);
@@ -3046,24 +3138,23 @@
       wolHeader(body);
       body.replaceChildren();
       if (!devices.length) {
-        emptyRow(body, 5, state.wolAvailable ? '设备未返回 DHCP 静态分配设备。' : '网络唤醒不可用，未显示替代设备。');
+        emptyRow(body, 5, state.wolAvailable ? '暂无可唤醒的设备。请先在 LAN 1 添加并启用 DHCP 静态分配。' : '暂无法发送网络唤醒请求。');
       } else {
         devices.forEach(row => {
           const tr = document.createElement('tr');
           const mac = wolDeviceMac(row);
-            const select = element('button', 'button button-small', '立即唤醒');
-           select.type = 'button';
-           select.setAttribute('data-wol-action', 'wake');
-           select.setAttribute('data-wol-select', mac);
-           select.setAttribute('data-wol-mac', mac);
-           select.setAttribute('data-wol-id', wolDeviceId(row));
-           select.disabled = !validMac(mac) || !state.wolAvailable;
-           select.addEventListener('click', () => { wolSetSelection(mac); void sendWol(); });
-           tr.setAttribute('data-wol-id', wolDeviceId(row));
-           const action = element('td');
-           action.append(select);
-            tr.append(cell(wolDeviceName(row)), cell(mac || '—', 'mono'),
-               cell(wolDeviceInterface(row), 'mono'), cell(wolOnlineLabel(row)), action);
+          const wake = element('button', 'button button-small', '立即唤醒');
+          wake.type = 'button';
+          wake.setAttribute('data-wol-action', 'wake');
+          wake.setAttribute('data-wol-mac', mac);
+          wake.setAttribute('data-wol-id', wolDeviceId(row));
+          wake.disabled = !validMac(mac) || !state.wolAvailable;
+          wake.addEventListener('click', () => sendWol(mac));
+          tr.setAttribute('data-wol-id', wolDeviceId(row));
+          const action = element('td');
+          action.append(wake);
+          tr.append(deviceNameCell(wolDeviceName(row)), cell(mac || '—', 'mono'),
+            cell(wolDeviceInterface(row), 'mono'), cell(wolOnlineLabel(row)), action);
           body.append(tr);
         });
       }
@@ -3087,7 +3178,7 @@
     }
     const status = wolNode(['wol-status', 'wol-result'], '[data-wol-status]');
     if (status && !status.textContent) status.textContent = state.wolAvailable
-      ? '仅可向设备返回的已知 MAC 地址发送 Wake-on-LAN。'
+      ? '只可向上方列表中的 MAC 地址发送唤醒包。'
       : wolReason(data);
     syncWolControls();
   }
@@ -3096,7 +3187,7 @@
     const disabled = blocked || !state.wolReady || !state.wolAvailable || state.wolSending || !validMac(wolCurrentMac());
     wolSendButtons().forEach(button => { button.disabled = disabled; });
     wolRowButtons().forEach(button => {
-      button.disabled = blocked || !state.wolReady || !state.wolAvailable || state.wolSending || !validMac(button.dataset.wolSelect);
+      button.disabled = blocked || !state.wolReady || !state.wolAvailable || state.wolSending || !validMac(button.dataset.wolMac);
     });
     const control = wolTargetControl();
     if (control && control.tagName === 'select') control.disabled = blocked || !state.wolReady || !state.wolAvailable || state.wolSending;
@@ -3121,10 +3212,7 @@
       if (!validWolResponse(data)) throw new ApiError('INVALID_RESPONSE', '网络唤醒响应缺少有效的 available/known_devices 数据。');
       state.wolReady = true;
       renderWol(data);
-      if (!wolCapabilityAvailable(data)) {
-        state.wolReady = false;
-        text('last-updated', '网络唤醒不可用');
-      } else text('last-updated', '读取于 ' + timeLabel());
+      if (!wolCapabilityAvailable(data)) state.wolReady = false;
     } catch (error) {
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || error.code === 'ABORTED') return;
       state.wolReady = false;
@@ -3136,7 +3224,6 @@
         unavailable.textContent = DEMO ? '本地演示未读取网络唤醒能力；不会生成替代设备。' : '未取得网络唤醒能力，未生成替代设备。' + describeError(error);
         unavailable.hidden = false;
       }
-      text('last-updated', '读取失败');
       handleError(error, '读取网络唤醒失败，发送已禁用');
     } finally {
       if (epoch === state.epoch && viewEpoch === state.viewEpoch) {
@@ -3149,29 +3236,29 @@
       }
     }
   }
-  async function sendWol() {
+  async function sendWol(rowMac) {
     const blocked = writeBlocked();
     if (blocked || state.view !== 'wol' || !state.wolReady || !state.wolAvailable) {
       flash(blocked || '网络唤醒能力不可用或尚未读取完成，未发送请求。', 'warning');
       return false;
     }
     if (state.wolSending) return false;
-    const mac = wolCurrentMac();
+    const mac = rowMac === undefined ? wolCurrentMac() : rowMac;
     if (!validMac(mac)) {
       flash('请选择设备返回的有效 MAC 地址，未发送网络唤醒请求。', 'warning');
       return false;
     }
     const epoch = state.epoch;
     const viewEpoch = state.viewEpoch;
-    state.wolSelectedMac = mac;
+    if (rowMac === undefined) state.wolSelectedMac = mac;
     state.wolSending = true;
     state.writing = true;
     syncWriteAccess();
     try {
       const result = await api('wol', { method: 'POST', body: { mac } });
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || state.view !== 'wol') return false;
-      if (!result || result.sent !== true) throw new ApiError('WOL_NOT_SENT', '设备未确认已发送网络唤醒（sent:true），发送结果未知；不会自动重试。');
-      flash(DEMO ? '演示 WOL 已记录到本页内存，未发送到真实设备。' : '网络唤醒已由设备确认发送。', 'success');
+      if (!result || result.sent !== true) throw new ApiError('WOL_NOT_SENT', '未能确认唤醒包已发出。请求未自动重发。');
+      flash(DEMO ? '演示：已模拟唤醒，未发送唤醒包。' : '唤醒包已发送，请查看设备是否开机。', 'success');
       return true;
     } catch (error) {
       if (epoch === state.epoch && viewEpoch === state.viewEpoch) {
@@ -3194,10 +3281,16 @@
       control.addEventListener('change', () => { state.wolSelectedMac = ''; syncWolControls(); });
       control.addEventListener('input', () => { state.wolSelectedMac = ''; syncWolControls(); });
     }
+    const form = wolNode(['wol-form']);
+    if (form && !form.hasAttribute('data-wol-bound')) {
+      form.setAttribute('data-wol-bound', '1');
+      form.addEventListener('submit', event => { event.preventDefault(); return sendWol(); });
+    }
     wolSendButtons().forEach(button => {
+      if (form && button.type === 'submit' && button.form === form) return;
       if (button.hasAttribute('data-wol-bound')) return;
       button.setAttribute('data-wol-bound', '1');
-      button.addEventListener('click', () => { void sendWol(); });
+      button.addEventListener('click', event => { event.preventDefault(); return sendWol(); });
     });
   }
 
@@ -3206,7 +3299,7 @@
     if (key === 'network') return data.wan && typeof data.wan === 'object' &&
       ['proto', 'username', 'ipaddr', 'netmask', 'gateway', 'macaddr'].every(field => typeof data.wan[field] === 'string') &&
       typeof data.wan.password_set === 'boolean' && typeof data.wan.peerdns === 'boolean' &&
-      Array.isArray(data.wan.dns) && data.wan.dns.length <= 3 && data.wan.dns.every(item => typeof item === 'string') &&
+      Array.isArray(data.wan.dns) && data.wan.dns.length <= MAX_INTERFACE_DNS && data.wan.dns.every(item => typeof item === 'string') &&
       data.lan && typeof data.lan.ipaddr === 'string' && typeof data.lan.netmask === 'string' &&
       typeof data.lan.macaddr === 'string';
     if (key === 'dns') {
@@ -3218,11 +3311,15 @@
         typeof item.ip === 'string' && validDNS(item.ip);
       return typeof data.enabled === 'boolean' && typeof data.primary === 'string' &&
         typeof data.secondary === 'string' && typeof data.block_aaaa === 'boolean' &&
+        typeof data.dualstack === 'boolean' && typeof data.intercept === 'boolean' &&
+        (!data.intercept || data.enabled && mode !== 'udp') &&
+        DNS_LIST_FIELDS.every(([key, , , max]) => Array.isArray(data[key]) &&
+          data[key].length <= max && data[key].every(validDnsListDomain)) &&
+        DNS_LISTS.every(list => validDnsSubscriptions(data, list)) &&
         ['udp', 'multi', 'doh', 'proxy'].includes(mode) &&
         typeof data.force_proxy === 'boolean' && typeof data.serve_expired === 'boolean' &&
-        Number.isInteger(Number(data.upstream_port)) && Number(data.upstream_port) >= 1024 &&
-        Number(data.upstream_port) <= 65535 && Number.isInteger(Number(data.cache_size)) &&
-        Number(data.cache_size) >= 0 && Number(data.cache_size) <= 65535 &&
+        data.upstream_port === 6053 && Number.isInteger(data.cache_size) &&
+        data.cache_size >= 0 && data.cache_size <= 65535 &&
         (!data.enabled || (Boolean(data.primary) && endpoint(data.primary) &&
           (!data.secondary || endpoint(data.secondary)))) &&
         (!data.primary || endpoint(data.primary)) &&
@@ -3292,11 +3389,11 @@
       const wanShape = wan && typeof wan.enabled === 'boolean' && typeof wan.interface === 'string' &&
         typeof wan.mode === 'string' && typeof wan.prefix === 'string' && typeof wan.duid === 'string' &&
         typeof wan.ipaddr === 'string' && (typeof wan.prefixlen === 'string' || typeof wan.prefixlen === 'number') &&
-        typeof wan.gateway === 'string' && Array.isArray(wan.dns) && wan.dns.length <= 3 && wan.dns.every(item => typeof item === 'string');
+        typeof wan.gateway === 'string' && Array.isArray(wan.dns) && wan.dns.length <= MAX_INTERFACE_DNS && wan.dns.every(item => typeof item === 'string');
       const lanShape = lan && typeof lan.enabled === 'boolean' && typeof lan.mode === 'string' &&
         typeof lan.type === 'string' && typeof lan.interface === 'string' && typeof lan.prefix === 'string' &&
         (lan.ipaddr === undefined || typeof lan.ipaddr === 'string') && typeof lan.ra_bind === 'string' &&
-        Array.isArray(lan.dns) && lan.dns.length <= 3 && lan.dns.every(item => typeof item === 'string');
+        Array.isArray(lan.dns) && lan.dns.length <= MAX_INTERFACE_DNS && lan.dns.every(item => typeof item === 'string');
       return Boolean(wanShape && lanShape &&
         (!wan.enabled || ['dhcpv6', 'relay', 'static'].includes(wan.mode) &&
           ['auto', '60', '62', '64'].includes(wan.prefix) && ['default', 'random'].includes(wan.duid) && wan.dns.every(validUnicastIPv6)) &&
@@ -3323,7 +3420,7 @@
     if (key === 'dhcp' || key === 'dhcp-static' || key === 'dhcp-blacklist' || key === 'dhcp-clients') {
       const server = item => item && typeof item.id === 'string' && typeof item.interface === 'string' &&
         typeof item.ipaddr === 'string' && typeof item.netmask === 'string' && typeof item.gateway === 'string' &&
-        Array.isArray(item.dns) && item.dns.length <= 3 && item.dns.every(validDNS) &&
+        Array.isArray(item.dns) && item.dns.length <= MAX_INTERFACE_DNS && item.dns.every(validDNS) &&
         number(item.start) !== null && number(item.limit) !== null && typeof item.leasetime === 'string' && typeof item.disabled === 'boolean';
       const macEntries = items => Array.isArray(items) && items.length <= MAX_LEASES &&
         items.every(item => item && typeof item.mac === 'string' && validMac(item.mac) &&
@@ -3332,7 +3429,7 @@
         typeof item.disabled === 'boolean' && typeof item.netmask === 'string' &&
         (!item.netmask || validMask(item.netmask)) &&
         Array.isArray(item.dns) && item.dns.length <= 3 &&
-        item.dns.every(value => typeof value === 'string' && validDhcpLeaseDNS(value));
+        item.dns.every(value => typeof value === 'string' && validDNS(value)); // Display legacy DNS for explicit correction.
       return typeof data.disabled === 'boolean' && typeof data.leasetime === 'string' &&
         Array.isArray(data.leases) && data.leases.length <= MAX_LEASES && data.leases.every(lease) &&
         number(data.start) !== null && number(data.limit) !== null &&
@@ -3367,7 +3464,6 @@
       if (state.statusController) state.statusController.abort();
       state.statusPromise = null;
       state.statusController = null;
-      if (key === 'dhcp-clients') state.dhcpClientDraft = null;
       if (key === 'dhcp-blacklist') {
         state.status = null;
         state.statusError = '';
@@ -3439,7 +3535,6 @@
       if (needsStatusNames) {
         if (validDhcpClientsStatus(related)) {
           state.status = related;
-          state.lastUpdated = new Date();
           state.statusError = '';
           updateDhcpClientNameMap(related);
         } else {
@@ -3492,9 +3587,7 @@
       if (key === 'dhcp-static') renderDhcpStatic(data);
       if (key === 'dhcp-blacklist') renderDhcpBlacklist(data);
       if (needsClients) {
-        state.dhcpClientDraft = clone(data);
         state.status = related;
-        state.lastUpdated = new Date();
         state.statusError = '';
         renderStatus(related);
         renderDhcpClients(related);
@@ -3507,21 +3600,18 @@
         state.dirty.delete(key);
         updateDirty(key);
         view.classList.add('is-unavailable');
-        text('last-updated', 'DDNS 不可用');
         return;
       }
       if (key === 'arp' && !arpCapabilityAvailable(data)) {
         state.dirty.delete(key);
         updateDirty(key);
         view.classList.add('is-unavailable');
-        text('last-updated', 'ARP 绑定不可用');
         return;
       }
       state.ready.add(key);
       state.dirty.delete(key);
       updateDirty(key);
       view.classList.remove('is-unavailable');
-      text('last-updated', '读取于 ' + timeLabel());
     } catch (error) {
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || error.code === 'ABORTED') return;
       view.classList.add('is-unavailable');
@@ -3536,10 +3626,9 @@
         $('ddns-editor').hidden = true;
         emptyRow($('ddns-body'), 10, '未取得可管理的 DDNS 配置，未生成替代条目。');
         renderDdnsProviders([]);
-        $('ddns-unavailable').textContent = '设备未提供完整、安全的 DDNS 契约，添加与保存已禁用。更新结果未知，不会生成替代数据。';
+        $('ddns-unavailable').textContent = '未能读取完整的动态 DNS 设置，暂时无法添加或保存。';
         $('ddns-unavailable').hidden = false;
       }
-      text('last-updated', '读取失败');
       handleError(error, '读取' + PAGES[key][0] + '失败，保存已禁用');
     } finally {
       if (epoch === state.epoch && viewEpoch === state.viewEpoch) {
@@ -3572,11 +3661,9 @@
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch) return;
       if (!validConfig('routes', data)) throw new ApiError('INVALID_RESPONSE', '路由表数据不完整或规模超出此轻量界面支持范围。');
       renderRouteTables(data);
-      text('last-updated', '读取于 ' + timeLabel());
     } catch (error) {
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || error.code === 'ABORTED') return;
       view.classList.add('is-unavailable');
-      text('last-updated', '读取失败');
       handleError(error, '读取' + PAGES.routes[0] + '失败');
     } finally {
       if (epoch === state.epoch && viewEpoch === state.viewEpoch) {
@@ -3668,14 +3755,119 @@
     }
     select.value = value;
   }
+  const MAX_INTERFACE_DNS = 4;
+  const INTERFACE_DNS_FIELDS = {
+    'wan-dns': { view: 'network', label: '自定义 DNS', validator: validDNS },
+    'ipv6-wan-dns': { view: 'ipv6', label: 'WAN DNS', validator: validUnicastIPv6 },
+    'ipv6-lan-dns': { view: 'ipv6', label: 'LAN 通告 DNS', validator: validUnicastIPv6 }
+  };
+  function dnsField(id) {
+    return INTERFACE_DNS_FIELDS[id] || { view: 'dhcp', label: 'DHCP 服务器 DNS', validator: validDhcpLeaseDNS };
+  }
+  function dnsAddressList(id) {
+    const first = $(id);
+    const row = nodeParent(first);
+    const list = nodeParent(row);
+    return list?.hasAttribute('data-dns-address-list') ? list : null;
+  }
+  function dnsAddressInputs(id) {
+    const list = dnsAddressList(id);
+    return list ? all('input', list) : [$(id)];
+  }
+  function updateDnsAddressList(id, disabled = $(id).disabled) {
+    const inputs = dnsAddressInputs(id);
+    inputs.forEach(input => {
+      if (disabled && input === document.activeElement) input.blur();
+      input.disabled = disabled;
+    });
+    const list = dnsAddressList(id);
+    if (!list) return;
+    const add = list.querySelector('[data-dns-add]');
+    const lastRow = nodeParent(inputs.at(-1));
+    if (nodeParent(add) !== lastRow) lastRow.append(add);
+    add.disabled = disabled || inputs.length >= MAX_INTERFACE_DNS;
+    inputs.slice(1).forEach((input, index) => {
+      const suffix = '第 ' + (index + 2) + ' 个地址';
+      input.setAttribute('aria-label', dnsField(id).label + ' ' + suffix);
+      const remove = nodeParent(input).querySelector('[data-dns-remove]');
+      remove.disabled = disabled;
+      remove.title = '移除' + suffix;
+      remove.setAttribute('aria-label', '移除' + dnsField(id).label + ' ' + suffix);
+    });
+  }
+  function addDnsAddressInput(id, value = '') {
+    const list = dnsAddressList(id);
+    if (!list || dnsAddressInputs(id).length >= MAX_INTERFACE_DNS) return null;
+    const row = element('div', 'dns-address-row');
+    const input = makeInput('', 'text', value);
+    input.placeholder = $(id).placeholder;
+    input.maxLength = dnsField(id).view === 'dhcp' ? 15 : 45;
+    input.spellcheck = false;
+    input.setAttribute('aria-describedby', id + '-help');
+    const remove = element('button', 'dns-address-button', '−');
+    remove.type = 'button';
+    remove.setAttribute('data-dns-remove', '');
+    remove.addEventListener('click', () => {
+      if (remove.disabled) return;
+      const inputs = dnsAddressInputs(id);
+      const next = inputs[inputs.indexOf(input) + 1] || inputs[inputs.indexOf(input) - 1];
+      const add = list.querySelector('[data-dns-add]');
+      if (nodeParent(add) === row) nodeParent(next).append(add);
+      row.remove();
+      updateDnsAddressList(id);
+      next.focus({ preventScroll: true });
+      if (input.value.trim()) markDirty(dnsField(id).view);
+    });
+    row.append(input, remove);
+    list.append(row);
+    updateDnsAddressList(id);
+    return input;
+  }
+  function renderDnsAddressList(id, addresses) {
+    const list = dnsAddressList(id);
+    const first = $(id);
+    if (list) {
+      const add = list.querySelector('[data-dns-add]');
+      if (nodeParent(add) !== nodeParent(first)) nodeParent(first).append(add);
+      dnsAddressInputs(id).slice(1).forEach(input => nodeParent(input).remove());
+    }
+    const values = Array.isArray(addresses) ? addresses : [];
+    first.value = values[0] || '';
+    values.slice(1).forEach(value => addDnsAddressInput(id, value));
+    updateDnsAddressList(id);
+  }
+  function collectDnsAddressList(id, validate = true) {
+    const { view, label, validator } = dnsField(id);
+    const values = [];
+    const seen = new Set();
+    for (const input of dnsAddressInputs(id)) {
+      const value = input.value.trim();
+      if (!value) continue;
+      if (validate) {
+        const tab = view === 'network' ? 'wan' : undefined;
+        fail(validator(value), label + '每行只能填写一个有效' + (view === 'ipv6' ? '的单播 IPv6' : view === 'dhcp' ? '的 IPv4' : '的 IP') + '地址。', input, tab);
+        const canonical = validIPv4(value) ? value : ipv6Words(value).join(':');
+        fail(!seen.has(canonical), label + '地址不能重复。', input, tab);
+        seen.add(canonical);
+      }
+      values.push(value);
+    }
+    return values;
+  }
   function renderNetwork(data) {
     selectValue($('wan-proto'), data.wan.proto);
+    const mtu = $('wan-mtu');
+    mtu.dataset.auto = str(data.wan.mtu == null);
+    mtu.value = str(data.wan.mtu ?? defaultWanMtu());
+    $('wan-redial-enabled').checked = Boolean(data.wan.redial_enabled);
+    inputValue('wan-redial-time', data.wan.redial_time ?? '04:30');
+    closeRedialPicker();
     ['username', 'ipaddr', 'netmask', 'gateway'].forEach(key => inputValue('wan-' + key, data.wan[key]));
     $('wan-password').value = '';
     $('wan-password-clear').checked = false;
-    $('wan-password-state').textContent = modeText(data.wan.password_set ? '设备已保存密码。留空可保留，已有密码永不回填。' : '设备尚未保存宽带密码。', data.wan.password_set ? '本地演示：仅模拟已保存密码的状态，不保存或回填真实密码。' : '本地演示：尚未模拟保存宽带密码，不会读取设备密码。');
+    $('wan-password-state').textContent = modeText(data.wan.password_set ? '已有密码不会显示。留空且不勾选清除可保留原密码。' : '设备尚未保存宽带密码。', data.wan.password_set ? '本地演示：仅模拟已保存密码的状态，不保存或回填真实密码。' : '本地演示：尚未模拟保存宽带密码，不会读取设备密码。');
     $('wan-peerdns').checked = Boolean(data.wan.peerdns);
-    inputValue('wan-dns', Array.isArray(data.wan.dns) ? data.wan.dns.join(', ') : '');
+    renderDnsAddressList('wan-dns', data.wan.dns);
     inputValue('lan-ipaddr', data.lan.ipaddr);
     inputValue('lan-netmask', data.lan.netmask);
     inputValue('wan-macaddr', data.wan.macaddr);
@@ -3720,18 +3912,55 @@
     } finally {
       if (epoch === state.epoch) {
         state.macCloneBusy = false;
-        button.textContent = '克隆客户端 MAC';
+        button.textContent = '克隆当前客户端 MAC';
         input.disabled = false;
         syncWriteAccess();
       }
     }
+  }
+  function defaultWanMtu() { return $('wan-proto').value === 'pppoe' ? 1492 : 1500; }
+  function validRedialTime(value) { return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value); }
+  function closeRedialPicker() {
+    $('wan-redial-options').hidden = true;
+    $('wan-redial-picker').setAttribute('aria-expanded', 'false');
+  }
+  function bindRedialPicker() {
+    const clock = $('wan-redial-time'), toggle = $('wan-redial-picker');
+    const hour = $('wan-redial-hour'), minute = $('wan-redial-minute');
+    for (let i = 0; i < 60; i++) {
+      const value = str(i).padStart(2, '0');
+      if (i < 24) option(hour, value, value);
+      option(minute, value, value);
+    }
+    toggle.addEventListener('click', () => {
+      if (!$('wan-redial-options').hidden) return closeRedialPicker();
+      [hour.value, minute.value] = (validRedialTime(clock.value) ? clock.value : '04:30').split(':');
+      $('wan-redial-options').hidden = false;
+      toggle.setAttribute('aria-expanded', 'true');
+      hour.focus();
+    });
+    $('wan-redial-apply').addEventListener('click', () => {
+      clock.value = hour.value + ':' + minute.value;
+      markDirty('network');
+      closeRedialPicker();
+      clock.focus();
+    });
+    $('wan-redial-options').addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.preventDefault(); closeRedialPicker(); toggle.focus(); }
+    });
+    clock.addEventListener('focus', closeRedialPicker);
   }
   function updateWANControls(blocked = Boolean(writeBlocked())) {
     const proto = $('wan-proto').value;
     all('.wan-pppoe').forEach(row => { row.hidden = proto !== 'pppoe'; all('input', row).forEach(input => { input.disabled = blocked || proto !== 'pppoe'; }); });
     all('.wan-static').forEach(row => { row.hidden = proto !== 'static'; all('input', row).forEach(input => { input.disabled = blocked || proto !== 'static'; }); });
     $('wan-password').disabled = blocked || proto !== 'pppoe' || $('wan-password-clear').checked;
-    $('wan-dns').disabled = blocked || $('wan-peerdns').checked;
+    const redial = proto === 'pppoe' && $('wan-redial-enabled').checked;
+    const row = $('wan-redial-time').closest('.wan-pppoe');
+    if (row) row.hidden = !redial;
+    if (!redial || blocked) closeRedialPicker();
+    ['time', 'picker', 'hour', 'minute', 'apply'].forEach(id => { $('wan-redial-' + id).disabled = blocked || !redial; });
+    updateDnsAddressList('wan-dns', blocked || $('wan-peerdns').checked);
   }
   function validDNS(value) {
     if (validIPv4(value)) {
@@ -3746,7 +3975,7 @@
     return !loopback && !linkLocal && !mappedIPv4;
   }
   function validDhcpLeaseDNS(value) {
-    return validDNS(value);
+    return validIPv4(value) && validDNS(value);
   }
   function validDnsAddress(value) {
     return validDNS(value);
@@ -3782,6 +4011,33 @@
     return value.split('.').every(label => label.length > 0 && label.length <= 63 &&
       !label.startsWith('-') && !label.endsWith('-') && /^[A-Za-z0-9-]+$/.test(label));
   }
+  function validDnsListDomain(value) {
+    return validDnsDomain(value) && /[A-Za-z-]/.test(value) && !/[^A-Za-z0-9.-]/.test(value);
+  }
+  function validDnsListUrl(value) {
+    if (typeof value !== 'string' || value.length > 512 || !value.startsWith('https://')) return false;
+    const rest = value.slice(8);
+    const host = rest.split(/[/?]/, 1)[0];
+    const path = rest.slice(host.length);
+    return validDnsListDomain(host) && /\.[a-z][a-z0-9-]*$/i.test(host) &&
+      !/(?:^|\.)(?:localhost|local|lan|internal|onion|intranet|test|invalid|home\.arpa)$/i.test(host) &&
+      !/[^A-Za-z0-9._~!$&()*+;=:%@/?-]|%(?![0-9a-f]{2})/i.test(path);
+  }
+  function validDnsSubscriptionName(value) {
+    return typeof value === 'string' && value.trim() !== '' && bytesOf(value) <= 64 &&
+      !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+  }
+  function validDnsSubscriptions(data, list) {
+    const rows = data[list + '_subscriptions'];
+    const urls = data[list + '_urls'];
+    if (rows === undefined) return Array.isArray(urls) && urls.length <= MAX_DNS_SUBSCRIPTIONS &&
+      urls.every(validDnsListUrl) && new Set(urls).size === urls.length;
+    return Array.isArray(rows) && rows.length <= MAX_DNS_SUBSCRIPTIONS && rows.every(row => row &&
+      validDnsSubscriptionName(row.name) && validDnsListUrl(row.url) && typeof row.enabled === 'boolean' &&
+      (row.count === null && row.updated_at === null || Number.isInteger(row.count) && row.count >= 0 && row.count <= 8192 &&
+        Number.isSafeInteger(row.updated_at) && row.updated_at > 0 && row.updated_at <= 8640000000000)) &&
+      new Set(rows.map(row => row.url)).size === rows.length;
+  }
   function validDnsGroup(value) {
     return typeof value === 'string' && /^[A-Za-z0-9_]{1,63}$/.test(value);
   }
@@ -3800,20 +4056,32 @@
       fail(validMask(value('wan-netmask')), 'WAN 子网掩码必须连续，支持 /1 至 /30。', $('wan-netmask'), 'wan');
       fail(validIPv4(value('wan-gateway')), '默认网关 IPv4 地址格式不正确。', $('wan-gateway'), 'wan');
     }
-    const dns = value('wan-dns').split(/[\s,，]+/).filter(Boolean);
-    fail(dns.length <= 3 && dns.every(validDNS) && new Set(dns).size === dns.length, 'DNS 应为不重复的有效 IP 地址，最多 3 个，以逗号或空格分隔。', $('wan-dns'), 'wan');
+    const dns = collectDnsAddressList('wan-dns');
     fail($('wan-peerdns').checked || dns.length > 0, '不使用上游 DNS 时，请填写至少一个自定义 DNS。', $('wan-dns'), 'wan');
     fail(validIPv4(value('lan-ipaddr')), 'LAN IPv4 地址格式不正确。', $('lan-ipaddr'), 'lan');
     fail(validMask(value('lan-netmask')), 'LAN 子网掩码必须连续，支持 /1 至 /30。', $('lan-netmask'), 'lan');
     const wanMac = value('wan-macaddr').toUpperCase();
     const lanMac = value('lan-macaddr').toUpperCase();
-    fail(!wanMac || validMac(wanMac), 'WAN MAC 地址应为有效的单播 MAC 地址，或留空保留当前值。', $('wan-macaddr'), 'wan');
-    fail(!lanMac || validMac(lanMac), 'LAN MAC 地址应为有效的单播 MAC 地址，或留空保留当前值。', $('lan-macaddr'), 'lan');
+    fail(!wanMac || validMac(wanMac), 'WAN MAC 地址须为有效的单播 MAC。留空会取消自定义。', $('wan-macaddr'), 'wan');
+    fail(!lanMac || validMac(lanMac), 'LAN MAC 地址须为有效的单播 MAC。留空会取消自定义。', $('lan-macaddr'), 'lan');
     fail(!(wanMac && lanMac && wanMac === lanMac), 'WAN 与 LAN MAC 地址相同，请修改其中一项或留空。', $('lan-macaddr'), 'lan');
     const wan = {
       proto, username: value('wan-username'), password: proto === 'pppoe' && !$('wan-password-clear').checked ? $('wan-password').value : '',
       password_clear: proto === 'pppoe' && $('wan-password-clear').checked, ipaddr: value('wan-ipaddr'), netmask: value('wan-netmask'), gateway: value('wan-gateway'), macaddr: wanMac, dns, peerdns: $('wan-peerdns').checked
     };
+    const saved = state.config.network?.wan || {};
+    const mtu = value('wan-mtu'), max = defaultWanMtu();
+    if ('mtu' in saved || $('wan-mtu').dataset.auto === 'false') {
+      fail(!mtu || (/^\d{4}$/.test(mtu) && Number(mtu) >= 1280 && Number(mtu) <= max), 'MTU 请填写 1280–' + max + ' 之间的整数，或留空使用默认值。', $('wan-mtu'), 'wan');
+      wan.mtu = !mtu || ($('wan-mtu').dataset.auto === 'true' && Number(mtu) === max) ? null : Number(mtu);
+    }
+    if (proto === 'pppoe' && ('redial_enabled' in saved || $('wan-redial-enabled').checked)) {
+      wan.redial_enabled = $('wan-redial-enabled').checked;
+      if (wan.redial_enabled) {
+        wan.redial_time = value('wan-redial-time');
+        fail(validRedialTime(wan.redial_time), '重拨时间请按 24 小时制填写，例如 04:30。', $('wan-redial-time'), 'wan');
+      }
+    }
     return { wan, lan: { ipaddr: value('lan-ipaddr'), netmask: value('lan-netmask'), macaddr: lanMac } };
   }
 
@@ -3821,20 +4089,96 @@
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (content !== undefined) node.textContent = str(content);
+    if (tag === 'button' && className.includes('table-action-button') &&
+        ['编辑', '删除', '立即更新', '加入列表', '更新条目', '取消'].includes(content)) {
+      setRowIcon(node, content);
+    }
     return node;
+  }
+  function setRowIcon(button, action) {
+    const check = 'M3.5 12l5.5 5.5L20.5 6';
+    const paths = {
+      '编辑': 'M3 21h18M4 18l1-5L15.4 2.6a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L9 17l-5 1ZM13.5 4.5l4 4M5 13l4 4',
+      '删除': 'M3 6h18M9 6V3h6v3M5.5 9l1 11a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1l1-11M10 10v7m4-7v7',
+      '立即更新': 'M20 5v5h-5M4 19v-5h5M4.6 9A8 8 0 0 1 20 10M19.4 15A8 8 0 0 1 4 14',
+      '加入列表': check,
+      '更新条目': check,
+      '保存订阅': check,
+      '取消': 'M4.5 4.5l15 15M19.5 4.5l-15 15'
+    };
+    const icon = svgNode('svg', { viewBox: '0 0 24 24', width: 20, height: 20, fill: 'none',
+      stroke: 'currentColor', 'stroke-width': 1.85, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      'aria-hidden': 'true', focusable: 'false' });
+    icon.append(svgNode('path', { d: paths[action] }));
+    button.setAttribute('data-row-icon', action);
+    button.title = action;
+    button.replaceChildren(icon, element('span', 'row-icon-label', action));
+  }
+  function hasInlineEditor(view) {
+    return view === 'arp' ? Boolean(state.arpEditing || optionalId('arp-entry-editor')?.hidden === false) :
+      Boolean(state.inlineEditors?.[view]);
+  }
+  function canOpenInlineEditor(view) {
+    if (!hasInlineEditor(view)) return true;
+    flash('请先完成或取消正在编辑的条目。', 'warning');
+    return false;
+  }
+  function inlineAction(label, className, handler) {
+    const button = element('button', 'table-action-button ' + className, label);
+    button.type = 'button';
+    button.addEventListener('click', handler);
+    return button;
+  }
+  function openConfigRowEditor({ view, entry, rows, adding, body, addButton, controls, validate, render, empty, focus }) {
+    if (writeBlocked() || !state.ready.has(view) || !body || !canOpenInlineEditor(view)) return;
+    const { row } = entry;
+    const initial = controls.map(control => control.value);
+    state.inlineEditors[view] = entry;
+    const close = committed => {
+      delete state.inlineEditors[view];
+      controls.forEach((control, index) => {
+        if (!committed && initial[index] !== undefined) control.value = initial[index];
+        control.removeAttribute('data-inline-field');
+      });
+      if (adding && !committed) row.remove();
+      else render(entry);
+      empty();
+      (adding ? addButton : row.querySelector('.table-edit-toggle'))?.focus({ preventScroll: true });
+    };
+    const actions = element('div', 'config-row-actions');
+    actions.append(inlineAction(adding ? '加入列表' : '更新条目', 'table-edit-toggle', () => {
+      if (writeBlocked() || !state.ready.has(view) || state.inlineEditors[view] !== entry) return;
+      try {
+        validate(adding ? [...rows, entry] : rows);
+      } catch (error) { flash(error.message, 'error'); return; }
+      if (adding) { rows.push(entry); body.append(row); }
+      close(true);
+      markDirty(view);
+    }), inlineAction('取消', '', () => close(false)));
+    row.classList.add('inline-entry-editor');
+    row.replaceChildren();
+    controls.forEach(control => { control.setAttribute('data-inline-field', ''); });
+    [...controls, actions].forEach(control => {
+      const td = element('td'); td.append(control); row.append(td);
+    });
+    if (adding) { body.prepend(row); empty(); }
+    focus.focus();
   }
   function makeStatusToggle(enabled, label = '状态') {
     const button = element('button', 'table-action-button table-status-toggle', enabled ? '启用' : '停用');
     button.type = 'button';
     button.setAttribute('role', 'button');
-    button.setAttribute('aria-label', label);
+    button.setAttribute('data-status-label', label.replace(/^(启用|停用)\s*/, ''));
     button.tabIndex = 0;
     setStatusToggle(button, enabled);
     return button;
   }
   function setStatusToggle(button, enabled) {
     button.value = enabled ? 'enabled' : 'disabled';
-    button.textContent = enabled ? '启用' : '停用';
+    const action = enabled ? '停用' : '启用';
+    button.title = action;
+    button.replaceChildren(element('span', 'row-icon-label', action));
+    button.setAttribute('aria-label', action + ' ' + button.getAttribute('data-status-label'));
     button.setAttribute('aria-pressed', str(Boolean(enabled)));
     button.classList.toggle('is-disabled', !enabled);
   }
@@ -3848,9 +4192,48 @@
       throw new ApiError('INCOMPATIBLE_APPLY', '设备未返回 applied:true，无法核实配置已保存。');
     }
   }
+  function immediateDraftClear(view) {
+    if (!['arp', 'static-routes', 'nat', 'dhcp', 'dhcp-static', 'dhcp-blacklist', 'ddns'].includes(view)) return true;
+    if (!canOpenInlineEditor(view)) return false;
+    if (!state.dirty.has(view) || view === 'dhcp-static' || view === 'dhcp-blacklist') return true;
+    flash('请先保存尚未提交的更改，再操作已保存条目。', 'warning');
+    return false;
+  }
+  function mergeDhcpRowChange(view, payload) {
+    const baseline = state.config[view];
+    const merge = (rows, before, after, savedKey, rowKey, updateEmpty) => {
+      const previous = new Map(before.map(item => [savedKey(item), item]));
+      const next = new Map(after.map(item => [savedKey(item), item]));
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        const key = rowKey(row);
+        if (!previous.has(key)) continue;
+        const saved = next.get(key);
+        if (!saved) {
+          row.row.remove();
+          rows.splice(i, 1);
+        } else if (previous.get(key).disabled !== saved.disabled) {
+          setStatusToggle(row.enabled, !saved.disabled);
+        }
+      }
+      updateEmpty();
+    };
+    if (view === 'dhcp-static') {
+      merge(state.leaseRows, baseline.leases, payload.leases,
+        item => item.id, row => row.id, updateEmptyLeases);
+    } else {
+      for (const family of ['ipv4', 'ipv6']) {
+        merge(state.blacklistRows[family], baseline.blacklist[family], payload.blacklist[family],
+          item => item.mac.toUpperCase(), row => row.originalMac, () => updateEmptyBlacklist(family));
+      }
+    }
+    state.config[view] = payload;
+  }
   async function commitImmediateToggle(view, payload, successMessage, reload = view) {
     const blocked = writeBlocked();
     if (blocked || state.view !== view || !state.ready.has(view)) { flash(blocked || '请先成功读取当前配置。', 'warning'); return false; }
+    if (!immediateDraftClear(view)) return false;
+    const preserveDraft = (view === 'dhcp-static' || view === 'dhcp-blacklist') && state.dirty.has(view);
     const epoch = state.epoch;
     const viewEpoch = state.viewEpoch;
     state.writing = true;
@@ -3860,13 +4243,14 @@
     try {
       fail(bytesOf(JSON.stringify(payload)) <= MAX_BODY, '配置超过 16,384 字节，未发送状态切换。');
       requestStarted = true;
-      const result = await api(configAction(view), { method: 'POST', body: payload });
+      const result = await api(configAction(view), { method: 'POST', body: configWritePayload(view, payload) });
       if (epoch !== state.epoch) return false;
       requireApplied(result);
       if (viewEpoch !== state.viewEpoch || state.view !== view) return false;
       saved = true;
       flash(modeText(successMessage, '演示状态已保存到本页内存，未写入真实设备。'), 'success');
-      state.dirty.delete(view);
+      if (preserveDraft) mergeDhcpRowChange(view, payload);
+      else state.dirty.delete(view);
       updateDirty(view);
       return true;
     } catch (error) {
@@ -3881,20 +4265,21 @@
       if (epoch === state.epoch) {
         state.writing = false;
         syncWriteAccess();
-        if ((saved || requestStarted) && reload && state.view === reload && viewEpoch === state.viewEpoch)
+        if (!preserveDraft && (saved || requestStarted) && reload && state.view === reload && viewEpoch === state.viewEpoch)
           await loadConfiguration(reload);
         scheduleStatus();
       }
     }
   }
   async function confirmImmediateDelete({
-    view, scope, payload, current, successMessage, confirmation = {}, baselineClean = false
+    view, scope, payload, current, successMessage, confirmation = {}, baselineClean = false, commit
   }) {
     const blocked = writeBlocked();
     if (blocked || !state.ready.has(view) || state.view !== view) {
       flash(blocked || '请先成功读取当前配置。', 'warning');
       return false;
     }
+    if (!immediateDraftClear(view)) return false;
     if (baselineClean && state.dirty.has(view)) {
       flash('存在尚未保存的配置草稿；请先保存或刷新配置，再执行即时移除。', 'warning');
       return false;
@@ -3918,7 +4303,7 @@
       return false;
     }
     if (!current()) return false;
-    return commitImmediateToggle(view, payload, successMessage);
+    return commit ? commit(payload, successMessage) : commitImmediateToggle(view, payload, successMessage);
   }
   function makeInput(id, type = 'text', value = '') {
     const input = element('input'); if (id) input.id = id; input.type = type; input.autocomplete = 'off';
@@ -3928,6 +4313,7 @@
   }
   function makeCheck(id, checked, label) {
     const input = makeInput(id, 'checkbox'); input.checked = Boolean(checked);
+    if (id.endsWith('-enabled')) input.setAttribute('role', 'switch');
     const wrapper = element('label', 'check-line'); wrapper.htmlFor = id; wrapper.append(input, document.createTextNode(label));
     return { input, wrapper };
   }
@@ -3994,17 +4380,17 @@
       panel.append(heading);
       const prefix = 'vlan-' + id;
       const enabled = makeCheck(prefix + '-enabled', port.enabled, '启用此端口配置');
-      addFormRow(panel, '端口状态', enabled.wrapper, '关闭后保留下方参数，但不启用此端口配置。', enabled.input.id);
+      addFormRow(panel, '端口状态', enabled.wrapper, 'LAN 1 必须保持启用；关闭其他端口并保存会断开该口的连接。', enabled.input.id);
       const vid = makeInput(prefix + '-vid', 'number', port.vid); vid.min = '1'; vid.max = '4094'; vid.step = '1';
-      addFormRow(panel, 'VLAN ID', vid, '范围 1–4094；设备可能对端口成员关系另有限制。', vid.id);
+      addFormRow(panel, 'VLAN ID', vid, '填写 1–4094。只有 LAN 1 与 LAN 2 可以共用同一个 VLAN ID。', vid.id);
       const ipaddr = makeInput(prefix + '-ipaddr', 'text', port.ipaddr); ipaddr.inputMode = 'decimal'; ipaddr.maxLength = 15;
-      addFormRow(panel, 'IPv4 地址', ipaddr, 'WAN 端口可留空；填写时需同时填写有效掩码。', ipaddr.id);
+      addFormRow(panel, 'IPv4 地址', ipaddr, 'LAN 1 和独立启用的 LAN 2 必填。WAN 地址、掩码都留空时保留现有上网配置；填写两栏会切换为固定 IP。', ipaddr.id);
       const netmask = makeInput(prefix + '-netmask', 'text', port.netmask); netmask.inputMode = 'decimal'; netmask.maxLength = 15;
-      addFormRow(panel, '子网掩码', netmask, '连续掩码 /1 至 /30；无地址时可留空。', netmask.id);
-      const macaddr = makeInput(prefix + '-macaddr', 'text', port.macaddr); macaddr.maxLength = 17; macaddr.spellcheck = false; macaddr.placeholder = '留空保留当前值';
-      addFormRow(panel, 'MAC 地址', macaddr, '留空保留设备当前值；不会从设备状态推测或填入 MAC。', macaddr.id);
+      addFormRow(panel, '子网掩码', netmask, '填写 /1–/30 的连续掩码；须与地址一起填写。不同 VLAN 的已配置 IPv4 网段不得重叠。', netmask.id);
+      const macaddr = makeInput(prefix + '-macaddr', 'text', port.macaddr); macaddr.maxLength = 17; macaddr.spellcheck = false; macaddr.placeholder = '留空取消自定义 MAC';
+      addFormRow(panel, 'MAC 地址', macaddr, '启用且独立配置的接口，留空保存会取消自定义 MAC。', macaddr.id);
       const sharedNote = element('div', 'inset-note vlan-shared-note',
-        'LAN 1 与 LAN 2 当前启用且使用相同 VID，共享同一个 LAN IPv4 地址、掩码与 MAC；提交时以 LAN 1 的值为准。');
+        'LAN 2 与 LAN 1 共用一个 VLAN，并使用 LAN 1 的地址、掩码和 MAC。请在 LAN 1 修改这些值。');
       sharedNote.hidden = true;
       if (id === 'lan2') panel.append(sharedNote);
       container.append(panel);
@@ -4089,15 +4475,15 @@
     inputValue('ipv6-wan-ipaddr', wan.ipaddr);
     inputValue('ipv6-wan-prefixlen', wan.prefixlen);
     inputValue('ipv6-wan-gateway', wan.gateway);
-    inputValue('ipv6-wan-dns', Array.isArray(wan.dns) ? wan.dns.join(', ') : '');
+    renderDnsAddressList('ipv6-wan-dns', wan.dns);
     selectValue($('ipv6-lan-mode'), lan.mode);
     selectValue($('ipv6-lan-type'), lan.type);
     inputValue('ipv6-lan-interface', lan.interface);
     selectValue($('ipv6-lan-prefix'), lan.prefix);
     inputValue('ipv6-lan-ipaddr', lan.ipaddr);
     inputValue('ipv6-lan-ra-bind', lan.ra_bind);
-    inputValue('ipv6-lan-dns', Array.isArray(lan.dns) ? lan.dns.join(', ') : '');
-    setIPv6Tab('wan');
+    renderDnsAddressList('ipv6-lan-dns', lan.dns);
+    setIPv6Tab(state.ipv6Tab);
     updateIPv6Controls();
   }
   function setIPv6Tab(name, focus = false) {
@@ -4123,7 +4509,7 @@
     const wanEnabled = $('ipv6-wan-enabled').checked;
     const lanEnabled = $('ipv6-lan-enabled').checked;
     const staticMode = $('ipv6-wan-mode').value === 'static';
-    ['ipv6-wan-interface', 'ipv6-wan-mode', 'ipv6-wan-prefix', 'ipv6-wan-duid', 'ipv6-wan-dns'].forEach(id => {
+    ['ipv6-wan-interface', 'ipv6-wan-mode', 'ipv6-wan-prefix', 'ipv6-wan-duid'].forEach(id => {
       $(id).disabled = blocked || !wanEnabled;
     });
     all('.ipv6-wan-static').forEach(row => {
@@ -4134,19 +4520,15 @@
     $('ipv6-wan-prefix').disabled = blocked || !wanEnabled || !dhcpMode;
     $('ipv6-wan-duid').disabled = blocked || !wanEnabled || !dhcpMode;
     const staticLan = $('ipv6-lan-type').value === 'static';
-    ['ipv6-lan-mode', 'ipv6-lan-type', 'ipv6-lan-interface', 'ipv6-lan-prefix', 'ipv6-lan-ra-bind', 'ipv6-lan-dns'].forEach(id => {
+    ['ipv6-lan-mode', 'ipv6-lan-type', 'ipv6-lan-interface', 'ipv6-lan-prefix', 'ipv6-lan-ra-bind'].forEach(id => {
       $(id).disabled = blocked || !lanEnabled;
     });
     all('.ipv6-lan-static').forEach(row => {
       row.hidden = !staticLan;
       all('input', row).forEach(input => { input.disabled = blocked || !lanEnabled || !staticLan; });
     });
-  }
-  function parseIPv6DNS(input, label, control) {
-    const entries = input.trim().split(/[\s,，]+/).filter(Boolean);
-    fail(entries.length <= 3 && entries.every(validUnicastIPv6) && new Set(entries.map(item => item.toLowerCase())).size === entries.length,
-      label + '应为不重复的单播 IPv6 地址，最多 3 个。', control);
-    return entries;
+    updateDnsAddressList('ipv6-wan-dns', blocked || !wanEnabled);
+    updateDnsAddressList('ipv6-lan-dns', blocked || !lanEnabled);
   }
   function collectIPv6() {
     const value = id => $(id).value.trim();
@@ -4165,7 +4547,7 @@
       fail(['default', 'random'].includes(value('ipv6-wan-duid')), 'DHCPv6 标识策略应为默认或随机。', $('ipv6-wan-duid'));
       if (wanStatic) {
         fail(validUnicastIPv6(wanAddress), '静态 WAN IPv6 地址格式无效或不是单播地址。', $('ipv6-wan-ipaddr'));
-        fail(/^(?:0|[1-9]\d{0,2})$/.test(wanPrefixlen) && Number(wanPrefixlen) <= 128, '静态 WAN IPv6 前缀长度应为 0–128。', $('ipv6-wan-prefixlen'));
+        fail(/^(?:0|[1-9]\d{0,2})$/.test(wanPrefixlen) && Number(wanPrefixlen) <= 128, '静态 WAN IPv6 前缀长度须填写 1–128。', $('ipv6-wan-prefixlen'));
         fail(!wanGateway || validUnicastIPv6(wanGateway), 'WAN IPv6 网关应为空或有效的单播地址。', $('ipv6-wan-gateway'));
       } else {
         fail(!wanAddress || validUnicastIPv6(wanAddress), 'WAN IPv6 地址格式无效。', $('ipv6-wan-ipaddr'));
@@ -4173,8 +4555,7 @@
         fail(!wanGateway || validUnicastIPv6(wanGateway), 'WAN IPv6 网关格式无效。', $('ipv6-wan-gateway'));
       }
     }
-    const wanDNS = wanEnabled ? parseIPv6DNS(value('ipv6-wan-dns'), 'WAN DNS ', $('ipv6-wan-dns')) :
-      value('ipv6-wan-dns').split(/[\s,，]+/).filter(Boolean);
+    const wanDNS = collectDnsAddressList('ipv6-wan-dns', wanEnabled);
     const lanMode = value('ipv6-lan-mode');
     const lanType = value('ipv6-lan-type');
     const lanInterface = value('ipv6-lan-interface');
@@ -4190,8 +4571,7 @@
       fail(lanType !== 'static' || ['60', '62', '64'].includes(value('ipv6-lan-prefix')), '静态 LAN IPv6 必须指定 60、62 或 64 的前缀长度；地址只填写单播 IPv6，不附加斜杠前缀。', $('ipv6-lan-prefix'));
       fail(!raBind || validInterfaceName(raBind), 'RA 绑定接口应为空或有效的设备接口名称。', $('ipv6-lan-ra-bind'));
     }
-    const lanDNS = lanEnabled ? parseIPv6DNS(value('ipv6-lan-dns'), 'LAN DNS ', $('ipv6-lan-dns')) :
-      value('ipv6-lan-dns').split(/[\s,，]+/).filter(Boolean);
+    const lanDNS = collectDnsAddressList('ipv6-lan-dns', lanEnabled);
     return {
       wan: { enabled: wanEnabled, interface: wanInterface, mode: wanMode, prefix: value('ipv6-wan-prefix'), duid: value('ipv6-wan-duid'), ipaddr: wanAddress, prefixlen: wanPrefixlen, gateway: wanGateway, dns: wanDNS },
       lan: { enabled: lanEnabled, mode: lanMode, type: lanType, interface: lanInterface, prefix: value('ipv6-lan-prefix'), ipaddr: lanAddress, ra_bind: raBind, dns: lanDNS }
@@ -4213,13 +4593,17 @@
     setRoutesTab(state.routeTab);
   }
   function renderStaticRoutes(data) {
+    delete state.inlineEditors['static-routes'];
     $('routes-editor').replaceChildren();
     state.routeRows = [];
     const tableWrap = element('div', 'table-scroll route-editor-scroll');
+    tableWrap.tabIndex = 0;
+    tableWrap.setAttribute('role', 'region');
+    tableWrap.setAttribute('aria-label', '静态路由表格滚动区域');
     const table = element('table', 'data-table route-editor-table');
     const head = element('thead');
     const header = element('tr');
-    ['地址族', '目标地址', '掩码 / 前缀', '网关', '优先级', '接口', '操作'].forEach(label => {
+    ['地址族', '目标地址', '子网掩码 / 前缀长度', '网关', '优先级', '接口', '操作'].forEach(label => {
       const th = element('th', '', label);
       th.scope = 'col';
       header.append(th);
@@ -4240,20 +4624,23 @@
   function updateEmptyRoutes() {
     if (!state.routeEditorBody) return;
     all('.route-empty', state.routeEditorBody).forEach(row => row.remove());
-    if (!state.routeRows.length) {
+    if (!state.routeRows.length && !state.inlineEditors?.['static-routes']) {
       const row = element('tr', 'route-empty');
-      const empty = cell('尚无静态路由。点击“添加路由”填写明确的目标、掩码、网关或接口。', 'table-empty');
+      const empty = cell('暂无静态路由。点击“添加路由”开始配置。', 'table-empty');
       empty.colSpan = 7;
       row.append(empty);
       state.routeEditorBody.append(row);
     }
   }
-  function appendRoute(route = {}, existing = false) {
+  function appendRoute(route = {}, existing = false, adding = false) {
     const index = ++state.routeCounter;
     const row = element('tr', 'route-editor-table-row');
     const active = makeStatusToggle(route.enabled !== false, '静态路由状态');
     const family = makeSelect('route-' + index + '-family', [['ipv4', 'IPv4'], ['ipv6', 'IPv6']], route.family || 'ipv4');
     family.setAttribute('aria-label', '静态路由地址族');
+    const updateFamilyLayout = () => { row.dataset.family = family.value; };
+    family.addEventListener('change', updateFamilyLayout);
+    updateFamilyLayout();
     const target = makeInput('route-' + index + '-target', 'text', route.target); target.maxLength = 39; target.spellcheck = false; target.placeholder = '目标地址';
     target.setAttribute('aria-label', '静态路由目标地址');
     const mask = makeInput('route-' + index + '-mask', 'text', route.mask); mask.maxLength = 39; mask.spellcheck = false; mask.placeholder = '掩码 / 前缀长度';
@@ -4285,17 +4672,25 @@
     const remove = element('button', 'table-action-button remove-route table-delete-toggle', '删除'); remove.type = 'button';
     remove.setAttribute('aria-label', '删除静态路由 ' + (str(route.target) || '新规则'));
     const actions = element('div', 'config-row-actions route-row-actions');
-    actions.append(active, remove);
-    [family, target, mask, gateway, metric, iface, actions].forEach(control => {
-      const td = element('td');
-      td.append(control);
-      row.append(td);
-    });
     const entry = {
       id: str(route.id), family, target, mask, gateway, metric, interface: iface,
       enabled: active, originalInterface, existingRoute: existing, row
     };
-    state.routeRows.push(entry);
+    const render = () => {
+      row.classList.remove('inline-entry-editor');
+      updateFamilyLayout();
+      const interfaceLabel = state.routeInterfaces.find(([name]) => name === iface.value)?.[1];
+      const td = element('td'); td.append(actions);
+      row.replaceChildren(cell(family.value === 'ipv6' ? 'IPv6' : 'IPv4'), cell(target.value, 'mono'),
+        cell(mask.value, 'mono'), cell(gateway.value, 'mono'), cell(metric.value || '0'),
+        cell(interfaceLabel || ('不可用：' + (iface.value || '未指定'))), td);
+    };
+    const open = isNew => openConfigRowEditor({ view: 'static-routes', entry, rows: state.routeRows,
+      adding: isNew, body: state.routeEditorBody, addButton: $('add-route'),
+      controls: [family, target, mask, gateway, metric, iface], validate: collectRoutes,
+      render, empty: updateEmptyRoutes, focus: target });
+    const edit = inlineAction('编辑', 'table-edit-toggle', () => open(false));
+    actions.append(active, edit, remove);
     active.addEventListener('click', () => toggleStaticRouteStatus(entry));
     remove.addEventListener('click', async () => {
       if (!entry.id) {
@@ -4322,6 +4717,9 @@
           state.config['static-routes'].routes.filter(item => item.id === entry.id).length === 1
       });
     });
+    if (adding) { open(true); return entry; }
+    state.routeRows.push(entry);
+    render();
     if (state.routeEditorBody) state.routeEditorBody.append(row);
     updateEmptyRoutes();
     return entry;
@@ -4347,10 +4745,10 @@
     const routeMask = prefix === 0 ? 0n : ((1n << BigInt(prefix)) - 1n) << BigInt(128 - prefix);
     return (address & routeMask) === address;
   }
-  function collectRoutes() {
-    fail(state.routeRows.length <= MAX_ROUTES, '最多支持 ' + MAX_ROUTES + ' 条静态路由。');
+  function collectRoutes(rows = state.routeRows) {
+    fail(rows.length <= MAX_ROUTES, '最多支持 ' + MAX_ROUTES + ' 条静态路由。');
     const seen = new Set();
-    const routes = state.routeRows.map(row => {
+    const routes = rows.map(row => {
       const family = row.family.value;
       const target = row.target.value.trim();
       const mask = row.mask.value.trim();
@@ -4362,14 +4760,14 @@
       const validMask = family === 'ipv4' ? validIPv4RouteMask(mask) : validIPv6RouteMask(mask);
       fail(validTarget, '静态路由目标地址与所选地址族不匹配。', row.target);
       fail(validMask, family === 'ipv4' ? 'IPv4 路由掩码必须为连续掩码（允许默认路由 0.0.0.0）。' : 'IPv6 路由掩码应为 0–128 的十进制前缀长度。', row.mask);
-      fail(canonicalRouteTarget(family, target, mask), '路由目标必须是掩码或前缀对应的网络地址。', row.target);
+      fail(canonicalRouteTarget(family, target, mask), '请填写网段起始地址。例如，掩码为 255.255.255.0 时，可填 192.168.10.0。', row.target);
         const validGateway = !gateway || (family === 'ipv4' ? validIPv4(gateway) && gateway !== '0.0.0.0' && !gateway.startsWith('127.') &&
           Number(gateway.split('.')[0]) < 224 && gateway !== '255.255.255.255' : validUnicastIPv6(gateway));
-      fail(validGateway, '路由网关应为空或与地址族相符的有效单播地址。', row.gateway);
+      fail(validGateway, '网关可留空。填写时请使用与目标地址相同 IP 版本的单播地址。', row.gateway);
       const availableInterface = state.routeInterfaces.some(([name]) => name === iface);
-      const unchangedDisabledInterface = !row.enabled.value && row.existingRoute && row.originalInterface === iface;
+      const unchangedDisabledInterface = row.enabled.value === 'disabled' && row.existingRoute && row.originalInterface === iface;
       fail(availableInterface || unchangedDisabledInterface,
-        '启用静态路由时必须选择当前已启用 VLAN 对应的 WAN、LAN 1 或独立 LAN 2 接口；已停用规则可保留未变化的旧接口。',
+        '新增或启用路由时请选择已启用的 WAN、LAN 1 或独立 LAN 2。已停用的旧路由可保留原接口。',
         row.interface);
       fail(!availableInterface || validInterfaceName(iface), '静态路由逻辑接口名称无效。', row.interface);
       fail(Number.isInteger(metric) && metric >= 0 && metric <= 65535, '优先级应为 0–65535 的整数。', row.metric);
@@ -4448,17 +4846,17 @@
       add.type = 'button';
       heading.append(title, add); panel.append(heading);
       const active = makeCheck('wifi-radio-' + ri + '-enabled', !radio.disabled, '启用此无线电');
-      addFormRow(panel, '无线电状态', active.wrapper, '关闭此项会停用该频段下的所有无线网络。', active.input.id);
+      addFormRow(panel, '无线电状态', active.wrapper, '关闭并保存后，该频段的所有无线网络都会停止提供连接。', active.input.id);
       const channel = element('select'); channel.id = 'wifi-radio-' + ri + '-channel';
       option(channel, 'auto', '自动选择');
       const channels = /2[.,]?4|2g/i.test(str(radio.band)) ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] : [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
       channels.forEach(value => option(channel, value, '信道 ' + value));
       selectValue(channel, radio.channel || 'auto', '信道 ');
-      addFormRow(panel, '无线信道', channel, '可用信道受国家与驱动限制，设备会验证最终配置。', channel.id);
+      addFormRow(panel, '无线信道', channel, '不确定时可选自动。手动信道须符合当地法规和设备驱动限制。', channel.id);
       const country = makeInput('wifi-radio-' + ri + '-country', 'text', radio.country); country.maxLength = 2; country.spellcheck = false;
-      addFormRow(panel, '国家 / 地区代码', country, '两位国家代码，例如 CN；00 表示世界监管域。请遵守当地无线法规。', country.id);
+      addFormRow(panel, '国家 / 地区代码', country, '填写实际使用地的两位代码，例如中国大陆填 CN。00 为通用监管域，仍须遵守当地法规。', country.id);
       panel.append(element('div', 'panel-foot',
-        '发射功率、工作模式、带宽与单 AP 连接数：当前设备配置 API 未提供可写能力，未显示设置控件。'));
+        '本页面暂不能设置发射功率、无线工作模式、信道带宽或单个无线网络的接入数量上限。'));
       const row = { original: radio, active: active.input, channel, country, interfaces: [], panel, add, tab, bandPanel };
       radio.interfaces.forEach((iface, ii) => {
         const prefix = 'wifi-' + ri + '-' + ii;
@@ -4470,32 +4868,32 @@
         const remove = element('button', 'table-action-button table-delete-toggle wifi-ap-remove', '移除');
         remove.type = 'button';
         remove.disabled = true;
-        remove.title = '设备未明确报告此 AP 可移除；操作已禁用。';
+        remove.title = '设备未确认可以删除此无线网络。';
         remove.setAttribute('aria-label', '移除无线网络 ' + (ii + 1));
         subheading.append(pairedLabel, remove); panel.append(subheading);
         const domNodes = [subheading];
         const ifaceActive = makeCheck(prefix + '-enabled', !iface.disabled, '启用此无线网络');
-        domNodes.push(addFormRow(panel, '网络状态', ifaceActive.wrapper, '保留配置，仅切换该无线网络是否启用。', ifaceActive.input.id));
+        domNodes.push(addFormRow(panel, '网络状态', ifaceActive.wrapper, '保存后仅启停此无线网络，保留已有配置。', ifaceActive.input.id));
         const ssid = makeInput(prefix + '-ssid', 'text', iface.ssid); ssid.maxLength = 32; ssid.spellcheck = false;
-        domNodes.push(addFormRow(panel, '网络名称（SSID）', ssid, '1–32 字节；中文通常占用多个字节。', ssid.id));
+        domNodes.push(addFormRow(panel, '网络名称（SSID）', ssid, '显示在终端的 Wi-Fi 列表，限 UTF-8 1–32 字节；中文通常占多个字节。', ssid.id));
         const encryption = element('select'); encryption.id = prefix + '-encryption';
         option(encryption, 'psk2', 'WPA2-Personal（推荐兼容）'); option(encryption, 'sae-mixed', 'WPA2 / WPA3-Personal 混合'); option(encryption, 'none', '开放网络（不安全）');
         selectValue(encryption, iface.encryption, '当前不受支持：');
-        domNodes.push(addFormRow(panel, '安全模式', encryption, 'WPA3 混合模式需要固件与客户端支持。', encryption.id));
+        domNodes.push(addFormRow(panel, '安全模式', encryption, '优先兼容旧设备可选 WPA2；混合模式取决于固件和终端支持。', encryption.id));
         const key = makeInput(prefix + '-key', 'password'); key.maxLength = 64; key.placeholder = iface.key_set ? '留空保留已保存的密码' : '尚未保存密码，请设置';
-        domNodes.push(addFormRow(panel, '无线密码', key, '密码永不回填。UTF-8 编码 8–63 字节；WPA2 也支持 64 位十六进制密钥。', key.id));
+        domNodes.push(addFormRow(panel, '无线密码', key, '密码不会回填。填写 UTF-8 8–63 字节，WPA2 也接受 64 个十六进制字符；留空可保留有效旧密码。', key.id));
         const macfilter = makeSelect(prefix + '-macfilter', [
-          ['disable', '不筛选'], ['allow', '仅允许名单'], ['deny', '拒绝名单']
+          ['disable', '不筛选'], ['allow', '仅允许名单内设备'], ['deny', '禁止名单内设备']
         ], iface.macfilter || 'disable');
-        domNodes.push(addFormRow(panel, 'MAC 筛选模式', macfilter, '设备原生 disable / allow / deny 模式。', macfilter.id));
+        domNodes.push(addFormRow(panel, 'MAC 筛选模式', macfilter, '只影响此无线网络的接入。终端使用随机 MAC 时，可能需要更新名单。', macfilter.id));
         const maclist = makeInput(prefix + '-maclist', 'text', (iface.maclist || []).join(', '));
         maclist.maxLength = 64 * 18; maclist.placeholder = 'AA:BB:CC:DD:EE:FF, …';
-        domNodes.push(addFormRow(panel, 'MAC 地址名单', maclist, '最多 64 个有效单播 MAC；以逗号或空格分隔。', maclist.id));
-        const scheduleNote = element('div', 'inset-note', 'MAC 筛选定时计划：设备未提供可用能力，当前不可配置。');
+        domNodes.push(addFormRow(panel, 'MAC 地址名单', maclist, '最多填 64 个不同的单播 MAC 地址，多条用逗号或空格分开。', maclist.id));
+        const scheduleNote = element('div', 'inset-note', '暂不能按时段自动切换 MAC 筛选。');
         domNodes.push(scheduleNote); panel.append(scheduleNote);
         const warning = element('div', 'notice notice-warning wifi-open-warning');
         domNodes.push(warning);
-        warning.append(document.createTextNode('开放网络不加密无线连接，附近人员可能接入并读取未加密流量。'));
+        warning.append(document.createTextNode('开放网络无加密，附近人员可能接入并读取未加密流量。保存开放模式会清除原密码。'));
         const ack = makeCheck(prefix + '-open-ack', false, '我了解风险，仍要启用此开放网络'); warning.append(ack.wrapper); panel.append(warning);
         const ifaceRow = { original: iface, saved: clone(iface), active: ifaceActive.input, ssid, encryption, key,
           macfilter, maclist, warning, ack: ack.input, pairedLabel, paired: pairedIds.has(iface.id),
@@ -4560,10 +4958,10 @@
     $('wifi-radios').append(tabs, panels);
     if (!data.radios.length) {
       const panel = element('article', 'panel');
-      panel.append(element('div', 'table-empty', '设备未报告可管理的无线电。'));
+      panel.append(element('div', 'table-empty', '设备暂未提供可管理的无线频段。'));
       panels.append(panel);
     } else {
-      const defaultRadio = data.radios.find(radio => wifiBand(radio) === '2g') || data.radios[0];
+      const defaultRadio = data.radios[0];
       if (!data.radios.some(radio => radio.id === state.wifiTab)) state.wifiTab = defaultRadio.id;
       setWifiBandTab(state.wifiTab);
     }
@@ -4600,28 +4998,28 @@
     radio.panel.append(heading);
     const domNodes = [heading];
     const active = makeCheck(prefix + '-enabled', true, '启用此无线网络');
-    domNodes.push(addFormRow(radio.panel, '网络状态', active.wrapper, '新 SSID 保存时启用或停用。', active.input.id));
+    domNodes.push(addFormRow(radio.panel, '网络状态', active.wrapper, '保存后按此设置启用或停用新网络。', active.input.id));
     const ssid = makeInput(prefix + '-ssid', 'text'); ssid.maxLength = 32; ssid.spellcheck = false;
-    domNodes.push(addFormRow(radio.panel, '网络名称（SSID）', ssid, '1–32 字节。', ssid.id));
+    domNodes.push(addFormRow(radio.panel, '网络名称（SSID）', ssid, '限 UTF-8 1–32 字节；中文通常占多个字节。', ssid.id));
     const encryption = makeSelect(prefix + '-encryption', [
       ['psk2', 'WPA2-Personal（推荐兼容）'], ['sae-mixed', 'WPA2 / WPA3-Personal 混合'],
       ['none', '开放网络（不安全）']
     ], 'psk2');
-    domNodes.push(addFormRow(radio.panel, '安全模式', encryption, '只显示固定 UI 支持的安全模式。', encryption.id));
+    domNodes.push(addFormRow(radio.panel, '安全模式', encryption, '优先兼容旧设备可选 WPA2；混合模式取决于固件和终端支持。', encryption.id));
     const key = makeInput(prefix + '-key', 'password'); key.maxLength = 64; key.placeholder = '请设置无线密码';
-    domNodes.push(addFormRow(radio.panel, '无线密码', key, '密码只写不读；UTF-8 编码 8–63 字节。', key.id));
+    domNodes.push(addFormRow(radio.panel, '无线密码', key, '密码不会回填。填写 UTF-8 8–63 字节，WPA2 也接受 64 个十六进制字符。', key.id));
     const macfilter = makeSelect(prefix + '-macfilter', [
-      ['disable', '不筛选'], ['allow', '仅允许名单'], ['deny', '拒绝名单']
+      ['disable', '不筛选'], ['allow', '仅允许名单内设备'], ['deny', '禁止名单内设备']
     ], 'disable');
-    domNodes.push(addFormRow(radio.panel, 'MAC 筛选模式', macfilter, '设备原生 disable / allow / deny 模式。', macfilter.id));
+    domNodes.push(addFormRow(radio.panel, 'MAC 筛选模式', macfilter, '只影响此无线网络的接入。终端使用随机 MAC 时，可能需要更新名单。', macfilter.id));
     const maclist = makeInput(prefix + '-maclist', 'text'); maclist.maxLength = 64 * 18;
     maclist.placeholder = 'AA:BB:CC:DD:EE:FF, …';
-    domNodes.push(addFormRow(radio.panel, 'MAC 地址名单', maclist, '最多 64 个有效单播 MAC。', maclist.id));
-    const scheduleNote = element('div', 'inset-note', 'MAC 筛选定时计划：设备未提供能力，不可配置。');
+    domNodes.push(addFormRow(radio.panel, 'MAC 地址名单', maclist, '最多填 64 个不同的单播 MAC 地址，多条用逗号或空格分开。', maclist.id));
+    const scheduleNote = element('div', 'inset-note', '暂不能按时段自动切换 MAC 筛选。');
     domNodes.push(scheduleNote); radio.panel.append(scheduleNote);
     const warning = element('div', 'notice notice-warning wifi-open-warning');
     domNodes.push(warning);
-    warning.append(document.createTextNode('开放网络不加密无线连接，附近人员可能接入并读取未加密流量。'));
+    warning.append(document.createTextNode('开放网络无加密，附近人员可能接入并读取未加密流量。'));
     const ack = makeCheck(prefix + '-open-ack', false, '我了解风险，仍要启用此开放网络');
     warning.append(ack.wrapper); radio.panel.append(warning);
     const model = { original, saved: null, active: active.input, ssid, encryption, key, macfilter, maclist,
@@ -4665,14 +5063,14 @@
       .find(iface => !iface.isNew && !claimed.has(iface.original.id));
     const two = pick('2g'); const five = pick('5g');
     if (!two || !five) {
-      flash('没有未配对的现有 2.4 GHz / 5 GHz AP；新增 SSID 须先单独保存，再进行配对。', 'warning');
+      flash('两个频段都需要一个已保存且未配对的无线网络。请先单独保存新增网络。', 'warning');
       return false;
     }
     const macDraftChanged = iface => iface.macfilter.value !== (iface.original.macfilter || 'disable') ||
       iface.maclist.value.trim().split(/[\s,，]+/).filter(Boolean).map(value => value.toUpperCase()).join(',') !==
       (iface.original.maclist || []).map(value => value.toUpperCase()).join(',');
     if ([two, five].some(macDraftChanged)) {
-      flash('所选 AP 的 MAC 名单尚有未保存修改；请先单独保存，再启用双频合一。配对 API 只保留设备已有名单。', 'warning');
+      flash('所选网络有未保存的 MAC 名单。请先保存名单，再启用双频合一。', 'warning');
       return false;
     }
     state.wifiCombinedRows.push({ original: {
@@ -4714,7 +5112,7 @@
     state.wifiCombinedAdd = add;
     state.wifiCombinedEnable = enabled.input;
     panel.append(element('div', 'panel-foot',
-      '配对统一现有两频 AP 的名称、安全模式和密码；新配对须输入统一密码。配对中的单 AP MAC 名单仅保留设备原值，拆分后才能编辑；定时计划不可用。'));
+      '最多 4 组，每组共用名称、加密方式和密码。各频段保留原有 MAC 名单，解除配对后可编辑。关闭双频合一并保存可解除配对，保留当前无线设置。'));
     const used = new Set(state.wifiCombinedRows.flatMap(row =>
       [row.original.interface_2g, row.original.interface_5g]));
     state.wifiCombinedRows.forEach((row, index) => {
@@ -4748,8 +5146,8 @@
       };
       const two = makeApSelect('2g', original.interface_2g);
       const five = makeApSelect('5g', original.interface_5g);
-      addFormRow(box, '2.4 GHz AP', two, '选择设备返回的现有 AP。', '');
-      addFormRow(box, '5 GHz AP', five, '选择设备返回的现有 AP。', '');
+      addFormRow(box, '2.4 GHz AP', two, '选择一个已保存且未加入其他组的 2.4 GHz 无线网络。', '');
+      addFormRow(box, '5 GHz AP', five, '选择一个已保存且未加入其他组的 5 GHz 无线网络。', '');
       const ssid = makeInput('wifi-combined-' + index + '-ssid', 'text', original.ssid); ssid.maxLength = 32;
       addFormRow(box, '统一 SSID', ssid, '1–32 字节。', ssid.id);
       const encryption = makeSelect('wifi-combined-' + index + '-encryption', [
@@ -4760,11 +5158,11 @@
       const key = makeInput('wifi-combined-' + index + '-key', 'password');
       key.maxLength = 64; key.value = row.secretDraft || '';
       key.placeholder = original.key_set ? '留空保留已保存的配对密码' : '尚未保存密码，请设置';
-      addFormRow(box, '统一无线密码', key, '密钥不回填；两频现有密码不同时须重新输入。', key.id);
+      addFormRow(box, '统一无线密码', key, '新建加密配对须填写统一密码。已有配对可留空保留有效密码；密码不会回填。', key.id);
       const active = makeCheck('wifi-combined-' + index + '-enabled', !original.disabled, '启用此双频配对');
-      addFormRow(box, '配对状态', active.wrapper, '同时启用或停用两频 AP。', active.input.id);
+      addFormRow(box, '配对状态', active.wrapper, '保存后同时启停配对的两个无线网络；对应频段本身仍须启用。', active.input.id);
       const warning = element('div', 'notice notice-warning wifi-open-warning');
-      warning.append(document.createTextNode('开放网络不加密无线连接，附近人员可能接入并读取未加密流量。'));
+      warning.append(document.createTextNode('开放网络无加密，附近人员可能接入并读取未加密流量。保存开放模式会清除原密码。'));
       const ack = makeCheck('wifi-combined-' + index + '-open-ack', row.openAcknowledged === true,
         '我了解风险，仍要启用此开放双频网络');
       warning.append(ack.wrapper); box.append(warning);
@@ -4811,7 +5209,7 @@
                      description: '确认后将删除此配对 SSID，以及它对应的 2.4 GHz AP section 和 5 GHz AP section。两个 AP section 的 SSID、密码、安全与 MAC 名单配置都会一并删除。',
                      summary: ['双频 SSID：' + (ssid.value.trim() || original.ssid || id),
                        '2.4 GHz AP：' + stable.interface_2g, '5 GHz AP：' + stable.interface_5g],
-                     warning: modeText('删除目标是该配对 SSID 和列出的两个 AP sections（2.4 GHz、5 GHz）；不会删除其他 SSID。失败时不会自动重发。',
+                     warning: modeText('确认后立即删除列出的两个频段的无线网络，其他网络不受影响。结果不明时请先重新读取核对，勿重复删除。',
                        '仅删除本页演示内存中的此配对 SSID 和两个 AP；未操作真实设备。'),
                     confirm: '确认删除'
                   },
@@ -4892,15 +5290,15 @@
          iface.remove.disabled = unavailable ||
            (!iface.isNew && (!removable || iface.savedPairMember || dirty));
          iface.remove.title = iface.isNew
-           ? '确认后只从本页草稿移除该未保存 SSID；仍需保存才会提交。'
+           ? '确认后只移除未保存的草稿，不会写入设备。'
            : dirty
-             ? '存在尚未保存的 Wi-Fi 草稿更改；请先保存或刷新 Wi-Fi 配置后再移除。'
+             ? '请先保存或放弃未保存的无线设置，再移除此网络。'
              : iface.paired
              ? '此 AP 属于双频合一配对，请使用配对行的移除操作。'
             : iface.savedPairMember
               ? '此 AP 仍属于已保存双频配对；请使用配对行的移除操作，不能单独删除。'
             : !removable
-              ? '设备未明确报告此 AP 可移除；操作已禁用。'
+              ? '设备未确认可以删除此无线网络。'
               : '确认后只移除此 AP；其他无线网络及设置不变。';
         iface.active.disabled = unavailable;
         iface.ssid.disabled = unavailable;
@@ -4921,7 +5319,7 @@
         row.remove.title = row.isNew
           ? '只从本页草稿移除此未保存双频配对；两个 AP 配置仍保留。'
           : dirty
-          ? '存在尚未保存的 Wi-Fi 草稿更改；请先保存或刷新 Wi-Fi 配置后再删除。'
+          ? '请先保存或放弃未保存的无线设置，再删除双频网络。'
           : !removable
           ? '设备未明确报告此双频 SSID 可删除；操作已禁用。'
           : '确认后删除此双频 SSID 及两条频段 AP。';
@@ -5034,14 +5432,14 @@
   }
   function updateBlacklistDisplayNames() {
     Object.values(state.blacklistRows).forEach(rows => rows.forEach(row => {
-      if (row.name) row.name.textContent = blacklistDeviceName(row.mac.value);
+      if (row.name) displayDeviceName(row.name, blacklistDeviceName(row.mac.value));
     }));
   }
-  function dhcpClientLease(data, client, enabledOnly = true) {
+  function dhcpClientLease(data, client) {
     return data && Array.isArray(data.leases) && data.leases.find(lease =>
-      (!enabledOnly || !lease.disabled) && lease.mac.toUpperCase() === client.mac.toUpperCase() && lease.ip === client.ip);
+      !lease.disabled && lease.mac.toUpperCase() === client.mac.toUpperCase() && lease.ip === client.ip);
   }
-  function dhcpClientHostIP(ip, data = state.dhcpClientDraft) {
+  function dhcpClientHostIP(ip, data) {
     const lan = data && Array.isArray(data.servers) &&
       data.servers.find(server => ['lan', 'br-lan'].includes(server.interface));
     if (!lan || !validIPv4(ip) || !validIPv4(lan.ipaddr) || !validMask(lan.netmask)) return false;
@@ -5050,10 +5448,10 @@
     const network = (router & mask) >>> 0; const broadcast = (network | ~mask) >>> 0;
     return ((address & mask) >>> 0) === network && address !== router && address !== network && address !== broadcast;
   }
-  function validateDhcpClientDraft(data) {
+  function validateDhcpClientPayload(data) {
     fail(data && Array.isArray(data.leases), '请先重新读取完整的 DHCP 配置。');
     fail(data.leases.length <= MAX_LEASES, '最多支持 ' + MAX_LEASES + ' 条静态租约。');
-    fail(validConfig('dhcp', data), 'DHCP 草稿不完整或规模超出支持范围，请重新读取配置。');
+    fail(validConfig('dhcp', data), 'DHCP 配置不完整或规模超出支持范围，请重新读取配置。');
     const macs = new Set(); const ips = new Set(); const ids = new Set();
     data.leases.forEach(lease => {
       const mac = lease.mac.toUpperCase();
@@ -5081,13 +5479,26 @@
     return data;
   }
   function collectDhcpClients() {
-    return clone(validateDhcpClientDraft(state.dhcpClientDraft));
+    return clone(state.config['dhcp-clients']);
   }
-  function dhcpClientAssignment(client) {
-    const before = Boolean(dhcpClientLease(state.config['dhcp-clients'], client));
-    const after = Boolean(dhcpClientLease(state.dhcpClientDraft, client));
-    const changed = before !== after;
-    return { changed, after, static: changed ? after : client.status === 'static' };
+  function validDhcpLeaseDNSSlots(dns) {
+    return dns.length <= 2 && dns.every(validDhcpLeaseDNS) && new Set(dns).size === dns.length;
+  }
+  function configWritePayload(view, data) {
+    if (configAction(view) !== 'dhcp') return data;
+    const payload = clone(data);
+    const saved = state.config[view];
+    for (const lease of payload.leases) {
+      if (validDhcpLeaseDNSSlots(lease.dns)) continue;
+      const old = lease.id && saved?.leases.find(item => item.id === lease.id);
+      if (old && JSON.stringify(old.dns) === JSON.stringify(lease.dns)) delete lease.dns;
+    }
+    for (const server of payload.servers) {
+      if (server.dns.every(validDhcpLeaseDNS)) continue;
+      const old = saved?.servers.find(item => item.interface === server.interface);
+      if (old && JSON.stringify(old.dns) === JSON.stringify(server.dns)) delete server.dns;
+    }
+    return payload;
   }
   function renderDhcpClients(data) {
     const body = $('dhcp-clients-body');
@@ -5099,31 +5510,29 @@
     state.dhcpClientRows = [];
     if (!validDhcpClientsStatus(data)) {
       text('dhcp-clients-count', '—');
-      emptyRow(body, 7, '尚无有效 DHCP 客户端状态，请刷新数据');
+      emptyRow(body, 7, '尚无有效 DHCP 客户端状态，请重新打开此页。');
       return;
     }
     text('dhcp-clients-count', data.clients.length > 256 ? '前 256 / ' + data.clients.length : data.clients.length);
+    const saved = state.config['dhcp-clients'];
     data.clients.slice(0, 256).forEach(client => {
       const row = element('tr');
-      const assignment = dhcpClientAssignment(client);
+      const savedLease = dhcpClientLease(saved, client);
+      const isStatic = Boolean(savedLease) || client.status === 'static';
       const status = element('td');
-      const tag = element('span', 'status-tag', client.status === 'static' ? '静态' : '动态');
-      tag.title = '设备返回的分配类型，不代表客户端在线；未提供状态时按动态显示。';
+      const tag = element('span', 'status-tag', isStatic ? '静态' : '动态');
+      tag.title = '根据已保存的静态分配与设备返回的状态显示，不代表客户端在线。';
       status.append(tag);
-      const name = cell(client.name || '未命名设备', 'client-device');
-      if (assignment.changed) name.append(element('span', 'client-draft-note', assignment.after ? '草稿：待加入静态分配' : '草稿：待移除静态分配'));
-      else if (client.status === 'static' && !dhcpClientLease(state.dhcpClientDraft, client)) {
-        name.append(element('span', 'client-draft-note', '不在可编辑的启用静态分配中，请在原有配置或外部工具中管理。'));
+      const name = deviceNameCell(client.name || '未命名设备', 'client-device');
+      if (client.status === 'static' && !savedLease) {
+        name.append(element('span', 'client-draft-note', '这是设备已有的静态分配，本页无法移除；请在原配置中管理。'));
       }
       const mac = client.mac.toUpperCase();
-      const blockedBefore = state.config['dhcp-clients'] && state.config['dhcp-clients'].blacklist.ipv4.some(entry => entry.mac.toUpperCase() === mac && !entry.disabled);
-      const blockedAfter = state.dhcpClientDraft && state.dhcpClientDraft.blacklist.ipv4.some(entry => entry.mac.toUpperCase() === mac && !entry.disabled);
-      if (blockedAfter && !blockedBefore) name.append(element('span', 'client-draft-note', '草稿：待加入 IPv4 DHCP 黑名单'));
-      const staticAction = assignment.static ? 'remove-static' : 'add-static';
+      const staticAction = isStatic ? 'remove-static' : 'add-static';
       const staticButton = element('button',
-        assignment.static ? 'table-action-button table-delete-toggle client-static-button client-static-remove' : 'table-action-button button button-small client-static-button',
-        assignment.static ? '移除静态分配' : '加入静态分配');
-      const blacklistRule = state.dhcpClientDraft && state.dhcpClientDraft.blacklist.ipv4.find(rule => rule.mac.toUpperCase() === mac);
+        isStatic ? 'table-action-button table-delete-toggle client-static-button client-static-remove' : 'table-action-button button button-small client-static-button',
+        isStatic ? '移除静态分配' : '加入静态分配');
+      const blacklistRule = saved && saved.blacklist.ipv4.find(rule => rule.mac.toUpperCase() === mac);
       const blacklistEnabled = Boolean(blacklistRule && !blacklistRule.disabled);
       const blacklistAction = blacklistEnabled ? 'remove-blacklist' : 'blacklist';
       const blacklistButton = element('button',
@@ -5158,7 +5567,7 @@
     }
   }
   function syncDhcpClientActions() {
-    const data = state.dhcpClientDraft;
+    const data = state.config['dhcp-clients'];
     const blocked = Boolean(writeBlocked()) || !state.ready.has('dhcp-clients') || state.viewLoading || !data || Boolean(state.statusError);
     state.dhcpClientRows.forEach(entry => {
       const client = entry.client;
@@ -5176,8 +5585,8 @@
         else if (!sameMac && data.leases.length >= MAX_LEASES) staticReason = '最多支持 ' + MAX_LEASES + ' 条静态租约。';
       }
       entry.staticButton.disabled = Boolean(staticReason);
-      entry.staticButton.title = staticReason || (entry.staticAction === 'remove-static' ? '确认删除后只修改草稿，最终仍需保存。' :
-        sameMac ? '启用已有匹配静态分配，保留配置 ID、名称与 DNS 覆盖；不会立即写入。' : '将此 MAC 与 IPv4 地址加入草稿，不会立即写入。');
+      entry.staticButton.title = staticReason || (entry.staticAction === 'remove-static' ? '确认后立即移除此静态分配，无需再次保存。' :
+        sameMac ? '立即启用已有匹配静态分配，保留配置 ID、名称与 DNS 覆盖。' : '点击后立即保存此 MAC 与 IPv4 地址的静态分配。');
       const rule = data && data.blacklist.ipv4.find(item => item.mac.toUpperCase() === mac);
       const blacklistEnabled = Boolean(rule && !rule.disabled);
       reason = reason || (blacklistEnabled ? '' :
@@ -5191,13 +5600,14 @@
       entry.blacklistButton.setAttribute('data-dhcp-client-action', blacklistEnabled ? 'remove-blacklist' : 'blacklist');
       entry.blacklistButton.setAttribute('aria-label', entry.blacklistButton.textContent + '：' + (client.name || client.ip || client.mac));
       entry.blacklistButton.title = reason || (blacklistEnabled
-        ? '确认删除后只修改 IPv4 DHCP MAC 黑名单草稿，最终仍需保存。'
-        : '仅加入或重新启用 IPv4 DHCP MAC 黑名单草稿，不是全流量封禁；不会添加 IPv6 或 DUID 规则。');
+        ? '确认后立即移除此 IPv4 DHCP MAC 黑名单规则，无需再次保存。'
+        : '点击后立即加入或重新启用 IPv4 DHCP MAC 黑名单规则，不是全流量封禁；不会添加 IPv6 或 DUID 规则。');
       const arpAvailability = arpClientEligibility(client);
       entry.arpButton.disabled = Boolean(blocked || !arpAvailability.ok);
       if (arpAvailability.kind === 'conflict') entry.arpButton.disabled = Boolean(blocked);
       if (arpAvailability.kind === 'bound') entry.arpButton.textContent = '移除ARP绑定';
       else entry.arpButton.textContent = '加入ARP绑定';
+      entry.arpButton.setAttribute('aria-label', entry.arpButton.textContent + '：' + (client.name || client.ip || client.mac));
       entry.arpButton.classList.toggle('client-arp-remove', arpAvailability.kind === 'bound');
       entry.arpButton.classList.toggle('table-delete-toggle', arpAvailability.kind === 'bound');
       entry.arpButton.classList.toggle('button', arpAvailability.kind !== 'bound');
@@ -5211,105 +5621,81 @@
   async function changeDhcpClient(entry, action) {
     const blocked = writeBlocked();
     if (blocked) { flash(blocked, 'warning'); return; }
-    if (state.view !== 'dhcp-clients' || !state.ready.has('dhcp-clients') || !state.dhcpClientRows.includes(entry)) return;
-    if (state.statusError) { flash('客户端状态读取失败，请先刷新核实。草稿未更改。', 'warning'); return; }
-    const epoch = state.epoch;
-    const viewEpoch = state.viewEpoch;
-    if (action === 'remove-static') {
-      const baseline = state.config['dhcp-clients'];
-      const client = entry.client;
-      const mac = str(client.mac).toUpperCase();
-      const matches = baseline && Array.isArray(baseline.leases)
-        ? baseline.leases.filter(lease => !lease.disabled && lease.mac.toUpperCase() === mac && lease.ip === client.ip)
-        : [];
-      if (matches.length !== 1 || !matches[0].id) {
-        flash('找不到唯一且有稳定 ID 的已保存静态分配；未删除。请刷新核实。', 'warning');
-        return;
-      }
-      const lease = matches[0];
-      const payload = clone(baseline);
-      payload.leases = payload.leases.filter(item => item.id !== lease.id);
-      await confirmImmediateDelete({
-        view: 'dhcp-clients', scope: '静态租约「' + (lease.name || mac) + ' · ' + client.ip + '」',
-        payload, successMessage: '静态分配已立即删除并保存。',
-        current: () => state.dhcpClientRows.includes(entry) &&
-          state.config['dhcp-clients'].leases.filter(item => item.id === lease.id &&
-            item.mac.toUpperCase() === mac && item.ip === client.ip).length === 1
-      });
-      return;
-    }
-    if (action === 'remove-blacklist') {
-      const baseline = state.config['dhcp-clients'];
-      const mac = str(entry.client.mac).toUpperCase();
-      const matches = baseline && baseline.blacklist && Array.isArray(baseline.blacklist.ipv4)
-        ? baseline.blacklist.ipv4.filter(item => item.mac.toUpperCase() === mac && !item.disabled) : [];
-      if (matches.length !== 1) {
-        flash('找不到唯一且启用的已保存 IPv4 DHCP 黑名单规则；未删除。请刷新核实。', 'warning');
-        return;
-      }
-      const payload = clone(baseline);
-      payload.blacklist.ipv4 = payload.blacklist.ipv4.filter(item => item.mac.toUpperCase() !== mac);
-      await confirmImmediateDelete({
-        view: 'dhcp-clients', scope: 'IPv4 DHCP 黑名单「' + mac + '」', payload,
-        successMessage: 'IPv4 DHCP 黑名单已立即删除并保存。',
-        current: () => state.dhcpClientRows.includes(entry) &&
-          state.config['dhcp-clients'].blacklist.ipv4.filter(item =>
-            item.mac.toUpperCase() === mac && !item.disabled).length === 1
-      });
-      return;
-    }
+    const view = 'dhcp-clients';
+    if (state.view !== view || state.viewLoading || !state.ready.has(view) || !state.dhcpClientRows.includes(entry)) return;
+    if (state.statusError) { flash('客户端状态读取失败，请先刷新核实。未提交操作。', 'warning'); return; }
+    const baseline = state.config[view];
+    const client = entry.client;
+    const mac = client.mac.toUpperCase();
+    const ip = client.ip;
+    const current = () => state.config[view] === baseline && !state.statusError &&
+      state.dhcpClientRows.some(row => row.client.mac.toUpperCase() === mac && row.client.ip === ip);
     try {
-      const draft = collectDhcpClients();
-      const client = entry.client;
-      const mac = client.mac.toUpperCase(); const ip = client.ip;
+      const payload = collectDhcpClients();
+      fail(validConfig('dhcp', payload), '请先重新读取完整的 DHCP 配置。');
       fail(validMac(mac), '快捷操作需要有效的单播客户端 MAC 地址。');
+      let successMessage;
+      let scope;
       if (action === 'add-static') {
-        fail(dhcpClientHostIP(ip, draft), '现有 DHCP 静态分配仅支持 LAN 1 子网内的可用 IPv4 地址，不能使用路由器、网络或广播地址。');
-        const existing = draft.leases.find(lease => lease.mac.toUpperCase() === mac);
+        fail(entry.staticAction === action, '此记录已标记为静态分配，请先核对设备配置。');
+        fail(dhcpClientHostIP(ip, payload), '现有 DHCP 静态分配仅支持 LAN 1 子网内的可用 IPv4 地址，不能使用路由器、网络或广播地址。');
+        const existing = payload.leases.find(lease => lease.mac.toUpperCase() === mac);
         fail(!existing || existing.ip === ip && existing.disabled, '已有静态分配使用相同 MAC 地址，不能重复添加。');
-        fail(!draft.leases.some(lease => lease.ip === ip && lease.mac.toUpperCase() !== mac), '已有静态分配使用相同 IPv4 地址，不能重复添加。');
+        fail(!payload.leases.some(lease => lease.ip === ip && lease.mac.toUpperCase() !== mac), '已有静态分配使用相同 IPv4 地址，不能重复添加。');
         if (existing) existing.disabled = false;
         else {
-          fail(draft.leases.length < MAX_LEASES, '最多支持 ' + MAX_LEASES + ' 条静态租约。');
-          const previous = dhcpClientLease(state.config['dhcp-clients'], client, false);
+          fail(payload.leases.length < MAX_LEASES, '最多支持 ' + MAX_LEASES + ' 条静态租约。');
           const name = str(client.name).trim();
-          draft.leases.push(previous ? { ...clone(previous), disabled: false } : {
+          payload.leases.push({
             id: '', name: name.length <= 63 && /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(name) ? name : '',
             mac, ip, netmask: '', disabled: false, dns: []
           });
         }
+        successMessage = '静态分配已保存。';
       } else if (action === 'blacklist') {
-        const existing = draft.blacklist.ipv4.find(rule => rule.mac.toUpperCase() === mac);
+        const existing = payload.blacklist.ipv4.find(rule => rule.mac.toUpperCase() === mac);
         fail(!existing || existing.disabled, '此 MAC 已在 IPv4 DHCP 黑名单中，不能重复添加。');
         if (existing) existing.disabled = false;
         else {
-          fail(draft.blacklist.ipv4.length < MAX_LEASES, 'IPv4 DHCP 黑名单最多支持 ' + MAX_LEASES + ' 个 MAC 条目。');
-          draft.blacklist.ipv4.push({ mac, disabled: false });
+          fail(payload.blacklist.ipv4.length < MAX_LEASES, 'IPv4 DHCP 黑名单最多支持 ' + MAX_LEASES + ' 个 MAC 条目。');
+          payload.blacklist.ipv4.push({ mac, disabled: false });
         }
+        successMessage = 'IPv4 DHCP 黑名单规则已保存。';
+      } else if (action === 'remove-static') {
+        const matches = payload.leases.filter(lease => !lease.disabled && lease.mac.toUpperCase() === mac && lease.ip === ip);
+        const lease = matches[0];
+        fail(matches.length === 1 && lease.id && payload.leases.filter(item => item.id === lease.id).length === 1,
+          '找不到唯一且有稳定 ID 的已保存静态分配；未删除。请刷新核实。');
+        payload.leases.splice(payload.leases.indexOf(lease), 1);
+        scope = '静态租约「' + (lease.name || mac) + ' · ' + ip + '」';
+        successMessage = '静态分配已删除。';
+      } else if (action === 'remove-blacklist') {
+        const matches = payload.blacklist.ipv4.filter(item => item.mac.toUpperCase() === mac);
+        fail(matches.length === 1 && !matches[0].disabled,
+          '找不到唯一且启用的已保存 IPv4 DHCP 黑名单规则；未删除。请刷新核实。');
+        payload.blacklist.ipv4.splice(payload.blacklist.ipv4.indexOf(matches[0]), 1);
+        scope = 'IPv4 DHCP 黑名单「' + mac + '」';
+        successMessage = 'IPv4 DHCP 黑名单规则已删除。';
       } else return;
-      validateDhcpClientDraft(draft);
-      state.dhcpClientDraft = draft;
-      markDirty('dhcp-clients');
-      renderDhcpClients(state.status);
-      flash(modeText('已更新 DHCP 草稿，尚未写入设备。请点击“保存”；黑名单只针对 IPv4 DHCP。', '已更新本页演示草稿，尚未保存到演示配置；未操作真实设备。请点击“保存”继续模拟。'), 'info');
+      validateDhcpClientPayload(payload);
+      if (scope) await confirmImmediateDelete({
+        view, scope, payload, current, successMessage,
+        confirmation: { description: modeText(
+          '确认后将立即提交这一项的删除，无需在页底再次保存。',
+          '确认后只删除本页演示内存中的这一项，无需再次保存，不会写入设备。') }
+      });
+      else await commitImmediateToggle(view, payload, successMessage);
     } catch (error) { flash(error.message, 'error'); }
   }
 
   function renderDhcpServers(data) {
+    const activeId = state.dhcpActiveServer?.id.value;
     $('dhcp-servers').replaceChildren();
     $('dhcp-server-tabs').replaceChildren();
     state.dhcpServerRows = [];
     state.dhcpActiveServer = null;
     data.servers.forEach(server => appendDhcpServer(server));
-    updateDhcpServerTabs(state.dhcpServerRows[0]);
-  }
-  function normalizeEditableTable(table, widths, minWidth) {
-    if (!table) return;
-    if (table.style) {
-      table.style.tableLayout = 'fixed';
-      table.style.width = '100%';
-      table.style.minWidth = minWidth;
-    }
+    updateDhcpServerTabs(state.dhcpServerRows.find(server => server.id.value === activeId) || state.dhcpServerRows[0]);
   }
   function replaceTableHeader(table, labels) {
     const header = table && table.querySelector('thead tr');
@@ -5325,23 +5711,23 @@
     return body && (body.parentElement || body.parentNode || body.parent);
   }
   function renderDhcpStatic(data) {
+    delete state.inlineEditors['dhcp-static'];
     const table = tableForBody($('leases-body'));
-    replaceTableHeader(table, ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选DNS', '备选DNS', '操作']);
+    replaceTableHeader(table, ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
     $('leases-body').replaceChildren(); state.leaseRows = [];
     data.leases.forEach(lease => appendLease(lease));
     updateEmptyLeases();
-    normalizeEditableTable(table, ['150px', '170px', '140px', '150px', '150px', '190px', '170px'], '1120px');
   }
   function renderDhcpBlacklist(data) {
+    delete state.inlineEditors['dhcp-blacklist'];
     ['ipv4', 'ipv6'].forEach(family => {
       const body = $('blacklist-' + family + '-body');
       const table = tableForBody(body);
-      replaceTableHeader(table, ['客户端 MAC 地址', '设备名称', '操作']);
+      replaceTableHeader(table, ['设备名称', 'MAC 地址', '操作']);
       body.replaceChildren();
       state.blacklistRows[family] = [];
       data.blacklist[family].forEach(entry => appendBlacklistRow(family, entry));
       updateEmptyBlacklist(family);
-      normalizeEditableTable(table, ['220px', '170px', '170px'], '560px');
     });
     setDhcpBlacklistTab(state.dhcpBlacklistTab);
   }
@@ -5365,6 +5751,7 @@
       server.panel.hidden = !active;
       const unavailable = !active || Boolean(writeBlocked()) || !state.ready.has('dhcp');
       all('input,select,button', server.panel).forEach(control => { control.disabled = unavailable; });
+      updateDnsAddressList(server.dns.id, unavailable);
     });
     if (focus) entry.tab.focus();
   }
@@ -5387,9 +5774,9 @@
   }
   function updateEmptyLeases() {
     all('.lease-empty', $('leases-body')).forEach(row => row.remove());
-    if (!state.leaseRows.length) { const tr = element('tr', 'lease-empty'); const td = cell('尚无静态租约。点击“添加租约”为设备固定地址。'); td.colSpan = 7; tr.append(td); $('leases-body').append(tr); }
+    if (!state.leaseRows.length && !state.inlineEditors?.['dhcp-static']) { const tr = element('tr', 'lease-empty'); const td = cell('尚无静态租约。点击“添加租约”为设备固定地址。'); td.colSpan = 7; tr.append(td); $('leases-body').append(tr); }
   }
-  function appendLease(lease = {}) {
+  function appendLease(lease = {}, adding = false) {
     const row = element('tr');
     const name = makeInput('', 'text', lease.name); name.maxLength = 63; name.setAttribute('aria-label', '静态租约设备名称'); name.placeholder = '可选英文主机名';
     const mac = makeInput('', 'text', lease.mac); mac.maxLength = 17; mac.setAttribute('aria-label', '静态租约 MAC 地址'); mac.placeholder = 'AA:BB:CC:DD:EE:FF'; mac.spellcheck = false;
@@ -5397,28 +5784,57 @@
     const netmask = makeInput('', 'text', typeof lease.netmask === 'string' ? lease.netmask : ''); netmask.maxLength = 15;
     netmask.setAttribute('aria-label', '静态租约子网掩码');
     netmask.placeholder = '留空继承 DHCP';
-    netmask.title = '留空继承 LAN1 DHCP 服务掩码；填写连续 /1 至 /30，不能比服务掩码更宽。此项只影响该主机 DHCP 选项，不改变路由器接口。';
+    netmask.title = '留空沿用 LAN 1 掩码。自定义掩码只下发给此设备，不改变路由器接口。';
     const enabled = makeStatusToggle(lease.disabled !== true, '静态租约状态');
     const dnsValues = Array.isArray(lease.dns) ? lease.dns : [];
+    const legacyDNS = !validDhcpLeaseDNSSlots(dnsValues);
     const dnsPrimary = makeInput('', 'text', dnsValues[0] || '');
-    dnsPrimary.maxLength = 39;
+    dnsPrimary.maxLength = 15;
     dnsPrimary.setAttribute('aria-label', '静态租约首选 DNS');
-    dnsPrimary.title = 'dns[] 第一项；留空时继承 DHCP 服务 DNS。接受可用 IPv4 或 IPv6 DNS 地址。';
-    dnsPrimary.placeholder = '继承服务 DNS';
+    dnsPrimary.title = '填一个可用 IPv4 地址；两栏均留空时使用路由器 DNS。';
+    dnsPrimary.placeholder = '路由器 DNS';
     const dnsAlternate = makeInput('', 'text', dnsValues.slice(1).join(', '));
-    dnsAlternate.maxLength = 2 * 39 + 2;
+    dnsAlternate.maxLength = 15;
     dnsAlternate.setAttribute('aria-label', '静态租约备选 DNS');
-    dnsAlternate.title = 'dns[] 第二、三项；最多两个可用 IPv4 或 IPv6 DNS 地址，以逗号或空格分隔。留空不复制首选DNS。';
-    dnsAlternate.placeholder = '最多两个，可留空';
+    dnsAlternate.title = '可留空。请先填首选 DNS，再填一个不同的 IPv4 地址。';
+    dnsAlternate.placeholder = '可留空';
+    for (const field of [dnsPrimary, dnsAlternate]) {
+      field.spellcheck = false;
+      field.inputMode = 'decimal';
+      field.addEventListener('paste', event => {
+        const pasted = event.clipboardData?.getData('text');
+        if (pasted && pasted.length > 15) {
+          event.preventDefault();
+          flash('每个 DNS 输入框只能填写一个 IPv4 地址。', 'warning');
+        }
+      });
+    }
     const remove = element('button', 'table-action-button remove-lease table-delete-toggle', '删除'); remove.type = 'button';
     remove.setAttribute('aria-label', '删除静态租约 ' + (str(lease.name) || str(lease.mac) || '新规则'));
     const actions = element('div', 'config-row-actions lease-row-actions');
-    actions.append(enabled, remove);
-    [name, mac, ip, netmask, dnsPrimary, dnsAlternate, actions].forEach(control => {
-      const td = element('td'); td.append(control); row.append(td);
-    });
-    const entry = { id: str(lease.id), name, mac, ip, netmask, enabled, dnsPrimary, dnsAlternate, row };
-    state.leaseRows.push(entry);
+    const entry = { id: str(lease.id), name, mac, ip, netmask, enabled, dnsPrimary, dnsAlternate, legacyDNS, row };
+    const render = () => {
+      row.classList.remove('inline-entry-editor');
+      const td = element('td'); td.append(actions);
+      const currentDNS = [dnsPrimary.value.trim(), dnsAlternate.value.trim()];
+      const primary = cell(currentDNS[0] || '路由器 DNS', 'mono');
+      const alternate = cell(currentDNS[1] || '—', 'mono');
+      if (!validDhcpLeaseDNSSlots(currentDNS.filter(Boolean))) {
+        const note = '旧 DNS 可保持原样；如需修改，每栏只填一个 IPv4 地址。清空两栏可恢复使用路由器 DNS。';
+        primary.title = primary.textContent + '。' + note;
+        alternate.title = alternate.textContent + '。' + note;
+        primary.append(element('span', 'lease-legacy-note', '旧配置'));
+      }
+      row.replaceChildren(deviceNameCell(name.value.trim()), cell(mac.value.trim().toUpperCase(), 'mono'),
+        cell(ip.value.trim(), 'mono'), cell(netmask.value.trim() || '继承'),
+        primary, alternate, td);
+    };
+    const open = isNew => openConfigRowEditor({ view: 'dhcp-static', entry, rows: state.leaseRows,
+      adding: isNew, body: $('leases-body'), addButton: $('add-lease'),
+      controls: [name, mac, ip, netmask, dnsPrimary, dnsAlternate], validate: collectDhcpStatic,
+      render, empty: updateEmptyLeases, focus: name });
+    const edit = inlineAction('编辑', 'table-edit-toggle', () => open(false));
+    actions.append(enabled, edit, remove);
     enabled.addEventListener('click', () => {
       if (writeBlocked() || state.view !== 'dhcp-static' || !state.ready.has('dhcp-static') ||
         !state.leaseRows.includes(entry)) return;
@@ -5447,37 +5863,43 @@
         return;
       }
       const payload = clone(baseline);
-      const current = payload.leases.find(item => item.id === entry.id);
-      if (current) current.netmask = entry.netmask.value.trim();
       payload.leases = payload.leases.filter(item => item.id !== entry.id);
       void confirmImmediateDelete({
         view: 'dhcp-static',
         scope: '静态租约「' + (str(lease.name) || str(lease.mac) || '未命名') + '」',
         payload, successMessage: '静态租约已删除并保存。',
-        current: () => state.leaseRows.includes(entry) &&
-          state.config['dhcp-static'].leases.filter(item => item.id === entry.id).length === 1
+        current: () => state.config['dhcp-static'] === baseline && state.leaseRows.includes(entry) &&
+          entry.mac.value.trim().toUpperCase() === matches[0].mac.toUpperCase() && entry.ip.value.trim() === matches[0].ip
       });
     });
+    if (adding) { open(true); return entry; }
+    state.leaseRows.push(entry);
+    render();
     $('leases-body').append(row); updateEmptyLeases();
     return entry;
   }
   function appendDhcpServer(server = {}) {
     const index = ++state.dhcpServerCounter;
-    let idValue = str(server.id);
+    let idValue = server.name || (server.id === 'lan_server' ? 'DHCP_1' : str(server.id));
     if (!idValue) {
-      idValue = 'server_new_' + index;
-      while (state.dhcpServerRows.some(item => item.id.value === idValue)) idValue = 'server_new_' + (++state.dhcpServerCounter);
+      const used = new Set(state.dhcpServerRows.map(item => item.id.value.trim()));
+      let number = state.dhcpServerRows.length + 1;
+      while (used.has('DHCP_' + number)) number++;
+      idValue = 'DHCP_' + number;
     }
-    const panel = element('article', 'panel dhcp-server-panel');
-    const heading = element('div', 'panel-heading');
-    const title = element('h3', '', 'DHCP 服务');
-    const remove = element('button', 'table-action-button remove-lease table-delete-toggle', '删除服务'); remove.type = 'button';
-    heading.append(title, remove); panel.append(heading);
+    const panel = element('div', 'dhcp-server-panel');
+    const remove = server.id ? element('button', 'table-action-button remove-lease table-delete-toggle', '删除服务')
+      : element('button', 'dhcp-cancel-add', '取消添加');
+    remove.type = 'button';
     const prefix = 'dhcp-server-' + index;
     panel.id = prefix + '-panel';
     panel.setAttribute('role', 'tabpanel');
     const id = makeInput(prefix + '-id', 'text', idValue); id.maxLength = 32; id.spellcheck = false;
-    addFormRow(panel, '服务 ID', id, '使用 1–32 位英文字母、数字或下划线；必须唯一。', id.id);
+    const enabled = makeCheck(prefix + '-enabled', !server.disabled, '启用此 DHCP 服务');
+    const status = element('div', 'dhcp-server-status');
+    status.append(enabled.wrapper, remove);
+    addFormRow(panel, '服务状态', status, '随页面保存。停用后停止分配和续租，保留接口地址及地址池配置。', enabled.input.id);
+    addFormRow(panel, '服务器名', id, '新建时自动带入。可用 1–32 位英文字母、数字或下划线，不能重复。', id.id);
     const iface = element('select'); iface.id = prefix + '-interface';
     const available = state.dhcpInterfaces.some(([value]) => value === server.interface);
     if (!available) {
@@ -5488,24 +5910,32 @@
     }
     state.dhcpInterfaces.forEach(([value, label]) => option(iface, value, label));
     iface.value = str(server.interface);
-    addFormRow(panel, '逻辑接口', iface, '仅提供设备端口 VLAN 返回的已启用 LAN 1 / LAN 2；不提供 WAN，也不会创建接口。', iface.id);
+    addFormRow(panel, '逻辑接口', iface, '可选 LAN 1 或已启用的独立 LAN 2。两口共用 VLAN 时使用 LAN 1 服务。', iface.id);
     const ipaddr = makeInput(prefix + '-ipaddr', 'text', server.ipaddr); ipaddr.maxLength = 15; ipaddr.inputMode = 'decimal';
-    addFormRow(panel, '服务地址', ipaddr, '启用服务时需要有效 IPv4 地址。', ipaddr.id);
+    addFormRow(panel, '服务地址', ipaddr, '停用服务时也须填写。修改此地址会同时改变对应 LAN 接口的 IPv4 地址。', ipaddr.id);
     const netmask = makeInput(prefix + '-netmask', 'text', server.netmask); netmask.maxLength = 15; netmask.inputMode = 'decimal';
-    addFormRow(panel, '子网掩码', netmask, '启用服务时需要连续掩码 /1 至 /30。', netmask.id);
+    addFormRow(panel, '子网掩码', netmask, '停用服务时也须填写 /1–/30 的连续掩码。修改会同时改变对应 LAN 接口的掩码。', netmask.id);
     const gateway = makeInput(prefix + '-gateway', 'text', server.gateway); gateway.maxLength = 15; gateway.inputMode = 'decimal';
-    addFormRow(panel, '网关', gateway, 'IPv4 地址；可留空。', gateway.id);
-    const dns = makeInput(prefix + '-dns', 'text', Array.isArray(server.dns) ? server.dns.join(', ') : ''); dns.maxLength = 128;
-    addFormRow(panel, 'DNS 服务器', dns, 'IPv4 / IPv6 地址，以逗号或空格分隔，最多 3 个。', dns.id);
+    addFormRow(panel, '网关', gateway, '可留空。手动指定时，请填写同网段的有效 IPv4 地址。', gateway.id);
+    const dns = makeInput(prefix + '-dns', 'text', '');
+    dns.maxLength = 15; dns.placeholder = '例如 223.5.5.5'; dns.spellcheck = false;
+    dns.setAttribute('aria-describedby', dns.id + '-help');
+    const dnsList = element('div', 'dns-address-list');
+    dnsList.setAttribute('data-dns-address-list', '');
+    const firstRow = element('div', 'dns-address-row');
+    const add = element('button', 'dns-address-button', '+');
+    add.type = 'button'; add.setAttribute('data-dns-add', '');
+    add.title = '添加 DHCP 服务器 DNS 地址'; add.setAttribute('aria-label', add.title);
+    add.addEventListener('click', () => { if (!add.disabled) addDnsAddressInput(dns.id)?.focus(); });
+    firstRow.append(dns, add); dnsList.append(firstRow);
+    const dnsRow = addFormRow(panel, 'DNS 服务器', dnsList, '每行一个 IPv4 地址，最多 4 个。留空取消地址池的自定义 DNS。', dns.id);
+    dnsRow.querySelector('.field-help').id = dns.id + '-help';
     const start = makeInput(prefix + '-start', 'number', server.start === undefined ? 1 : server.start); start.min = '1'; start.max = '65535'; start.step = '1';
-    addFormRow(panel, '起始地址偏移', start, '相对于服务子网的地址偏移。', start.id);
+    addFormRow(panel, '起始地址偏移', start, '从网段地址起算。例如 192.168.8.0/24 中，填 100 从 192.168.8.100 开始。', start.id);
     const limit = makeInput(prefix + '-limit', 'number', server.limit === undefined ? 1 : server.limit); limit.min = '1'; limit.max = '65535'; limit.step = '1';
-    addFormRow(panel, '最大分配数量', limit, '地址池不得超出服务子网。', limit.id);
+    addFormRow(panel, '最大分配数量', limit, '从起始地址连续计算。地址池不能超出网段的可用范围，也不能包含路由器地址。', limit.id);
     const leasetime = makeInput(prefix + '-leasetime', 'text', server.leasetime || '12h'); leasetime.maxLength = 8;
-    addFormRow(panel, '租期', leasetime, '正整数加 m / h / d，且不超过 30 天。', leasetime.id);
-    const disabled = makeCheck(prefix + '-disabled', Boolean(server.disabled), '停用此 DHCP 服务');
-    addFormRow(panel, '服务状态', disabled.wrapper, '停用时保留配置，不向客户端分配地址。', disabled.input.id);
-    title.textContent = 'DHCP 服务 · ' + idValue;
+    addFormRow(panel, '租期', leasetime, '输入正整数加 m（分钟）、h（小时）或 d（天），例如 12h；最长 30 天。', leasetime.id);
     const tab = element('button', 'tab dhcp-server-tab', idValue);
     tab.type = 'button';
     tab.id = prefix + '-tab';
@@ -5513,7 +5943,7 @@
     tab.setAttribute('aria-controls', panel.id);
     panel.setAttribute('aria-labelledby', tab.id);
     panel.tabIndex = 0;
-    const entry = { id, interface: iface, ipaddr, netmask, gateway, dns, start, limit, leasetime, disabled: disabled.input, panel, tab };
+    const entry = { id, original: server, initialName: idValue, interface: iface, ipaddr, netmask, gateway, dns, start, limit, leasetime, enabled: enabled.input, panel, tab };
     state.dhcpServerRows.push(entry);
     remove.addEventListener('click', async () => {
       if (!server || !server.id) {
@@ -5521,8 +5951,12 @@
         state.dhcpServerRows = state.dhcpServerRows.filter(item => item !== entry);
         panel.remove();
         const next = state.dhcpServerRows[Math.min(oldIndex, state.dhcpServerRows.length - 1)] || null;
-        updateDhcpServerTabs(next);
-        markDirty('dhcp');
+        updateDhcpServerTabs(next, true);
+        if (!next) $('add-dhcp-server').focus();
+        if (state.dhcpServerRows.every(item => item.original.id && item.snapshot() === item.initialValues)) {
+          state.dirty.delete('dhcp');
+          updateDirty('dhcp');
+        } else markDirty('dhcp');
         return;
       }
       const baseline = state.config.dhcp;
@@ -5530,20 +5964,22 @@
       const matches = baseline && Array.isArray(baseline.servers)
         ? baseline.servers.filter(item => item.id === savedID &&
           item.interface === server.interface) : [];
-      if (matches.length !== 1 || entry.id.value.trim() !== savedID) {
+      if (matches.length !== 1 || entry.id.value.trim() !== idValue) {
         flash('找不到唯一且未编辑的已保存 DHCP 服务实例；未删除。请刷新核实。', 'warning');
         return;
       }
       const payload = clone(baseline);
       payload.servers = payload.servers.filter(item => item.id !== savedID);
       void confirmImmediateDelete({
-        view: 'dhcp', scope: 'DHCP 服务实例「' + savedID + '」',
+        view: 'dhcp', scope: 'DHCP 服务实例「' + idValue + '」',
         payload, successMessage: 'DHCP 服务实例已删除并保存。',
         current: () => state.dhcpServerRows.includes(entry) &&
           state.config.dhcp.servers.filter(item => item.id === savedID).length === 1
       });
     });
-    id.addEventListener('input', () => { tab.textContent = id.value.trim() || '未命名服务'; });
+    id.addEventListener('input', () => {
+      tab.textContent = id.value.trim() || '未命名服务';
+    });
     tab.addEventListener('click', () => setDhcpServerTab(entry));
     tab.addEventListener('keydown', event => {
       const index = state.dhcpServerRows.indexOf(entry);
@@ -5558,18 +5994,24 @@
       }
     });
     $('dhcp-servers').append(panel);
+    renderDnsAddressList(dns.id, server.dns);
+    if (!server.dns || server.dns.length < 2) addDnsAddressInput(dns.id);
+    entry.snapshot = () => JSON.stringify([enabled.input.checked, id.value, iface.value, ipaddr.value,
+      netmask.value, gateway.value, start.value, limit.value, leasetime.value,
+      dnsAddressInputs(dns.id).map(input => input.value).filter(Boolean)]);
+    entry.initialValues = entry.snapshot();
     updateDhcpServerTabs(entry);
     return entry;
   }
   function updateEmptyBlacklist(family) {
     all('.blacklist-empty', $('blacklist-' + family + '-body')).forEach(row => row.remove());
-    if (!state.blacklistRows[family].length) {
+    if (!state.blacklistRows[family].length && state.inlineEditors?.['dhcp-blacklist']?.family !== family) {
       const tr = element('tr', 'blacklist-empty');
       const td = cell('尚无 MAC 黑名单条目。'); td.colSpan = 3; tr.append(td);
       $('blacklist-' + family + '-body').append(tr);
     }
   }
-  function appendBlacklistRow(family, entry = {}) {
+  function appendBlacklistRow(family, entry = {}, adding = false) {
     const tr = element('tr');
     const enabled = makeStatusToggle(entry.disabled !== true,
       (family === 'ipv4' ? 'IPv4 DHCP' : 'IPv6 DHCPv6') + ' 黑名单规则状态');
@@ -5578,13 +6020,25 @@
     const remove = element('button', 'table-action-button remove-lease table-delete-toggle', '删除'); remove.type = 'button';
     remove.setAttribute('aria-label', '删除' + (family === 'ipv4' ? ' IPv4 DHCP' : ' IPv6 DHCPv6') +
       ' 黑名单规则 ' + (str(entry.mac) || '新规则'));
-    const field = element('td'); field.append(mac); tr.append(field);
-    const name = cell(blacklistDeviceName(entry.mac), 'blacklist-device-name'); tr.append(name);
+    const name = displayDeviceName(element('span', 'blacklist-device-name'), blacklistDeviceName(entry.mac));
     const actions = element('div', 'config-row-actions blacklist-row-actions');
-    actions.append(enabled, remove);
-    const action = element('td'); action.append(actions); tr.append(action);
-    const row = { mac, enabled, name, originalMac: str(entry.mac).toUpperCase(), row: tr };
-    state.blacklistRows[family].push(row);
+    const edit = inlineAction('编辑', 'table-edit-toggle', () => openEditor(false));
+    actions.append(edit);
+    if (!adding) actions.append(enabled);
+    actions.append(remove);
+    const row = { family, mac, enabled, name, originalMac: str(entry.mac).toUpperCase(), row: tr };
+    const render = () => {
+      tr.classList.remove('inline-entry-editor');
+      const address = mac.value.trim().toUpperCase();
+      displayDeviceName(name, blacklistDeviceName(address));
+      const label = (family === 'ipv4' ? ' IPv4 DHCP' : ' IPv6 DHCPv6') + ' 黑名单规则 ' + address;
+      edit.setAttribute('aria-label', '编辑' + label);
+      remove.setAttribute('aria-label', '删除' + label);
+      const field = cell(address, 'mono');
+      const device = element('td'); device.append(name);
+      const action = element('td'); action.append(actions);
+      tr.replaceChildren(device, field, action);
+    };
     enabled.addEventListener('click', () => {
       if (writeBlocked() || state.view !== 'dhcp-blacklist' || !state.ready.has('dhcp-blacklist') ||
         !state.blacklistRows[family].includes(row)) return;
@@ -5603,6 +6057,7 @@
         state.blacklistRows[family] = state.blacklistRows[family].filter(item => item !== row);
         tr.remove();
         updateEmptyBlacklist(family);
+        markDirty('dhcp-blacklist');
         return;
       }
       const baseline = state.config['dhcp-blacklist'];
@@ -5619,13 +6074,22 @@
         view: 'dhcp-blacklist',
         scope: (family === 'ipv4' ? 'IPv4 DHCP' : 'IPv6 DHCPv6') + ' 黑名单规则「' + row.originalMac + '」',
         payload, successMessage: 'DHCP 黑名单规则已删除并保存。',
-        current: () => state.blacklistRows[family].includes(row) &&
-          state.config['dhcp-blacklist'].blacklist[family].filter(item =>
-            item.mac.toUpperCase() === row.originalMac).length === 1
+        current: () => state.config['dhcp-blacklist'] === baseline && state.blacklistRows[family].includes(row) &&
+          row.mac.value.trim().toUpperCase() === row.originalMac
       });
     });
-    mac.addEventListener('input', updateBlacklistDisplayNames);
-    $('blacklist-' + family + '-body').append(tr);
+    mac.addEventListener('input', () => displayDeviceName(name, blacklistDeviceName(mac.value)));
+    const body = $('blacklist-' + family + '-body');
+    const openEditor = isNew => openConfigRowEditor({ view: 'dhcp-blacklist', entry: row, rows: state.blacklistRows[family], adding: isNew, body,
+      addButton: $('add-blacklist-' + family), controls: [name, mac], focus: mac, render,
+      empty: () => updateEmptyBlacklist(family), validate: rows => collectDhcpBlacklist({ ...state.blacklistRows, [family]: rows }) });
+    if (adding) {
+      openEditor(true);
+      return row;
+    }
+    state.blacklistRows[family].push(row);
+    render();
+    body.append(tr);
     updateEmptyBlacklist(family);
     return row;
   }
@@ -5644,18 +6108,18 @@
       const ipaddr = row.ipaddr.value.trim();
       const netmask = row.netmask.value.trim();
       const gateway = row.gateway.value.trim();
-      const dns = row.dns.value.trim().split(/[\s,，]+/).filter(Boolean);
+      const dns = collectDnsAddressList(row.dns.id);
       const serverStart = Number(row.start.value);
       const serverLimit = Number(row.limit.value);
       const serverLease = row.leasetime.value.trim();
-      const disabled = row.disabled.checked;
-      fail(/^[A-Za-z0-9_]{1,32}$/.test(id), 'DHCP 服务 ID 应为 1–32 位英文字母、数字或下划线。', row.id);
-      fail(!serverIDs.has(id), 'DHCP 服务 ID 不能重复。', row.id);
+      const disabled = !row.enabled.checked;
+      fail(/^[A-Za-z0-9_]{1,32}$/.test(id), 'DHCP 服务器名应为 1–32 位英文字母、数字或下划线。', row.id);
+      fail(!serverIDs.has(id), 'DHCP 服务器名不能重复。', row.id);
       serverIDs.add(id);
       fail(state.dhcpInterfaces.some(([value]) => value === iface), 'DHCP 服务必须选择端口 VLAN 中实际启用的 LAN 1 或 LAN 2 接口。', row.interface);
       fail(validIPv4(ipaddr) && validMask(netmask), '每个 DHCP 接口都需要有效 IPv4 地址与连续掩码；停用服务会保留该地址。', row.ipaddr);
-      fail(!gateway || validIPv4(gateway), 'DHCP 服务网关应为空或有效 IPv4 地址。', row.gateway);
-      fail(dns.length <= 3 && dns.every(validDNS) && new Set(dns).size === dns.length, 'DHCP 服务 DNS 应为不重复的有效 IP 地址，最多 3 个。', row.dns);
+      fail(!gateway || validIPv4(gateway), '网关可留空，填写时请使用有效的 IPv4 地址。', row.gateway);
+      fail(dns.length <= MAX_INTERFACE_DNS, 'DHCP 服务 DNS 最多 4 个。', row.dns);
       fail(Number.isInteger(serverStart) && serverStart >= 1 && serverStart <= 65535, 'DHCP 服务起始偏移应为 1–65535 的整数。', row.start);
       fail(Number.isInteger(serverLimit) && serverLimit >= 1 && serverLimit <= 65535, 'DHCP 服务数量应为 1–65535 的整数。', row.limit);
       const serverDuration = /^([1-9]\d{0,4})([mhd])$/.exec(serverLease);
@@ -5666,7 +6130,9 @@
         const usable = Math.pow(2, hostBits) - 2;
         fail(serverStart + serverLimit - 1 <= usable, 'DHCP 地址池超出服务子网可用主机范围。', row.limit);
       }
-      return { id, interface: iface, ipaddr, netmask, gateway, dns, start: serverStart, limit: serverLimit, leasetime: serverLease, disabled };
+      const item = { id: row.original.id || '', interface: iface, ipaddr, netmask, gateway, dns, start: serverStart, limit: serverLimit, leasetime: serverLease, disabled };
+      if (!item.id || row.original.name || id !== row.initialName) item.name = id;
+      return item;
     });
     const lanServer = servers.find(server => server.interface === 'lan');
     fail(Boolean(lanServer), '必须保留 LAN 1（lan）DHCP 服务实例；请通过该服务标签编辑 LAN 地址池。');
@@ -5681,13 +6147,13 @@
     fail(validConfig('dhcp', payload), 'DHCP 服务配置与未编辑字段未组成完整的设备配置。');
     return payload;
   }
-  function collectDhcpBlacklist() {
+  function collectDhcpBlacklist(rows = state.blacklistRows) {
     const base = dhcpConfigBase('dhcp-blacklist');
     const collect = family => {
-      fail(state.blacklistRows[family].length <= MAX_LEASES,
+      fail(rows[family].length <= MAX_LEASES,
         '每个 DHCP 地址族最多支持 ' + MAX_LEASES + ' 个 MAC 黑名单条目。');
       const seen = new Set();
-      return state.blacklistRows[family].map(row => {
+      return rows[family].map(row => {
         const mac = row.mac.value.trim().toUpperCase();
         fail(validMac(mac), 'DHCP 黑名单应填写有效的单播客户端 MAC 地址。', row.mac);
         fail(!seen.has(mac), '同一地址族的 DHCP 黑名单中有重复 MAC 地址。', row.mac);
@@ -5699,13 +6165,13 @@
     fail(validConfig('dhcp', payload), 'DHCP 黑名单与未编辑字段未组成完整的设备配置。');
     return payload;
   }
-  function collectDhcpStatic() {
+  function collectDhcpStatic(rows = state.leaseRows) {
     const base = dhcpConfigBase('dhcp-static');
-    fail(state.leaseRows.length <= MAX_LEASES, '最多支持 ' + MAX_LEASES + ' 条静态租约。');
+    fail(rows.length <= MAX_LEASES, '最多支持 ' + MAX_LEASES + ' 条静态租约。');
     const macs = new Set(); const ips = new Set();
     const lanServer = base.servers.find(server => ['lan', 'br-lan'].includes(server.interface));
     const gateway = lanServer && lanServer.ipaddr;
-    const leases = state.leaseRows.map(row => {
+    const leases = rows.map(row => {
       const name = row.name.value.trim(); const mac = row.mac.value.trim().toUpperCase(); const ip = row.ip.value.trim();
       fail(!name || name.length <= 63 && /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(name), '静态租约名称应留空或使用 1–63 个英文字母、数字、内部连字符。', row.name);
       fail(/^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac) && mac !== '00:00:00:00:00:00' && !(parseInt(mac.slice(0, 2), 16) & 1), '请填写有效的单播 MAC 地址，例如 24:5E:BE:82:41:A0。', row.mac);
@@ -5726,20 +6192,23 @@
           '静态租约子网掩码必须使租约地址与 LAN1 DHCP 服务地址处于同一子网。', row.netmask);
       }
       const primaryText = row.dnsPrimary.value.trim();
-      const alternates = row.dnsAlternate.value.trim().split(/[\s,，]+/).filter(Boolean);
+      const alternate = row.dnsAlternate.value.trim();
+      const original = row.legacyDNS && base.leases.find(lease => lease.id === row.id);
+      const keepLegacy = original && state.inlineEditors?.['dhcp-static'] !== row &&
+        primaryText === (original.dns[0] || '') && alternate === original.dns.slice(1).join(', ');
       const dns = primaryText ? [primaryText] : [];
-      fail(!primaryText || validDhcpLeaseDNS(primaryText),
-        '首选DNS必须是可用的 IPv4 或 IPv6 单播地址；留空表示继承 DHCP 服务 DNS。', row.dnsPrimary);
-      fail(primaryText || !alternates.length,
-        '填写备选DNS前必须先填写首选DNS。', row.dnsAlternate);
-      fail(alternates.length <= 2 && alternates.every(validDhcpLeaseDNS),
-        '备选DNS最多填写两个可用的 IPv4 或 IPv6 单播地址，以逗号或空格分隔。', row.dnsAlternate);
-      dns.push(...alternates);
-      fail(dns.length <= 3 && new Set(dns.map(value => value.toLowerCase())).size === dns.length,
-        '首选DNS与备选DNS不得重复；总计最多三个地址。', alternates.length ? row.dnsAlternate : row.dnsPrimary);
+      if (!keepLegacy) {
+        fail(!primaryText || validDhcpLeaseDNS(primaryText),
+          '首选 DNS 必须是一个可用的 IPv4 地址；留空使用路由器 DNS。', row.dnsPrimary);
+        fail(primaryText || !alternate,
+          '填写备选 DNS 前必须先填写首选 DNS。', row.dnsAlternate);
+        fail(!alternate || validDhcpLeaseDNS(alternate), '备选 DNS 只能填写一个可用的 IPv4 地址。', row.dnsAlternate);
+        fail(!alternate || alternate !== primaryText, '首选 DNS 与备选 DNS 不得重复。', row.dnsAlternate);
+        if (alternate) dns.push(alternate);
+      }
       macs.add(mac); ips.add(ip);
       return { id: row.id, name, mac, ip, netmask: leaseMask,
-        disabled: row.enabled.value === 'disabled', dns };
+        disabled: row.enabled.value === 'disabled', dns: keepLegacy ? original.dns : dns };
     });
     const payload = { ...base, leases };
     fail(validConfig('dhcp', payload), '静态租约与黑名单配置未组成完整的设备 DHCP 配置。');
@@ -5751,6 +6220,13 @@
     return { ...servers, leases: reservations.leases };
   }
   function renderDns(data) {
+    state.dnsDirty.clear();
+    renderDnsSettings(data);
+    renderDnsDomains(data);
+    renderDnsSubscriptions(data);
+    syncDnsControls();
+  }
+  function renderDnsSettings(data) {
     $('dns-enabled').checked = data.enabled;
     const initialUpstreams = Array.isArray(data.upstreams) ? data.upstreams : [data.primary, data.secondary];
     inputValue('dns-primary', initialUpstreams[0] || data.primary);
@@ -5758,14 +6234,17 @@
     inputValue('dns-upstream-3', initialUpstreams[2] || '');
     inputValue('dns-upstream-4', initialUpstreams[3] || '');
     $('dns-block-aaaa').checked = data.block_aaaa;
+    $('dns-dualstack').checked = data.dualstack;
+    $('dns-intercept').checked = data.intercept;
     $('dns-mode').value = data.mode;
     $('dns-force-proxy').checked = data.force_proxy;
     $('dns-serve-expired').checked = data.serve_expired;
-    inputValue('dns-upstream-port', data.upstream_port);
     inputValue('dns-cache-size', data.cache_size);
     renderDnsRules(data.rules);
     renderDnsOverrides(Array.isArray(data.overrides) ? data.overrides : []);
-    syncDnsControls();
+  }
+  function renderDnsDomains(data) {
+    DNS_LIST_FIELDS.forEach(([key, id]) => inputValue(id, data[key].join('\n')));
   }
   function renderDdns(data) {
     state.ddnsProviders = data.providers.slice();
@@ -5779,8 +6258,8 @@
     const writable = data.available && data.providers.some(provider => provider.available) && data.interfaces.length > 0;
     $('ddns-unavailable').hidden = Boolean(writable);
     $('ddns-unavailable').textContent = !data.available
-      ? 'DDNS 不可用，添加与保存已禁用。' + (data.reason ? ' ' + data.reason : '')
-      : '设备尚无可用服务商或匹配的 WAN/WAN6 接口，添加与启用已禁用；更新结果未知。';
+      ? '本机动态 DNS 不可用，无法添加或保存。' + (data.reason ? ' ' + data.reason : '')
+      : '没有可用的服务商或匹配的外网接口，无法添加、导入或保存。';
     const imports = optionalId('ddns-import');
     const exports = optionalId('ddns-export');
     if (imports) imports.disabled = !data.available || !data.interfaces.length;
@@ -5793,8 +6272,8 @@
       const provider = providers.find(item => item.id === id);
       const item = element('li');
       item.append(element('strong', '', label), document.createTextNode('：' +
-        (provider && provider.available ? DEMO ? '本地演示样例（非设备），不执行 DDNS 更新' : '设备允许配置，实际更新未验证'
-          : '不可用 · ' + (provider && provider.reason || '设备未返回可验证的能力信息。'))));
+        (provider && provider.available ? DEMO ? '本地演示样例（非设备），不执行 DDNS 更新' : '可配置'
+          : '不可用 · ' + (provider && provider.reason || '未读到服务商支持信息。'))));
       list.append(item);
     });
   }
@@ -5827,7 +6306,7 @@
       const row = appendDdnsRow(service);
       row.select.checked = Boolean(service.id && selectedIds.has(service.id)) || selectedDrafts.has(service);
     });
-    if (!state.ddnsRows.length) emptyRow(body, 10, '设备没有可管理的 DDNS 条目。');
+    if (!state.ddnsRows.length) emptyRow(body, 10, '暂无可管理的动态 DNS 条目。');
   }
   function appendDdnsRow(service) {
     const tr = element('tr');
@@ -5840,16 +6319,18 @@
     if (!capability || !capability.available) provider.append(element('small', 'ddns-provider-note', '不可用'));
     provider.title = capability && capability.reason || '';
     const domain = cell(service.domain, 'mono');
-    const setting = cell((service.use_ipv6 ? 'AAAA' : 'A') + ' · network');
+    const setting = cell(service.use_ipv6 ? 'AAAA（IPv6）' : 'A（IPv4）');
     const iface = cell(service.interface);
     const mac = cell('—', 'mono'); mac.title = '设备未提供可核实的接口 MAC。';
-    const result = cell('未知（未提供运行证据）');
+    const result = cell('未知'); result.title = '本页无法确认域名是否已更新，请到服务商处查看。';
     const actions = element('div', 'ddns-row-actions');
     const action = element('td');
     const edit = element('button', 'table-action-button table-edit-toggle', '编辑'); edit.type = 'button';
     const toggle = makeStatusToggle(service.enabled, 'DDNS 条目状态');
     const remove = element('button', 'table-action-button remove-lease table-delete-toggle', '删除'); remove.type = 'button';
-    remove.setAttribute('aria-label', '删除 DDNS 条目 ' + (service.name || service.domain || '新条目'));
+    const label = ' DDNS 条目 ' + (service.name || service.domain || '新条目');
+    edit.setAttribute('aria-label', '编辑' + label);
+    remove.setAttribute('aria-label', '删除' + label);
     actions.append(edit, toggle, remove); action.append(actions);
     const selection = element('td'); selection.append(select);
     tr.append(selection, index, name, provider, domain, setting, iface, mac, result, action);
@@ -5889,8 +6370,7 @@
       void confirmImmediateDelete({
         view: 'ddns', scope: 'DDNS 条目「' + (service.name || service.domain || '未命名') + '」',
         payload, successMessage: 'DDNS 条目已删除并保存；其余条目与凭据保持不变。',
-        current: () => state.ddnsRows.includes(row) &&
-          state.config.ddns.services.filter(item => item.id === service.id && item.domain === service.domain).length === 1
+        current: () => state.ddnsRows.includes(row) && state.config.ddns === baseline
       });
     });
     $('ddns-body').append(tr);
@@ -5913,7 +6393,7 @@
     provider.value = service.provider;
     const domain = makeInput('ddns-domain', 'text', service.domain); domain.maxLength = 253; domain.spellcheck = false;
     const lookup = makeInput('ddns-lookup-host', 'text', service.lookup_host); lookup.maxLength = 253; lookup.spellcheck = false;
-    lookup.placeholder = '例如 home.example.com；留空使用域名对应的 FQDN';
+    lookup.placeholder = '例如 home.example.com';
     const family = makeSelect('ddns-family', [['ipv4', 'A（IPv4）'], ['ipv6', 'AAAA（IPv6）']], service.use_ipv6 ? 'ipv6' : 'ipv4');
     family.setAttribute('aria-label', 'DDNS 记录类型');
     const iface = element('select'); iface.id = 'ddns-interface';
@@ -5921,37 +6401,37 @@
     if (!interfaces.includes(service.interface)) option(iface, '', '没有匹配的设备接口');
     interfaces.forEach(value => option(iface, value, value));
     iface.value = service.interface;
-    addFormRow(editor, '名称', name, '1–64 字节；仅作为条目标识，不表示更新成功。', name.id);
-    addFormRow(editor, '服务商', provider, '不可用原因见上方能力列表。更换服务商必须明确替换或清除原凭据。', provider.id);
+    addFormRow(editor, '名称', name, '填写便于识别的名称，长度为 1–64 字节。', name.id);
+    addFormRow(editor, '服务商', provider, '更换服务商时，请替换或清除原凭据。', provider.id);
     const domainRow = addFormRow(editor, '域名', domain, '', domain.id);
-    addFormRow(editor, '查询主机名', lookup, '独立的 lookup_host FQDN，不使用 host@zone 格式。', lookup.id);
+    addFormRow(editor, '查询主机名', lookup, '留空时查询要更新的域名。另填时请使用完整域名，如 home.example.com。', lookup.id);
     const mainDomain = element('output', 'mono');
     const mainDomainRow = addFormRow(editor, 'DNSPod 主域名', mainDomain,
-      '仅从 DNSPod 原生 host@zone 域名的 @ 后读取；不提交独立主域名字段。', 'ddns-main-domain');
+      '自动显示上方域名中 @ 后面的部分。', 'ddns-main-domain');
     mainDomainRow.hidden = service.provider !== 'dnspod';
-    addFormRow(editor, '记录类型', family, 'A 使用 IPv4 / wan；AAAA 使用 IPv6 / wan6，并须由固定服务商能力声明支持。', family.id);
-    addFormRow(editor, '解析网卡', iface, '仅显示设备返回的 WAN/WAN6 逻辑接口；ip_source 固定为 network，原生 ip_network 绑定相同接口。', iface.id);
-    addFormRow(editor, '设备 / MAC', element('output', 'mono', '— / —'), '没有可核实的设备或 MAC 信息，不推测也不允许编辑。');
+    addFormRow(editor, '记录类型', family, 'A 记录使用 IPv4。AAAA 记录使用 IPv6，需服务商支持。', family.id);
+    addFormRow(editor, '地址来源接口', iface, 'A 记录取 WAN 地址，AAAA 记录取 WAN6 地址。接口地址可能不是公网地址。', iface.id);
+    addFormRow(editor, '设备 / MAC', element('output', 'mono', '— / —'), '未读到设备名称和 MAC 地址。');
     const enabled = makeCheck('ddns-enabled', service.enabled, '启用此条目');
-    addFormRow(editor, '状态', enabled.wrapper, '此复选框随“保存”提交；表格状态文字仅即时提交已保存条目的状态。', enabled.input.id);
+    addFormRow(editor, '状态', enabled.wrapper, '此处勾选后需点击“保存”。在表格中启停已保存的条目会立即提交。', enabled.input.id);
     const fields = {}; const clears = {}; const credentialRows = {};
     [['username', '账户', 'username_set'], ['password', '密码 / API Key', 'password_set'],
       ['token', 'Cloudflare API Token', 'token_set'], ['token_id', 'DNSPod Token ID', 'token_id_set'],
       ['token_key', 'DNSPod Token Key', 'token_key_set'], ['update_url', '自定义 HTTPS URL', 'update_url_set']].forEach(([key, label, flag]) => {
       const input = makeInput('ddns-' + key, 'password'); input.maxLength = key === 'update_url' ? 255 : 256;
       input.spellcheck = false;
-      input.placeholder = service[flag] ? '已保存；留空保留，不会读取或回填' : '未保存；不会读取或回填';
+      input.placeholder = service[flag] ? '已设置，留空保留原值' : '尚未设置';
       const clear = makeCheck('ddns-' + key + '-clear', false, '明确清除已保存值');
       const wrapper = element('div'); wrapper.append(input, clear.wrapper);
       fields[key] = input; clears[key] = clear.input;
       credentialRows[key] = addFormRow(editor, label, wrapper, key === 'update_url'
-        ? '最多 255 字节 HTTPS 模板；仅接受 [DOMAIN]、[USERNAME]、[PASSWORD]、[IP]、[PARAMENC]、[PARAMOPT] 六种原生替换变量。'
+        ? '填写 HTTPS 网址，最多 255 字节。可用变量：[DOMAIN]、[USERNAME]、[PASSWORD]、[IP]、[PARAMENC]、[PARAMOPT]。'
         : key === 'token_id' || key === 'token_key'
-          ? 'DNSPod 固定后端语义：Token ID/Key 只写不读，分别映射到原生 username/password；空白保留，勾选才清除。'
-        : '只写不读，最多 256 字节，仅接受字母、数字及 -._~@:+/=；空白保留，勾选才清除。', input.id);
+          ? '请填写经典 DNSPod API 的对应凭据。'
+        : '最多 256 字节，仅限英文字母、数字和 -._~@:+/=。', input.id);
       clear.input.addEventListener('change', () => { if (clear.input.checked) input.value = ''; syncDdnsControls(); });
     });
-    editor.append(element('div', 'inset-note', '凭据按固定原生 ddns-scripts 字段只写不读。DNSPod Token ID/Key 使用后端已核验的 token_id/token_key 别名映射，不回填秘密；保存/reload 不代表域名更新成功。'));
+    editor.append(element('div', 'inset-note', '已保存的凭据和自定义更新网址不会回显。留空保留原值；如需删除，请勾选清除后保存。'));
     state.ddnsEditor = { service, name, provider, domain, lookup, family, iface, enabled: enabled.input,
       fields, clears, credentialRows, domainRow, mainDomain, mainDomainRow };
     const update = () => {
@@ -5998,7 +6478,7 @@
         row.service.use_ipv6 && !provider.ipv6;
       row.toggle.title = !row.service.id ? '新条目须先保存，不能单独切换状态。'
         : !provider || !provider.available ? provider && provider.reason || '服务商不可用。'
-          : '只保存此已存条目的状态；其它未保存输入不会提交，随后重新读取本页。';
+          : '只保存此条目的启停状态，随后重新读取本页。请先保存其他修改。';
     });
     const editor = state.ddnsEditor;
     if (!editor) return;
@@ -6017,8 +6497,8 @@
     });
     editor.domain.placeholder = ['cloudflare', 'dnspod'].includes(editor.provider.value) ? 'host@example.com；根域名用 @example.com' : '例如 home.example.com';
       editor.domainRow.querySelector('.field-help').textContent = ['cloudflare', 'dnspod'].includes(editor.provider.value)
-        ? 'Cloudflare / DNSPod 使用 host@zone，根域名使用 @zone；查询主机名另填 FQDN。'
-        : '填写完整域名（FQDN）。';
+        ? '例如，更新 home.example.com 填 home@example.com，更新根域名填 @example.com。'
+        : '填写完整域名，如 home.example.com。';
       editor.mainDomainRow.hidden = editor.provider.value !== 'dnspod';
       const zone = editor.domain.value.trim().split('@').at(-1);
       editor.mainDomain.textContent = editor.provider.value === 'dnspod' && validDdnsFqdn(zone) ? zone : '—';
@@ -6033,7 +6513,7 @@
   }
   function ddnsPayload(services, editor = null) {
     const data = state.config.ddns;
-    fail(validConfig('ddns', data) && data.available, '请先读取完整、可用的 DDNS 契约。');
+    fail(validConfig('ddns', data) && data.available, '请先重新读取动态 DNS 设置。');
     fail(services.length <= MAX_DDNS_SERVICES, '最多支持 8 个 DDNS 服务。');
     const seen = new Set(); const ids = new Set();
     return { services: services.map(service => {
@@ -6042,8 +6522,8 @@
       const host = ddnsDomainHost(service.domain.trim(), service.provider);
       const name = service.name.trim();
       fail(name && bytesOf(name) <= 64 && !/[\u0000-\u001f\u007f]/.test(name), 'DDNS 名称应为 1–64 字节且不能含控制字符。');
-      fail(Boolean(host), 'DDNS 域名格式无效；Cloudflare / DNSPod 使用 host@zone 或 @zone，其他服务商使用 FQDN。');
-      fail(!service.lookup_host.trim() || validDdnsFqdn(service.lookup_host.trim()), 'DDNS 查询主机名必须为 FQDN，不能使用 host@zone。');
+      fail(Boolean(host), 'Cloudflare 和 DNSPod 请填 home@example.com 或 @example.com，其他服务商请填完整域名。');
+      fail(!service.lookup_host.trim() || validDdnsFqdn(service.lookup_host.trim()), '查询主机名可留空，或填写完整域名，如 home.example.com。');
       const iface = service.use_ipv6 ? 'wan6' : 'wan';
       fail(data.interfaces.includes(iface) && service.interface === iface && service.ip_network === iface && service.ip_source === 'network',
         'DDNS 必须绑定设备返回的匹配 WAN/WAN6 逻辑网络。');
@@ -6202,7 +6682,7 @@
       renderDdnsEditor(imported[0] || state.ddnsDraft[0] || null);
       markDirty('ddns');
       syncDdnsControls();
-      flash('已将 ' + imported.length + ' 条条目导入本地草稿；全部保持停用，凭据未导入。请补齐设备原生凭据并点击保存。没有发送网络请求。', 'info');
+      flash('已将 ' + imported.length + ' 条记录导入草稿，均已停用。请补齐凭据后保存。', 'info');
       return true;
     } catch (error) {
       flash(error instanceof SyntaxError ? 'DDNS JSON 无法解析；草稿未更改。' : error.message, 'error');
@@ -6230,33 +6710,70 @@
     }
     rules.forEach(rule => appendDnsRule(rule));
   }
+  function dnsJoinActions(row, rows, validate, discard) {
+    const actions = element('div', 'config-row-actions');
+    const join = element('button', 'table-action-button table-edit-toggle', '加入列表');
+    const cancel = element('button', 'table-action-button', '取消');
+    join.type = cancel.type = 'button';
+    join.addEventListener('click', () => {
+      if (writeBlocked() || !state.ready.has('dns') || !rows().includes(row) || !row.adding) return;
+      try { validate(); }
+      catch (error) { flash(error.message, 'error'); return; }
+      row.adding = false;
+      row.fields.forEach(control => control.removeAttribute('data-inline-field'));
+      row.actions.replaceChildren(row.remove);
+      markDirty('dns');
+      row.domain.focus();
+    });
+    cancel.addEventListener('click', () => {
+      if (!writeBlocked() && rows().includes(row) && row.adding) discard();
+    });
+    row.fields.forEach(control => control.setAttribute('data-inline-field', ''));
+    actions.append(join, cancel);
+    row.actions.replaceChildren(actions);
+  }
   function appendDnsRule(rule = {}) {
     const body = $('dns-rules-body');
     if (body.querySelector('.table-empty')) body.replaceChildren();
     const domain = makeInput('', 'text', rule.domain || '');
-    const mode = makeSelect('', [['forward', '按组转发'], ['proxy', '代理组']], rule.mode || 'forward');
-    const target = makeInput('', 'text', rule.target || 'default');
+    const mode = makeSelect('', [['forward', '直接查询'], ['proxy', '经代理查询']], rule.mode ||
+      ($('dns-mode').value === 'proxy' || $('dns-mode').value === 'doh' && $('dns-force-proxy').checked ? 'proxy' : 'forward'));
+    const targets = [['default', '所有上游'], ['primary', '第一个上游'], ['secondary', '其余上游（从第 2 个起）']];
+    if (rule.target && !targets.some(([value]) => value === rule.target)) {
+      targets.push([rule.target, '不支持的旧分组：' + rule.target]);
+    }
+    const target = makeSelect('', targets, rule.target || 'default');
     const remove = element('button', 'table-action-button table-delete-toggle', '删除');
     domain.maxLength = 253;
-    target.maxLength = 63;
     domain.setAttribute('aria-label', 'DNS 规则域名');
-    mode.setAttribute('aria-label', 'DNS 规则类型');
-    target.setAttribute('aria-label', 'SmartDNS 上游组');
+    mode.setAttribute('aria-label', '查询方式');
+    target.setAttribute('aria-label', '上游组');
     domain.placeholder = '例如 example.com';
-    target.placeholder = 'default';
     remove.type = 'button';
     remove.setAttribute('aria-label', '删除 DNS 域名规则');
-    const row = { domain, mode, target, original: rule && rule.domain ? clone(rule) : null, tr: element('tr') };
+    const row = { domain, mode, target, remove, adding: !rule.domain, original: rule.domain ? clone(rule) : null, tr: element('tr') };
+    row.fields = [domain, mode, target];
     [domain, mode, target, remove].forEach(control => {
       const td = element('td');
+      if (control === remove) row.actions = td;
       td.append(control);
       row.tr.append(td);
     });
+    const discard = () => {
+      state.dnsRows = state.dnsRows.filter(item => item !== row);
+      row.tr.remove();
+      if (!state.dnsRows.length) emptyRow(body, 4, '尚未配置 SmartDNS 域名规则');
+    };
+    if (row.adding) dnsJoinActions(row, () => state.dnsRows, () => {
+      const value = domain.value.trim().toLowerCase();
+      fail(validDnsDomain(value), '域名规则必须是有效的域名后缀。', domain);
+      fail(!state.dnsRows.some(item => item !== row && !item.adding && item.domain.value.trim().toLowerCase() === value),
+        'DNS 规则中存在重复域名。', domain);
+    }, discard);
     remove.addEventListener('click', () => {
+      if (row.adding) return;
       if (!row.original) {
-        state.dnsRows = state.dnsRows.filter(item => item !== row);
-        row.tr.remove();
-        if (!state.dnsRows.length) emptyRow(body, 4, '尚未配置 SmartDNS 域名规则');
+        discard();
         markDirty('dns');
         return;
       }
@@ -6274,6 +6791,11 @@
       void confirmImmediateDelete({
         view: 'dns', scope: 'DNS 域名规则「' + row.original.domain + '」', payload,
         successMessage: 'DNS 域名规则已删除并保存。',
+        commit: (body, message) => commitDns(body, message, () => {
+          state.dnsRows = state.dnsRows.filter(item => item !== row);
+          row.tr.remove();
+          if (!state.dnsRows.length) emptyRow($('dns-rules-body'), 4, '尚未配置 SmartDNS 域名规则');
+        }, data => !data.rules.some(item => item.domain === row.original.domain)),
         current: () => state.dnsRows.includes(row) &&
           state.config.dns.rules.filter(item => item.domain === row.original.domain &&
             item.mode === row.original.mode && item.target === row.original.target).length === 1
@@ -6306,20 +6828,33 @@
     domain.placeholder = '例如 home.example.net';
     ip.placeholder = '例如 192.168.8.20 或 IPv6 地址';
     domain.setAttribute('aria-label', 'DNS 覆盖域名');
-    ip.setAttribute('aria-label', 'DNS 覆盖自定义解析地址');
+    ip.setAttribute('aria-label', 'DNS 覆盖解析地址');
     remove.type = 'button';
     remove.setAttribute('aria-label', '删除 DNS 覆盖');
-    const row = { domain, ip, original: override && override.domain ? clone(override) : null, tr: element('tr') };
+    const row = { domain, ip, remove, adding: !override.domain, original: override.domain ? clone(override) : null, tr: element('tr') };
+    row.fields = [domain, ip];
     [domain, ip, remove].forEach(control => {
       const td = element('td');
+      if (control === remove) row.actions = td;
       td.append(control);
       row.tr.append(td);
     });
+    const discard = () => {
+      state.dnsOverrides = state.dnsOverrides.filter(item => item !== row);
+      row.tr.remove();
+      if (!state.dnsOverrides.length) emptyRow(body, 3, '尚未配置 DNS 覆盖');
+    };
+    if (row.adding) dnsJoinActions(row, () => state.dnsOverrides, () => {
+      const value = domain.value.trim().toLowerCase();
+      fail(validDnsDomain(value), 'DNS 覆盖必须使用有效域名。', domain);
+      fail(validDNS(ip.value.trim()), 'DNS 覆盖地址必须是有效的单播 IPv4 或 IPv6 地址。', ip);
+      fail(!state.dnsOverrides.some(item => item !== row && !item.adding && item.domain.value.trim().toLowerCase() === value),
+        'DNS 覆盖中存在重复域名。', domain);
+    }, discard);
     remove.addEventListener('click', () => {
+      if (row.adding) return;
       if (!row.original) {
-        state.dnsOverrides = state.dnsOverrides.filter(item => item !== row);
-        row.tr.remove();
-        if (!state.dnsOverrides.length) emptyRow(body, 3, '尚未配置 DNS 覆盖');
+        discard();
         markDirty('dns');
         return;
       }
@@ -6332,9 +6867,15 @@
       }
       const payload = dnsPayloadFromBaseline(baseline, baseline.rules, baseline.overrides.filter(item =>
         !(item.domain === row.original.domain && item.ip === row.original.ip)));
+      if (baseline.mode === 'udp') delete payload.rules;
       void confirmImmediateDelete({
         view: 'dns', scope: 'DNS 覆盖「' + row.original.domain + '」', payload,
         successMessage: 'DNS 覆盖已删除并保存。',
+        commit: (body, message) => commitDns(body, message, () => {
+          state.dnsOverrides = state.dnsOverrides.filter(item => item !== row);
+          row.tr.remove();
+          if (!state.dnsOverrides.length) emptyRow($('dns-overrides-body'), 3, '尚未配置 DNS 覆盖');
+        }, data => !data.overrides?.some(item => item.domain === row.original.domain)),
         current: () => state.dnsOverrides.includes(row) &&
           state.config.dns.overrides.filter(item => item.domain === row.original.domain &&
             item.ip === row.original.ip).length === 1
@@ -6346,13 +6887,254 @@
   }
   function dnsModeHelp(mode) {
     const descriptions = {
-      udp: '原生 UDP：首选DNS / 备用DNS 填 IPv4 或 IPv6；AAAA 过滤与缓存大小可用。SmartDNS 端口、代理、过期缓存和域名转发规则不适用；已有规则仍保留且可编辑，保存前须删除或切回 SmartDNS 模式。DNS 覆盖仍独立保留。',
-      multi: '多上游：最多 4 个上游（上游DNS1–4）填写 IPv4 或 IPv6；SmartDNS 端口、缓存、过期缓存和转发规则可用；不使用代理。DNS 覆盖与域名转发规则是两组不同配置。',
-      doh: 'DoH：最多 4 个上游 URL（上游DoH1–4），每个非空项均须为 HTTPS URL；SmartDNS 端口、缓存、过期缓存和转发规则可用。强制代理为可选项，要求设备已有 proxy_server。',
-      proxy: '代理上游：首选DNS / 备用DNS 填 IPv4 或 IPv6；强制代理为必需项，设备必须已有 SmartDNS proxy_server。SmartDNS 端口、缓存、过期缓存和转发规则可用。'
+      udp: '使用路由器内置 DNS。自定义上游时，首选DNS 必填，备用DNS 可留空。',
+      multi: 'SmartDNS 可向多个上游查询。请填写 1–4 个 IPv4 或 IPv6 地址。',
+      doh: '填写 1–4 个 DoH 地址。路由器到上游的 DNS 查询使用 HTTPS 加密。',
+      proxy: 'SmartDNS 通过已配置的代理查询。请填写 1–2 个上游 DNS 的 IPv4 或 IPv6 地址。'
     };
-    return (descriptions[mode] || descriptions.udp) +
-      ' 本次读取未提供 SmartDNS 安装能力字段；不能据此声称服务可用，保存时后端会核验，缺少依赖时会明确拒绝。';
+    return (descriptions[mode] || descriptions.udp) + (mode !== 'udp' ? ' 保存时会检查 SmartDNS 是否可用。' : '');
+  }
+  function setDnsTab(name, focus = false) {
+    all('[data-dns-tab]').forEach(button => {
+      const active = button.dataset.dnsTab === name;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-selected', String(active));
+      button.tabIndex = active ? 0 : -1;
+      if (active && focus) button.focus();
+    });
+    all('[data-dns-panel]').forEach(panel => { panel.hidden = panel.dataset.dnsPanel !== name; });
+  }
+  function dnsSubscriptionControl(list, suffix) {
+    return optionalId('dns-' + list + '-subscription-' + suffix);
+  }
+  function renderDnsSubscriptions(data) {
+    DNS_LISTS.forEach(list => {
+      if (state.dnsSubscriptions[list]) closeDnsSubscriptionEditor(list);
+      const rows = data[list + '_subscriptions'];
+      state.dnsSubscriptions[list] = {
+        writable: Array.isArray(rows),
+        rows: rows ? clone(rows) : data[list + '_urls'].map(url => ({
+          name: url.slice(8).split(/[/?]/, 1)[0], url, enabled: true, count: null, updated_at: null
+        })),
+        editing: null, controls: new Map()
+      };
+      closeDnsSubscriptionEditor(list);
+      renderDnsSubscriptionTable(list);
+    });
+  }
+  function closeDnsSubscriptionEditor(list) {
+    const group = state.dnsSubscriptions[list];
+    const editor = dnsSubscriptionControl(list, 'editor');
+    if (!editor) return;
+    const editing = group.editing;
+    if (editing?.tr) {
+      editor.replaceChildren(...editing.tr.children);
+      editing.tr.replaceChildren(...editing.cells);
+      editing.tr.classList.remove('dns-subscription-editor');
+    }
+    group.editing = null;
+    editor.hidden = true;
+    dnsSubscriptionControl(list, 'name').value = '';
+    dnsSubscriptionControl(list, 'url').value = '';
+  }
+  function openDnsSubscriptionEditor(list, row = null) {
+    const group = state.dnsSubscriptions[list];
+    if (!group?.writable || writeBlocked() || !state.ready.has('dns') ||
+      (row ? !group.rows.includes(row) : group.rows.length >= MAX_DNS_SUBSCRIPTIONS)) return;
+    const editor = dnsSubscriptionControl(list, 'editor');
+    if (!editor) return;
+    if (group.editing) { flash('请先完成或取消正在编辑的订阅。', 'warning'); return; }
+    const tr = group.controls.get(row)?.tr;
+    if (row && !tr) return;
+    group.editing = { row, tr, cells: tr ? Array.from(tr.children) : [] };
+    if (tr) {
+      tr.replaceChildren(...editor.children);
+      tr.classList.add('dns-subscription-editor');
+    } else editor.hidden = false;
+    const name = dnsSubscriptionControl(list, 'name');
+    name.value = row?.name || '';
+    dnsSubscriptionControl(list, 'url').value = row?.url || '';
+    setRowIcon(dnsSubscriptionControl(list, 'stage'), '保存订阅');
+    setRowIcon(dnsSubscriptionControl(list, 'cancel'), '取消');
+    syncDnsControls();
+    name.focus();
+  }
+  function dnsSubscriptionButton(caption, action, label, onClick, className = 'button button-small table-action-button') {
+    const button = element('button', className, caption);
+    if (action === 'toggle') {
+      button.title = caption;
+      button.replaceChildren(element('span', 'row-icon-label', caption));
+    }
+    button.type = 'button';
+    button.setAttribute('data-dns-subscription-action', action);
+    button.setAttribute('aria-label', caption + '订阅 ' + label);
+    button.addEventListener('click', onClick);
+    return button;
+  }
+  function renderDnsSubscriptionTable(list) {
+    const body = optionalId('dns-' + list + '-subscriptions');
+    const group = state.dnsSubscriptions[list];
+    if (!body || !group) return;
+    const previous = group.controls;
+    group.controls = new Map();
+    const elements = [];
+    group.rows.forEach(row => {
+      if (group.editing?.row === row) {
+        const saved = previous.get(row);
+        saved.count.textContent = row.count === null ? '—' : str(row.count);
+        saved.updated.textContent = row.updated_at === null ? '—' : formatLocalTime(row.updated_at);
+        group.controls.set(row, saved);
+        elements.push(saved.tr);
+        return;
+      }
+      const tr = previous.get(row)?.tr || element('tr');
+      tr.replaceChildren();
+      const count = cell(row.count === null ? '—' : row.count, 'mono');
+      const url = cell(row.url, 'dns-subscription-url mono');
+      const updated = cell(row.updated_at === null ? '—' : formatLocalTime(row.updated_at), 'mono');
+      const name = cell(row.name);
+      if (!row.enabled) name.append(element('span', 'read-only', '已停用'));
+      tr.append(name, url, count, updated);
+      const actions = element('td');
+      const buttons = element('div', 'dns-subscription-actions');
+      const toggle = dnsSubscriptionButton(row.enabled ? '停用' : '启用', 'toggle', row.name, () => {
+        return saveDnsSubscription(list, row, { name: row.name, url: row.url, enabled: !row.enabled }, 'toggle');
+      }, 'table-action-button table-status-toggle');
+      toggle.classList.toggle('is-disabled', !row.enabled);
+      toggle.setAttribute('aria-pressed', String(row.enabled));
+      const edit = dnsSubscriptionButton('编辑', 'edit', row.name, () => openDnsSubscriptionEditor(list, row),
+        'button button-small table-action-button table-edit-toggle');
+      const remove = dnsSubscriptionButton('删除', 'delete', row.name, () => deleteDnsSubscription(list, row),
+        'table-action-button table-delete-toggle');
+      const refresh = dnsSubscriptionButton('立即更新', 'refresh', row.name, () => refreshDnsSubscription(list, row));
+      group.controls.set(row, { toggle, edit, remove, refresh, tr, count, updated });
+      buttons.append(toggle, edit, remove, refresh);
+      actions.append(buttons); tr.append(actions); elements.push(tr);
+    });
+    body.replaceChildren(...elements);
+    if (!group.rows.length) emptyRow(body, 5, '尚未添加订阅。');
+  }
+  function stageDnsSubscription(list) {
+    const group = state.dnsSubscriptions[list];
+    if (writeBlocked() || !state.ready.has('dns') || !group?.writable || !group.editing) return;
+    const editing = group.editing.row;
+    const nameInput = dnsSubscriptionControl(list, 'name');
+    const urlInput = dnsSubscriptionControl(list, 'url');
+    const name = nameInput.value.trim();
+    const url = urlInput.value.trim();
+    try {
+      fail(validDnsSubscriptionName(name), '请填写订阅名称，最多 64 字节。', nameInput);
+      fail(validDnsListUrl(url), '请填写以 https:// 开头、使用公开域名的订阅 URL，最长 512 字符。', urlInput);
+      fail(!group.rows.some(row => row !== editing && row.url === url), '这份名单已有相同的订阅 URL。', urlInput);
+      fail(editing || group.rows.length < MAX_DNS_SUBSCRIPTIONS, '每份名单最多 4 个订阅。');
+      return saveDnsSubscription(list, editing, { name, url, enabled: editing?.enabled ?? true }, 'edit');
+    } catch (error) { flash(error.message, 'error'); }
+  }
+  async function deleteDnsSubscription(list, row) {
+    const group = state.dnsSubscriptions[list];
+    if (writeBlocked() || state.view !== 'dns' || !state.ready.has('dns') ||
+      !group?.writable || !group.controls.has(row) || group.editing?.row === row) return;
+    const epoch = state.epoch;
+    const viewEpoch = state.viewEpoch;
+    const confirmed = await askConfirm({ title: '确认删除订阅「' + row.name + '」？',
+      description: modeText('确认后立即保存此项删除。', '确认后立即从本页演示内存移除此项。'),
+      summary: [row.url], confirm: '确认删除', danger: true });
+    if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || !confirmed) return;
+    return saveDnsSubscription(list, row, null, 'delete');
+  }
+  async function saveDnsSubscription(list, row, details, action) {
+    if (writeBlocked() || state.view !== 'dns' || !state.ready.has('dns')) return;
+    const group = state.dnsSubscriptions[list];
+    const baseline = state.config.dns;
+    const key = list + '_subscriptions';
+    if (!group?.writable || !Array.isArray(baseline?.[key])) return;
+    const payload = dnsPayloadFromBaseline(baseline, baseline.rules, baseline.overrides);
+    if (baseline.mode === 'udp') delete payload.rules;
+    const index = row ? payload[key].findIndex(item => item.url === row.url && item.name === row.name && item.enabled === row.enabled) : -1;
+    if (row && (!group.rows.includes(row) || index < 0)) {
+      flash('未找到对应的已保存订阅，请重新读取。', 'warning');
+      return;
+    }
+    if (!details) payload[key].splice(index, 1);
+    else if (row) payload[key][index] = details;
+    else payload[key].push(details);
+    const matches = data => Array.isArray(data[key]) && data[key].length === payload[key].length &&
+      payload[key].every(expected => data[key].some(item => item.url === expected.url &&
+        item.name === expected.name && item.enabled === expected.enabled));
+    const saved = await commitDns(payload, details ? '订阅已保存。' : '订阅已删除。', data => {
+      if (action === 'edit') closeDnsSubscriptionEditor(list);
+      if (details && row) Object.assign(row, details);
+      const existing = new Map(group.rows.map(item => [item.url, item]));
+      group.rows = data[key].map(item => Object.assign(existing.get(item.url) || {}, item));
+      renderDnsSubscriptionTable(list);
+    }, matches);
+    if (saved && state.view === 'dns' && !optionalId('dns-panel-lists')?.hidden && !group.editing) {
+      const next = details && row ? group.controls.get(row)?.[action] : null;
+      (next || optionalId('dns-add-' + list + '-subscription'))?.focus({ preventScroll: true });
+    }
+  }
+  function canRefreshDnsSubscription(list, row) {
+    const saved = state.config.dns;
+    return !DEMO && saved?.enabled && saved.mode !== 'udp' &&
+      row.enabled && saved[list + '_subscriptions']?.some(item => item.enabled && item.url === row.url);
+  }
+  async function refreshDnsSubscription(list, row) {
+    if (writeBlocked() || state.view !== 'dns' || !state.ready.has('dns') ||
+      !state.dnsSubscriptions[list]?.rows.includes(row) || !canRefreshDnsSubscription(list, row)) return;
+    const epoch = state.epoch;
+    const viewEpoch = state.viewEpoch;
+    const current = () => epoch === state.epoch && viewEpoch === state.viewEpoch && state.view === 'dns';
+    state.writing = true;
+    syncWriteAccess();
+    let updated = false;
+    try {
+      const result = await api('dns.refresh', { method: 'POST', body: { list, url: row.url } });
+      if (!current()) return;
+      if (result?.updated !== true) throw new ApiError('INVALID_RESPONSE', '设备没有确认更新结果。');
+      updated = true;
+      // Read only the subscription metadata; leave unsaved rows, editors and DNS settings alone.
+      const data = await readDnsAfterWrite();
+      if (!current()) return;
+      if (!validConfig('dns', data) || !data[list + '_subscriptions']?.some(item =>
+        item.url === row.url && item.updated_at !== null)) throw new ApiError('INVALID_RESPONSE', '未读到此订阅的规则数和更新时间。');
+      const details = data[list + '_subscriptions'].find(item => item.url === row.url);
+      const saved = state.config.dns[list + '_subscriptions'].find(item => item.url === row.url);
+      const controls = state.dnsSubscriptions[list].controls.get(row);
+      for (const item of [saved, row]) { item.count = details.count; item.updated_at = details.updated_at; }
+      controls.count.textContent = row.count === null ? '—' : str(row.count);
+      controls.updated.textContent = formatLocalTime(row.updated_at);
+      flash('订阅规则已更新。', 'success');
+    } catch (error) {
+      if (!current()) return;
+      if (updated && error.status !== 401 && error.status !== 403) {
+        flash('订阅已更新，但未能读取规则数和更新时间。请重新进入页面核实。', 'warning');
+      } else if (['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'INVALID_RESPONSE', 'RESPONSE_TOO_LARGE'].includes(error.code)) {
+        flash('未能核实订阅更新结果。请重新进入页面查看更新时间；请求未自动重试。', 'warning');
+      } else handleError(error, '订阅更新失败');
+    } finally {
+      if (epoch === state.epoch) {
+        state.writing = false;
+        syncWriteAccess();
+        if (current()) state.dnsSubscriptions[list].controls.get(row)?.refresh.focus({ preventScroll: true });
+        scheduleStatus(); scheduleLogs();
+      }
+    }
+  }
+  function bindDnsSubscriptionControls() {
+    optionalId('dns-save-domains')?.addEventListener('click', () => saveDnsSection('lists'));
+    DNS_LISTS.forEach(list => {
+      ['name', 'url'].forEach(key => dnsSubscriptionControl(list, key)?.setAttribute('data-inline-field', ''));
+      optionalId('dns-add-' + list + '-subscription')?.addEventListener('click', () => openDnsSubscriptionEditor(list));
+      dnsSubscriptionControl(list, 'stage')?.addEventListener('click', () => stageDnsSubscription(list));
+      dnsSubscriptionControl(list, 'cancel')?.addEventListener('click', () => {
+        const group = state.dnsSubscriptions[list];
+        if (writeBlocked() || !group?.editing) return;
+        const row = group.editing?.row;
+        closeDnsSubscriptionEditor(list);
+        syncDnsControls();
+        (row ? group.controls.get(row)?.edit : optionalId('dns-add-' + list + '-subscription'))?.focus({ preventScroll: true });
+      });
+    });
   }
   function syncDnsControls() {
     const form = optionalId('dns-form');
@@ -6360,6 +7142,7 @@
     const blocked = Boolean(writeBlocked()) || !state.ready.has('dns');
     const enabled = $('dns-enabled').checked;
     const mode = ['udp', 'multi', 'doh', 'proxy'].includes($('dns-mode').value) ? $('dns-mode').value : 'udp';
+    const smart = enabled && mode !== 'udp';
     const fourUpstreams = enabled && ['multi', 'doh'].includes(mode);
     $('dns-enabled').disabled = blocked;
     $('dns-mode').disabled = blocked || !enabled;
@@ -6383,18 +7166,21 @@
     $('dns-secondary').placeholder = doh ? '可留空；HTTPS DoH URL' : '可留空';
     $('dns-upstream-3').placeholder = doh ? '可留空；HTTPS DoH URL' : '可留空';
     $('dns-upstream-4').placeholder = doh ? '可留空；HTTPS DoH URL' : '可留空';
-    const primaryHelp = optionalId('dns-primary-help');
-    const secondaryHelp = optionalId('dns-secondary-help');
-    if (primaryHelp) primaryHelp.textContent = doh
-      ? 'DoH 模式只接受 HTTPS 上游 URL；上游DoH1 必填。'
-      : 'UDP / 多上游 / 代理模式填写单播 IPv4 或 IPv6 地址。';
-    if (secondaryHelp) secondaryHelp.textContent = doh
-      ? '可留空；如填写，必须是不同的 HTTPS DoH URL。'
-      : '可留空；如填写，必须是不同的单播 IPv4 或 IPv6 地址。';
+    const format = doh ? 'HTTPS 上游 URL' : '单播 IPv4 或 IPv6 地址';
+    const prefix = { doh: 'DoH', multi: 'SmartDNS 多上游', proxy: 'SmartDNS 代理', udp: 'dnsmasq UDP' }[mode];
+    ['dns-primary-help', 'dns-secondary-help', 'dns-upstream-3-help', 'dns-upstream-4-help'].forEach((id, index) => {
+      text(id, !enabled ? '启用自定义上游 DNS 后可填写。' : index === 0
+        ? prefix + '模式：必填，使用' + format + '。'
+        : prefix + '模式：可留空。请填' + format + '，各上游地址不能重复。');
+    });
     $('dns-block-aaaa').disabled = blocked;
+    $('dns-dualstack').disabled = blocked || !smart;
+    $('dns-intercept').disabled = blocked || !smart;
+    text('dns-dualstack-help', $('dns-block-aaaa').checked
+      ? '已勾选 AAAA 过滤。保存后暂停双栈优选，保留本项设置。'
+      : '仅适用于 SmartDNS。开启 AAAA 过滤后暂停优选，保留原设置。');
     $('dns-force-proxy').disabled = blocked || !enabled || !['doh', 'proxy'].includes(mode) || mode === 'proxy';
     $('dns-serve-expired').disabled = blocked || !enabled || mode === 'udp';
-    $('dns-upstream-port').disabled = blocked || !enabled || mode === 'udp';
     $('dns-cache-size').disabled = blocked;
     const upstream3Row = optionalId('dns-upstream-3-row');
     const upstream4Row = optionalId('dns-upstream-4-row');
@@ -6403,16 +7189,35 @@
     ['dns-upstream-3', 'dns-upstream-4'].forEach(id => { $(id).disabled = blocked || !fourUpstreams; });
     const forceRow = optionalId('dns-force-proxy-row');
     const expiredRow = optionalId('dns-serve-expired-row');
-    const portRow = optionalId('dns-upstream-port-row');
     if (forceRow) forceRow.hidden = !enabled || !['doh', 'proxy'].includes(mode);
     if (expiredRow) expiredRow.hidden = !enabled || mode === 'udp';
-    if (portRow) portRow.hidden = !enabled || mode === 'udp';
     const modeHelp = optionalId('dns-mode-help');
-    if (modeHelp) modeHelp.textContent = dnsModeHelp(mode);
+    if (modeHelp) modeHelp.textContent = dnsModeHelp(enabled ? mode : 'udp');
     const ruleNote = optionalId('dns-rules-mode-note');
-    if (ruleNote) ruleNote.textContent = mode === 'udp'
-      ? '当前为原生 UDP；SmartDNS 域名转发规则不会生效。规则草稿保留且仍可编辑/删除，保存前须清空或切回 SmartDNS 模式。'
-       : 'SmartDNS 域名转发规则与 DNS 覆盖分开保存；规则按当前上游组和代理模式校验。';
+    if (ruleNote) ruleNote.textContent = !smart
+      ? '要使用域名转发，请启用自定义上游 DNS 并选择 SmartDNS 模式。'
+      : '指定由哪组上游 DNS 解析该域名。查询方式须与上方的代理设置一致。';
+    text('dns-lists-mode-note', smart ? '黑白名单只对经 SmartDNS 解析的查询生效。'
+      : '可先保存名单。启用 SmartDNS 并保存 DNS 设置后，名单才会生效。');
+    DNS_LISTS.forEach(list => {
+      const group = state.dnsSubscriptions[list];
+      const locked = blocked || !group?.writable;
+      ['name', 'url', 'stage', 'cancel'].forEach(suffix => {
+        const control = dnsSubscriptionControl(list, suffix);
+        if (control) control.disabled = locked || !group.editing;
+      });
+      const add = optionalId('dns-add-' + list + '-subscription');
+      if (add) {
+        add.disabled = locked || Boolean(group.editing) || group.rows.length >= MAX_DNS_SUBSCRIPTIONS;
+        add.title = group && !group.writable ? '本机只支持查看订阅。' : '';
+      }
+      group?.controls?.forEach(({ toggle, edit, remove, refresh }, row) => {
+        toggle.disabled = remove.disabled = locked || group.editing?.row === row;
+        edit.disabled = locked || Boolean(group.editing);
+        refresh.disabled = locked || !canRefreshDnsSubscription(list, row);
+        refresh.title = DEMO ? '本地演示不会下载订阅。' : refresh.disabled ? '请先启用 SmartDNS 和此订阅，并分别保存。' : '立即更新';
+      });
+    });
   }
   const NAT_SUBVIEWS = {
     rules: ['NAT规则', 'rules'],
@@ -6425,10 +7230,6 @@
     state.natSubview = name;
     const [, panelName] = NAT_SUBVIEWS[name];
     all('[data-nat-panel]').forEach(panel => { panel.hidden = panel.dataset.natPanel !== panelName; });
-    const natItems = optionalId('nat-nav-items');
-    const natToggle = optionalId('nat-nav-toggle');
-    if (natItems) natItems.hidden = false;
-    if (natToggle) natToggle.setAttribute('aria-expanded', 'true');
     all('[data-nat-subview]').forEach(button => {
       const active = button.dataset.natSubview === name;
       button.classList.toggle('is-active', active);
@@ -6440,14 +7241,15 @@
     text('nat-rules-heading', '端口映射');
     text('page-title', title);
     text('breadcrumb-page', title);
-    document.title = title + ' · R3G Lite';
+    document.title = title + ' · VenCI（闻西）';
     syncNatControls();
   }
   function renderNat(data) {
+    delete state.inlineEditors.nat;
     state.natRows = [];
     $('nat-rules-body').replaceChildren();
     (Array.isArray(data.rules) ? data.rules : []).forEach(rule => appendNatRule(rule));
-    if (!state.natRows.length) emptyRow($('nat-rules-body'), 7, modeText('设备没有已管理的端口映射。', '本页演示内存没有端口映射样例（非设备）。'));
+    if (!state.natRows.length) emptyRow($('nat-rules-body'), 7, modeText('暂无端口映射。', '本页演示内存没有端口映射样例（非设备）。'));
     $('nat-dmz-enabled').checked = data.dmz.enabled === true;
     inputValue('nat-dmz-host', data.dmz.host);
     const reason = data.upnp.reason || '设备未提供 UPnP 能力。';
@@ -6457,14 +7259,19 @@
       : '设备没有提供 UPnP 服务运行证据；状态未知。';
     $('nat-upnp-state').textContent = data.upnp.status === 'unsupported' ? '不可用 / 运行状态未知' : '运行状态未知';
     $('nat-capability-notice').textContent = DEMO
-      ? '本地演示样例（非设备）：DNAT 端口映射 rules[] 与 DMZ 保存在本页内存；独立 NAT 策略待接口合同确认，UPnP 不可用。'
-      : '设备返回 DNAT 端口映射 rules[] 与 DMZ 配置；独立 NAT 策略待接口合同确认，UPnP 不可用。';
+      ? '本地演示：端口映射和 DMZ 仅保存在本页内存。通用 NAT 规则和 UPnP 不可用。'
+      : '支持 IPv4 端口映射和 DMZ。当前版本不支持通用 NAT 规则和 UPnP。';
     setNatSubview(state.natSubview);
     syncNatControls();
   }
-  function appendNatRule(rule = {}) {
+  function appendNatRule(rule = {}, adding = false) {
     const body = $('nat-rules-body');
-    if (body.querySelector('.table-empty')) body.replaceChildren();
+    const updateEmpty = () => {
+      if (!state.natRows.length && !hasInlineEditor('nat')) {
+        emptyRow(body, 7, modeText('暂无端口映射。', '本页演示内存没有端口映射样例（非设备）。'));
+      } else if (!state.natRows.length) body.replaceChildren(state.inlineEditors.nat.row);
+      syncNatControls();
+    };
     const rowRule = {
       id: str(rule.id), name: str(rule.name), enabled: rule.enabled !== false,
       protocol: ['tcp', 'udp', 'tcpudp'].includes(rule.protocol) ? rule.protocol : 'tcp',
@@ -6478,17 +7285,20 @@
     const sourcePort = makeInput('', 'text', rowRule.src_port); sourcePort.maxLength = 11; sourcePort.placeholder = '80 或 8000-8010'; sourcePort.setAttribute('aria-label', 'WAN 端口');
     const host = makeInput('', 'text', rowRule.dest_ip); host.maxLength = 15; host.placeholder = '192.168.8.20'; host.inputMode = 'decimal'; host.setAttribute('aria-label', 'LAN IPv4 地址');
     const destPort = makeInput('', 'text', rowRule.dest_port); destPort.maxLength = 11; destPort.placeholder = '80 或 8000-8010'; destPort.setAttribute('aria-label', 'LAN 端口');
-    const reflection = makeCheck('', rowRule.reflection, '启用回环');
+    const reflection = makeInput('', 'checkbox');
+    reflection.setAttribute('role', 'switch');
+    reflection.checked = rowRule.reflection;
+    reflection.setAttribute('aria-label', '启用回环');
     const remove = element('button', 'table-action-button table-delete-toggle', '删除');
-    remove.type = 'button'; remove.setAttribute('aria-label', '删除端口映射 ' + (rowRule.name || '新映射'));
+    remove.type = 'button';
     const actions = element('div', 'config-row-actions nat-row-actions');
-    actions.append(status, remove);
     const tr = element('tr');
-    const row = { rule: rowRule, status, name, protocol, sourcePort, host, destPort, reflection: reflection.input, tr };
-    [name, protocol, sourcePort, host, destPort, reflection.wrapper, actions].forEach(control => {
-      const td = element('td'); td.append(control); tr.append(td);
-    });
+    const row = { rule: rowRule, status, name, protocol, sourcePort, host, destPort, reflection, tr, row: tr };
+    const matchesOriginal = item => item.name === rowRule.name && item.protocol === rowRule.protocol &&
+      item.enabled === rowRule.enabled && item.reflection === rowRule.reflection &&
+      item.src_port === rowRule.src_port && item.dest_ip === rowRule.dest_ip && item.dest_port === rowRule.dest_port;
     status.addEventListener('click', () => {
+      if (!canOpenInlineEditor('nat') || !state.natRows.includes(row)) return;
       if (!rowRule.id) {
         rowRule.enabled = !rowRule.enabled;
         setStatusToggle(status, rowRule.enabled);
@@ -6496,10 +7306,8 @@
         return;
       }
       const baseline = state.config.nat;
-      const matches = baseline && Array.isArray(baseline.rules) ? baseline.rules.filter(item =>
-        item.id === rowRule.id && item.name === rowRule.name && item.src_port === rowRule.src_port &&
-        item.dest_ip === rowRule.dest_ip && item.dest_port === rowRule.dest_port) : [];
-      if (matches.length !== 1) {
+      const matches = baseline && Array.isArray(baseline.rules) ? baseline.rules.filter(item => item.id === rowRule.id) : [];
+      if (matches.length !== 1 || !matchesOriginal(matches[0])) {
         flash('找不到唯一且未编辑的已保存端口映射；未切换状态。请刷新核实。', 'warning');
         return;
       }
@@ -6508,22 +7316,39 @@
       saved.enabled = !matches[0].enabled;
       void commitImmediateToggle('nat', payload, '端口映射状态已保存。');
     });
-    [name, protocol, sourcePort, host, destPort, reflection.input].forEach(control => {
-      control.addEventListener('input', () => { markDirty('nat'); });
-      control.addEventListener('change', () => { markDirty('nat'); });
-    });
+    const controls = [name, protocol, sourcePort, host, destPort, reflection];
+    let stagedReflection = rowRule.reflection;
+    const render = () => {
+      tr.classList.remove('inline-entry-editor');
+      reflection.checked = stagedReflection;
+      const label = name.value.trim() || '新映射';
+      edit.setAttribute('aria-label', '编辑端口映射 ' + label);
+      remove.setAttribute('aria-label', '删除端口映射 ' + label);
+      const td = element('td'); td.append(actions);
+      tr.replaceChildren(cell(label), cell(protocol.value === 'tcpudp' ? 'TCP/UDP' : protocol.value.toUpperCase()),
+        cell(sourcePort.value.trim(), 'mono'), cell(host.value.trim(), 'mono'), cell(destPort.value.trim(), 'mono'),
+        cell(reflection.checked ? '启用' : '停用'), td);
+    };
+    const open = isNew => openConfigRowEditor({ view: 'nat', entry: row, rows: state.natRows,
+      adding: isNew, body, addButton: $('nat-add-rule'), controls, focus: name, render, empty: updateEmpty,
+      validate: rows => {
+        collectNatRules(rows);
+        stagedReflection = reflection.checked;
+      } });
+    const edit = inlineAction('编辑', 'table-edit-toggle', () => open(false));
+    actions.append(status, edit, remove);
     remove.addEventListener('click', () => {
+      if (!canOpenInlineEditor('nat') || !state.natRows.includes(row)) return;
       if (!rowRule.id) {
         state.natRows = state.natRows.filter(item => item !== row);
         tr.remove();
-        if (!state.natRows.length) emptyRow(body, 7, '设备没有已管理的端口映射。');
+        updateEmpty();
+        markDirty('nat');
         return;
       }
       const baseline = state.config.nat;
-      const matches = baseline && Array.isArray(baseline.rules) ? baseline.rules.filter(item =>
-        item.id === rowRule.id && item.name === rowRule.name && item.src_port === rowRule.src_port &&
-        item.dest_ip === rowRule.dest_ip && item.dest_port === rowRule.dest_port) : [];
-      if (matches.length !== 1) {
+      const matches = baseline && Array.isArray(baseline.rules) ? baseline.rules.filter(item => item.id === rowRule.id) : [];
+      if (matches.length !== 1 || !matchesOriginal(matches[0])) {
         flash('找不到唯一且未编辑的已保存端口映射；未删除。请刷新核实。', 'warning');
         return;
       }
@@ -6531,10 +7356,12 @@
       void confirmImmediateDelete({
         view: 'nat', scope: '端口映射「' + (rowRule.name || '未命名') + '」', payload,
         successMessage: '端口映射已删除并保存。',
-        current: () => state.natRows.includes(row) &&
+        current: () => !hasInlineEditor('nat') && state.config.nat === baseline && state.natRows.includes(row) &&
           state.config.nat.rules.filter(item => item.id === rowRule.id).length === 1
       });
     });
+    if (adding) { open(true); return row; }
+    render();
     body.append(tr);
     state.natRows.push(row);
     return row;
@@ -6544,8 +7371,9 @@
     const parts = value.split('-').map(Number);
     return parts.every(port => port >= 1 && port <= 65535) && (parts.length === 1 || parts[0] <= parts[1]);
   }
-  function collectNat() {
-    const rules = state.natRows.map(row => {
+  function collectNatRules(rows) {
+    fail(rows.length <= 32, '端口映射最多 32 条。');
+    return rows.map(row => {
       const name = row.name.value.trim();
       const srcPort = row.sourcePort.value.trim();
       const destPort = row.destPort.value.trim();
@@ -6560,7 +7388,10 @@
         protocol: row.protocol.value, src_zone: 'wan', src_port: srcPort, dest_zone: 'lan',
         dest_ip: destIp, dest_port: destPort, reflection: row.reflection.checked };
     });
-    fail(rules.length <= 32, '端口映射最多 32 条。');
+  }
+  function collectNat() {
+    fail(!hasInlineEditor('nat'), '请先完成或取消正在编辑的端口映射。');
+    const rules = collectNatRules(state.natRows);
     const dmzEnabled = $('nat-dmz-enabled').checked;
     const dmzHost = $('nat-dmz-host').value.trim();
     fail(!dmzHost || validIPv4(dmzHost), 'DMZ 主机地址必须是 IPv4 地址。', $('nat-dmz-host'));
@@ -6572,16 +7403,10 @@
     $('nat-save').disabled = blocked || !['ports', 'dmz'].includes(state.natSubview);
     $('nat-add-rule').disabled = blocked || state.natRows.length >= 32;
     ['nat-dmz-enabled', 'nat-dmz-host'].forEach(id => { $(id).disabled = blocked; });
-    state.natRows.forEach(row => {
-      [row.status, row.name, row.protocol, row.sourcePort, row.host, row.destPort, row.reflection].forEach(control => {
-        control.disabled = blocked;
-      });
-      const remove = row.tr.querySelector('.table-delete-toggle');
-      if (remove) remove.disabled = blocked;
-    });
+    all('input,select,button', $('nat-rules-body')).forEach(control => { control.disabled = blocked; });
   }
   function renderFirewall(data) {
-    text('firewall-enabled', data.enabled === true ? '已设为开机启用（不代表当前运行状态）' : data.enabled === false ? '未设为开机启用，请检查设备安全配置' : '设备未提供状态');
+    text('firewall-enabled', data.enabled === true ? '已设为开机启用' : data.enabled === false ? '未设为开机启用，请检查防火墙设置。' : '设备未提供状态');
     text('firewall-input', data.wan_input);
     text('firewall-forward', data.wan_forward);
     $('flow-software').checked = data.flow_offloading;
@@ -6591,7 +7416,7 @@
     ['hostname', 'timezone', 'zonename', 'description'].forEach(key => inputValue('system-' + key, data[key]));
     $('system-zone-preset').value = 'custom';
   }
-  function collectDns() {
+  function collectDns(settingsOnly = false) {
     const enabled = $('dns-enabled').checked;
     const selectedMode = $('dns-mode').value;
     const mode = enabled ? selectedMode : 'udp';
@@ -6614,11 +7439,8 @@
     const secondary = upstreams[1] || '';
     const forceProxy = enabled && (mode === 'proxy' || mode === 'doh' && $('dns-force-proxy').checked);
     const serveExpired = enabled && mode !== 'udp' && $('dns-serve-expired').checked;
-    const upstreamPort = Number($('dns-upstream-port').value);
     const cacheSize = Number($('dns-cache-size').value);
     fail(['udp', 'multi', 'doh', 'proxy'].includes(selectedMode), '请选择有效的 DNS 模式。', $('dns-mode'));
-    fail(Number.isInteger(upstreamPort) && upstreamPort >= 1024 && upstreamPort <= 65535,
-      'SmartDNS 端口必须为 1024–65535 之间的整数。', $('dns-upstream-port'));
     fail(/^\d+$/.test($('dns-cache-size').value) && Number.isInteger(cacheSize) && cacheSize >= 0 && cacheSize <= 65535,
       '缓存大小必须为 0–65535 之间的整数。', $('dns-cache-size'));
     if (enabled) {
@@ -6638,12 +7460,7 @@
         fail(!enteredSecondary || enteredSecondary.toLowerCase() !== enteredPrimary.toLowerCase(),
           dnsLabel1 + ' 与 ' + dnsLabel2 + ' 必须不同。', $('dns-secondary'));
       }
-      if (mode === 'proxy') fail(forceProxy, '代理模式必须启用“强制代理”。', $('dns-force-proxy'));
-      if (mode === 'multi') fail(!forceProxy, '多上游模式不使用代理；请改为代理或 DoH 模式。', $('dns-force-proxy'));
-      if (mode === 'udp') {
-        fail(!forceProxy && !serveExpired, '原生 UDP 模式不能使用代理或过期缓存，请切换到 SmartDNS 模式。', $('dns-mode'));
-        fail(!state.dnsRows.length, '域名规则需要 SmartDNS 模式，请先切换解析模式。', $('dns-mode'));
-      }
+      if (mode === 'udp') fail(!state.dnsRows.length, '域名规则需要 SmartDNS 模式；请删除规则或切换解析模式。', $('dns-mode'));
     }
     fail(state.dnsRows.length <= MAX_DNS_RULES, '最多支持 32 条 SmartDNS 域名规则。');
     const seen = new Set();
@@ -6655,17 +7472,14 @@
       fail(!seen.has(domain), 'DNS 规则中存在重复域名。', row.domain);
       seen.add(domain);
       fail(['forward', 'proxy'].includes(ruleMode), '域名规则类型不受支持。', row.mode);
-      fail(['default', 'primary', 'secondary'].includes(target), 'SmartDNS 组应为 default、primary 或 secondary。', row.target);
+      fail(['default', 'primary', 'secondary'].includes(target), '请选择受支持的上游。', row.target);
       if (enabled && mode !== 'udp') {
-        fail(target !== 'secondary' || Boolean(secondary), 'secondary 规则组需要填写备用DNS。', row.target);
+        fail(target !== 'secondary' || Boolean(secondary), '选择“其余上游”时，至少要填两个上游地址。', row.target);
         fail(forceProxy ? ruleMode === 'proxy' : ruleMode === 'forward',
-          '规则类型必须与当前上游代理设置一致。', row.mode);
+          '查询方式必须与上方的上游代理设置一致。', row.mode);
       }
       return { domain, mode: ruleMode, target };
     });
-    if (enabled && mode === 'udp') {
-      fail(!rules.length, '原生 UDP 模式不能提交 SmartDNS 域名规则。', $('dns-mode'));
-    }
     fail(state.dnsOverrides.length <= MAX_DNS_OVERRIDES, '最多支持 32 条 DNS 覆盖。');
     const overrideDomains = new Set();
     const overrides = state.dnsOverrides.map(row => {
@@ -6679,19 +7493,123 @@
     });
     return {
       enabled, primary, secondary, block_aaaa: $('dns-block-aaaa').checked,
+      dualstack: $('dns-dualstack').checked, intercept: enabled && mode !== 'udp' && $('dns-intercept').checked,
       mode, force_proxy: forceProxy, serve_expired: serveExpired,
-      upstream_port: upstreamPort, cache_size: cacheSize, rules, overrides, upstreams
+      cache_size: cacheSize, rules, overrides, upstreams, ...(!settingsOnly ? collectDnsLists() : {})
     };
+  }
+  function collectDnsLists() {
+    const lists = collectDnsDomains();
+    DNS_LISTS.forEach(list => {
+      const group = state.dnsSubscriptions[list];
+      if (group?.writable) lists[list + '_subscriptions'] = group.rows.map(({ name, url, enabled }) => ({ name, url, enabled }));
+      else lists[list + '_urls'] = clone(state.config.dns?.[list + '_urls'] || []);
+    });
+    return lists;
+  }
+  function collectDnsDomains() {
+    return Object.fromEntries(DNS_LIST_FIELDS.map(([key, id, label, max]) => {
+      const input = $(id);
+      const values = [];
+      const seen = new Set();
+      input.value.split(/\r?\n/).forEach((line, index) => {
+        const value = line.trim();
+        if (!value) return;
+        fail(validDnsListDomain(value), label + '第 ' + (index + 1) + ' 行：请填写有效域名，无需协议、路径或通配符。', input);
+        const normalized = value.toLowerCase();
+        fail(!seen.has(normalized), label + '第 ' + (index + 1) + ' 行重复。', input);
+        seen.add(normalized);
+        values.push(normalized);
+      });
+      fail(values.length <= max, label + '最多 ' + max + ' 条。', input);
+      return [key, values];
+    }));
   }
   function dnsPayloadFromBaseline(data, rules, overrides) {
     const payload = {
       enabled: data.enabled, primary: data.primary, secondary: data.secondary,
       block_aaaa: data.block_aaaa, mode: data.mode, force_proxy: data.force_proxy,
-      serve_expired: data.serve_expired, upstream_port: data.upstream_port,
+      dualstack: data.dualstack, intercept: data.intercept, serve_expired: data.serve_expired,
       cache_size: data.cache_size, rules: clone(rules || []), overrides: clone(overrides || [])
     };
+    DNS_LIST_FIELDS.forEach(([key]) => { payload[key] = clone(data[key]); });
+    DNS_LISTS.forEach(list => {
+      const rows = data[list + '_subscriptions'];
+      if (Array.isArray(rows)) payload[list + '_subscriptions'] = rows.map(({ name, url, enabled }) => ({ name, url, enabled }));
+      else payload[list + '_urls'] = clone(data[list + '_urls']);
+    });
     if (Array.isArray(data.upstreams)) payload.upstreams = clone(data.upstreams);
     return payload;
+  }
+  async function saveDnsSection(scope) {
+    if (writeBlocked() || state.view !== 'dns' || !state.ready.has('dns')) return;
+    const baseline = state.config.dns;
+    let payload;
+    try {
+      if (scope === 'settings') {
+        const adding = [...state.dnsRows, ...state.dnsOverrides].find(row => row.adding);
+        fail(!adding, '请先将新增条目加入列表，或取消新增。', adding?.domain);
+      }
+      payload = { ...dnsPayloadFromBaseline(baseline, baseline.rules, baseline.overrides),
+        ...(scope === 'lists' ? collectDnsDomains() : collectDns(true)) };
+      if (scope === 'lists' && baseline.mode === 'udp') delete payload.rules;
+    } catch (error) { flash(error.message, 'error'); return; }
+    await commitDns(payload, scope === 'lists' ? '手填域名已保存。' : 'DNS 设置已保存。', data => {
+      if (scope === 'lists') renderDnsDomains(data);
+      else renderDnsSettings(data);
+      state.dnsDirty.delete(scope);
+      if (!state.dnsDirty.size) state.dirty.delete('dns');
+      updateDirty('dns');
+    }, scope === 'lists' ? data => DNS_LIST_FIELDS.every(([key]) => {
+      const domains = new Set(data[key]);
+      return domains.size === payload[key].length && payload[key].every(domain => domains.has(domain));
+    }) : undefined);
+  }
+  async function readDnsAfterWrite() {
+    const controller = new AbortController();
+    const deadline = window.setTimeout(() => controller.abort(), 8000);
+    try { return await api('dns', { signal: controller.signal }); }
+    finally { window.clearTimeout(deadline); }
+  }
+  async function commitDns(payload, successMessage, update, matches = () => true) {
+    if (writeBlocked() || state.view !== 'dns' || !state.ready.has('dns')) return false;
+    if (bytesOf(JSON.stringify(payload)) > MAX_BODY) {
+      flash('DNS 配置超过 16,384 字节，请减少条目。', 'error');
+      return false;
+    }
+    const epoch = state.epoch;
+    const viewEpoch = state.viewEpoch;
+    const current = () => epoch === state.epoch && viewEpoch === state.viewEpoch && state.view === 'dns';
+    state.writing = true;
+    window.clearTimeout(state.statusTimer); window.clearTimeout(state.logsTimer);
+    syncWriteAccess();
+    let applied = false;
+    try {
+      requireApplied(await api('dns', { method: 'POST', body: payload }));
+      if (!current()) return false;
+      applied = true;
+      const data = await api('dns');
+      if (!current()) return false;
+      if (!validConfig('dns', data) || !matches(data)) throw new ApiError('INVALID_RESPONSE', '未能核实保存后的 DNS 配置。');
+      state.config.dns = data;
+      update(data);
+      flash(modeText(successMessage, '演示配置已保存到本页内存，未写入真实设备。'), 'success');
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      if (authError(error)) handleError(error, '保存 DNS 配置失败');
+      else if (applied || ['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE', 'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code)) {
+        state.ready.delete('dns');
+        flash('未能核实 DNS 写入结果。草稿仍显示在本页；不会自动重试。请重新进入页面读取设备配置。 ' + describeError(error), 'warning');
+      } else handleError(error, '保存 DNS 配置失败');
+      return false;
+    } finally {
+      if (epoch === state.epoch) {
+        state.writing = false;
+        syncWriteAccess();
+        scheduleStatus(); scheduleLogs();
+      }
+    }
   }
   function collectSystem() {
     const value = id => $('system-' + id).value.trim();
@@ -6705,12 +7623,27 @@
   }
 
   function configSummary(key, payload) {
-    if (key === 'network') return ['WAN：' + ({ dhcp: '自动获取 DHCP', pppoe: 'PPPoE 拨号', static: '静态 IPv4' })[payload.wan.proto], 'LAN：' + payload.lan.ipaddr + ' / ' + payload.lan.netmask, 'WAN MAC：' + (payload.wan.macaddr || '保留当前值'), 'LAN MAC：' + (payload.lan.macaddr || '保留当前值'), payload.wan.password_clear ? '明确清除已保存的宽带密码' : payload.wan.password ? '更新宽带密码（不展示）' : '保留已保存的宽带密码'];
+    if (key === 'network') {
+      const { wan, lan } = payload;
+      const pppoe = wan.proto === 'pppoe';
+      return [
+        'WAN：' + ({ dhcp: '自动获取 DHCP', pppoe: 'PPPoE 拨号', static: '静态 IPv4' })[wan.proto],
+        'MTU：' + (wan.mtu === undefined ? '保留当前设置' : wan.mtu ?? '自动（' + (pppoe ? 1492 : 1500) + '）'),
+        ...(pppoe ? ['定时重拨：' + (wan.redial_enabled === undefined ? '保留当前设置' :
+          wan.redial_enabled ? '每日 ' + wan.redial_time + '（路由器本地时间）' : '关闭')] : []),
+        'LAN：' + lan.ipaddr + ' / ' + lan.netmask,
+        'WAN MAC：' + (wan.macaddr || '不使用自定义 MAC'),
+        'LAN MAC：' + (lan.macaddr || '不使用自定义 MAC'),
+        ...(pppoe ? [wan.password_clear ? '明确清除已保存的宽带密码' : wan.password ? '更新宽带密码（不展示）' : '保留已保存的宽带密码'] : [])
+      ];
+    }
     if (key === 'dns') return [
       'DNS：' + (payload.enabled ? '启用' : '停用') + ' · ' + ({ udp: 'dnsmasq UDP', multi: 'SmartDNS 多上游', doh: 'SmartDNS DoH', proxy: 'SmartDNS 代理' })[payload.mode],
       '首选DNS / 备用DNS：' + (payload.primary || '未配置') + (payload.secondary ? ' / ' + payload.secondary : ''),
       'AAAA 过滤：' + (payload.block_aaaa ? '启用' : '停用') + ' · 缓存：' + payload.cache_size,
-      'SmartDNS：本地端口 ' + payload.upstream_port + (payload.serve_expired ? ' · 允许过期缓存' : '') + (payload.force_proxy ? ' · 强制代理' : ''),
+      '双栈优选：' + (!payload.dualstack ? '关闭' : payload.block_aaaa ? '已勾选（AAAA 过滤优先）' : '已勾选') +
+        ' · 局域网强制 DNS：' + (payload.intercept ? '开启' : '关闭'),
+      '上游经代理查询：' + (payload.force_proxy ? '开启' : '关闭') + ' · 过期缓存：' + (payload.serve_expired ? '允许' : '关闭'),
       'SmartDNS 域名规则：' + payload.rules.length + ' 条 · DNS 覆盖：' + payload.overrides.length + ' 条'
     ];
     if (key === 'vlan') return payload.ports.map(port => ({ lan1: 'LAN 1', lan2: 'LAN 2', wan: 'WAN' })[port.id] + '：' + (port.enabled ? '启用' : '停用') + ' / VLAN ' + port.vid + (port.ipaddr ? ' / ' + port.ipaddr + ' ' + port.netmask : '') + (port.macaddr ? ' / MAC ' + port.macaddr : ''));
@@ -6723,11 +7656,11 @@
     ];
     if (key === 'dhcp' || key === 'dhcp-static' || key === 'dhcp-clients') return ['DHCP：' + (payload.disabled ? '停用' : '启用'), '地址池：起始偏移 ' + payload.start + '，数量 ' + payload.limit + '，租期 ' + payload.leasetime,
       'DHCP 服务实例：' + payload.servers.length + ' 个',
-      ...payload.servers.map(server => server.id + ' · ' + server.interface + ' · ' + (server.disabled ? 'DHCP 停用' : 'DHCP 启用') + ' · ' + (server.ipaddr || '未配置 IPv4') + (server.netmask ? ' / ' + server.netmask : '')),
+      ...payload.servers.map(server => (server.name || server.id) + ' · ' + server.interface + ' · ' + (server.disabled ? 'DHCP 停用' : 'DHCP 启用') + ' · ' + (server.ipaddr || '未配置 IPv4') + (server.netmask ? ' / ' + server.netmask : '')),
       '静态租约：' + payload.leases.length + ' 条（' + payload.leases.filter(lease => lease.disabled).length + ' 条停用，' + payload.leases.filter(lease => lease.dns.length > 0).length + ' 条自定义 DNS 覆盖）',
       'IPv4 DHCP 黑名单：' + payload.blacklist.ipv4.length + ' 个 MAC',
       'IPv6 DHCPv6 黑名单：' + payload.blacklist.ipv6.length + ' 个 MAC（firewall4 UDP 规则）'];
-    if (key === 'firewall') return ['软件流量卸载：' + (payload.flow_offloading ? '启用' : '停用'), '硬件流量卸载：' + (payload.flow_offloading_hw ? '启用' : '停用'), 'WAN 安全策略保持不变。'];
+    if (key === 'firewall') return ['软件转发加速：' + (payload.flow_offloading ? '启用' : '停用'), '硬件转发加速：' + (payload.flow_offloading_hw ? '启用' : '停用'), 'WAN 安全策略保持不变。'];
     if (key === 'arp') return ['ARP 绑定：' + payload.entries.length + ' 条', '模式：' + (payload.mode === 'unique' ? '唯一（一对一配置策略）' : '普通'), '提示：不等同于 ARP 防欺骗。'];
     return ['主机名：' + payload.hostname, '时区：' + payload.zonename + ' / ' + payload.timezone, '设备说明：' + (payload.description || '无')];
   }
@@ -6746,18 +7679,23 @@
     if (key === 'system') return collectSystem();
     if (key === 'arp') return collectArp();
     if (key === 'nat') return collectNat();
-    fail(!$('flow-hardware').checked || $('flow-software').checked, '硬件卸载需要同时启用软件卸载。', $('flow-software'));
+    fail(!$('flow-hardware').checked || $('flow-software').checked, '硬件转发加速需要同时启用软件转发加速。', $('flow-software'));
     return { flow_offloading: $('flow-software').checked, flow_offloading_hw: $('flow-hardware').checked };
   }
   async function saveConfiguration(event, key) {
     event.preventDefault();
-    if (!CONFIG_VIEWS.includes(key)) return;
+    if (!CONFIG_VIEWS.includes(key) || key === 'dhcp-clients') return;
+    if (key === 'dns') {
+      if (optionalId('dns-panel-settings')?.hidden) return;
+      return saveDnsSection('settings');
+    }
     if (key === 'nat' && !['ports', 'dmz'].includes(state.natSubview)) {
       flash(state.natSubview === 'rules' ? '独立 NAT 策略接口尚未确认，未发送配置。' : 'UPnP 当前不可用，未发送配置。', 'warning');
       return;
     }
     const blocked = writeBlocked();
     if (blocked || !state.ready.has(key)) { flash(blocked || '请先成功读取当前配置。', 'warning'); return; }
+    if (!canOpenInlineEditor(key)) return;
     let payload;
     try {
       payload = collectConfiguration(key);
@@ -6778,7 +7716,7 @@
     syncWriteAccess();
     let saved = false;
     try {
-      const result = await api(configAction(key), { method: 'POST', body: payload });
+      const result = await api(configAction(key), { method: 'POST', body: configWritePayload(key, payload) });
       if (epoch !== state.epoch) return;
       requireApplied(result);
       if (viewEpoch !== state.viewEpoch || state.view !== key) return;
@@ -6821,7 +7759,7 @@
       fail(current !== password, '新密码不能与当前密码相同。', $('password-new'));
     } catch (error) { flash(error.message, 'error'); return; }
     const epoch = state.epoch;
-    const confirmed = await askConfirm({ title: DEMO ? '模拟更改管理员密码？' : '确认更改管理员密码？', summary: [DEMO ? '仅演示改密流程，不保存或校验真实设备密码。' : '当前密码将被新密码替换。', '密码不会展示或写入浏览器存储。'], warning: DEMO ? '真实设备密码不会改变。' : '后端将注销旧会话并轮换当前会话凭据。', confirm: '确认更改密码' });
+    const confirmed = await askConfirm({ title: DEMO ? '模拟更改管理员密码？' : '确认更改管理员密码？', summary: [DEMO ? '仅演示改密流程，不保存或校验真实设备密码。' : '当前密码将被新密码替换。', '密码不会展示或写入浏览器存储。'], warning: DEMO ? '真实设备密码不会改变。' : '其他旧会话将退出，当前会话凭据会更新。', confirm: '确认更改密码' });
     if (epoch !== state.epoch) return;
     if (!confirmed) { clearSecrets($('password-form')); return; }
     if (writeBlocked()) return;
@@ -6840,14 +7778,14 @@
       scheduleIdle();
       flash(DEMO ? '已模拟更改管理员密码，未更改任何真实设备密码。演示登录不校验真实密码。' : '管理员密码已更改，当前会话凭据已更新，其他旧会话已注销。', 'success');
     } catch (error) {
-      if (epoch === state.epoch) handleError(error, ['TIMEOUT', 'NETWORK_ERROR'].includes(error.code) ? '密码写入结果未知，请先核实，勿连续重试' : '更改密码失败');
+      if (epoch === state.epoch) handleError(error, ['TIMEOUT', 'NETWORK_ERROR'].includes(error.code) ? '未确认密码是否已更改。请先核实登录状态，勿连续提交' : '更改密码失败');
     } finally { if (epoch === state.epoch) { clearSecrets($('password-form')); state.writing = false; syncWriteAccess(); scheduleStatus(); } }
   }
 
   function renderLogs() {
     const term = $('logs-filter').value.toLocaleLowerCase();
     const filtered = term ? state.logs.filter(line => line.toLocaleLowerCase().includes(term)) : state.logs;
-    $('log-lines').textContent = filtered.length ? filtered.join('\n') : term ? '没有匹配的日志。' : '设备没有返回日志行。';
+    $('log-lines').textContent = filtered.length ? filtered.join('\n') : term ? '没有匹配的日志。' : '本次读取没有返回日志。';
     text('logs-count', filtered.length + ' / ' + state.logs.length + ' 行');
     $('logs-download').disabled = !state.logs.length;
     if ($('logs-scroll').checked) $('log-lines').scrollTop = $('log-lines').scrollHeight;
@@ -6862,8 +7800,7 @@
       if (!data || !Array.isArray(data.lines)) throw new ApiError('INVALID_RESPONSE', '日志响应缺少 lines 数组。');
       state.logs = data.lines.slice(-1000).map(line => str(line).slice(0, 8192));
       renderLogs();
-      if (state.view === 'logs') text('last-updated', '读取于 ' + timeLabel());
-    } catch (error) { if (epoch === state.epoch) { if (state.view === 'logs') text('last-updated', '读取失败'); handleError(error, '读取系统日志失败，未生成替代日志'); } }
+    } catch (error) { if (epoch === state.epoch) handleError(error, '读取系统日志失败。若页面仍有内容，则为上次读取的日志'); }
     finally { if (epoch === state.epoch) { state.logsBusy = false; scheduleLogs(); } }
   }
   function scheduleLogs() {
@@ -6879,28 +7816,13 @@
     document.body.append(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function refreshCurrent() {
-    if (!state.session || !state.session.authenticated || state.writing || state.dialogOpen) return;
-    const key = state.view;
-    const epoch = state.epoch;
-    clearSecrets($('view-' + key));
-    state.dirty.delete(key);
-    if (CONFIG_VIEWS.includes(key)) updateDirty(key);
-    if (epoch !== state.epoch || !state.session || !state.session.authenticated) return;
-    if (CONFIG_VIEWS.includes(key)) await loadConfiguration(key);
-    else if (key === 'routes') await loadRouteTable();
-    else if (key === 'wol') await loadWol();
-    else if (key === 'logs') await loadLogs();
-    else await refreshStatus();
-    scheduleStatus();
-  }
   async function logout() {
     if (state.writing || state.dialogOpen) return;
     const epoch = state.epoch;
     state.writing = true; syncWriteAccess();
     try {
       await api('logout', { method: 'POST', body: {} });
-      if (epoch === state.epoch) showAuth({ authenticated: false, needs_password: false }, DEMO ? '已退出本页演示会话，未操作真实设备。' : '已安全退出管理员会话。');
+      if (epoch === state.epoch) showAuth({ authenticated: false, needs_password: false }, DEMO ? '已退出本页演示会话，未操作真实设备。' : '已安全退出管理员会话。', true);
     } catch (error) { if (epoch === state.epoch) handleError(error, '退出未成功，请勿在共享设备上直接离开'); }
     finally { if (epoch === state.epoch) { state.writing = false; syncWriteAccess(); scheduleStatus(); } }
   }
@@ -6916,12 +7838,12 @@
       await api('reboot', { method: 'POST', body: {}, timeout: 15000 });
       if (epoch !== state.epoch) return;
       state.rebooting = true;
-      text('reboot-result', DEMO ? '已模拟重启并退出本页演示会话，未向真实设备发送重启命令。点击下方按钮可返回演示登录。' : '设备已接受重启请求。请等待设备启动，再点击下方按钮重新连接。此页不会猜测设备已恢复，也不会自动重发重启命令。');
+      text('reboot-result', DEMO ? '已模拟重启并退出本页演示会话，未向真实设备发送重启命令。点击下方按钮可返回演示登录。' : '设备已接受重启请求。请等待设备启动，再点击“重新连接管理界面”。');
     } catch (error) {
       if (epoch !== state.epoch) return;
       if (['TIMEOUT', 'NETWORK_ERROR'].includes(error.code)) {
         state.rebooting = true;
-        text('reboot-result', '未收到设备确认；设备可能已开始重启。请稍候手动重新连接，不要连续发送重启。' + describeError(error));
+        text('reboot-result', '未收到设备确认，设备可能正在重启。请稍候重新连接，勿反复发送重启命令。' + describeError(error));
       } else handleError(error, '重启请求失败');
     } finally {
       if (epoch === state.epoch) {
@@ -6933,7 +7855,7 @@
   }
 
   function resetReadouts() {
-    ['metric-uptime', 'metric-memory', 'metric-memory-detail', 'metric-connections', 'metric-connections-detail', 'metric-wan', 'metric-wan-detail', 'status-hostname', 'status-model', 'status-board', 'status-firmware', 'status-kernel', 'status-load', 'status-memory', 'status-localtime', 'status-wan-proto', 'status-wan-ipv4', 'status-wan-ipv6', 'status-wan-uptime', 'status-lan', 'status-client-count', 'clients-count', 'last-updated'].forEach(id => text(id, '—'));
+    ['metric-uptime', 'metric-memory', 'metric-memory-detail', 'metric-connections', 'metric-connections-detail', 'metric-wan', 'metric-wan-detail', 'status-hostname', 'status-model', 'status-board', 'status-firmware', 'status-kernel', 'status-load', 'status-memory', 'status-localtime', 'status-wan-proto', 'status-wan-ipv4', 'status-wan-ipv6', 'status-wan-uptime', 'status-lan', 'status-client-count', 'clients-count'].forEach(id => text(id, '—'));
     text('status-wan-state', '—'); $('status-wan-state').className = 'status-tag'; $('memory-meter').hidden = true;
     emptyRow($('clients-body'), 4, '尚未读取客户端数据');
     text('dhcp-clients-count', '—');
@@ -6941,6 +7863,8 @@
     emptyRow($('interfaces-body'), 5, '尚未读取接口计数');
     const traffic = initTrafficView();
     if (traffic) {
+      text('traffic-ipv4-count', '—');
+      text('traffic-ipv6-count', '—');
       emptyRow(traffic.ipv4Body, 8, '尚未读取 IPv4 在线设备流量；仅接受后端 online=true 的设备行。');
       emptyRow(traffic.ipv6Body, 8, '尚未读取 IPv6 在线设备流量；仅接受后端 online=true 的设备行。');
       traffic.ipv4Note.textContent = DEMO
@@ -6957,15 +7881,30 @@
     renderRates(); drawCharts();
   }
 
-  function bindEvents() {
-    const leaseTable = tableForBody($('leases-body'));
-    replaceTableHeader(leaseTable, ['状态', '设备名称', 'MAC 地址', 'IPv4 地址', 'DNS 覆盖', '操作']);
-    normalizeEditableTable(leaseTable, ['76px', '112px', '140px', '112px', '145px', '70px'], '655px');
-    ['ipv4', 'ipv6'].forEach(family => {
-      const blacklistTable = tableForBody($('blacklist-' + family + '-body'));
-      replaceTableHeader(blacklistTable, ['状态', '客户端 MAC 地址', '设备名称', '操作']);
-      normalizeEditableTable(blacklistTable, ['76px', '220px', '170px', '70px'], '580px');
+  function setNavExpanded(toggle, expanded) {
+    const items = $(toggle.getAttribute('aria-controls'));
+    items.hidden = !expanded;
+    toggle.setAttribute('aria-expanded', str(expanded));
+  }
+  function showNavGroup(view, fromGroup = false) {
+    all('.nav-group-toggle').forEach(toggle => {
+      const items = $(toggle.getAttribute('aria-controls'));
+      const active = all('[data-view]', items).some(button => button.dataset.view === view);
+      toggle.classList.toggle('has-current', active);
+      setNavExpanded(toggle, active);
     });
+    if (!fromGroup) {
+      $('app-shell').classList.remove('nav-open');
+      $('menu-toggle').setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function bindEvents() {
+    // Confirmation and selection checkboxes retain their native semantics.
+    ['wan-redial-enabled', 'wan-peerdns', 'dns-enabled', 'dns-block-aaaa', 'dns-dualstack',
+      'dns-intercept', 'dns-force-proxy', 'dns-serve-expired', 'ipv6-wan-enabled', 'ipv6-lan-enabled',
+      'flow-software', 'flow-hardware', 'nat-dmz-enabled', 'ntp-enabled', 'ntp-local-server-enabled',
+      'ntp-server-lan-only', 'logs-auto', 'logs-scroll'].forEach(id => $(id).setAttribute('role', 'switch'));
     const traffic = initTrafficView();
     if (traffic) {
       const tabs = all('[data-traffic-tab]', traffic.tabs)
@@ -6989,7 +7928,6 @@
     $('auth-form').addEventListener('submit', login);
     $('auth-retry').addEventListener('click', bootstrap);
     $('logout-button').addEventListener('click', logout);
-    $('refresh-button').addEventListener('click', refreshCurrent);
     $('notice-dismiss').addEventListener('click', () => { $('notice').hidden = true; });
     $('dialog-cancel').addEventListener('click', () => finishDialog(false));
     $('dialog-confirm').addEventListener('click', () => finishDialog(true));
@@ -7001,13 +7939,24 @@
         void navigate('nat', { natSubview: button.dataset.natSubview });
       } else void navigate(button.dataset.view);
     }));
-    $('nat-nav-toggle').addEventListener('click', () => {
-      const items = $('nat-nav-items');
-      const expanded = items.hidden;
-      items.hidden = !expanded;
-      $('nat-nav-toggle').setAttribute('aria-expanded', str(expanded));
-    });
+    all('.nav-group-toggle').forEach(toggle => toggle.addEventListener('click', () => {
+      const items = $(toggle.getAttribute('aria-controls'));
+      if (!items.hidden) return setNavExpanded(toggle, false);
+      const first = items.querySelector('[data-view]');
+      if (first) return navigate(first.dataset.view, { natSubview: first.dataset.natSubview, fromGroup: true });
+    }));
     all('[data-go]').forEach(button => button.addEventListener('click', () => navigate(button.dataset.go)));
+    all('[data-dns-tab]').forEach((button, index, buttons) => {
+      button.addEventListener('click', () => setDnsTab(button.dataset.dnsTab));
+      button.addEventListener('keydown', event => {
+        let next;
+        if (event.key === 'ArrowRight') next = (index + 1) % buttons.length;
+        else if (event.key === 'ArrowLeft') next = (index + buttons.length - 1) % buttons.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = buttons.length - 1;
+        if (next !== undefined) { event.preventDefault(); setDnsTab(buttons[next].dataset.dnsTab, true); }
+      });
+    });
     all('[data-network-tab]').forEach((button, index, buttons) => {
       button.addEventListener('click', () => setNetworkTab(button.dataset.networkTab));
       button.addEventListener('keydown', event => {
@@ -7054,11 +8003,19 @@
       if (!form) return;
       form.noValidate = true;
       form.addEventListener('submit', event => saveConfiguration(event, key));
-      form.addEventListener('input', event => { if (!isNtpControl(event.target)) markDirty(key); });
-      form.addEventListener('change', event => { if (!isNtpControl(event.target)) markDirty(key); });
+        const recordEdit = event => {
+          if (!isNtpControl(event.target) && !event.target?.hasAttribute?.('data-inline-field') &&
+            !(key === 'network' && ['wan-redial-hour', 'wan-redial-minute'].includes(event.target?.id)) &&
+            !(key === 'ddns' && event.target?.classList?.contains('ddns-selection'))) {
+          markDirty(key, key === 'dns' && DNS_LIST_FIELDS.some(([, id]) => id === event.target?.id) ? 'lists' : undefined);
+        }
+      };
+      form.addEventListener('input', recordEdit);
+      form.addEventListener('change', recordEdit);
     });
     bindNtpControls();
     bindArpControls();
+    bindDnsSubscriptionControls();
     bindWolControls();
     const ipv6Tabs = all('[data-ipv6-tab]');
     ipv6Tabs.forEach((button, index) => {
@@ -7075,9 +8032,21 @@
         }
       });
     });
-    setIPv6Tab('wan');
-    $('wan-proto').addEventListener('change', () => updateWANControls());
+    setIPv6Tab(state.ipv6Tab);
+    bindRedialPicker();
+    $('wan-mtu').addEventListener('input', () => { $('wan-mtu').dataset.auto = str(!$('wan-mtu').value.trim()); });
+    $('wan-proto').addEventListener('change', () => {
+      if ($('wan-mtu').dataset.auto === 'true') inputValue('wan-mtu', defaultWanMtu());
+      updateWANControls();
+    });
+    $('wan-redial-enabled').addEventListener('change', () => updateWANControls());
     $('wan-peerdns').addEventListener('change', () => updateWANControls());
+    Object.keys(INTERFACE_DNS_FIELDS).forEach(id => {
+      const button = dnsAddressList(id)?.querySelector('[data-dns-add]');
+      button?.addEventListener('click', () => {
+        if (!button.disabled) addDnsAddressInput(id)?.focus({ preventScroll: true });
+      });
+    });
     $('wan-password-clear').addEventListener('change', () => { if ($('wan-password-clear').checked) $('wan-password').value = ''; updateWANControls(); });
     ['wan-macaddr', 'lan-macaddr'].forEach(id => $(id).addEventListener('input', updateNetworkMacConflict));
     all('[data-clone-mac]').forEach(button => button.addEventListener('click', () => { void cloneRemoteMac(button.dataset.cloneMac); }));
@@ -7091,7 +8060,7 @@
       if (writeBlocked()) return;
       if (!state.ready.has('dhcp-static')) return;
       if (state.leaseRows.length >= MAX_LEASES) { flash('最多支持 ' + MAX_LEASES + ' 条静态租约；提交仍受 16 KiB 限制。', 'warning'); return; }
-      const row = appendLease(); markDirty('dhcp-static'); row.name.focus();
+      appendLease({}, true);
     });
     $('add-dhcp-server').addEventListener('click', () => {
       if (writeBlocked() || !state.ready.has('dhcp')) return;
@@ -7103,40 +8072,37 @@
       $(id).addEventListener('click', () => {
         if (writeBlocked() || !state.ready.has('dhcp-blacklist')) return;
         if (state.blacklistRows[family].length >= MAX_LEASES) { flash('每个 DHCP 地址族最多支持 ' + MAX_LEASES + ' 个 MAC 黑名单条目。', 'warning'); return; }
-        const row = appendBlacklistRow(family); markDirty('dhcp-blacklist'); row.mac.focus();
+        appendBlacklistRow(family, {}, true);
       });
     });
     $('add-route').addEventListener('click', () => {
       if (writeBlocked() || !state.ready.has('static-routes')) return;
       if (state.routeRows.length >= MAX_ROUTES) { flash('最多支持 ' + MAX_ROUTES + ' 条静态路由。', 'warning'); return; }
-      const row = appendRoute(); markDirty('static-routes'); row.target.focus();
+      appendRoute({ metric: 0 }, false, true);
     });
     $('dns-add-rule').addEventListener('click', () => {
       if (writeBlocked() || !state.ready.has('dns')) return;
       if (state.dnsRows.length >= MAX_DNS_RULES) { flash('最多支持 ' + MAX_DNS_RULES + ' 条 SmartDNS 域名规则。', 'warning'); return; }
-      const row = appendDnsRule({ mode: 'forward', target: 'default' });
-      markDirty('dns'); row.domain.focus();
+      const row = appendDnsRule();
+      row.domain.focus();
     });
     $('dns-add-override').addEventListener('click', () => {
       if (writeBlocked() || !state.ready.has('dns')) return;
       if (state.dnsOverrides.length >= MAX_DNS_OVERRIDES) { flash('最多支持 ' + MAX_DNS_OVERRIDES + ' 条 DNS 覆盖。', 'warning'); return; }
       const row = appendDnsOverride();
-      if (row) { markDirty('dns'); row.domain.focus(); }
+      if (row) row.domain.focus();
     });
     $('nat-add-rule').addEventListener('click', () => {
       if (writeBlocked() || !state.ready.has('nat')) return;
       if (state.natRows.length >= 32) { flash('端口映射最多 32 条。', 'warning'); return; }
-      const row = appendNatRule({ name: '端口映射 ' + (state.natRows.length + 1),
-        enabled: true, protocol: 'tcp', src_port: '', dest_ip: '', dest_port: '', reflection: false });
-      markDirty('nat');
-      row.name.focus();
+      appendNatRule({}, true);
     });
     $('dns-mode').addEventListener('change', () => {
       if ($('dns-mode').value === 'proxy') $('dns-force-proxy').checked = true;
       else if (['udp', 'multi'].includes($('dns-mode').value)) $('dns-force-proxy').checked = false;
       syncDnsControls();
     });
-    ['dns-enabled', 'dns-force-proxy', 'dns-serve-expired'].forEach(id =>
+    ['dns-enabled', 'dns-block-aaaa', 'dns-force-proxy', 'dns-serve-expired'].forEach(id =>
       $(id).addEventListener('change', syncDnsControls));
     $('ddns-add').addEventListener('click', () => {
       if (writeBlocked() || !state.ready.has('ddns') || !state.config.ddns || !state.config.ddns.available) return;
