@@ -1,10 +1,16 @@
 # 继续开发检查点
 
-更新：2026-12-26。本文件用于会话压缩及后续接手；**不是发布验收证明**。
+更新：2026-12-28。本文件用于会话压缩及后续接手；**不是发布验收证明**。
 
-> 当前状态优先看本节及下方 2026-12-26 的最新验证记录。较早的并行所有权/“最新需求”条目保留作历史交接记录，不能当作当前待办或验证结果。
+> 本轮 CI 日志和修复见下节。2026-12-26 的源码包和测试记录只适用于其当时的源码快照。
 
-## 当前 Windows 收尾状态
+## 2026-12-28：CI 日志修复
+
+- `build.yml`：用户的 `r3g-diagnostics-52200765315-1.zip` 显示，磁盘有 84.6 GiB；准备阶段读取包索引时在偏移 4220997 遇到无效 UTF-8 字节 `0xa1`，退出 1，未进入下载或编译。固定 feed 的 `python3-libpass` 描述含此类字节。项目按字节读取索引，跳过描述和 Kconfig 正文，并严格读取包名、依赖、提供项和来源。另按固定源码处理两份未选用的 RTL837x 驱动定义，以及扫描阶段省略的隐式 `kernel` 包；固件产物仍须包含 `kernel`。LEDE 和 feeds 的锁定版本未改。
+- `test.yml`：用户的 `logs_141144811412.zip` 显示，两轮各 419 项 core 断言通过；完整后端链接时，GCC 13.3.0 在 `auth.c`、`config.c`、`status.c` 共报 6 条 `-Werror`。已修正 cookie 扫描、DDNS 域名与 DHCP 黑名单 ID 格式化，以及状态地址字段复制，保留编译选项和接口。
+- Python 回归 140/140，两个 verifier 自测通过。按用户要求，本轮交付仅含修改过的文件，保留仓库内相对路径，供其重跑现有工作流。没有发布到 GitHub，没有完整固件、MIPS 链接或 R3G v1 真机验证。
+
+## 2026-12-26 Windows 收尾状态（历史）
 
 - **已生成当前源码包**：`dist/r3g-lite-v1-development-source-20261226.zip`，75 个源码文件；SHA-256 见同名 `.sha256` sidecar 和 manifest。旧 ZIP `dist/r3g-lite-v1-development-source.zip` 保留未覆盖。本包按用户批准的范围将 static-PD 标为 deferred/unavailable，保留 odhcpd pinned recipe provenance，不含虚构 patch/helper。
 - **最新验证**：本轮完整 `tests/run.mjs` **317/317 passed, 0 skipped**；Python unittest discovery **137/137**；两个 verifier synthetic self-test 通过。前端行为 **96/96**；配置/hardening/security/DHCP mask/static-feature/device-traffic 专项 **99/99**；Windows core **419 assertions**；MIPS32r2/o32/soft-float 静态链接 **637264 bytes**, SHA-256 `10d03c255a5c14750c2c37b1137fd34713f40b387e25ce423af7a528b7dcd949`，目标二进制未执行。
