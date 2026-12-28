@@ -4,11 +4,19 @@
 
 > 本轮 CI 日志和修复见下节。2026-12-26 的源码包和测试记录只适用于其当时的源码快照。
 
-## 2026-12-28：CI 日志修复
+## 2026-12-28：第二轮 CI 日志修复
+
+- `logs_141155633477.zip`：前端、Python 和原生 C 构建步骤通过；首个失败位于隔离 CGI 步骤，`GET action=ipv6` 返回 `400 ACTION`。Ubuntu 隔离环境复现同一错误。CGI 查询解析原先只允许小写字母和点，导致已注册的 `ipv6` 被拒绝；现在允许 ASCII 数字，现有路由、登录与 CSRF 校验保持不变。已有集成测试覆盖登录后的 IPv6 GET/POST，另补未登录和无效查询回归。
+- 补发的 `r3g-diagnostics-52204723942-1.zip` 已越过 UTF-8 错误，准备阶段在 `build.log:3152` 遇到 `ERROR: duplicate package metadata: ath11k-firmware-ipq5018`；Ubuntu 用固定版本生成的真实包索引也复现此错误。此前发的 `52200765315-1` 是旧日志。
+- 固定索引只有 4 个重复包名：`ath11k-firmware-ipq5018`、`ath11k-firmware-ipq8074`、`ath11k-firmware-qcn9074` 和 `kmod-dsa-rtl837x`。只接受已核对的来源配对，丢弃这些包的歧义元数据，继续禁止选入镜像；其它重复项仍报错。Ubuntu 用固定源码归档生成真实索引，`--initialize`、两轮 `defconfig`、`--prune` 和最终验证均通过；151 个选中软件包符号，365 条依赖检查，无错误。未运行完整固件编译或验证完整 Git 溯源流程。
+- 第二轮改动后的 Python 回归 141/141、两个校验脚本自测通过。GCC 普通和 sanitizer 核心各 419 个断言通过，完整原生 CGI 链接通过。隔离测试继续执行时发现 VLAN 写入后旧 LAN 地址的 UCI 字符串不再有效，可能漏更新 HTTPS 监听；保存旧值后原有断言通过。同步了不再匹配接口的测试数据，修复测试驱动在连续启动 watchdog 时重复使用日志文件名的问题，保留各次日志。
+- Ubuntu 固定隔离 wrapper 完整通过 178 次 CGI 请求（`~/cgi-fixed-contract10.log`）。只验证了应用层、真实 libuci/shadow 认证和服务替身；未验证真实 uhttpd/TLS、MIPS 二进制、整机固件或 R3G v1 硬件。第二轮 `r3g-lite-v1-ci-fixes-round2-20261228.zip` 只含相对首轮增量包的 6 个变更文件；覆盖到已应用首轮包的源码根目录。
+
+## 2026-12-28：第一轮 CI 日志修复
 
 - `build.yml`：用户的 `r3g-diagnostics-52200765315-1.zip` 显示，磁盘有 84.6 GiB；准备阶段读取包索引时在偏移 4220997 遇到无效 UTF-8 字节 `0xa1`，退出 1，未进入下载或编译。固定 feed 的 `python3-libpass` 描述含此类字节。项目按字节读取索引，跳过描述和 Kconfig 正文，并严格读取包名、依赖、提供项和来源。另按固定源码处理两份未选用的 RTL837x 驱动定义，以及扫描阶段省略的隐式 `kernel` 包；固件产物仍须包含 `kernel`。LEDE 和 feeds 的锁定版本未改。
 - `test.yml`：用户的 `logs_141144811412.zip` 显示，两轮各 419 项 core 断言通过；完整后端链接时，GCC 13.3.0 在 `auth.c`、`config.c`、`status.c` 共报 6 条 `-Werror`。已修正 cookie 扫描、DDNS 域名与 DHCP 黑名单 ID 格式化，以及状态地址字段复制，保留编译选项和接口。
-- Python 回归 140/140，两个 verifier 自测通过。按用户要求，本轮交付仅含修改过的文件，保留仓库内相对路径，供其重跑现有工作流。没有发布到 GitHub，没有完整固件、MIPS 链接或 R3G v1 真机验证。
+- Python 回归 140/140，两个 verifier 自测通过。Ubuntu 24.04 的 GCC 13.3.0 完成完整后端链接，普通和 sanitizer 核心测试各通过 419 个断言。按用户要求，增量 ZIP 保留仓库内相对路径。没有发布到 GitHub，没有完整固件、MIPS 链接或 R3G v1 真机验证。
 
 ## 2026-12-26 Windows 收尾状态（历史）
 
