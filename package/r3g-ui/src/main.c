@@ -69,7 +69,8 @@ static bool get_action(char *out, size_t size)
     size_t n = strlen(q);
     if (!n || n >= size) return false;
     for (size_t i = 0; i < n; i++)
-        if ((q[i] < 'a' || q[i] > 'z') && q[i] != '.') return false;
+        if ((q[i] < 'a' || q[i] > 'z') && (q[i] < '0' || q[i] > '9') &&
+            q[i] != '.') return false;
     memcpy(out, q, n + 1);
     return true;
 }

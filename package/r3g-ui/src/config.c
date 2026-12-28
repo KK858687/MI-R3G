@@ -5074,6 +5074,7 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
     size_t count;
     bool lan_changed, ambiguous, lan1_ambiguous, lan2_ambiguous, wan_ambiguous;
     bool shared_lan2, separate_lan2;
+    char original_lan_ip[INET_ADDRSTRLEN], original_lan_mask[INET_ADDRSTRLEN];
     char old_lan_device[64], new_lan_device[32];
     if (!object_keys(body, topkeys, e) ||
         !json_object_object_get_ex(body, "ports", &array) || !array ||
@@ -5082,6 +5083,9 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
         return invalid(e, "Supply exactly the three R3G v1 ports: lan1, lan2 and wan.");
     if (!(network = load_package(ctx, "network", e)) ||
         !lan_address(ctx, network, &old_lan_ip, &old_lan_mask, e)) return false;
+    /* The VLAN writes below can replace the UCI options backing these pointers. */
+    snprintf(original_lan_ip, sizeof(original_lan_ip), "%s", old_lan_ip);
+    snprintf(original_lan_mask, sizeof(original_lan_mask), "%s", old_lan_mask);
     if (!vlan_layout_unique(ctx, network, e)) return false;
     iface = named_section(ctx, network, "lan", "interface");
     if (!iface || !device_name(ctx, network, iface, old_lan_device, sizeof(old_lan_device), 0))
@@ -5261,8 +5265,9 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
         struct uci_section *lan = named_section(ctx, network, "lan", "interface");
         if (!lan || !entries[0].enabled)
             return invalid(e, "The lan1 VLAN must remain enabled as the management LAN.");
-        if (strcmp(old_lan_ip, entries[0].ip) || strcmp(old_lan_mask, entries[0].mask)) {
-            if (!check_lan_pool(ctx, entries[0].ip, entries[0].mask, old_lan_ip, old_lan_mask, e))
+        if (strcmp(original_lan_ip, entries[0].ip) || strcmp(original_lan_mask, entries[0].mask)) {
+            if (!check_lan_pool(ctx, entries[0].ip, entries[0].mask,
+                                original_lan_ip, original_lan_mask, e))
                 return false;
             lan_changed = true;
         } else lan_changed = false;
