@@ -3648,22 +3648,27 @@ static bool ddns_domain_host(const char *domain, bool zone_format,
 {
     const char *at;
     char record[254];
-    size_t length;
-    if (!domain || strlen(domain) > 253) return false;
+    size_t domain_length, record_length;
+    if (!domain || (domain_length = strlen(domain)) > 253) return false;
     if (!zone_format) {
         if (!strchr(domain, '.') || !dns_rule_domain(domain)) return false;
-        snprintf(host, 254, "%s", domain);
+        memcpy(host, domain, domain_length + 1);
         return true;
     }
     at = strchr(domain, '@');
     if (!at || strchr(at + 1, '@') || !strchr(at + 1, '.') ||
         !dns_rule_domain(at + 1)) return false;
-    length = (size_t)(at - domain);
-    if (length >= sizeof(record)) return false;
-    memcpy(record, domain, length); record[length] = 0;
-    if (length && !dns_rule_domain(record)) return false;
-    if (length + (length ? 1U : 0U) + strlen(at + 1) > 253) return false;
-    snprintf(host, 254, "%s%s%s", record, length ? "." : "", at + 1);
+    if (at == domain) {
+        /* Omit the leading '@' for the zone apex; include the terminator. */
+        memcpy(host, at + 1, domain_length);
+        return true;
+    }
+    record_length = (size_t)(at - domain);
+    memcpy(record, domain, record_length);
+    record[record_length] = '\0';
+    if (!dns_rule_domain(record)) return false;
+    memcpy(host, domain, domain_length + 1);
+    host[record_length] = '.';
     return true;
 }
 
@@ -6672,6 +6677,20 @@ static bool mac_array_validate(json_object *array, struct api_error *e)
     return true;
 }
 
+#define DHCP_BLACKLIST_ID_SIZE 32
+
+/* mac_array_validate() has checked the six colon-separated octets. */
+static void blacklist_rule_id(char id[DHCP_BLACKLIST_ID_SIZE], const char *kind,
+                              const char *mac, unsigned int zone_index)
+{
+    char compact[13];
+    for (size_t i = 0; i < sizeof(compact) - 1; i++)
+        compact[i] = (char)tolower((unsigned char)mac[i + i / 2]);
+    compact[sizeof(compact) - 1] = '\0';
+    snprintf(id, DHCP_BLACKLIST_ID_SIZE, "r3g%c_%s_%u",
+             !strcmp(kind, "dhcp4-blacklist") ? '4' : '6', compact, zone_index);
+}
+
 static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *firewall,
                                   json_object *array, const char *kind,
                                   const char zones[MAX_DHCP_SERVERS][64], size_t zone_count,
@@ -6679,21 +6698,18 @@ static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *f
                                   struct api_error *e)
 {
     struct uci_element *el, *tmp;
+    if (zone_count > MAX_DHCP_SERVERS)
+        return fail(e, 500, "blacklist_zone_limit", "Too many DHCP blacklist zones.");
     for (size_t i = 0; i < json_object_array_length(array); i++) {
         json_object *item = json_object_array_get_idx(array, i);
         const char *mac = jstr(item, "mac");
         bool disabled = json_object_get_boolean(json_object_object_get(item, "disabled"));
-        char compact[13];
-        size_t n = 0;
-        for (size_t j = 0; mac[j]; j++) if (mac[j] != ':') compact[n++] = (char)tolower((unsigned char)mac[j]);
-        compact[n] = 0;
-        for (size_t zi = 0; zi < zone_count; zi++) {
-            char id[32];
+        for (unsigned int zi = 0; zi < zone_count; zi++) {
+            char id[DHCP_BLACKLIST_ID_SIZE];
             struct uci_section *rule;
             struct uci_element *existing;
             struct uci_ptr rename;
-            snprintf(id, sizeof(id), "r3g%s_%s_%lu",
-                     !strcmp(kind, "dhcp4-blacklist") ? "4" : "6", compact, (unsigned long)zi);
+            blacklist_rule_id(id, kind, mac, zi);
             rule = named_section(ctx, firewall, id, "rule");
             if (uci_lookup_section(ctx, firewall, id) &&
                 (!rule || strcmp(option(ctx, rule, "r3g_managed", ""), "1") ||
@@ -6754,18 +6770,11 @@ static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *f
         bool keep = false;
         if (strcmp(rule->type, "rule") || strcmp(option(ctx, rule, "r3g_managed", ""), "1") ||
             strcmp(option(ctx, rule, "r3g_kind", ""), kind)) continue;
-        for (size_t zi = 0; zi < zone_count && !keep; zi++) {
+        for (unsigned int zi = 0; zi < zone_count && !keep; zi++) {
             for (size_t i = 0; i < json_object_array_length(array); i++) {
-                char id[32];
+                char id[DHCP_BLACKLIST_ID_SIZE];
                 const char *mac = jstr(json_object_array_get_idx(array, i), "mac");
-                char compact[13];
-                size_t n = 0;
-                for (size_t j = 0; mac[j]; j++)
-                    if (mac[j] != ':') compact[n++] = (char)tolower((unsigned char)mac[j]);
-                compact[n] = 0;
-                snprintf(id, sizeof(id), "r3g%s_%s_%lu",
-                         !strcmp(kind, "dhcp4-blacklist") ? "4" : "6", compact,
-                         (unsigned long)zi);
+                blacklist_rule_id(id, kind, mac, zi);
                 if (!strcmp(rule->e.name, id) &&
                     !strcmp(option(ctx, rule, "r3g_zone", ""), zones[zi]))
                     keep = true;
