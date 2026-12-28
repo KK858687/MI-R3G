@@ -1,8 +1,27 @@
-# 本次开发验证记录
+# 验证记录
 
-日期：2026-12-26。开发主机：Windows x86-64，无可用 WSL；没有连接 R3G v1 真机，没有用户 GitHub 仓库可执行 Actions。
+## 2026-12-28：VenCI 集成版
 
-> **本轮完整统一 Node 回归通过：317/317，0 skipped。** Python 回归 137/137 与两个 verifier synthetic self-test 也通过。以上均不等于 Linux native/sanitizer/chroot、真实 procd、完整固件、DDNS/服务运行或 R3G v1 硬件验收。续作状态见 [PROGRESS.md](PROGRESS.md)。
+适用机型为小米 R3G v1。以下按运行环境区分，任何主机测试都不能作为刷写或硬件验收依据。改动范围见[中文修改报告](CHANGE-REPORT.zh-CN.md)，历史 CI 修复见 [PROGRESS.md](PROGRESS.md)。
+
+| 层级 | 结果及范围 |
+| --- | --- |
+| Windows / Node 22.17.0 | `node --check` 检查 `app.js` 通过；`node tests/run.mjs` 410 项，397 通过、0 失败、13 跳过。跳过项依赖本地 shell 或 Windows Zig 等工具；含静态与模拟测试。 |
+| Edge Demo | 1920×1080、1366×768、390×844、320×700 四档通过：IPv6 长目标与网关单行、窄屏仅表内滚动；三种 DHCP 快捷操作的加入/移除尺寸及焦点、ARP 无障碍名称、移动导航、品牌对齐、取消添加与 PPPoE 时间确认。800px 视口可见演示 IPv6 路由。五张 1280px README 图从 Demo 截取，截图流程无横向溢出、JS 异常或 CGI 请求。 |
+| Ubuntu 集成版运行源码 | 普通及 ASan/UBSan 核心测试各通过 419 项断言，使用真实 libuci/json-c 完成原生链接。固定 sandbox 459 次隔离 CGI 通过，使用真实 libuci 和 shadow 认证，服务启停由夹具模拟。启用隔离服务夹具的 Python 全套 196/196 通过。`verify-config.py` 和 `verify-artifacts.py` 的合成夹具自测均通过。 |
+| Ubuntu / Node | Node 18.19.1 全量入口因前端行为测试长时间占用 CPU 而终止；未通过全套。与 CI 同主版本的 Node 22.17.0 复测在源码打包时尚无通过结论。 |
+| 独立服务夹具（早期集成快照） | 真实 UCI、SmartDNS 47.1、BusyBox cron 及独立 nft 环境的 DNS 专项 46/46。dnsmasq 2.93 在两个隔离子网中返回 6 次 DHCP ACK，验证每池四个 DNS、静态租约留空时的网关 DNS、手填两个 DNS、显式掩码。隔离防火墙/DNS 数据包 66/66、SmartDNS 转发 8/8；目标 nftables 版本及 R3G v1 真机仍需测试。 |
+| MIPS / 目标库 | 本次 Windows 目标链接缺少 MIPS/musl 的 `libuci.a`、`libjson-c.a` 及 `uci.h`，现有 Zig 执行 `version` 退出 `0xC0000005`。下方旧链接仅对应旧快照。 |
+| 本次固定 LEDE 构建 | 源码打包时尚无完整构建结果；未核验本次目标固件产物。 |
+| 旧基线完整固件 | 用户提供的 Actions 构建 `52212970481-1` 成功，重算 `SHA256SUMS` 的 18 项均匹配。该固件早于本次 SmartDNS、WAN 和 UI 更新，未刷写或在真机启动。 |
+
+仍须分别验证目标 nftables 1.1.6、真实 uhttpd/TLS、procd 启动和重载、PPPoE 链路定时重拨、整机重启与 R3G v1 硬件。直接保存没有设备侧 90 秒确认或自动回滚；失败时可能已有部分写入，请重新读取配置和服务状态。完整设备验收见 [TESTING.md](TESTING.md)。
+
+---
+
+## 历史资料：2026-12-26 及更早的源码快照
+
+以下是早期阶段记录。章节中的“当前”“本轮”均指当时的源码，已由本页首节的集成版记录更新。早期描述的待完成检查也不适用于本次已补测的项目。
 
 ## 上一轮完整重跑结果（2026-12-25，Windows 开发主机；旧源码快照）
 
@@ -14,7 +33,7 @@
 - `scripts/package-source.py` 的归档单元测试：**7/7 通过**；最终 ZIP 在本文和源码停止编辑后生成并单独核验。ZIP 是开发源码包，不是固件。
 - 前一快照的新功能专项合同：设备实时流量 **4/4**、NTP/WOL/ARP **18/18**；前端行为 **79/79**。本地演示浏览器复核了导航切换回顶（`scrollY=0`）和 NTP 自定义输入可见性；演示不连接真实设备。当前新主线仍待最终合并全套重跑。
 
-## 当前合同与验证边界
+## 2026-12-26 配置合同与验证边界（历史）
 
 ### 2026-12-26 当前 Windows 证据（不代表目标运行、固件或硬件验收）
 
@@ -78,7 +97,7 @@
 
 各项仅对应其运行时源码；后续相关源码更改必须重跑，不沿用旧二进制或断言数。
 
-## 尚未执行，不能宣称通过
+## 旧快照当时尚未执行的验收（历史）
 
 - Ubuntu `tests/host.sh` 的 native Linux 完整后端链接及 ASan/UBSan/泄漏检测（本地 Windows 未执行）。
 - 固定 Linux sandbox/chroot 的 shadow 认证、实际 libuci 直接写入、服务 apply/reload 成功/失败/响应丢失、并发锁及无副作用拒绝路径（含 FIFO、Host/Origin）；不得在开发主机真实 `/etc` 执行生产 CGI/recovery/watchdog。

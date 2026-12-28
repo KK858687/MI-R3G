@@ -17,9 +17,9 @@
 | OpenWrt SDK/完整固件 | 对应配置的包/镜像构建、尺寸与依赖 | 实机网络隔离、性能和恢复 |
 | 隔离实验室真机 | 指定板型/固件/拓扑下的行为 | 其它板型、版本或所有安全属性 |
 
-`tests/host.sh` 和 `.github/workflows/test.yml` 已提供，包含真实 OpenWrt 库构建、完整后端链接和 sanitizer 测试。它们尚未在用户 GitHub 仓库运行，不能编造成功徽章。
+`tests/host.sh` 和 `.github/workflows/test.yml` 提供真实 OpenWrt 库构建、完整后端链接和 sanitizer 测试。CI 日志按各步骤及对应源码版本核对；历史结果不可沿用到当前目录。
 
-**实现与验收分开**：watchdog 心跳边界仍需单独验收；旧 recover-only 同步 boot 重试和 pending 恢复属于 legacy guarded-save 路径，不是当前直接保存合同。Linux native/sanitizer/chroot、真实 rc.common/procd、完整 LEDE 构建及硬件故障验收仍未完成；固定 procd 的静态依据与本地 mock 回归不能消除这些发布门槛。实际次数与结果只见 [VALIDATION.md](VALIDATION.md)，本文不维护易过时的本地总数。
+**实现与验收分开**：watchdog 心跳边界仍需单独验收；旧 recover-only 同步 boot 重试和 pending 恢复属于 legacy guarded-save 路径，不是当前直接保存合同。分别记录 Linux native/sanitizer/chroot、真实 rc.common/procd、完整 LEDE 构建及硬件故障验收。实际结果见 [VALIDATION.md](VALIDATION.md) 和 [PROGRESS.md](PROGRESS.md)，以对应源码版本为准。
 
 ## 2. 本地与 host 检查
 
@@ -63,7 +63,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Zig 检查失败' }
 2. 显式打开 `http://127.0.0.1:<端口>/?demo=1`，使用虚构口令、SSID、地址；抓包确认 demo 没有设备 API 请求，页面持续标注演示。
 3. 覆盖窄屏/键盘、登录/首次设密、错误输入、保存按钮直接提交、未保存草稿、普通离开页面丢弃草稿、破坏性行删除确认、断网、隐藏标签页、超时及重复点击。
 4. 去掉 `demo=1` 后 API 失败必须显示真实错误，不得自动替换演示数据；HTTP 预览不能进行真实登录/写入。
-5. 演示中的保存结果和错误提示只由浏览器模拟，不计入设备 UCI/service apply 通过。记录浏览器版本、控制台、截图及未实现路径，不以页面可打开代替功能验收。
+5. 展开默认收起的「DHCP服务」并检查四个子页。从其他页面重新进入黑名单应重读规则；客户端和黑名单状态约每 5 秒轮询。运行概览和实时流量约每 3 秒轮询，并保留页面和表格的滚动位置。检查过期提示；无需寻找页面通用刷新按钮或状态时间戳。
+6. 在「应用服务 → DNS 加速」检查「DNS 设置」与「DNS黑白名单」两个标签页：转发规则和覆盖的新行先「加入列表」，再保存 DNS 设置；手填名单单独保存。已保存规则/覆盖确认删除后立即提交，并保留无关草稿。订阅新增、编辑及启停立即保存，订阅删除先确认。单条刷新在演示中不可用；设备验收按已保存的启用状态和 SmartDNS 模式判断，刷新只更新该订阅的规则数和时间，并保留无关草稿。
+7. 演示中的保存结果和错误提示只由浏览器模拟，不计入设备 UCI/service apply 通过。记录浏览器版本、控制台、截图及未实现路径，不以页面可打开代替功能验收。
 
 ### 2.3 Ubuntu：真实库 host 测试与完整后端链接
 
@@ -85,7 +87,7 @@ bash tests/host.sh
 5. **另行编译链接全部 C 后端源码**，包含 main/auth/config/status 等，而不只是 request/validate 测试程序；解析真实依赖并链接平台 crypt 库。若启用 libubus，同样固定并构建匹配依赖。
 6. 任一下载、构建、测试、完整链接失败均非零退出；输出依赖 SHA、工具版本、完整命令和脱敏日志。缺源码或缺库不得静默跳过。
 
-CI 的 **Tests / host** job 中，`Native C build, syntax, and sanitizer tests` 步骤通过 `tests/host.sh` 链接完整后端，并单列隔离 CGI 步骤；没有另一个叫“host backend compile”的工作流。单元测试绿灯不能代替完整链接或集成，整个 job 成功也不是完整固件或真机认证。
+在 GitHub Actions 中手动运行 **Tests**（`.github/workflows/test.yml`）。`host` job 依次运行 Node、Python、`Native C build, syntax, and sanitizer tests`（`tests/host.sh`，含完整后端链接）及隔离 CGI 步骤；单独确认每步结果。完整固件在 `.github/workflows/build.yml` 中手动触发；该工作流的推送和 PR 触发只运行静态检查。
 
 host 单测只对内存/临时夹具操作。不要在开发机以 root 运行 CGI、`--recover`、`--watchdog` 或让测试修改真实 `/etc/shadow`、`/etc/config`；认证/事务集成使用可销毁隔离环境和测试根目录。
 
@@ -100,7 +102,7 @@ sudo bash tests/cgi-sandbox.sh
 - 仅限可销毁 Ubuntu 开发 checkout，拒绝 OpenWrt/路由器；不接受自定义路径或任意参数。
 - 包装器创建 root 属主 `0700` 的 `build/cgi-sandbox`，检查本地 ELF 与真实 staged 库，只复制所需依赖和合成夹具；不导入宿主 `/etc`、网络服务、挂载点或真实 `/proc`/`/sys`。
 - `test_cgi.py` 的每次 CGI、watchdog、recover 调用都带固定 `chroot` 前缀。禁止绕过包装器直接运行生产程序。
-- 驱动用例覆盖认证/CSRF、真实 libuci 读写、配置冲突、直接 UCI/service apply、apply 失败/响应丢失、watchdog 进程边界及 dnsmasq 调用、静态租约与 LAN 修改冲突、会话撤销和限流；另有心跳格式/文件/PID/实例/序列故障场景，每个单次 POST。动态夹具发布器先停止/join 再恢复原文件。**这些真实 Linux 用例尚未执行**。
+- 驱动用例覆盖认证/CSRF、真实 libuci 读写、配置冲突、直接 UCI/service apply、apply 失败/响应丢失、watchdog 进程边界及 dnsmasq 调用、静态租约与 LAN 修改冲突、会话撤销和限流；另有心跳格式/文件/PID/实例/序列故障场景，每个单次 POST。动态夹具发布器先停止/join 再恢复原文件。Linux 隔离结果按 [PROGRESS.md](PROGRESS.md) 中记录的源码版本核对。
 - 旧 `WAIT_CONFIRM`、deadline、`apply.confirm`/`apply.revert`、持久 confirmed 清理及 90 秒计时用例属于 legacy / not applicable；不得把旧夹具结果记为当前直接保存通过。CGI 环境变量注入也不是实际 HTTPS/跨 IP 浏览器测试；服务及遥测是固定 stub，不证明 procd、驱动、NAND 或真实断电恢复。
 - 夹具与日志保留作诊断；再次运行拒绝旧根目录，不自动删除。需要重跑时用新的独立 checkout。
 - `test_sandbox.py` 可在无 root 的 Windows/Linux 跑，所有进程和文件写入均 mock；其通过不能代替本节集成。
@@ -134,10 +136,10 @@ sudo bash tests/cgi-sandbox.sh
 | N01 | `network.wan.macaddr` / `network.lan.macaddr` clone 值、非法/组播 MAC、WAN/LAN clone 相同、静态 WAN/LAN IPv4 子网重叠 | 字段按 unicast MAC 校验；WAN/LAN clone 冲突及网段重叠在写入前拒绝，无配置或服务副作用；host + 固定 chroot |
 | N02 | R3G v1 swconfig VLAN 物理端口 `lan1` / `lan2` / `wan`，未知端口、误标/untagged 与重载后映射 | 只接受 v1 已核验端口；错误配置拒绝，逐物理端口隔离与重启持久性需真机；静态/host + R3G v1 |
 | N03 | 独立 IPv6 WAN 与 LAN 字段；仅修改一侧、无 IPv6/无 PD、前缀更新及字段缺失；静态 per-client prefix delegation | 一侧直接保存不能暗改另一侧；服务端验证各字段并记录 service apply 结果；静态委派按已批准范围保持 unavailable，POST 返回 409 且不写入；不要求未经验证的 odhcpd patch；静态/host + IPv6 真机 |
-| N04 | IPv4/IPv6 route GET 数组字段与 POST 静态路由字段；非法 family/掩码/网关/接口/metric、重复目标 | GET 各自返回 `ipv4` / `ipv6` route rows；POST 仅接受 `{family,target,mask,gateway,metric,interface,enabled}`，不接受 GET-only `protocol` / `distance`；host + 路由真机 |
-| N05 | DHCP 多服务器 `servers[]` 的 id/interface/ipaddr/netmask/gateway/dns/start/limit/leasetime/disabled；静态 `leases[]` 的 id/name/mac/ip/netmask/disabled/dns；IPv4/IPv6 MAC blacklist | 服务器互相独立且字段/接口/地址关系校验；静态租约 `netmask=""` 继承 LAN DHCP server，显式掩码经独立 dnsmasq host tag 下发 option 1，只允许连续 /1–/30、不宽于服务掩码，且服务端、网关、租约地址须在显式子网内；外部 DHCP option 1/tag 冲突 fail-closed；旧 `leases[]` 保留；两类 blacklist 都是 `{mac,disabled}`。POST 直接执行 UCI/service apply 并记录结果，不建立 pending/确认/撤销；IPv6 由 firewall4 DHCPv6 UDP source-MAC 规则拒绝，不以 DUID 建表；host/chroot + 真实 fw4/客户端 |
+| N04 | IPv4/IPv6 route GET 数组字段与 POST 静态路由字段；非法 family/掩码/网关/接口/metric、重复目标 | GET 各自返回 `ipv4` / `ipv6` route rows；POST 接受 `{family,target,mask,gateway,metric,interface,enabled}`，编辑已有路由可附稳定 `id`，不可写 `protocol` / `distance`；host + 路由真机 |
+| N05 | DHCP 多服务器 `servers[]` 的 id/name/interface/ipaddr/netmask/gateway/dns/start/limit/leasetime/disabled；静态 `leases[]` 的 id/name/mac/ip/netmask/disabled/dns；IPv4/IPv6 MAC blacklist | 服务器互相独立；改显示名不改变稳定 ID，每池最多四个 IPv4 DNS。静态租约 `netmask=""` 继承 LAN 掩码；显式掩码经独立 dnsmasq host tag 下发 option 1，只允许连续 /1–/30、不宽于服务掩码，且服务端、网关、租约地址须在显式子网内；外部 option 1/tag 冲突时拒绝保存。两类 blacklist 都是 `{mac,disabled}`；IPv6 由 firewall4 按 DHCPv6 UDP 源 MAC 匹配。POST 直接应用，无待确认或撤销；host/chroot + 真实 fw4/客户端 |
 | N06 | DHCP客户端的动态租约、匹配/不匹配/停用静态保留项、无运行租约的静态项、LAN1/LAN2 接口、损坏/超长租约与不可读配置 | `status=static|dynamic` 不是在线状态；有运行租约保留真实到期值，配置独有项为 `expires:null`；未知或有歧义的接口显示 `—`，不虚构 LAN；有界读取无卡住/越界；提取/host + 固定 chroot |
-| N07 | 客户端逐行加入/移除静态分配、加入/移除 IPv4 黑名单；重复 MAC/IP、64 条上限、移除取消、已有 DNS 覆盖与多 DHCP 服务 | 加入类操作仍改草稿；移除类破坏性操作须确认后立即只删除匹配的稳定条目，不能夹带其它 DHCP 草稿；取消不发请求；普通离开页面丢弃草稿；验证保存后完整保留其他 DHCP 字段，不误操作 IPv6 黑名单；前端 mock + 固定 chroot |
+| N07 | 客户端逐行加入/移除静态分配、IPv4 黑名单或 ARP 绑定；重复 MAC/IP、条目上限、移除取消、已有 DNS 覆盖与多 DHCP 服务 | 加入立即提交；移除经确认后立即只删除唯一匹配项；取消不发送写入请求。三类操作均无需页底保存；验证保留其他 DHCP/ARP 字段与 IPv6 黑名单；前端 mock + 固定 chroot |
 | A01 | 已有 root 正误口令、锁定/损坏/缺失 shadow、平台支持的现有口令格式 | 正常库验证；失败不放行、不转 setup、不记录秘密；隔离集成 + 真机 |
 | A02 | 空 root setup，11/12/128/129 UTF-8 字节、多字节口令、控制符/冒号；并发/重复 setup | 前后端按 12–128 字节一致，不误称 Unicode 字符下限；不截断；仅一次成功，已有密码不可重新 setup |
 | A03 | 持续单来源/多来源认证失败、限流状态损坏、正确登录 | 来源/全局限额生效且有界恢复；无永久锁死、无限 CPU/存储增长 |
@@ -149,8 +151,8 @@ sudo bash tests/cgi-sandbox.sh
 | C01 | shell 元字符、前导 `-`、任意 UCI/ubus/路径、符号链接、错误属主权限 | 固定动作/argv/路径白名单，不执行任意命令、不越权读写；代码审查 + 隔离测试 |
 | R01 | 第 3 个 CGI、慢 body、连接/握手压力、日志满、子进程卡住、超长输出 | CGI 最多 2、连接/队列有界；超时回收，无永久锁/僵尸进程/OOM；真机 |
 | U01 | 登录/状态请求乱序、旧响应、断网/超时、直接保存/重启、demo 切换 | 不误报直接保存成功、不自动重发业务写入、不暗中 demo；浏览器 + 集成 |
-| U02 | DHCP服务父组及四个子页面；列数据表的表头/内容均居中、铺满可用宽度；两族只读路由目标/掩码分列；黑名单设备名称列；800px/窄屏及动态新增/空表 | 四个子页可用；真实列标题 th 与下方 td 的 computed text-align 为 center，表格宽度占满容器，控件/操作组居中；普通设置表单不误改。两族路由表头/数据/空行均为 7 列；静态租约 6 列、黑名单为 4 列（状态、设备名称、客户端 MAC、操作），无伪元素表头与动态错列；静态合同 + 浏览器 |
-| U03 | DHCP客户端有效 IPv4 黑名单状态、加入/移除切换、静态分配后按钮几何稳定 | 已启用规则显示“移除黑名单”，缺失/停用显示“加入黑名单”；移除取消不标脏，确认只改草稿；两个快捷按钮始终固定顺序/宽度，点击静态分配不造成操作列横移；前端 mock + 浏览器 |
+| U02 | DHCP服务父组及四个子页面；列数据表的表头/内容均居中、铺满可用宽度；两族只读路由目标/掩码分列；黑名单设备名称列；800px/窄屏及动态新增/空表 | 四个子页可用；真实列标题 th 与下方 td 的 computed text-align 为 center，表格宽度占满容器，控件/操作组居中；窄屏横向滚动限于表格容器。两族路由表和静态租约表均为 7 列，两族黑名单各为 3 列（设备名称、MAC 地址、操作），启停控件位于操作列；表头、数据及空行跨列一致；静态合同 + 浏览器 |
+| U03 | DHCP 客户端三种快捷操作的加入/移除状态、尺寸及键盘焦点 | IPv4 黑名单缺失或停用时显示“加入黑名单”，已启用时显示“移除黑名单”；取消移除不发请求，确认后即时提交。三种按钮切换时位置及宽度保持稳定，ARP 无障碍名称与当前动作一致；前端 mock + 浏览器 |
 | U04 | 状态文字切换与单条立即保存；静态路由、静态租约、两族黑名单分别启停；其它未保存输入共存 | 启用/停用文字颜色与 `aria-pressed` 正确；点击只从成功读取基线改变目标行并立即单次 POST，完整 payload 保留其它字段；无右下角保存依赖、无二次保存确认、无 pending；键盘 Enter/Space 等效；普通协议/地址族下拉仍是 select |
 | D01 | DDNS provider capability、六类服务商、secret 读写、接口/MAC、缺包/更新结果 | GET 不泄露账户/secret/URL；仅固定文件、provider JSON、扩展、curl/CA 全部可核实且传输安全时可写；固定 HTTP 3322/花生壳默认 unavailable；Aliyun/不安全 custom 明确 unavailable/409；最多 8 条、`ip_source=network` 与 `ip_network=wan|wan6`、host@zone/lookup_host、模板字段有界；保存直接 apply，不生成更新成功；source/mock + 固定 chroot/目标包 |
 
@@ -177,7 +179,7 @@ sudo bash tests/cgi-sandbox.sh
 | 草稿/校验 | 非法修改、外部 UCI 并发写、双浏览器；非法请求不写正式配置，明确冲突返回且不触发服务 |
 | 直接 UCI 写入 | 每个受管理包的部分写、文件同步、rename、父目录同步前后逐点断电；记录实际落盘结果，不假定存在回滚副本 |
 | service apply/reload | 网络/无线/DHCP/firewall/路由/管理监听的应用前后、失败、超时及响应丢失；不能把 UCI 已写入伪报为服务已生效 |
-| 页面生命周期 | 配置启停即刻提交；既有行删除确认后即刻提交；未保存新行移除仅本地；普通页面离开丢弃编辑草稿；即时动作从已读配置基线仅改目标行，失败/超时不自动重发、成功/失败反馈真实 |
+| 页面生命周期 | 规则启停、既有行确认删除和已定义的快捷操作即时提交；DHCP 服务器启停随页底保存，Wi-Fi 删除须先处理草稿。未保存新行移除仅本地，普通跨页丢弃草稿。即时写入仅修改目标配置，失败/超时不自动重发 |
 | 重启/掉电 | 直接保存完成前后重启、CGI 被杀、看门狗/procd 变化和设备断电；记录旧、新或部分应用状态，不能声称自动回滚 |
 | 存储异常 | overlay/tmpfs 满、只读、写入/同步失败、配置权限错误及外部 root 写者；错误必须可见且不能伪报成功 |
 
@@ -187,7 +189,7 @@ sudo bash tests/cgi-sandbox.sh
 - 直接保存失败、响应丢失或掉电后不得由浏览器/设备自动重发或回滚；后续读取应如实显示当前配置/服务状态，并记录人工恢复条件。
 - 固定 procd、Linux、目标服务和 R3G v1 真机的启动/应用顺序必须分别记录；静态源码、mock 或 host 链接不能替代这些证据。
 - 改 LAN IP 后，在新 IP 核验证书并重新 root 登录；新会话只能读取当前配置/服务状态，不能接管旧 pending（当前合同不存在该事务）。
-- 旧 `WAIT_CONFIRM`、`90 秒截止`、`CONFIRMED`、`apply.confirm/revert`、持久快照清理和启动回滚用例均标为 **legacy / not applicable**；若旧实现仍暴露这些路径，应记录为实现与当前合同不一致，不计入当前通过。
+- CGI 保留旧 `apply.status`、`apply.confirm`、`apply.revert` 兼容路径。既存旧版待确认资料可能阻止新的写入，返回 `409 apply_pending`，应按旧状态兼容用例单独验收。当前保存不得创建旧资料；旧用例不计入当前直接保存结果。
 
 ## 5. 固件与真机功能矩阵
 
@@ -197,20 +199,20 @@ sudo bash tests/cgi-sandbox.sh
 | --- | --- |
 | OPKG 交付 | `opkg print-architecture` 核对架构；安装/重装/升级/卸载本包，验证真实依赖、TLS 后端、文件权限、init 生命周期和幂等；保留用户 root 密码、密钥及非管理配置，核验安全初始化禁用继承 uhttpd 监听、仅启用专用 LAN IPv4 HTTPS 实例的行为。包源/签名校验不允许关闭；没有 Web 包管理实现时明确不提供此 API |
 | HTTPS/管理面 | 实际监听只有 LAN IPv4:443、无 80/IPv6/通配；证书丢失失败关闭；LAN、WAN、访客网分别发起连接，包括 WAN 路由到 LAN IP；直接保存后的重载/重启后重复 |
-| PPPoE | 正确/错误凭据、拨号重连、链路抖动、MTU/MSS、DNS 获取、IPv6 联动；密码不回填，失败不误报已联网 |
+| PPPoE | 正确/错误凭据、拨号重连、链路抖动、MTU/MSS、DNS 获取、IPv6 联动；WAN 清空自定义 MTU 后核对 PPPoE 1492、DHCP/静态 1500；用路由器本地时间验收到点后只重拨一次、同日重启不重复、关闭后不触发、错过不补跑；密码不回填，失败不误报已联网 |
 | DHCPv4 | WAN 租约获取/续租/换网段；LAN 分配/续租/静态租约、地址池边界、冲突、禁用/恢复；客户端重获地址后可管理 |
 | IPv6 RA/PD | 上联有/无 PD、前缀更新/丢失、重连、RA 生命周期、默认路由及 DNS 通告；必要 DHCPv6/ICMPv6 正常，不以关闭 IPv6 防火墙换连通 |
-| 独立 IPv6 配置 | WAN 与 LAN 字段分别直接保存，改 WAN 不覆盖 LAN，改 LAN 不覆盖 WAN；测 service apply、RA/PD/DHCPv6 与防火墙；无 IPv6 情形须明确拒绝或保留，不误报 |
+| 独立 IPv6 配置 | 分别编辑 WAN 与 LAN 标签页，核对只改一侧时另一侧设置保留。受管 WAN6 随 PPPoE 使用 `@wan`，切回 DHCP/静态后恢复 WAN VLAN；外部绑定与禁用状态应保留。测 service apply、RA/PD/DHCPv6 与防火墙 |
 | DHCP 多实例/黑名单 | 每个 server 在正确接口独立发放地址、网关、掩码、DNS 和租期；测试多个 server 的冲突边界。IPv4 MAC 黑名单与 IPv6 DHCPv6 UDP source-MAC firewall4 规则分别用真实客户端验证 |
-| DHCP客户端 | 对照真实 dnsmasq 租约及静态配置核验 IP/MAC/剩余租期/接口/静态动态分类；无租约静态项不称在线或永久。加入类操作按草稿经保存直接应用；移除静态/黑名单/ARP 在确认后立即仅删除目标；验证 DNS 继承/覆盖及无关配置保留 | 
+| DHCP客户端 | 对照真实 dnsmasq 租约及静态配置核验 IP/MAC/剩余租期/接口/静态动态分类；无租约静态项不称在线或永久。加入静态分配、IPv4 黑名单和 ARP 绑定的快捷操作立即保存；移除前确认，确认后仅删除目标。静态租约有手填 DNS 时按所填下发，留空时下发对应 LAN 的路由器地址；无关配置保持不变 |
 | IPv4/IPv6 路由 | 只读 route table 两个 family 的内容与字段核对；静态 route 添加、禁用、删除/恢复（按 API enabled 语义）、metric、网关不可达、重启持久性与 LAN/WAN 路由互通 |
-| DNS | 上游自动/手动 IPv4/IPv6 DNS、切换/失败、LAN 解析及下发；WAN 不变成开放解析器，修改结果可实际查询确认 |
+| DNS | WAN DNS 接受 IPv4/IPv6，IPv6 WAN 与 LAN 通告只接受 IPv6，DHCP 池只接受 IPv4；各验收四项上限。在「DNS 加速」验收普通 UDP / SmartDNS 切换、AAAA 过滤优先于双栈优选、白名单覆盖子域并优先于黑名单、刷新失败保留旧规则。关闭强制接管时验证实际配置的 DNS；开启后验证受管 LAN 经路由器的 TCP/UDP 53 按规则接管，静态租约无例外。从 WAN 验证未开放递归解析 |
 | Wi-Fi | mt7603/mt76x2 两频段分别验证启停、SSID、密钥保留/清除、国家码/信道/带宽及支持的认证模式；不支持项拒绝或禁用；验证 `removable` 能力只为严格受支持 AP 开启，standalone removal 只删除目标 ID，combined removal 原子删除精确两频 AP，普通草稿不夹带删除；直接保存后验证断连、重连与 service apply 结果 |
 | swconfig | 仅 R3G v1：对照板型核验 `lan1` / `lan2` / `wan` 与物理口、CPU port/tagged VLAN 映射，逐个端口测试；WAN/LAN/访客隔离，重载及重启后仍正确，不套用 DSA 或 R3G v2 假设 |
 | fw4/nftables | 在支持固件执行 `fw4 check`、检查 `fw4 print` 与实际 `nft list ruleset`；WAN input/forward 默认策略、允许规则及计数一致，不仅检查 UCI 值。旧 LEDE/fw3 无适配时明确不支持并拒绝相关写入 |
 | WAN ingress6 | 从 WAN 对设备全局/链路本地 IPv6、转发目标及各非管理区域验证边界；管理端口无 IPv6 监听，必要 ICMPv6/DHCPv6 正常，无宽泛 WAN 入站放行 |
 | flow offload/HNAT | 默认硬件/HNAT 关闭；分别测试软件卸载、支持的显式硬件选项、IPv4/IPv6、NAT/PPPoE、QoS/统计及规则变更后的旧连接；不支持不误报成功，不混同厂商 HNAT 与上游硬件卸载 |
-| system/logs/reboot | 主机名/时区持久、日志字节及行数双限、恶意日志文本、重启授权/幂等/响应丢失重试；没有保存 pending，直接保存失败不显示已完成 |
+| system/logs/reboot | 主机名/时区持久、日志字节及行数双限、日志纯文本显示、重启授权与排队。响应丢失后不自动重发，重连后核对是否重启；直接保存失败不显示已完成 |
 
 ## 6. 内存、闪存与发布门槛
 

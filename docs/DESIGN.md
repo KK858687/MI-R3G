@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: GPL-2.0-only -->
 
-> **状态：开发原型，待 CI 交叉编译、集成验证和 R3G v1 实机测试。** 本文描述设计约束和接口，不代表固件已经可刷、直接保存/服务应用已经通过 Linux、procd、目标或真机验证，或安全性已经审计。
+> **状态：开发原型。** 本文依据 2026-12-28 工作目录源码描述接口。既有隔离测试只覆盖相应快照，真实服务、交叉编译、整机固件和 R3G v1 实机结果见 [PROGRESS.md](PROGRESS.md) 与 [VALIDATION.md](VALIDATION.md)。本文不作刷写或安全验收结论。
 
 ## 1. 定位、源码和范围
 
@@ -19,17 +19,17 @@ R3G Lite 是面向小米 R3G v1（MT7621、256 MiB RAM、128 MiB NAND）的原�
 | 一期页面 | 实际范围 |
 | --- | --- |
 | 运行概览、实时流量 | 系统、WAN/LAN、内存、连接跟踪计数、DHCP 租约和接口字节计数；浏览器计算速率；实时设备表只接受真实在线证据 |
-| 网络设置 | WAN IPv4 的 DHCP / PPPoE / static，LAN IPv4 地址与掩码，既有 IPv6 上联的启停 |
+| 网络设置 | 单 WAN DHCP / PPPoE / static、MTU、PPPoE 定时重拨、LAN IPv4、MAC、端口 VLAN、独立 IPv6、路由表与静态路由 |
 | 无线网络 | 枚举已有 radio 与绑定 LAN 的 AP；修改受支持的 SSID、安全、密钥、信道和启停设置 |
-| DHCP / 静态租约 | LAN 地址池、租期与静态租约；不扩展为任意 dnsmasq 配置编辑器 |
+| DHCP 与 DNS | LAN 地址池、静态分配、黑名单、客户端、DNS 加速与域名覆盖 |
 | 防火墙与加速 | 安全策略只读；仅软件、硬件 flow offload 两项可写 |
 | 系统设置、日志、重启 | 主机名、说明、时区、root 密码、BusyBox NTP 对时/服务器、有限日志和确认后的重启 |
 
-IPv6 开关不等于完整的静态 IPv6、前缀委派、隧道或路由编辑器。无线配置不创建访客网、STA、mesh 或任意 VLAN。不存在的设备能力应明确提示，不用虚构接口填充。
+独立 IPv6 页面支持既有 WAN6 的 DHCPv6、静态地址、中继及 LAN 侧设置；逐客户端静态前缀分配仍延期。无线配置不创建访客网、STA、mesh 或任意 VLAN。
 
-**一期不包含**固件升级、整机备份导入、VPN、应用商店、任意命令或脚本执行。导航只放可用页面，不放跳转占位或伪菜单；设备端也不能保留对应的通用写入后门。用户要求的 DDNS 服务条目 JSON 导入/导出仅限浏览器本地、字段白名单与无密钥模板，不是整机备份恢复。浏览器下载已读取的日志也不属于配置备份。DNS 加速、NAT、DDNS 页面正在整合；已有后端不等于页面、服务或目标构建已完成。miniupnpd 尚未打包，不得显示虚构的运行状态。
+**一期不包含**固件升级、整机备份导入、VPN、应用商店及任意命令或脚本执行。DDNS 条目 JSON 导入/导出只在浏览器本地处理字段白名单和无密钥模板；日志下载仅包含已读取的日志。源码已包含 DNS 加速、NAT、DDNS 界面；各自能力受依赖和配置约束。miniupnpd 尚未打包，UPnP 明确显示不可用。
 
-当前七项主线功能保持为 **1. MAC → 2. 每口 VLAN → 3. 独立 IPv6 → 4. 路由表 → 5. 静态路由 → 6. 多 DHCP → 7. IPv4/IPv6 DHCP 黑名单**。它们的 UI、API、表格/行行为、前端逻辑、C handler 与静态/mock 回归均按本合同维护；这不等于配置写入、目标服务或硬件行为已完成，仍须完成 Linux/procd、固件与真机门槛。
+早期七项主线为 MAC、每口 VLAN、独立 IPv6、路由表、静态路由、多 DHCP 与 IPv4/IPv6 DHCP 黑名单。既有静态和替身回归仍按具体快照记录；目标服务、固件和真机需分别验收。
 
 ### 1.1 后续扩展规划：多 WAN（未实现）
 
@@ -43,26 +43,26 @@ IPv6 开关不等于完整的静态 IPv6、前缀委派、隧道或路由编辑�
 
 ## 2. 风格参考与原创边界
 
-参考 FreshTomato 的左侧分类导航、紧凑两列字段、分节状态表和明确的保存/刷新区；实现自己的响应式 HTML/CSS/JS，不复刻整套页面或品牌。系统信息与网络信息分组展示，load average 明确标为 1 / 5 / 15 分钟，不能当成 CPU 百分比；DHCP 租约数也不能当成全部在线设备数。
+参考 FreshTomato 的左侧分类导航、紧凑两列字段和分节状态表；实现自己的响应式 HTML/CSS/JS，不复刻整套页面或品牌。所有管理页面共用左对齐纵排的面包屑、标题、说明，右上角不显示上次读取时间或全页刷新按钮。运行概览与实时流量在页面可见、已登录且可轮询时，每次读取完成后隔 3 秒再读取状态；日志保留自己的自动刷新控制。系统信息与网络信息分组展示，load average 明确标为 1 / 5 / 15 分钟，不能当成 CPU 百分比；DHCP 租约数也不能当成全部在线设备数。
 
-路由表以 IPv4 / IPv6 横向标签切换只读表格，静态路由编辑分开为独立页面；DHCP 服务实例用横向标签切换，静态分配与名为 **`DHCP黑名单`**（标题中无空格）的 IPv4 DHCP / IPv6 DHCPv6 黑名单为独立子页面。每个 MAC 黑名单项有启用/停用规则选择器；停用时仍保留配置条目，仅禁用对应防火墙规则。端口 VLAN 标签按 WAN、LAN 1、LAN 2 排列；静态路由接口使用依据 VLAN 配置产生的 WAN、LAN 1、独立 LAN 2 选择项，保留 API 字段 `interface`。LAN 1 / LAN 2 只有在端口启用且 VID 不同、代表独立 routed LAN2 时才提供独立 `r3g_lan2`；共用 VID 时，两口须使用同一管理 IPv4/掩码，不另造 LAN2 DHCP / 路由端点。独立 IPv6 页面分别显示 WAN 和 LAN 启用项。上述子页面继续复用 `routes`、`dhcp`、`vlan`、`ipv6` 配置 action，不增加 CGI action。当前执行证据按 [VALIDATION.md](VALIDATION.md) 的源码快照记录；合同测试不代表设备运行或 DHCP/VLAN/IPv6 实际行为。
+路由表以 IPv4 / IPv6 横向标签切换只读表格，静态路由编辑分开为独立页面；DHCP 服务实例用横向标签切换，静态分配与名为 **`DHCP黑名单`**（标题中无空格）的 IPv4 DHCP / IPv6 DHCPv6 黑名单为独立子页面。每个 MAC 黑名单项以文字按钮启用或停用；停用时仍保留配置条目，仅禁用对应防火墙规则。端口 VLAN 标签按 WAN、LAN 1、LAN 2 排列；静态路由接口使用依据 VLAN 配置产生的 WAN、LAN 1、独立 LAN 2 选择项，保留 API 字段 `interface`。LAN 1 / LAN 2 只有在端口启用且 VID 不同、代表独立 routed LAN2 时才提供独立 `r3g_lan2`；共用 VID 时，两口须使用同一管理 IPv4/掩码，不另造 LAN2 DHCP / 路由端点。独立 IPv6 页面分别显示 WAN 和 LAN 启用项。上述子页面继续复用 `routes`、`dhcp`、`vlan`、`ipv6` 配置 action，不增加 CGI action。当前执行证据按 [VALIDATION.md](VALIDATION.md) 的源码快照记录；合同测试不代表设备运行或 DHCP/VLAN/IPv6 实际行为。
 
-配置行的启停不是单独的数据列：静态路由、静态租约、两族 DHCP 黑名单、ARP 绑定和端口映射均将真实配置启停控制放在“操作”列；纯运行/在线状态（如 DHCP 客户端类别、流量在线、DDNS 更新结果）保持只读数据，不混作开关。静态租约表显示 `设备名称、MAC 地址、IPv4 地址、子网掩码、首选DNS、备选DNS、操作`；空掩码表示继承对应 LAN DHCP server。租约 DNS API仍为最多三个有序地址，首项显示首选，其余地址放入备选列，不丢旧配置。dnsmasq 用独立托管 host tag 下发 DHCP option 1；只允许有效连续 IPv4 mask /1–/30、不宽于 LAN DHCP server mask，且租约地址和 LAN DHCP server 地址必须同属显式掩码的网络；冲突的外部按 tag option 1 拒绝写入。此选项仅影响匹配客户端的 DHCP 参数，不改变路由器接口掩码或创建额外 DHCP scope。
+静态路由、静态分配、两族 DHCP 黑名单、ARP 绑定和端口映射在“操作”列控制启停。客户端类别、流量在线状态和 DDNS 更新结果只读。静态分配表显示 `设备名称、MAC 地址、IPv4 地址、子网掩码、首选 DNS、备选 DNS、操作`。掩码留空沿用 LAN 1 掩码；显式掩码须连续、为 /1–/30、前缀不短于 LAN 1，且租约与路由器地址同网段。独立主机标签下发 DHCP option 1，仅影响匹配客户端。
 
-所有配置启停按钮点击后立即提交并 apply/reload；已有配置行的破坏性删除先显示明确 **“确认删除”** 对话框，确认后立即提交，不再依赖页面底部“保存”。即时动作从最近一次成功读取的配置基线只修改/删除一个稳定标识目标，不得提交同页其它未保存草稿；网络请求不得自动重试，超时结果须提示重新读取核验。新建且从未提交到设备的行删除只在本地移除。普通输入编辑、添加新行及明确仍属草稿的客户端加入操作继续在点底部“保存”后提交；普通页面离开丢弃这些草稿，不进入设备侧 pending 或确认/回滚流程。
+已保存行的启停立即提交，删除须先**确认删除**。即时操作以最近读取的配置为基线，只改目标行，不携带无关草稿。普通表单编辑和新建草稿行随“保存”提交；删除未提交行只改本地草稿。写入超时应重读核验，不自动重发。
 
-当前追加 UI 合同（实现/回归仍在整合）：导航以 **DHCP服务** 为父组，包含 DHCP服务器、DHCP静态分配、DHCP黑名单、DHCP客户端。客户端表显示 IP、MAC、剩余租期、实际可核实的接口及静态/动态类别；类别不是在线状态。已有“移除静态分配 / 移除黑名单 / 移除 ARP 绑定”快捷动作须二次确认并即时提交目标删除；加入静态分配、加入黑名单仍为草稿，点击“保存”才提交。列标题式数据表的表头与下方内容均相对各自单元格居中，表格铺满面板可用宽度，列向两侧展开；窄屏横向滚动而不挤坏内容。表头与行使用相同真实列结构，不再用 CSS 伪元素补造列。普通设置表单与键值详情不因此变成居中的数据网格。
+**DHCP服务** 初始折叠，包含 DHCP服务器、DHCP静态分配、DHCP黑名单、DHCP客户端。从其他页面进入 DHCP黑名单时重新读取规则。客户端表显示静态/动态类别、设备名称、IP、MAC、剩余租期和可核实的接口，操作列依次为静态分配、IPv4 黑名单和 ARP 绑定。加入或重新启用匹配的静态分配或 IPv4 黑名单条目、加入 ARP 绑定均即时提交；移除须确认后即时提交。重新启用匹配租约保留 ID、名称和 DNS；客户端页只可移除能以 MAC、IPv4 和稳定 ID 唯一定位的启用分配。表头与数据列对齐居中，IPv6 地址预留单行宽度，窄屏在表格容器内横向滚动。
 
 ### NTP、实时流量、网络唤醒与 ARP 绑定
 
 - 系统设置中的 NTP 只使用固定 BusyBox `sysntpd` 能力合同。服务器下拉框只有 `ntp.aliyun.com`、`ntp.tencent.com`、`ntp.ntsc.ac.cn` 和“自定义”；只有选择自定义时显示地址输入，服务器列表最多四条。立即对时使用固定 `/usr/sbin/ntpd -n -q -p ...`，只有真实退出码为 0 才返回 `synced:true`；LAN-only NTP server 只有在已核实 LAN 后才可用。未核实能力、接口、服务监听或同步状态时显示不可用/未知。
 - 左侧导航保留 **实时流量**；页内横向标签为 **IPV4流量**、**IPV6流量** 和接口流量/曲线。IPv4/IPv6 设备表都使用 8 个实际列：设备名称、对应地址、MAC地址、上行速度、下行速度、TCP/UDP连接数、今日流量、在线时长。IPv4 行需有当前 ARP 邻居或 conntrack 证据；MAC 只从当前邻居读取，DHCP 租约名称不能冒充确认名称。IPv6 行只在精确 `dhcp.ipv6leases` `/128` 本地租约地址与完整当前 conntrack TCP/UDP 元组相交时产生；远端 conntrack peer 不得标记为本地在线设备。后端 status 对象区分 available、empty、unavailable、truncated、parse_failure。conntrack 当前字节计数不是日累计值，方向无法证明时字节数为 null；速率、今日流量、在线时长无可信来源时均显示未知，不补造历史。接口曲线保持第三个横向标签。
-- 网络唤醒只显示启用的 LAN DHCP 静态分配主机，不把普通租约加入目标表；界面不展示 IPv4 地址列，IP 仍可保留在 API 中用于身份与安全校验。每行的在线状态为 `true`、`false` 或 JSON `null`：只有当前 ARP/conntrack 观测才可生成布尔值，证据缺失保持未知；`sent:true` 仅表示固定 LAN 广播 magic packet 的一次 `sendto` 成功，不表示目标设备已经开机。页面提供逐行“立即唤醒”，不自动重试。
+- 网络唤醒只显示启用的 LAN DHCP 静态分配主机，不把普通租约加入目标表；界面不展示 IPv4 地址列，IP 仍可保留在 API 中用于身份与安全校验。每行的在线状态为 `true`、`false` 或 JSON `null`：只有当前 ARP/conntrack 观测才可生成布尔值，证据缺失保持未知；`sent:true` 仅表示固定 LAN 广播 magic packet 的一次 `sendto` 成功，不表示目标设备已经开机。逐行“立即唤醒”直接提交该行 MAC。手动目标框初始为空，逐行操作和列表更新都不覆盖手动草稿；发送不自动重试。
 - ARP 绑定使用固定 netifd `/etc/config/network` `config neighbor`，接口选项直接来自端口 VLAN 拓扑：`lan1` 映射 `lan`，只有启用且 VID 独立的 `lan2` 映射 `r3g_lan2`；共享 LAN2 不重复，WAN 永不作为选项。后端按对应静态 VLAN 子网校验 IPv4，保留外部 neighbor；唯一模式要求 IP/MAC 一对一，普通模式允许同 MAC 多 IP。该功能不宣称全网 ARP 防欺骗。
 - DHCP客户端 ARP 按钮按当前绑定状态显示“加入ARP绑定”或“移除ARP绑定”，匹配需基于可核实的接口/IP/MAC，而不是仅按设备名称。加入使用真实客户端 IPv4/MAC 与已确认的 `lan`/`r3g_lan2` 接口，默认 `mode=normal`；用户明确要求加入直接提交完整 ARP 配置，不弹普通确认；仅遇重复/冲突时弹窗。移除保留破坏性操作确认。其它已存在绑定必须先读取并保留，失败/超时不得自动重试。
-- 点击任一主导航页面后，页面在视图切换成功时调用 `window.scrollTo(0, 0)`；同一页面再次点击也回到顶部，浏览器不支持该 API 时不阻断导航。该交互不代表配置或服务已应用。
+- 点击已收起的导航分组会进入该组首个页面；点击已展开的分组只收起菜单。进入页面后展开其所在分组并收起其他分组。视图切换时调用 `window.scrollTo(0, 0)`；同一页面再次点击也回到顶部，浏览器不支持该 API 时仍可导航。该交互不代表配置或服务已应用。
 
-DHCP 黑名单表追加只读 `设备名称` 显示列：名称按 MAC 从同一 `status.clients` 结果关联，未知或没有名称显示 `—`，不把名称加入后端 `{mac,disabled}` 黑名单字段。DHCP客户端黑名单快捷操作按有效草稿中对应 IPv4 MAC 规则显示“加入黑名单”或“移除黑名单”；移除需确认，均只改草稿。客户端静态分配和黑名单的操作单元格保留固定宽度与稳定按钮顺序，文案变化不得造成列横移。
+DHCP 黑名单的只读设备名称按 MAC 从 `status.clients` 关联，未知显示 `—`。客户端页的黑名单快捷操作只处理 IPv4 DHCP 规则，不连带修改 IPv6 规则，也不封禁全部流量。
 
 状态列中的“启用/停用”是单条状态控制，不是普通文本编辑：静态路由、DHCP静态分配、DHCP黑名单等列式表格使用可键盘操作的文字按钮；启用显示默认文字色，停用显示蓝色。点击后从最近一次成功读取的完整配置基线定位该行，只修改对应 `enabled` / `disabled` 字段并立即 POST 该 action；不得携带其它未保存编辑，不等待右下角“保存”，不创建 pending。删除仍须二次确认；普通协议、地址族和服务商选择框不受此规则影响。
 
@@ -70,7 +70,7 @@ DHCP 黑名单表追加只读 `设备名称` 显示列：名称按 MAC 从同一
 
 新增独立 `ddns` 配置页面，表格列与截图同类：选择、序号、名称、服务商、域名、解析设置、解析网卡、MAC、更新结果、操作。支持的显示 provider 固定为 Cloudflare、3322、花生壳、DNSPod、阿里云、自定义；显示列表不等于目标包已安装。固定 packages feed 的 ddns-scripts 2.8.2-58 源码证据包含 base `3322.org` 与 `oray.com`，但它们的 JSON 定义使用 HTTP，未证明兼容的验证 HTTPS 端点前不可发送凭据或标记安全可用。Cloudflare 和经典 DNSPod 分别由 `ddns-scripts-cloudflare`、`ddns-scripts-dnspod` 扩展提供。当前没有固定 feed 的 Aliyun 服务证据，故必须显示“不可用”并返回 409，不可写入或伪造更新结果。
 
-DDNS API（落地前合同）应保持 C99/libuci/json-c 和固定文件/argv边界：
+DDNS API 使用 C99/libuci/json-c 和固定文件及参数：
 
 - `GET /cgi-bin/r3g-api?action=ddns` 使用 `available`、`providers[]` 能力对象、`interfaces[]` 和最多八条 `services[]` 的统一合同；返回凭据存在标志，绝不返回账户、密码、token、完整自定义 URL 或其它 secret。不能把自造的 UCI `r3g_last_*` 字段或服务 reload 退出码作为更新证据；没有已核实遥测时结果为 unknown/unavailable。
 - `POST ddns` 只接受最多 8 个服务和白名单 provider 字段；secret/密码/token 仅允许写入，字段省略保留现有 secret，显式 clear 才清除。自定义只能使用受限 HTTPS 更新 URL/既有 ddns-scripts 替换变量，不接受脚本、命令、路径、任意 header 或 shell 元字符。
@@ -80,11 +80,23 @@ DDNS API（落地前合同）应保持 C99/libuci/json-c 和固定文件/argv边
 
 DDNS 页面采用条目列表与单条新增/编辑表单，并按参考图提供导入/导出按钮；文件只在浏览器本地操作，导出为有界版本化 JSON 模板且不含任何 secret，导入严格校验后只加入页面草稿、不自动 POST。没有条目时不读取或轮询更新状态。表格/表单 UI 本身不证明服务商可用或更新成功。
 
-### DNS 域名解析覆盖
+### SmartDNS 加速与域名解析覆盖
 
 - 独立 `overrides[]` 表达 `{domain,ip}`，与 SmartDNS 域名转发 `rules[]` 完全分开。每条记录由 dnsmasq `config domain` 及 `name`/`ip` 表示，最多 32 条；仅由本页的 `r3g_managed=1` 标记项可编辑/删除，外部项保留。域名和 IPv4/IPv6 单播地址均严格校验；重复域名或无法安全判断的外部冲突 fail-closed。
 - DNS 覆盖改变的是 DNS 查询答案，不是 HTTP 反向代理；浏览器的 HTTP 请求不被此功能转发。可与 dnsmasq 原生解析路径共存；保存仍走有界 DHCP 配置写入与 DNS 服务 apply，不能从界面状态推出目标服务已经运行。
-- SmartDNS 多上游与 DoH 模式最多配置 4 个不同上游；多上游必须是有效 unicast IPv4/IPv6，DoH 必须是 HTTPS endpoint。旧 `primary`/`secondary` 配置要兼容读取；空备用项不发送，重复项前后端均拒绝。原生 UDP 与代理模式不因这项请求扩大上游数。
+- SmartDNS 多上游与 DoH 模式最多配置 4 个不同上游；多上游接受单播 IPv4/IPv6，DoH 接受 HTTPS 端点。原生 UDP 与代理模式最多 2 个上游。兼容读取旧 `primary`/`secondary`；空备用项不发送，重复项前后端均拒绝。
+- 原生 UDP 由 dnsmasq 解析。加速模式由 dnsmasq 的 53 端口转交给绑定 `lo` 的 SmartDNS TCP/UDP 6053，保留 DHCP 与本地域名；端口不在界面展示，后端固定为 6053。缓存默认 1500。双栈优选与 AAAA 过滤都选中时，保存两个偏好，实际运行以 AAAA 过滤优先；关闭过滤后恢复所保存的双栈优选。
+- 上游代理依赖已有的 SmartDNS 代理配置。仅 SmartDNS 模式可开启 `intercept`（局域网强制 DNS）。开启后，受管 LAN 1 / 独立 LAN 2 经过路由器的普通 TCP/UDP 53 查询重定向到本机 dnsmasq，再转给 SmartDNS；静态分配或客户端自选 DNS 即使不可达也不豁免。本地、广播、组播、任播目的及 DoH/DoT 不在重定向范围。关闭后按客户端实际使用的 DNS 解析，外部 DNS 可绕过 SmartDNS 名单。
+- DNS 设置与手填域名分别保存；转发与覆盖新行“加入列表”后随设置保存，可用“取消”放弃新增。订阅增删改、启停及已保存转发规则和覆盖的删除即时提交；删除先确认，并保留无关草稿。逐条刷新要求已保存的 DNS 设置启用 SmartDNS，且该订阅已保存并启用；只更新该订阅的规则数和时间，保留无关草稿。停用或切回 UDP 后编辑名单仍离线整理缓存，保留其他名单或停用订阅仍引用的缓存。
+- DNS 设置与黑白名单分为横向页面标签。黑、白名单各有至多 4 个 HTTPS 订阅地址和 64 个手填域名（每行一个）；规则匹配域名和子域，白名单优先于黑名单，仍受全局 AAAA 过滤。订阅仅从解析及路由检查合格的公网 IPv4 下载。每天按路由器本地时间 04:00 处理已启用的非空名单并重启 SmartDNS；订阅失败保留旧有效规则。设置保存只离线渲染手填规则与已缓存订阅，不等待远端下载；路由器侧写入继续采用直接 UCI/service apply。
+
+### WAN MTU、受管 IPv6 与定时任务
+
+- 网络设置以“WAN 上网设置”和“LAN 局域网”两个标签呈现，进入时默认显示 WAN，同一表单提交。WAN 勾选“自动获取上游 DNS”时，自定义 DNS 列表保留已有值并禁止编辑；取消勾选后，页面要求至少填写一个地址。自定义 DNS 每行一个 IPv4 或 IPv6 地址，最多 4 个；SmartDNS 的上游单独配置。
+- `wan.mtu` 省略时保留设置，`null` 清除覆盖。PPPoE 接受 1280–1492，DHCP/static 接受 1280–1500。覆盖要求匹配专用 WAN VLAN；PPPoE 的 MTU 作用于 PPP 接口，DHCP/static 同步到该 VLAN，不修改上级 `eth0`。存在独立外部设备 MTU、设备不明确或管理值被外部改动时拒绝写入。
+- 受管 WAN6 限于绑定当前 WAN VLAN 或 `@wan`、使用 `dhcpv6` 或 `static` 且没有自定义 `ifname`、`ports`、`network` 的既有段。启用时，PPPoE 使用 `wan.ipv6=1` 和 `wan6.device=@wan`，由配置好的 `wan6` 保留 DNS、DUID 等设置，避免自动生成 `wan_6`；切回 DHCP/static 时恢复物理 WAN VLAN。关闭时设 `wan6.disabled=1` 和 `wan.ipv6=0`。协议或 VLAN 同步不接管自定义 WAN6 绑定。
+- PPPoE 的 `redial_enabled` 默认关闭，`redial_time` 默认 `04:30`，使用路由器本地 24 小时制。固定 cron 每分钟检查已提交配置，仅在到点、WAN 实际为已连接且允许自动启动的 PPPoE、取得配置锁且无恢复或重启标记时请求 WAN `down` / `up`。先持久记录当天尝试，正常重启后同日也不重复，错过时间不补跑。只操作 WAN，关联 IPv6 随新会话重新协商；请求成功仅表示 netifd 接受操作，公网地址可能变化。
+- 两项任务由 `96-r3g-dns` 和 `98-r3g-pppoe-redial` 安装固定 root crontab 条目，保留其他任务；后台任务读取已提交配置。SmartDNS 订阅刷新为每日 04:00；PPPoE 检查为每分钟，实际执行时间以配置为准。界面不提供通用 cron 或命令入口。
 
 ### Wi-Fi 多 SSID、双频合一与 AP MAC 过滤
 
@@ -163,37 +175,41 @@ JSON API 返回 `application/json; charset=utf-8`、`Cache-Control: no-store`；
 | POST `login` / `setup` | 分别为 `{password}`、`{password, confirm}`；成功建立会话并返回会话描述 |
 | POST `logout` / `password` | 退出；或 `{current, password, confirm}` 改密并轮换会话 |
 | GET `status` | 返回系统及接口只读状态，不修改网络或确认事务 |
-| GET / POST `network` | `wan`、`lan`、`ipv6` 对象，新增 `wan.macaddr`、`lan.macaddr`；校验后直接 UCI/service apply，返回直接成功或失败，不建立 pending |
+| GET / POST `network` | GET 返回 `wan`、`lan` 和只读 `ipv6` 摘要；POST 只接收 `wan` / `lan`，含 MAC，WAN 另有 MTU 与定时重拨设置 |
 | GET / POST `wifi` | GET 返回 `radios[].interfaces[].removable` 与 `combined[].removable` 严格布尔能力；普通 POST 为 `radios[]`/`combined[]` 草稿，另支持单独的 `remove_interfaces:[stable_iface_id]` 或 `remove_combined:[stable_pair_id]` 定点删除；校验后直接 UCI/service apply，不建立 pending |
 | GET / POST `dhcp` | 保留 `start`、`limit`、`leasetime`、`disabled`、`leases[]`，新增 `servers[]`、`blacklist`；校验后直接 UCI/service apply，不建立 pending |
 | GET / POST `vlan` | R3G v1 `swconfig` 的受限 VLAN 配置；物理端口标识为 `lan1`、`lan2`、`wan`；校验后直接 UCI/service apply，不建立 pending |
 | GET / POST `ipv6` | WAN 与 LAN 分开的 IPv6 配置字段；校验后直接 UCI/service apply，不建立 pending |
 | GET / POST `routes` | GET 返回 IPv4/IPv6 路由表；POST 管理静态路由；校验后直接 UCI/service apply，不建立 pending |
 | GET / POST `nat` | 已有后端；管理 WAN→LAN IPv4 `rules[]`、`dmz:{enabled,host}`；只修改受管理 redirect，校验后直接 UCI/service apply。当前 `upnp` 只读返回 unsupported，写入返回 409 |
-| GET / POST `dns` | DNS 模式与受管理规则（以实际落地字段为准）；校验后直接 UCI/service apply，不建立 pending；SmartDNS 可用性须由目标依赖和服务证据决定 |
+| GET / POST `dns` | DNS 模式、`upstreams[]`、`rules[]`、`overrides[]`、双栈优选、AAAA 过滤、强制 DNS、名单订阅和手填域名；直接保存 |
+| POST `dns.refresh` | `{list,url}`，刷新已保存且启用的 `blacklist` 或 `whitelist` 中指定的 HTTPS 订阅 |
 | GET / POST `firewall` | 读取策略摘要；只允许写 `flow_offloading`、`flow_offloading_hw`；校验后直接 UCI/service apply，不建立 pending |
 | GET / POST `system` | `hostname`、`description`、`timezone`、`zonename`；不接受任意 UCI 选项；校验后直接 UCI/service apply，不建立 pending |
 | GET `logs` | `{lines:[...]}`，有界日志，按纯文本显示 |
-| GET `apply.status` / POST `apply.confirm` / `apply.revert` | 旧 90 秒 pending/确认/回滚接口，不属于当前直接保存合同；新页面不得调用。若旧后端仍识别，只能作为 legacy 兼容路径记录，不得据此宣称当前保存有回滚保护 |
+| GET `apply.status` / POST `apply.confirm` / `apply.revert` | CGI 保留的旧版接口，用于处理已存在的 90 秒待确认资料。新版页面不调用，当前直接保存不创建此类资料 |
 | POST `reboot` | `{}`，只排队受控重启；直接保存合同不存在待确认网络事务，重启结果仍须按目标/procd 实测 |
 
-独立 `dns` action 正在整合；已有 `network`、DHCP server 和租约中的 `dns` 字段仍按上文既有 IP 地址/主机覆盖语义处理，不等于 SmartDNS 模式。DNS 配置保存按直接 UCI/service apply 处理，不建立 pending；构建依赖、模式和实际服务状态须按落地代码及实跑结果同步，不能从页面选项推出服务已生效。没有独立 `upnp` action；未打包 miniupnpd 时必须明确 unavailable。
+`network.wan.dns` 为 WAN 配置，DHCP 的 `dns` 为 DHCPv4 下发设置，独立 `dns` action 配置路由器 DNS 解析。浏览器 DNS 保存/逐条刷新超时为 90/130 秒，对应 CGI 50/85 秒，uhttpd 脚本超时为 120 秒；旧项目监听配置通过 `97-r3g-ui-cgi-timeout-v1` 迁移。没有独立 `upnp` action。
 
 关键字段约定：
 
-- `network.wan.proto` 仅为 `dhcp` / `pppoe` / `static`；DNS 为 IP 地址数组。PPPoE 密码读取仅提供 `password_set`，写入密码留空保留，明确 `password_clear` 才清除。`lan` 为 `ipaddr`、`netmask`；当前网络 action 的 `ipv6` 仅为既有上联启停字段，不替代后续独立 `ipv6` action。
+- `network.wan.proto` 仅为 `dhcp` / `pppoe` / `static`；DNS 为 IP 地址数组。读取 PPPoE 密码仅提供 `password_set`，写入留空保留，明确 `password_clear` 才清除。IPv6 配置通过独立 `ipv6` action 写入。
 - Wi-Fi 返回 `id`、`band`、`channel`、`htmode`、`country`、`disabled` 及 AP 信息；SSID、加密模式和密钥必须通过后端白名单与设备配置检查。读取只给 `key_set`，不返回明文密钥。POST radio 只接受 `id/channel/country/disabled/interfaces`，AP 只接受 `id/ssid/encryption/key/disabled`；`band`、`htmode`、`key_set` 和 WAN 的 `password_set` 等只读字段不能原样回传。
-- `leases[]` 项为 `id`、`name`、`mac`、`ip`，最多 64 条受管理静态租约。地址池、网关、广播地址、重复 MAC/IP 及子网关系均须验证。
-- 后续网络合同：`network.wan.macaddr` 与 `network.lan.macaddr` 是分别读取/写入的 MAC clone 字段；非空值须为合法单播 MAC，WAN 与 LAN clone 值不得相同。现有 WAN static IPv4 与 LAN 子网重叠检查继续生效，不能因 clone 字段而绕过。
+- `network.wan.macaddr` 与 `network.lan.macaddr` 分别配置 MAC 克隆；非空值须为合法单播 MAC，两者不得相同。WAN static IPv4 仍检查与 LAN 的子网重叠。
 - VLAN 合同仅针对 **小米 R3G v1 / MT7621 / swconfig**；面向管理 API 的物理端口名固定为 `lan1`、`lan2`、`wan`，不得把 R3G v2、DSA 端口名或未核验的交换机编号套入该映射。启用 LAN 1 必须有有效管理 IPv4/掩码；LAN 1 与 LAN 2 只有在 VID 相同且两者 IPv4/掩码相同（LAN 2 可留空以继承 LAN 1）时才是同一 LAN。启用的独立 LAN 2 VID 必须有自己的有效 IPv4/掩码与网络接口，并加入现有 LAN 防火墙 zone；若 LAN 2 已有活动 DHCP 服务，变更其子网或禁用/合并 VLAN 前必须先调整或停用 DHCP。共享 VID 不创建独立 `r3g_lan2` 服务端点。静态路由/DHCP 可选接口只来自当前启用的 WAN、LAN 1 和独立 LAN 2；端口启用/VID 变更后仍须做设备验证。CPU/tagged VLAN 映射须以 v1 板级配置和逐口实测核对，不能从上述三个物理名称反推端口编号。
 - 独立 IPv6 action 必须分别表达 `wan` 与 `lan` 的字段；改动其中一侧不能隐式改写另一侧。具体叶字段由后端实现和测试逐项同步，不以一个总开关伪装成独立配置。
 - 路由表 GET 的 `ipv4`、`ipv6` 均为运行路由数组，每项按只读表字段提供 `{protocol,target,mask,distance,metric,gateway,interface}`；另可带 `routes[]` 作为已管理静态路由的编辑列表（含稳定 `id`、`family`、目标字段与启用状态）。POST 使用 `routes:[{family,target,mask,gateway,metric,interface,enabled}]`；编辑已有受管理项时可附带 GET 返回的 `id`，新建项不需要 id。不能把 GET 的只读 `protocol` / `distance` 字段误当成可写字段。`interface` 仍是同一 API 字段，配置页以当前已启用的 WAN、LAN 1、独立 LAN 2 VLAN 产生选择项；共享 VID 的 LAN 2 不出现独立 `r3g_lan2` 选择。服务端还要校验逻辑接口存在并与当前 VLAN 启用/共享状态相符。
-- DHCP 保留既有顶层池字段及 `leases[]`，并添加 `servers:[{id,interface,ipaddr,netmask,gateway,dns,start,limit,leasetime,disabled}]`，每台服务器分别配置接口、地址/掩码、网关、DNS、池范围、租期与启停。`leases[]` 项为 `{id,name,mac,ip,netmask,disabled,dns}`；租约 `netmask` 空字符串表示继承对应 DHCP server 的掩码；显式值由独立主机 tag 发 DHCP option 1，并受同 subnet 与不宽于 DHCP server 的边界限制，不能改变 router interface / 创建额外 DHCP scope。租约 `dns` 为空数组表示继承对应 DHCP 服务的 DNS，非空覆盖才使用该主机单独 DNS。C 配置层为每主机 DNS option 6 使用独立 tag，清空覆盖会移除专用 tag/恢复继承；mask 与 DNS tag 必须分别拥有/移除，不覆盖外部 tag 选项。固定 LEDE commit `02072f4752abbdcea6276c79f284fc016b529fc6` 所用 dnsmasq 2.93 源归档 SHA-256 `0c00d4e5c97c8306e5fb932b348b34269c9c29a0e7df0e8e82958b407092bc19` 已做只读源码检查：`src/dhcp-common.c` 的 `option_filter()` 按客户端 tag 过滤 DHCP options；这是源码机制依据，不是目标 dnsmasq 运行/实际客户端验收。新增 `blacklist:{ipv4:[{mac,disabled}],ipv6:[{mac,disabled}]}`；IPv4/IPv6 两类条目都按 MAC 表示，**不提供 DUID denylist**。黑名单页面按地址族切换，每项的规则状态选择“启用 / 停用”；停用项仍保留配置，并使对应 firewall4 规则保持配置但禁用，不等于删除该条目。IPv6 黑名单由 firewall4 的 DHCPv6 UDP 规则按源 MAC 匹配；必须测试生成的规则与实际拒绝行为，不能仅验证 UCI 字段保存。
+- DHCP 保留旧版顶层池字段。`servers[]` 项为 `{id,name,interface,ipaddr,netmask,gateway,dns,start,limit,leasetime,disabled}`。`id` 标识配置段，改名只写 `r3g_name`；新名称须唯一，限 1–32 个英文字母、数字或下划线。未命名时，`lan` 默认 `DHCP_1`，匿名独立 LAN 2 池默认 `DHCP_2`，其他沿用段名。保留 LAN 1，每个受支持接口只允许一个池。
+- 地址池 `dns` 按顺序最多填 4 个不同的单播 IPv4 地址，`[]` 取消自定义 option 6；省略字段保留原值，便于旧池 DNS 继续显示并按需更正。静态分配 `leases[]` 项为 `{id,name,mac,ip,netmask,disabled,dns}`，最多 64 条，限 LAN 1。校验子网、保留地址和重复 MAC/IP。首选、备选各限一个单播 IPv4，不能重复或只填备选。
+- **静态分配优先于地址池 DNS**：主机标签单独下发 option 6；手填时用所填地址，`dns:[]` 写入 `6,0.0.0.0`，由 dnsmasq 展开为该 LAN 的路由器地址，即使池已指定外部 DNS 也如此。省略 `dns` 保留既有覆盖，旧版最多 3 项或含 IPv6 的配置可显示并在编辑时更正或清空。掩码和 DNS 标签独立管理，不覆盖外部标签。强制 DNS 对实际流量的影响见上文。
+- 证据范围：固定 LEDE 快照中的 dnsmasq 2.93（源码归档 SHA-256 `0c00d4e5c97c8306e5fb932b348b34269c9c29a0e7df0e8e82958b407092bc19`）经源码核对，`src/dhcp-common.c` 的 `option_filter()` 按客户端标签过滤选项。独立网络命名空间中运行 dnsmasq 2.93，在两个网段共检查了 6 次 DHCP ACK 的 option 6；尚未在小米 R3G v1 路由器上验证该行为。
+- `blacklist:{ipv4:[{mac,disabled}],ipv6:[{mac,disabled}]}` 按 MAC 匹配，不提供 DUID 黑名单。停用保留配置并禁用对应规则。IPv6 使用 firewall4 的 DHCPv6 UDP 源 MAC 规则，须验证生成规则及实际拒绝行为。
 - `status` 的 `uptime` 为秒、`localtime` 为 Unix 秒；内存和接口计数为字节，`load[]` 是已换算的负载值。`wan` / `lan` 地址为数组；`clients[]` 是 DHCP 租约和已配置静态保留项，不是在线探测。客户端项沿用 `ip`、`mac`、`name`、`expires`，追加 `interface` 与 `status=static|dynamic`。接口只能来自可核实的 DHCP 服务/子网；无法判断时返回空字符串、页面显示 `—`。静态匹配不把租期变成永久：有运行租约时保留真实 Unix 秒 `expires`；只有静态配置而无运行租约时返回 `expires:null`、页面显示 `—`；仅真实租约值 `0` 表示无限期。日志实现当前限制最近 150 行、总读取缓冲约 32 KiB，不能把前端显示上限当成服务端可供数量。
 - offload 开关只代表请求配置，不证明加速已生效。尤其不能承诺它控制了此 LEDE 树的厂商 MTK HNAT 路径；内核、驱动、netfilter 和协议支持须分别实测。硬件卸载要求软件卸载开启，可能影响流量统计与其他转发功能。
 - 防火墙策略摘要不等于完整运行时规则审计，服务开机启用不等于当前运行正常。发布前必须核对返回的 WAN 策略与真实 UCI/规则，不能用固定的「安全」文字替代检测。
 
-401 应退回登录；403 不自动绕过来源或 CSRF；409 处理配置并发/字段冲突或不支持的功能，不表示 pending；429 等待限流；503 显示忙或服务不可用。前端不得因超时自动重发配置写入，或假定失败响应意味着设备绝未提交；应重新读取配置和服务状态。直接 UCI/service apply 不是 Linux、procd、目标固件或硬件验收，也不是安全刷写保证。
+401 应退回登录；403 不自动绕过来源或 CSRF；409 表示配置或能力冲突，若有既存旧版待确认资料可返回 `apply_pending`；429 等待限流；503 显示忙或服务不可用。前端不得因超时自动重发配置写入，或假定失败响应意味着设备绝未提交；应重新读取配置和服务状态。直接 UCI/service apply 不是 Linux、procd、目标固件或硬件验收，也不是安全刷写保证。
 
 ## 6. 配置保存与启动恢复边界
 
@@ -204,9 +220,9 @@ JSON API 返回 `application/json; charset=utf-8`、`Cache-Control: no-store`；
 1. 后端取得全局锁，完成字段、跨字段和当前配置校验；非法请求或明确冲突在写入前返回错误，不产生配置或服务副作用。
 2. 合法请求直接写入允许的 UCI 包，并在请求的有界执行范围内调用固定的网络、无线、DHCP、firewall、路由或管理监听 service apply/reload；响应必须报告直接应用的成功或失败。
 3. 不创建设备侧 pending、令牌、倒计时、90 秒确认窗口、持久回滚快照或自动 confirm/revert。超时、断网、服务失败、重启或掉电不触发浏览器或设备自动回滚；出现部分应用时必须如实报告并由后续诊断/人工恢复处理。
-4. 前端保存按钮是直接写入入口；破坏性行删除仍先要求 UI “确认删除”，确认只修改页面草稿。取消删除不标脏、不发送请求；普通离开页面直接丢弃未保存草稿。
+4. 已保存行确认删除后立即提交；取消不发送请求。未保存草稿只在本地移除，普通离开页面时丢弃。
 
-直接 UCI/service apply 只描述保存动作的协议合同，不证明 Linux、procd、目标固件、真实服务、分区/闪存或 R3G v1 硬件行为已经验证，也不构成安全刷写结论。旧 `apply.status`、`apply.confirm`、`apply.revert` 和 90 秒 pending/恢复路径均为 **legacy / not applicable**；旧实现、旧测试或旧报告不得作为当前直接保存已通过的证据。
+直接 UCI/service apply 只描述保存动作；目标服务、固件、闪存和 R3G v1 硬件需另行验证。旧 `apply.status`、`apply.confirm`、`apply.revert` 和 90 秒 pending/恢复路径仅兼容既存状态；相应的测试证据与当前直接保存分开记录。
 
 ### watchdog 心跳与身份
 
@@ -214,20 +230,20 @@ JSON API 返回 `application/json; charset=utf-8`、`Cache-Control: no-store`；
 
 watchdog 在 `/tmp/r3g-ui/watchdog.lock` 持有独立、不可由 exec 继承的 POSIX `fcntl` 写 lease；读者用 **`F_GETLK` 返回的拥有者 PID** 对应心跳 `pid`，而不是仅检查 PID 存活或匿名 flock 忙碌。心跳须不在未来且不旧于 **3 秒**，再用最长 **2.5 秒**探测确认相同 PID/instance 的 `sequence` 和 `updated_ms` 都前进；直接保存不创建 pending，也不以旧快照/事务作为健康证明。
 
-watchdog 只在自身处于可报告的 idle 状态时发布 ready 心跳；启动故障或自身异常时不应伪造健康。直接配置保存不因 90 秒 pending 而暂停或获得回滚保护；此心跳只能描述进程健康，不能证明 UCI/service apply、procd 或硬件行为，也不是对其它 root 程序的权限隔离。
+watchdog 只在自身处于可报告的 idle 状态时发布 ready 心跳；启动故障或自身异常时不应伪造健康。直接保存不会开启 90 秒确认或回滚；此心跳只能描述进程健康，不能证明 UCI/service apply、procd 或硬件行为，也不是对其它 root 程序的权限隔离。
 
 ### 启动恢复屏障
 
-`r3g-ui` 的 **`START=18`** 只规定排序；真实 procd/rc.common 启动和服务首次读配置仍须单独验收。旧 `--recover`、持久回滚资料和 recover-only 循环属于旧 guarded-save 路径，不是当前直接保存合同；不能借旧源码或静态顺序核对宣称保存失败会自动恢复。
+`r3g-ui` 使用 **`START=18`**，开机先执行 `--recover` 处理旧版的持久回滚资料，成功后启动 watchdog；恢复失败时保持脚本运行并按秒重试。`--recover` 还会准备 LAN DNS 接管规则；该步骤失败会记日志，不单独阻塞启动。真实 procd/rc.common 启动顺序仍须单独验收。
 
 固定 procd 提交 **`60fdbf00e924fff0a510c4ec31c520d35e69bfe1`** 的 `rcS.c` 经只读核对：boot 队列串行执行，未设 boot task timeout；这是保持脚本未返回以阻挡后续串行 network/uhttpd 的**静态设计依据，不是真实 procd 运行证据**。单靠较小 `START` 或退出非零不成立；该屏障也**不阻挡任意异步配置读取者**。真实 rc.common/procd 的失败、持续失败和恢复成功路径仍须单独验收。
 
-直接保存不等于双固件、刷机回滚、救砖或掉电保护。overlay 损坏、闪存写入失败、服务重载中断及其他 root 工具同时改配置仍可能造成旧、新或部分应用状态，必须通过 Linux/procd、目标构建和 R3G v1 真机分别验收。当前文档已移除设备侧 90 秒保存流程；生产后端、前端和测试是否已经同步到直接保存合同仍需以实际源码/重跑结果确认。七项主线以及 DNS/NAT 的静态或 mock 检查不证明目标 UCI、swconfig、fw4、procd、路由、DHCP 或服务行为已通过。当前执行范围见 [VALIDATION.md](VALIDATION.md)。
+直接保存不提供刷机回滚或掉电保护。overlay 损坏、闪存写入失败、服务重载中断及其他 root 工具同时改配置均可能造成部分应用。源码中的旧版恢复路径和替身测试不能证明目标设备上的保存、启动与服务行为。验证范围见 [VALIDATION.md](VALIDATION.md)。
 
 ## 7. 资源约束与发布门槛
 
 - uhttpd 的动态请求并发设为 **2**（`max_requests`）；这不是「整机只运行两个进程」，不含 watchdog、静态连接及短时服务 worker。连接数、CGI 执行时间、外部命令输出另设上限。
-- 概览继续使用 5 秒状态轮询；实时流量页面使用横向标签，默认显示“设备实时流量”，该页每 3 秒读取一次当前状态并暂停于隐藏、离线、写入或已有请求期间，不重叠请求。设备表只显示后端明确标记为当前在线且有在线证据的设备，不把 DHCP 租约或静态/动态分类当作在线状态；没有可靠来源的日流量、在线时长显示未知，不造数据。上行/下行由相邻的真实累计计数计算为 KB/s，TCP/UDP 为当前可核实连接数。接口曲线只保留浏览器最近约 5 分钟的有界样本，不在路由器维护每 IP 历史数据库；接口计数可能重复，卸载后也可能漏计。
+- 概览和实时流量轮询间隔为 3 秒，更新时保留页面和表格滚动位置；DHCP 客户端和黑名单为 5 秒。隐藏、离线、写入或已有请求期间暂停轮询。速率按相邻累计计数计算，接口曲线仅在浏览器保留最近约 5 分钟、最多 101 个样本。接口计数可能重复，卸载后也可能漏计。
 - 高频数据直接读有限的 `/proc`、`/sys` 与固定 ubus 状态，避免管道进程和全量 conntrack 扫描。日志按需读取，自动刷新只在日志页且由用户开启。
 - 不增加 Node/Python/PHP、数据库、常驻图表服务或 Web 包管理器；`/tmp` 是 RAM，不当作无限缓存。状态轮询不能触发 UCI commit 或写 flash。
 - CI 需验证目标 ABI、musl 的 `crypt_r` 链接、JSON-C/libuci 链接、镜像 manifest 和 4 MiB kernel 限制；主机单测不能替代交叉编译。

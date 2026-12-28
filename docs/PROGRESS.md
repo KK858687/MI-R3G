@@ -2,7 +2,27 @@
 
 更新：2026-12-28。本文件用于会话压缩及后续接手；**不是发布验收证明**。
 
-> 本轮 CI 日志和修复见下节。2026-12-26 的源码包和测试记录只适用于其当时的源码快照。
+> 当前版本以紧接下方的 VenCI 集成版小节及 [验证记录](VALIDATION.md) 为准。旧源码小节保留了当时的工作状态和计划。
+
+## 2026-12-28：VenCI 集成版收尾
+
+- 集成源码在独立的 `r3g-lite-v1-ui-update-20261228`；原开发目录、三轮 CI 修复后的 75 文件干净基线和旧交付包保持原样。仅支持 R3G v1，没有提交、推送或刷写。
+- CI Tests 改为手动触发；保留固定 LEDE 和 feeds。完成功能范围内的 SmartDNS、WAN/IPv6、PPPoE、DHCP 和 VenCI UI。快捷加入即时保存，移除先确认；DNS 强制接管开启时，静态租约无例外。细节见[中文修改报告](CHANGE-REPORT.zh-CN.md)。
+- 五张最终 Demo 图已同步至 `docs/screenshots/` 并由 README 引用。Edge 四视口检查通过。Windows Node 22.17.0 全量 410 项，397 通过、0 失败、13 跳过；`app.js` 语法通过。Ubuntu 普通及 sanitizer 核心测试各通过 419 项断言，完整原生链接、459 次隔离 CGI 和 196 项 Python 均通过；专项服务结果见 [VALIDATION.md](VALIDATION.md)。
+- 用户提供的旧 CI 完整固件 `52212970481-1` 构建成功，18 个哈希匹配；仅适用于此前源码。当前目标构建与硬件验收应单列。无 R3G v1 真机、真实 PPPoE 定时触发、真实 uhttpd/TLS 或 procd 结果。
+- 源码交付收录 92 个文件，相对 75 文件基线新增 17、修改 37、删除 0。交付目录为本集成根的 `dist/`，包含 `r3g-lite-v1-venci-source-20261229.zip`、同名逐文件 manifest、SHA-256 校验文件和独立中文修改报告。源码打包不等待尚未完成的目标构建。
+
+## 历史：2026-12-28 早期 SmartDNS 与界面快照
+
+- SmartDNS 后端：CGI 初始 30 秒，认证后 DNS 保存 50 秒、单订阅刷新 85 秒（助手 75 秒），uhttpd 脚本 120 秒。固定 uhttpd 源码在请求头完整时取消 15 秒网络计时器。`r3g-ui` release 2 安装 `97-r3g-ui-cgi-timeout-v1`，只迁移带本项目标记且仍为旧 30 秒设置的已提交监听配置；运行中的 uhttpd 若重载报错会记日志，需重启方能生效。已配置项目监听的安装跳过 `95-r3g-ui` 通用默认值。
+- SmartDNS 停用或切回 UDP 后，修改过滤名单时离线整理已有缓存，保留仍被其他名单或停用订阅引用的缓存。新增回归覆盖原子替换、停用状态删除、超时后恢复规则及缓存元数据、04:00 定时条目与迁移范围。12 项 SmartDNS 源码检查通过；Windows 配置与 DNS 上游定向 Node 校验 15 通过、5 跳过、1 失败（下述 `renderDns` 旧断言）。本地 Zig 在 `version` 命令已异常退出，未完成 C 检查。新 Linux 测试待共用 VM 协调，尚无真实 uhttpd/TLS、procd、固件或 R3G v1 实机结果。
+- DNS 前端：订阅增删改及启停即时保存，删除前确认；逐条刷新根据已保存的模式判断可用性，只更新该订阅的规则数和时间。DNS 设置与手填名单分别保存，刷新及已保存规则/覆盖的删除保留无关草稿。浏览器所有 `POST dns` 为 90 秒，`POST dns.refresh` 为 130 秒；GET 保留原时限。
+- DNS 转发与覆盖新增行提供“加入列表 / 取消”，加入后随设置保存，已保存行仍需确认后即时删除。DNS 前端与行为专项 17 项、完整上游契约 11 项通过。独立 `test_toggle_contract.mjs` 提取的函数缺少 `immediateDraftClear`，DNS 两条删除契约待该测试负责人同步；实际页面脚本的两种确认删除已在前端专项验证。本次未运行生产脚本、未连接 Ubuntu VM、未验证真实设备或构建固件。
+- 概览和实时流量每 3 秒轮询；DHCP 客户端和黑名单页面的状态仍每 5 秒轮询。概览和实时流量在轮询更新时保留页面和表格滚动位置。移除了页面通用刷新按钮和状态时间戳，保留过期提示及日志等页面专用操作。DHCP 菜单默认收起；从其他页面重新进入黑名单时会重读规则。曲线最多保留 101 个采样点，覆盖 5 分钟。
+- DNS 设置和黑白名单使用横向标签页。固定端口 `6053` 只出现在读取接口，默认缓存为 `1500`。AAAA 过滤优先，保存时保留双栈优选设置；强制接管只在 SmartDNS 模式启用。早期静态分配 DNS 例外已移除。每类名单最多 4 个订阅 URL 和 64 个手填域名。旧 DNS 规则中的不受支持目标继续显示，便于修正或删除。删除已保存规则时，保留其余已保存设置和名单。
+- 静态设备行中的“立即唤醒”只提交该行的 MAC，保留手动输入及选择状态；手动表单仍校验 MAC。请求继续使用 HTTPS 和 CSRF 检查；发送失败或结果不明确时不会自动重试。
+- Edge 159 本地演示：1920×1080 下，IPv4/IPv6 流量、DHCP 客户端、IPv4/IPv6 状态路由、静态路由、DHCP 静态分配及 DNS 覆盖均无横向滚动。1366×768、390×844 和 320×700 下，需要滚动的表格在各自容器内滚动，页面没有横向溢出。使用演示和插入的测试数据检查了 39 字符及含嵌入 IPv4 的 45 字符 IPv6 地址显示；静态路由与静态租约 DNS 编辑字段的原有 39 字符输入限制保持不变。
+- Windows 完整 Node 复跑（`node tests/run.mjs`）：329 项，316 通过、0 失败、13 跳过。4 个新滚动回归均通过，覆盖概览、IPv4 和 IPv6 流量刷新以及 IPv4 流量读取失败；跳过项需要本地 shell 或已准备的 Windows Zig/json-c 工具。本轮浏览器演示和 Node 测试未连接真实路由器，未验证实机 DNS 劫持、实际唤醒或新固件构建。
 
 ## 2026-12-28：第三轮 Tests 修复
 
@@ -108,14 +128,14 @@
 - 即时操作从已读取的配置基线构造目标 payload，确认/写入后重读权威配置；失败/不确定写入只发送一次并复读，不自动重发。Wi-Fi saved-SSID removal 额外要求 `baselineClean:true`，并在确认期间复核无未保存 Wi-Fi 草稿；新建行删除确认后只改本地草稿。DHCP client static/blacklist removal、ARP quick removal、route/port mapping/DDNS 删除均按各自稳定 ID 从已读基线移除目标，不提交同页普通编辑。
 - Wi-Fi saved-pair removal 使用 **删除双频 SSID** 语义，POST 只发送 `{remove_combined:[stablePairId]}`；确认说明会删除两频 AP sections 及其凭据/安全/MAC 设置。Standalone saved AP 只发送 `{remove_interfaces:[stableIfaceId]}`；unpaired AP 和成对删除都不提交完整 `radios`/`combined` baseline。demo adapter 在内存中同步移除目标 pair 与两条 AP；静态合同通过，动态完整行为回归待本轮最终计数。
 
-## 固定决策
+## 原开发快照的固定决策（历史）
 
 - 小米 R3G 第一代，MT7621 / 128 MiB NAND / 256 MiB RAM。
 - 沿用已实现的 C99 + libuci + json-c CGI、uhttpd HTTPS、无框架静态页面。
 - LEDE 与 feeds 基线见 `config/sources.lock.json`，不能把浮动 master 叫稳定版。
 - 未执行完整 LEDE 固件构建，未连接真机，未上传 GitHub；不要提供“可以直接刷写”的结论。
 
-## 最新续作：DHCP分组、客户端与表头（优先于下方历史记录）
+## DHCP 分组、客户端与表头的原开发记录（历史）
 
 - **当前配置提交合同（覆盖旧续作记录）：** 普通表单编辑/添加仍由“保存”提交；所有配置启停按钮即时应用；已存在行删除二次确认后即时应用。即时动作只从已读取完整配置基线修改目标稳定项，不能捎带任何其它草稿；新建未保存行删除仅本地移除。成功前不显示已生效；超时不重试并要求重新读取核实。所有配置仍为直接 UCI/service apply，不创建设备侧 pending、90秒确认、`apply.confirm`/`apply.revert` 或自动回滚。Node/mock合同不证明 Linux、procd、目标服务或 R3G v1 实机行为，更不能推出安全刷写结论。
 - **验证记录边界：** `docs/VALIDATION.md` 顶部当前计数对应 direct-save 合同整合后的完整入口重跑；旧 **96/96**、118/118 等历史快照不能覆盖或冒充当前结果。静态/mock、目标链接、Linux、固件和硬件证据仍分别记录。
@@ -196,7 +216,7 @@
 - 全量语法/编码完成：**59** 文本、**6** Python、**11** 嵌入 Python、**10** JS、**7** Shell（另 **3** Dash）、**2** JSON、**2** workflow/**8** run、**6** fixture Shell、**2** PowerShell AST；**11** Markdown/**27** 本地链接路径通过。仅解析、未执行部署/工作流；记录 `build/validation/20261223T-final-gates/syntax.json`。最终 MIPS 产物及其所有输入哈希仍匹配。
 - 现有 WSL 命令只提示未安装；Docker/Podman/VM 工具未找到。无 Linux runner、无仓库授权、无硬件，后续 Linux native/sanitizer/chroot/procd/full LEDE 阻断依然存在。
 
-### 紧接着处理
+### 当时的接续清单（历史）
 
 1. 本轮可在当前 Windows 完成的收尾已完成；全部代理停止，源码、驱动、文档已审查整合，不需重复实现。
 2. 下一项需要用户提供/授权 GitHub 仓库或现成 Linux 执行环境；无此输入不能伪造 Linux native/sanitizer/chroot/procd/完整 LEDE 结果。待确认环境后按真实门槛继续，不以 mock 计数替代。
@@ -225,7 +245,7 @@
 - 主代理：完整目标链接脚本、测试入口/CI、`test_sandbox.py`、CGI 隔离用例和全部文档。
 - **历史旧测试计划（legacy，不适用当前直接保存合同）：** `tests/test_cgi.py` 扩展 Host/Origin/CSRF、非法帧、pending 全部写入冲突、FIFO、过期注入、丢失 runtime 恢复、新 LAN 认证/旧 token 拒绝、持久确认后 runtime 丢失、租约冲突及 dnsmasq 调用。**这些真实 Linux 集成用例尚未执行**；注入不是真实等 90 秒/掉电。
 
-## 交付与后续
+## 旧快照的交付与后续（历史）
 
 - 当前本地收尾状态与结果以本文件顶部及 `docs/VALIDATION.md` 为准；历史计数不沿用。
 - 用户提供 GitHub 仓库/执行 Actions 后才可得到 Linux native/sanitizer/chroot 与完整 LEDE make 证据；没有授权不发布。
