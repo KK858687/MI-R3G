@@ -1,0 +1,89 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+umask 077
+
+config=/etc/config/network
+lock=/var/lock/r3g-ui.lock
+runtime=/tmp/r3g-ui
+rollback=/etc/r3g-ui/rollback/marker.json
+stamp=/etc/r3g-ui/pppoe-redial.last
+timezone=/tmp/TZ
+
+[ "$#" -eq 0 ] || exit 2
+
+# Pinned libuci bypasses saved deltas and config overrides for absolute paths.
+# Use show for exact comparisons, including any embedded/trailing whitespace.
+matches() {
+	value=$(uci -q show "$config.wan.$1") || return 1
+	[ "$value" = "network.wan.$1='$2'" ]
+}
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+report() { logger -t r3g-pppoe-redial "$1"; }
+
+matches r3g_redial 1 || exit 0
+# r3g-ui boot recovery creates this lock before network and cron start.
+# The sticky, root-owned /var/lock protects a verified root-owned file.
+ls -ldn "$lock" 2>/dev/null | awk '
+	NR == 1 && $1 == "-rw-------" && $2 == 1 && $3 == 0 { ok = 1 }
+	END { exit !ok }' || exit 0
+exec 9< "$lock"
+flock -n -x 9 || exit 0
+if exists "$runtime/apply.json" || exists "$runtime/reboot" || exists "$rollback"; then exit 0; fi
+matches r3g_redial 1 || exit 0
+[ "$(uci -q get "$config.wan")" = interface ] || exit 0
+matches proto pppoe || exit 0
+
+# LEDE's system init removes /tmp/TZ when zoneinfo is available. In that
+# case musl uses /etc/localtime once TZ has been unset. Read the clock anew
+# every minute so changes in timezone or DST need no cron reload.
+unset TZ
+if [ -r "$timezone" ]; then
+	IFS= read -r TZ < "$timezone" || exit 0
+	export TZ
+fi
+local_now=$(date '+%Y-%m-%d %H:%M') || exit 0
+today=${local_now% *}
+matches r3g_redial_time "${local_now##* }" || exit 0
+if exists "$stamp"; then
+	[ ! -L "$stamp" ] && [ -f "$stamp" ] || exit 0
+	IFS= read -r last < "$stamp" || exit 0
+	case "$last" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) exit 0 ;; esac
+	# The date survives normal reboot and guards a repeated DST hour or a
+	# backward clock adjustment. Missed minutes are never replayed.
+	[ "$today" \> "$last" ] || exit 0
+fi
+
+# Confirm the running interface also uses PPPoE. Leave WAN alone if it is
+# already down, connecting, or was manually disabled.
+status=$(ubus -t 2 call network.interface.wan status 9>&- 2>/dev/null) || exit 0
+fields=$(jsonfilter -s "$status" -e '@.proto' -e '@.up' -e '@.autostart' 9>&- 2>/dev/null) || exit 0
+[ "$fields" = 'pppoe
+true
+true' ] || exit 0
+
+# Record the attempt before calling netifd. Only a due, active WAN writes
+# flash (normally one small write a day). If it cannot be recorded, skip.
+tmp=$(mktemp "$stamp.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+printf '%s\n' "$today" > "$tmp"
+mv -f "$tmp" "$stamp"
+
+# In the pinned netifd, "up" sets autostart during asynchronous teardown;
+# after IFPEV_DOWN the normal state transition starts PPP again. The new
+# PPP session negotiates IPv4/IPv6; dependent IPv6 aliases follow WAN and
+# ppp6-up recreates the optional dynamic wan_6. Do not cycle a separate WAN6.
+# Even after a down RPC timeout, restore autostart: it may have taken effect.
+down=0 up=0
+trap '' HUP INT TERM
+ubus -t 2 call network.interface.wan down 9>&- >/dev/null 2>&1 || down=$?
+ubus -t 2 call network.interface.wan up 9>&- >/dev/null 2>&1 || up=$?
+if [ "$down:$up" = 0:0 ]; then
+	report 'Scheduled WAN PPPoE reconnect requested'
+else
+	report 'Scheduled WAN PPPoE reconnect request failed or was unconfirmed; inspect WAN status'
+	exit 1
+fi

@@ -1,0 +1,169 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Render committed UCI configuration. The caller applies it through fw4.
+
+set -f
+export LC_ALL=C
+umask 077
+config=/etc/config
+runtime=/var/run/r3g-dns-intercept
+fragment="$runtime/rules.nft"
+
+uci_read() { uci -q -s -C /dev/null -c "$config" "$@"; }
+get() { uci_read get "$1"; }
+
+list_has() {
+	local needle="$1" item
+	shift
+	for item in "$@"; do [ "$item" = "$needle" ] && return 0; done
+	return 1
+}
+
+on() {
+	case "$1" in 1|on|true|yes|enabled) return 0 ;; *) return 1 ;; esac
+}
+
+off() {
+	case "$1" in ''|0|off|false|no|disabled) return 0 ;; *) return 1 ;; esac
+}
+
+identifier() {
+	case "$1" in ''|*[!a-zA-Z0-9_]*) return 1 ;; esac
+}
+
+safe_ifname() {
+	case "$1" in ''|lo|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
+	[ "${#1}" -le 15 ]
+}
+
+device() {
+	local net="network.$1" dev parent depth="${2:-0}"
+	[ "$depth" -lt 3 ] && [ "$(get "$net")" = interface ] || return 1
+	if [ "$(get "$net.type")" = bridge ]; then
+		dev="br-$1"
+	else
+		dev=$(get "$net.device") || dev=$(get "$net.ifname") || return 1
+	fi
+	case "$dev" in
+		@*) parent=${dev#@}
+			identifier "$parent" && device "$parent" "$((depth + 1))"
+			return ;;
+	esac
+	safe_ifname "$dev" && printf '%s\n' "$dev"
+}
+
+err() { printf 'r3g-dns-intercept: %s\n' "$*" >&2; return 1; }
+
+# uci -X emits native section names. Every result is checked with uci get
+# before use; stored values are never sourced or evaluated as shell syntax.
+sections() {
+	printf '%s\n' "$1" | sed -n "s/^$2\.\([A-Za-z0-9_][A-Za-z0-9_]*\)=$3\$/\1/p"
+}
+
+committed() {
+	local changes
+	changes=$(uci_read changes "$1") && [ -z "$changes" ]
+}
+
+render() {
+	local network smart firewall dnsmasq='@dnsmasq[0]' resolver zones zone name nets net dev lan lan2= match_lan=0 value bind
+	if get 'dhcp.@dnsmasq[1]' >/dev/null; then err 'expected one dnsmasq instance'; return 1; fi
+	[ "$(get "dhcp.$dnsmasq.server")" = '127.0.0.1#6053' ] &&
+	on "$(get "dhcp.$dnsmasq.noresolv")" || { err 'dnsmasq is not configured for SmartDNS'; return 1; }
+	case "$(get "dhcp.$dnsmasq.port")" in ''|53) ;; *) err 'dnsmasq must listen on port 53'; return 1 ;; esac
+	for bind in listen_address interface notinterface; do
+		[ -z "$(get "dhcp.$dnsmasq.$bind")" ] || { err 'custom dnsmasq listen restrictions'; return 1; }
+	done
+	off "$(get "dhcp.$dnsmasq.disabled")" || { err 'dnsmasq is disabled'; return 1; }
+
+	smart=$(uci_read -X show smartdns) && committed smartdns || { err 'cannot read committed SmartDNS settings'; return 1; }
+	resolver=$(sections "$smart" smartdns smartdns)
+	identifier "$resolver" && [ "$(get "smartdns.$resolver")" = smartdns ] &&
+	on "$(get "smartdns.$resolver.enabled")" && [ "$(get "smartdns.$resolver.port")" = 6053 ] &&
+	off "$(get "smartdns.$resolver.auto_set_dnsmasq")" || { err 'missing managed SmartDNS listener configuration'; return 1; }
+
+	network=$(uci_read -X show network) && committed network || { err 'cannot read committed network settings'; return 1; }
+	[ "$(get network.lan.proto)" = static ] && off "$(get network.lan.disabled)" &&
+	lan=$(device lan) || { err 'no managed LAN device'; return 1; }
+	firewall=$(uci_read -X show firewall) && committed firewall || { err 'cannot read committed firewall settings'; return 1; }
+	zones=$(sections "$firewall" firewall zone)
+	for zone in $zones; do
+		[ "$(get "firewall.$zone")" = zone ] || continue
+		value=$(get "firewall.$zone.enabled")
+		[ -z "$value" ] || on "$value" || { off "$value" && continue; err 'invalid zone enable setting'; return 1; }
+		name=$(get "firewall.$zone.name")
+		nets=$(get "firewall.$zone.network")
+		# Device/subnet selectors can overlap the managed LAN independently of
+		# their named logical networks. Decline those custom configurations.
+		for bind in device subnet; do
+			[ -z "$(get "firewall.$zone.$bind")" ] || { err 'custom firewall zone selectors'; return 1; }
+		done
+		if [ "$name" = lan ]; then
+			case "$(get "firewall.$zone.input")" in ACCEPT|accept) ;; *) err 'LAN firewall must allow input to dnsmasq'; return 1 ;; esac
+			[ "$match_lan" -eq 0 ] && list_has lan $nets || { err 'ambiguous LAN firewall zone'; return 1; }
+			match_lan=1
+			for net in $nets; do
+				case "$net" in
+					lan) ;;
+					r3g_lan2)
+						[ "$(get network.r3g_lan2.proto)" = static ] && off "$(get network.r3g_lan2.disabled)" &&
+						lan2=$(device r3g_lan2) || { err 'no dedicated LAN2 device'; return 1; } ;;
+					*) err 'unexpected network in LAN firewall zone'; return 1 ;;
+				esac
+			done
+		else
+			for net in $nets; do
+				identifier "$net" || { err 'unsupported firewall network binding'; return 1; }
+				case "$net" in lan|r3g_lan2) err 'managed LAN also belongs to a non-LAN zone'; return 1 ;; esac
+			done
+		fi
+	done
+	[ "$match_lan" -eq 1 ] && [ "$lan" != "$lan2" ] || { err 'no unique managed LAN devices'; return 1; }
+	for net in $(sections "$network" network interface); do
+		case "$net" in lan) continue ;; r3g_lan2) [ -z "$lan2" ] || continue ;; esac
+		dev=$(device "$net") || continue
+		[ "$dev" != "$lan" ] && [ "$dev" != "$lan2" ] || { err 'managed LAN overlaps another interface'; return 1; }
+	done
+
+	printf 'chain r3g_dns_prerouting {\n\ttype nat hook prerouting priority -101; policy accept;\n' || return 1
+	for dev in "$lan" "$lan2"; do
+		[ -n "$dev" ] || continue
+		printf '\tiifname "%s" meta l4proto { tcp, udp } th dport 53 jump r3g_dns_redirect\n' "$dev" || return 1
+	done
+	# A client-selected resolver need not be routable. Preserve local and
+	# group traffic; dnsmasq on :53 forwards to the configured SmartDNS mode.
+	printf '}\nchain r3g_dns_redirect {\n' || return 1
+	printf '\tmeta l4proto { tcp, udp } fib daddr . mark . iif type != { local, broadcast, multicast, anycast } counter redirect to :53\n}\n'
+}
+
+[ "$#" -eq 0 ] || exit 2
+
+if [ ! -e "$config/dhcp" ] && [ ! -L "$config/dhcp" ]; then
+	rm -f "$fragment"
+	exit $?
+fi
+if ! committed dhcp; then
+	rm -f "$fragment"
+	err 'cannot read committed DHCP settings'
+	exit 1
+fi
+case "$(get 'dhcp.@dnsmasq[0].r3g_dns_intercept')" in
+	1) ;;
+	''|0) rm -f "$fragment"; exit $? ;;
+	*) rm -f "$fragment"; err 'invalid interception setting'; exit 1 ;;
+esac
+
+# Withdraw stale input on any failed publication. fw4 still needs a reload to
+# retire rules already in the kernel. The caller also handles forced timeouts.
+published=0
+tmp=
+cleanup() {
+	[ -z "$tmp" ] || rm -f "$tmp"
+	[ "$published" -eq 1 ] || rm -f "$fragment"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+[ ! -L "$runtime" ] && mkdir -p "$runtime" || exit 1
+tmp=$(mktemp "$runtime/.rules.XXXXXX") || exit 1
+render > "$tmp" && mv -f "$tmp" "$fragment" || exit 1
+published=1

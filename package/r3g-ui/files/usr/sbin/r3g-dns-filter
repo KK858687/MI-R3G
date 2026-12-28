@@ -1,0 +1,450 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# apply: called with the R3G CGI lock held; no network or service action.
+# refresh/refresh-one: called without the CGI lock; publish and restart SmartDNS.
+# status: category<TAB>URL<TAB>unique domain count<TAB>last success epoch (seconds).
+# One row per configured category/URL with known metadata, including disabled
+# sources. An exact URL shares its download and cache across both categories.
+# Exit: 0 success, 2 usage, 3 busy, 4 unavailable source, 5 fetch/parse failure,
+# 1 other failure (including invalid settings, stale refresh, or restart).
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+config_dir=/etc/smartdns
+lock_dir=/var/lock
+scratch_dir=/tmp
+runtime_dir=/tmp/r3g-ui
+rollback_dir=/etc/r3g-ui/rollback
+service=/etc/init.d/smartdns
+ca_bundle=/etc/ssl/certs/ca-certificates.crt
+export PATH LC_ALL=C
+umask 077
+
+case "${1:-}:$#" in
+    apply:1|refresh:1|status:1|refresh-one:3) mode=$1 ;;
+    *) printf '%s\n' 'usage: r3g-dns-filter {apply|refresh|status|refresh-one blacklist|whitelist URL}' >&2; exit 2 ;;
+esac
+updating=0
+case "$mode" in refresh|refresh-one) updating=1 ;; esac
+if [ "$mode" = refresh-one ]; then
+    case "$2" in blacklist) selection=BU ;; whitelist) selection=WU ;; *) exit 2 ;; esac
+    selected_url=$3
+fi
+
+fail() { printf 'r3g-dns-filter: %s\n' "$1" >&2; exit "${2:-1}"; }
+regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+prepare_lock() {
+    # LEDE boot creates /var/lock with mode 1777. In a sticky directory an
+    # unprivileged user cannot replace an existing root-owned lock. BusyBox
+    # provides numeric ls output here but the stat applet is not selected.
+    ls -ldn "$lock_dir" | awk -v uid="$uid" '
+        NR == 1 && $3 == uid && ($1 == "drwxrwxrwt" || $1 ~ /^drwx.-..-.$/) { ok = 1 }
+        END { exit !ok }' || return 1
+    if ! exists "$1"; then
+        # Create with no replacement, even when racing the CGI on first use.
+        temp_lock=$(mktemp "$lock_dir/.r3g-lock.XXXXXX") || return 1
+        ln -T "$temp_lock" "$1" 2>/dev/null || :
+        rm -f "$temp_lock" || return 1
+    fi
+    ls -ldn "$1" | awk -v uid="$uid" '
+        NR == 1 && $1 == "-rw-------" && $2 == 1 && $3 == uid { ok = 1 }
+        END { exit !ok }'
+}
+configuration=$config_dir/r3g-filter.conf
+work=$(mktemp -d "$scratch_dir/r3g-dns-filter.XXXXXX") || fail 'cannot create work directory'
+stage=
+backup=
+undo=0
+cleanup() {
+    if [ "$undo" -eq 1 ]; then
+        if [ -n "$backup" ]; then
+            if mv -f "$backup" "$configuration"; then
+                printf '%s\n' 'r3g-dns-filter: previous include restored' >&2
+            else
+                printf '%s\n' "r3g-dns-filter: previous include could not be restored; backup retained at $backup" >&2
+            fi
+            backup=
+        elif ! rm -f "$configuration"; then
+            printf '%s\n' 'r3g-dns-filter: new include could not be removed' >&2
+        fi
+    fi
+    [ -z "$stage" ] || rm -f "$stage"
+    [ -z "$backup" ] || rm -f "$backup"
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+section='/etc/config/smartdns.@smartdns[0]'
+source_bytes=1048576
+config_bytes=4194304
+
+# No shell evaluation of UCI output. Only project-owned options are consumed.
+domain_awk='
+function dnsname(s,    a,n,i) {
+    if (length(s) > 253 || s !~ /^[A-Za-z0-9.-]+$/ || s ~ /^[0-9.]+$/) return 0
+    n = split(s, a, /[.]/)
+    for (i = 1; i <= n; i++)
+        if (!length(a[i]) || length(a[i]) > 63 || a[i] ~ /^-|-$|[^A-Za-z0-9-]/) return 0
+    return 1
+}
+'
+
+settings() {
+    # An absolute package path bypasses libuci's confdir overlays and deltas.
+    uci -q show "$section" > "$work/uci" || return 1
+    awk "$domain_awk"'
+    function source_url(url,    host,path,tmp,parts) {
+        if (length(url) > 512 || url !~ /^https:\/\// || index(url, sprintf("%c", 92))) return 0
+        tmp = substr(url, 9)
+        split(tmp, parts, /[\/?]/)
+        host = tolower(parts[1]); path = substr(tmp, length(host) + 1)
+        if (!dnsname(host) || host !~ /[.]/ || host !~ /[.][a-z][a-z0-9-]*$/ ||
+            host ~ /(^|[.])(localhost|local|lan|internal|onion|intranet|test|invalid)$/ ||
+            host ~ /(^|[.])home[.]arpa$/) return 0
+        if (path ~ /[^A-Za-z0-9._~!$&()*+;=:%@\/?-]/) return 0
+        gsub(/%[A-Fa-f0-9][A-Fa-f0-9]/, "", path)
+        return path !~ /%/
+    }
+    BEGIN {
+        q = sprintf("%c", 39)
+        keys["r3g_blacklist_urls"] = "BU"; keys["r3g_whitelist_urls"] = "WU"
+        keys["r3g_blacklist_disabled_urls"] = "BX"; keys["r3g_whitelist_disabled_urls"] = "WX"
+        keys["r3g_blacklist_domains"] = "BD"; keys["r3g_whitelist_domains"] = "WD"
+    }
+    NR == 1 {
+        if ($0 !~ /^smartdns[.]([A-Za-z0-9_]+|@smartdns\[0\])=smartdns$/) exit 1
+        prefix = substr($0, 1, index($0, "=") - 1) "."
+        next
+    }
+    index($0, prefix) == 1 {
+        p = index($0, "="); if (!p) next
+        key = substr($0, length(prefix) + 1, p - length(prefix) - 1)
+        if (key != "enabled" && key != "force_aaaa_soa" && !(key in keys)) next
+        if (seen[key]++ || length($0) > 16896) exit 1
+        data = substr($0, p + 1)
+        if (substr(data, 1, 1) != q || substr(data, length(data), 1) != q) exit 1
+        count = split(substr(data, 2, length(data) - 2), values, q " " q)
+        if (key == "enabled" || key == "force_aaaa_soa") {
+            if (count != 1 || values[1] !~ /^(0|1|true|false|yes|no|on|off)$/) exit 1
+            print key "\t" (values[1] ~ /^(1|true|yes|on)$/ ? 1 : 0)
+            next
+        }
+        category = substr(keys[key], 1, 1)
+        url = substr(keys[key], 2) != "D"
+        if (!count || (url ? (url_count[category] += count) > 4 : count > 64)) exit 1
+        for (i = 1; i <= count; i++) {
+            if (url ? !source_url(values[i]) : !dnsname(values[i])) exit 1
+            print keys[key] "\t" (url ? values[i] : tolower(values[i]))
+        }
+    }
+    END { if (!("enabled" in seen)) exit 1 }
+    ' "$work/uci" > "$1"
+}
+
+resolve_public() {
+    host=$1
+    if timeout -k 1 5 nslookup -type=A "$host." > "$work/lookup" 2>/dev/null; then
+        :
+    else
+        status=$?
+        case "$status" in 124|137|143) return 28 ;; *) return 1 ;; esac
+    fi
+    # BusyBox prints the resolver address before the first answer Name line.
+    # Reject the whole answer if any returned A record is non-public.
+    awk '
+    function public(ip,    a,n,i) {
+        n = split(ip, a, /[.]/)
+        if (n != 4) return 0
+        for (i = 1; i <= 4; i++)
+            if (a[i] !~ /^(0|[1-9][0-9]*)$/ || a[i] > 255) return 0
+        if (a[1] == 0 || a[1] == 10 || a[1] == 127 || a[1] >= 224 ||
+            (a[1] == 100 && a[2] >= 64 && a[2] <= 127) ||
+            (a[1] == 169 && a[2] == 254) ||
+            (a[1] == 172 && a[2] >= 16 && a[2] <= 31) ||
+            (a[1] == 192 && (a[2] == 168 || a[2] == 0 ||
+                             (a[2] == 88 && a[3] == 99))) ||
+            (a[1] == 198 && (a[2] == 18 || a[2] == 19 || (a[2] == 51 && a[3] == 100))) ||
+            (a[1] == 203 && a[2] == 0 && a[3] == 113)) return 0
+        return 1
+    }
+    /^Name:[ \t]/ { answer = 1; next }
+    answer && /^Address([ \t][0-9]+)?:[ \t]/ {
+        ip = ($1 == "Address:" ? $2 : $3)
+        if (!public(ip) || ++n > 16) { bad = 1; exit }
+        if (n == 1) first = ip
+    }
+    END { if (bad || !n) exit 1; print first }
+    ' "$work/lookup"
+}
+
+# Pinned address plus normal hostname and certificate validation. Require the
+# address to use an IPv4 default route (reject local, directly attached LAN,
+# and more-specific routes over an unexpected interface/gateway).
+internet_route() {
+    ip -4 route get "$1" > "$work/route" 2>/dev/null &&
+        ip -4 route show default > "$work/default" 2>/dev/null || return 1
+    awk -v ip="$1" '
+    function hop(    i,dev,via) {
+        for (i = 2; i < NF; i++) {
+            if ($i == "dev") dev = $(i+1)
+            if ($i == "via") via = $(i+1)
+        }
+        return dev != "" && dev != "lo" ? dev "/" via : ""
+    }
+    NR == FNR { if (FNR == 1 && $1 == ip) route = hop(); next }
+    $1 == "default" && route != "" && hop() == route { ok = 1 }
+    END { exit !ok }
+    ' "$work/route" "$work/default"
+}
+
+fetch_once() {
+    host=${1#https://}; host=${host%%[/?]*}
+    # The URL parser above excludes addresses, credentials and explicit ports.
+    address=$(resolve_public "$host") || return "$?"
+    internet_route "$address" || return 1
+    # curl >= 8.4 enforces --max-filesize even without Content-Length.
+    code=$(curl -q --silent --fail --globoff --ipv4 --proto '=https' \
+        --noproxy '*' --proxy '' --no-location --max-redirs 0 --cacert "$ca_bundle" \
+        --connect-timeout 4 --max-time 12 --max-filesize "$source_bytes" \
+        --resolve "$host:443:$address" --output "$work/body" \
+        --write-out '%{http_code}' --url "$1") || return "$?"
+    [ "$code" = 200 ] || return 1
+}
+
+fetch_source() {
+    if ! rm -f "$work/body"; then return 1; fi
+    if fetch_once "$1"; then return 0; else status=$?; fi
+    # Only retry a read-only timeout, once, with a cancellable delay.
+    [ "$status" -eq 28 ] || return 1
+    sleep 1
+    rm -f "$work/body" && fetch_once "$1"
+}
+
+within() {
+    bytes=$(wc -c < "$1") && [ "$bytes" -le "$2" ]
+}
+
+source_records() {
+    [ -f "$work/body" ] && within "$work/body" "$source_bytes" || return 1
+    tr -d '\011\012\015\040-\176' < "$work/body" > "$work/badbytes" &&
+        [ ! -s "$work/badbytes" ] || return 1
+    awk -v id="$1" -v count_file="$work/count" "$domain_awk"'
+    NR > 12288 || length($0) > 512 { exit 1 }
+    {
+        sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "")
+        if ($0 == "" || $0 ~ /^#/) next
+        sub(/[.]$/, "")
+        if (!dnsname($0) || ++count > 8192) exit 1
+        d = tolower($0)
+        if (!seen[d]++) { print id "\tD\t" d; unique++ }
+    }
+    END { print unique + 0 > count_file }
+    ' "$work/body" || return 1
+    epoch=$(date +%s) && count=$(cat "$work/count") || return 1
+    case "$epoch" in ''|0*|*[!0-9]*) return 1 ;; esac
+    [ "${#epoch}" -le 12 ] || return 1
+    printf '%s\tM\t%s\t%s\n' "$1" "$count" "$epoch"
+}
+
+prepare_settings() {
+    : > "$work/rules" && : > "$work/memberships" && : > "$work/source_urls" || return 1
+    tab=$(printf '\t')
+    # SmartDNS 47.1 exempts /- from global AAAA suppression too. Limit the
+    # exception to A when force_aaaa_soa is active. Missing means off.
+    exception=-
+    while IFS="$tab" read -r kind value; do
+        case "$kind" in
+            force_aaaa_soa) if [ "$value" = 1 ]; then exception=-4; fi ;;
+            ?U|?X)
+                id=$(printf '%s' "$value" | sha256sum) || return 1
+                id=${id%% *}
+                printf '%s\t%s\t%s\n' "$id" "$kind" "$value" >> "$work/memberships" || return 1
+                case "$kind" in ?X) continue ;; esac
+                printf '%s\t%s\n' "$kind" "$id" >> "$work/rules" || return 1
+                if [ "$mode" != refresh-one ] || { [ "$kind" = "$selection" ] && [ "$value" = "$selected_url" ]; }; then
+                    printf '%s\t%s\n' "$id" "$value" >> "$work/source_urls" || return 1
+                fi
+                ;;
+            ?D) printf '%s\t%s\n' "$kind" "$value" >> "$work/rules" || return 1 ;;
+        esac
+    done < "$work/settings"
+    sort -u "$work/source_urls" > "$work/sources"
+}
+
+safe_include() {
+    [ -d "$config_dir" ] && [ ! -L "$config_dir" ] && regular_or_absent "$configuration"
+}
+
+read_cache() {
+    safe_include || return 1
+    : > "$work/old_cache" || return 1
+    [ -f "$configuration" ] || return 0
+    # Read at most the limit plus one byte from a single open of the include.
+    # A concurrent atomic rename cannot split the metadata and domain records.
+    head -c "$((config_bytes + 1))" "$configuration" > "$work/previous" &&
+        within "$work/previous" "$config_bytes" || return 1
+    awk "$domain_awk"'
+    function hash(id) { return length(id) == 64 && id !~ /[^0-9a-f]/ }
+    /^# r3g-cache / {
+        if (NF != 4 || !hash($3) || !dnsname($4) || ++total > 20000 ||
+            ++domains[$3] > 8192 || seen[$3, $4]++) { bad = 1; exit }
+        print $3 "\tD\t" $4
+    }
+    /^# r3g-meta / {
+        if (NF != 5 || !hash($3) || $3 in counts || ++rows > 8 ||
+            $4 !~ /^(0|[1-9][0-9]*)$/ || $4 > 8192 ||
+            $5 !~ /^[1-9][0-9]*$/ || length($5) > 12) { bad = 1; exit }
+        counts[$3] = $4
+        print $3 "\tM\t" $4 "\t" $5
+    }
+    END {
+        if (bad) exit 1
+        for (id in counts) if (counts[id] + 0 != domains[id] + 0) exit 1
+    }
+    ' "$work/previous" > "$work/old_cache"
+}
+
+show_status() {
+    awk -F '\t' -v cache="$work/old_cache" '
+    BEGIN {
+        while ((rc = (getline line < cache)) > 0) {
+            split(line, field, "\t")
+            if (field[2] == "M") meta[field[1]] = field[3] "\t" field[4]
+        }
+        if (rc < 0) exit 1
+    }
+    {
+        category = (substr($2, 1, 1) == "B" ? "blacklist" : "whitelist")
+        if (($1 in meta) && !seen[category, $1]++) print category "\t" $3 "\t" meta[$1]
+    }
+    ' "$work/memberships"
+}
+
+merge_cache() {
+    # Replace both kinds of records for downloaded URLs; preserve all other
+    # configured URLs, including disabled ones. Prune a URL once it is deleted
+    # from both categories.
+    awk -F '\t' -v members="$work/memberships" -v downloads="$work/sources" '
+    BEGIN {
+        while ((rc = (getline line < members)) > 0) { split(line, field, "\t"); keep[field[1]] = 1 }
+        if (rc < 0) exit 1
+        while ((rc = (getline line < downloads)) > 0) { split(line, field, "\t"); replaced[field[1]] = 1 }
+        if (rc < 0) exit 1
+    }
+    ($1 in keep) && !($1 in replaced)
+    ' "$work/old_cache" > "$work/cache" && cat "$work/fresh" >> "$work/cache"
+}
+
+render() {
+    # Cache entries are comments in the same file as the rules. A single atomic
+    # rename commits both. Store URL hashes, never URL credentials/query strings.
+    awk -F '\t' -v cache="$1" -v exception="$exception" '
+    function ancestor(d, map, inclusive,    p) {
+        if (inclusive && (d in map)) return 1
+        while (p = index(d, ".")) {
+            d = substr(d, p + 1)
+            if (d in map) return 1
+        }
+        return 0
+    }
+    {
+        if ($1 == "BU") bu[$2] = 1
+        if ($1 == "WU") wu[$2] = 1
+        if ($1 == "BD") black[$2] = 1
+        if ($1 == "WD") white[$2] = 1
+    }
+    END {
+        while ((rc = (getline line < cache)) > 0) {
+            split(line, field, "\t"); id = field[1]
+            if (field[2] == "M") {
+                print "# r3g-meta " id " " field[3] " " field[4]
+                continue
+            }
+            d = field[3]
+            if (++total > 20000) exit 1
+            if (id in bu) black[d] = 1
+            if (id in wu) white[d] = 1
+            print "# r3g-cache " id " " d
+        }
+        if (rc < 0) exit 1
+        for (d in black) if (!ancestor(d, white, 1)) surviving[d] = 1
+        for (d in surviving) if (!ancestor(d, surviving, 0)) print "address /" d "/#"
+        for (d in white)
+            if (ancestor(d, surviving, 0) && !ancestor(d, white, 0)) print "address /" d "/" exception
+    }
+    ' "$work/rules" > "$work/generated" || return 1
+    sort -u "$work/generated" > "$work/sorted" || return 1
+    {
+        printf '%s\n' '# R3G Lite SmartDNS filter; generated file.' && cat "$work/sorted"
+    } > "$work/candidate" && within "$work/candidate" "$config_bytes"
+}
+
+enabled() { grep -q "^enabled$(printf '\t')1\$" "$1"; }
+
+if [ "$updating" -eq 1 ]; then
+    # One downloader at a time; CGI apply remains available during downloads.
+    uid=$(id -u) && prepare_lock "$lock_dir/r3g-dns-filter.lock" ||
+         fail 'unsafe lock path'
+    exec 8< "$lock_dir/r3g-dns-filter.lock"
+    flock -n -x 8 || fail 'refresh already running' 3
+fi
+
+settings "$work/settings" || fail 'cannot read valid SmartDNS settings'
+if [ "$updating" -eq 1 ] && ! enabled "$work/settings"; then
+    [ "$mode" != refresh ] || exit 0
+    fail 'SmartDNS is disabled' 4
+fi
+prepare_settings || fail 'cannot prepare source settings'
+: > "$work/fresh"
+if [ "$mode" = status ]; then
+    read_cache && show_status || fail 'cannot read valid SmartDNS cache'
+    exit 0
+fi
+if [ "$updating" -eq 1 ]; then
+    if [ "$mode" = refresh-one ]; then
+        [ -s "$work/sources" ] || fail 'source is not enabled in the requested list' 4
+    fi
+    [ -s "$work/rules" ] || exit 0
+    while IFS="$tab" read -r source_id url; do
+        fetch_source "$url" 8>&- || fail 'source download failed; previous rules retained' 5
+        source_records "$source_id" >> "$work/fresh" || fail 'invalid source or timestamp; previous rules retained' 5
+    done < "$work/sources"
+    prepare_lock "$lock_dir/r3g-ui.lock" || fail 'unsafe lock path'
+    exec 9< "$lock_dir/r3g-ui.lock"
+    flock -n -x 9 || fail 'configuration is busy; previous rules retained' 3
+    if exists "$runtime_dir/apply.json" || exists "$runtime_dir/reboot" ||
+        exists "$rollback_dir/marker.json"; then
+        fail 'configuration apply or reboot is pending; previous rules retained'
+    fi
+    settings "$work/current" && enabled "$work/current" && cmp -s "$work/settings" "$work/current" ||
+        fail 'settings changed during refresh; previous rules retained'
+    [ -x "$service" ] || fail 'SmartDNS init script is unavailable'
+fi
+
+# Use the include currently committed under the CGI lock. An ordinary apply
+# may have republished it while this process was fetching subscriptions.
+# On offline apply, no URL is replaced; the download list must be empty.
+if [ "$updating" -eq 0 ]; then : > "$work/sources"; fi
+read_cache || fail 'cannot read valid SmartDNS cache'
+merge_cache && render "$work/cache" || fail 'cannot render bounded SmartDNS rules'
+
+safe_include || fail 'unsafe SmartDNS include path'
+if [ ! -f "$configuration" ] || ! cmp -s "$work/candidate" "$configuration"; then
+    stage=$(mktemp "$config_dir/.r3g-filter.XXXXXX") || fail 'cannot stage include'
+    cat "$work/candidate" > "$stage" || fail 'cannot write include'
+    if [ "$updating" -eq 1 ] && [ -f "$configuration" ]; then
+        backup=$(mktemp "$config_dir/.r3g-filter-backup.XXXXXX") || fail 'cannot stage previous include'
+        cat "$work/previous" > "$backup" || fail 'cannot back up previous include'
+    fi
+    if [ "$updating" -eq 1 ]; then undo=1; fi
+    mv -f "$stage" "$configuration" || fail 'cannot install generated include'
+    stage=
+fi
+
+if [ "$updating" -eq 1 ]; then
+    # The scheduled restart also applies to unchanged and custom-only lists.
+    # Close inherited lock descriptors for the init script and its children.
+    # procd reports synchronous submission errors; this is not a DNS health check.
+    timeout -k 2 20 "$service" restart 8>&- 9>&- >&2 || fail 'SmartDNS restart failed'
+    undo=0
+fi
