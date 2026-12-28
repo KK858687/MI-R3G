@@ -559,7 +559,7 @@ def self_test():
         (build / "files/test-defaults").write_text("# synthetic overlay\n")
         seed = POLICY.parse_config(project / "config/r3g.config")
         config = {**seed, **POLICY.REQUIRED_FLAGS,
-                  **{"CONFIG_PACKAGE_" + name: "y" for name in POLICY.REQUIRED_PACKAGES}}
+                  **{"CONFIG_PACKAGE_" + name: "y" for name in POLICY.REQUIRED_CONFIG_PACKAGES}}
         (build / ".config").write_bytes("".join(
             f"# {key} is not set\n" if value == "n" else f"{key}={value}\n"
             for key, value in sorted(config.items())).encode())
@@ -628,7 +628,7 @@ def self_test():
                                 "supported_devices": ["xiaomi,mi-router-3g"], "images": image_entries}}}
         (target / "profiles.json").write_text(json.dumps(profiles))
         status_lines, manifest_lines = [], []
-        for name in sorted(selected):
+        for name in sorted(selected | POLICY.IMPLICIT_PACKAGES):
             abi_name = name + "12345" if name in {"libubus", "libjson-c"} else name
             version = "6.18.68-1-test" if name == "kernel" else "1-test"
             abi_field = "ABIVersion: 12345\n" if abi_name != name else ""
@@ -692,7 +692,7 @@ def self_test():
             installed_manifest = parse_manifest(target / "openwrt-ramips-mt7621.manifest")
             installed_status = parse_status(status_path)
             assert POLICY.ALLOWED_PINNED_DDNS_PACKAGES <= check_installed(installed_manifest, installed_status)
-            for name in sorted(POLICY.ALLOWED_PINNED_DDNS_PACKAGES):
+            for name in sorted(POLICY.ALLOWED_PINNED_DDNS_PACKAGES | POLICY.IMPLICIT_PACKAGES):
                 missing_manifest, missing_status = dict(installed_manifest), dict(installed_status)
                 del missing_manifest[name]
                 del missing_status[name]

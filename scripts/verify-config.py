@@ -38,7 +38,7 @@ ddns-scripts ddns-scripts-services ddns-scripts-cloudflare ddns-scripts-dnspod
 curl libcurl
 """.split())
 PLATFORM_PACKAGES = set("""
-kernel procd ubus ubusd libubus libubox libuci libjson-c logd jsonfilter
+procd ubus ubusd libubus libubox libuci libjson-c logd jsonfilter
 fwtool ubi-utils uboot-envtools swconfig kmod-mt753x-switch kmod-mt7603
 kmod-mt76x2 kmod-mt76-core kmod-mac80211 kmod-cfg80211 iw wireless-regdb
 hostapd-common wpad-openssl kmod-usb3 kmod-usb-ledtrig-usbport
@@ -46,7 +46,17 @@ kmod-leds-gpio kmod-gpio-button-hotplug kmod-nft-offload nftables-json
 r3g-ui uhttpd libustream-openssl libopenssl openssl-util ca-bundle
 uclient-fetch urandom-seed urngd
 """.split())
-REQUIRED_PACKAGES = USER_PACKAGES | PLATFORM_PACKAGES
+# The pinned package/kernel/linux/Makefile builds this virtual OPKG package
+# unconditionally and omits it from DUMP=1. It has no package Kconfig symbol.
+IMPLICIT_PACKAGES = {"kernel"}
+REQUIRED_CONFIG_PACKAGES = USER_PACKAGES | PLATFORM_PACKAGES
+REQUIRED_PACKAGES = REQUIRED_CONFIG_PACKAGES | IMPLICIT_PACKAGES
+# These two pinned recipes publish the same name. Neither driver is used by
+# the R3G v1; keep that symbol disabled and reject all other duplicate sources.
+DUPLICATE_PACKAGE_SOURCES = {"kmod-dsa-rtl837x": {
+    "package/kernel/rtl837x/Makefile", "package/kernel/rtl837x-dsa/Makefile",
+}}
+PACKAGE_NAME = re.compile(r"[A-Za-z0-9_+.-]+")
 FEED_PACKAGES = {
     "smartdns", "ddns-scripts", "ddns-scripts-services",
     "ddns-scripts-cloudflare", "ddns-scripts-dnspod", "curl", "libcurl",
@@ -113,7 +123,7 @@ UNSET = re.compile(r"^# (CONFIG_[A-Za-z0-9_+.-]+) is not set$")
 
 def forbidden_package(name):
     """Shared DDNS allowlist and blocked-package policy for all build gates."""
-    return name in BLOCKED_PACKAGES or name == "firewall" or (
+    return name in BLOCKED_PACKAGES or name in DUPLICATE_PACKAGE_SOURCES or name == "firewall" or (
         name not in ALLOWED_PINNED_DDNS_PACKAGES and bool(FORBIDDEN.match(name)))
 
 
@@ -225,26 +235,42 @@ def load_lock(path):
 
 
 def parse_packageinfo(path):
-    """Ignore source-level sections and description continuations deliberately."""
-    packages, current, description = {}, None, False
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        # Descriptions are unstructured text in dumpinfo and can contain strings
-        # such as "Depends:" or "Repository:". Only @@ ends that section.
-        if line == "@@" or line.startswith("Source-Makefile:"):
-            current, description = None, False
-        elif description:
+    """Read ASCII machine fields; LEDE dumps untranslated recipe prose as bytes."""
+    packages, seen, current, source = {}, {}, None, ""
+    in_prose = False
+    fields = {b"Depends": "Depends", b"Provides": "Provides", b"Repository": "Repository"}
+    for raw in Path(path).read_bytes().split(b"\n"):
+        line = raw.rstrip(b"\r")
+        if line == b"@@":
+            current, in_prose = None, False
             continue
-        elif line.startswith("Package: "):
+        if in_prose:
+            continue
+        key, sep, value = line.partition(b":")
+        if not sep:
+            continue
+        if key == b"Source-Makefile":
+            source, current = value.strip().decode("ascii"), None
+        elif key == b"Package":
+            name = value.strip().decode("ascii")
+            if not PACKAGE_NAME.fullmatch(name):
+                raise ValueError(f"invalid package name in metadata: {name!r}")
             current = {}
-            name = line.partition(": ")[2].strip()
-            if name in packages:
+            prior = seen.setdefault(name, set())
+            if prior and (source in prior or prior | {source} != DUPLICATE_PACKAGE_SOURCES.get(name)):
                 raise ValueError(f"duplicate package metadata: {name}")
-            packages[name] = current
-        elif current is not None and line.startswith("Description:"):
-            description = True
-        elif current is not None and re.match(r"^[A-Za-z][A-Za-z/-]*:", line):
-            key, _, value = line.partition(":")
-            current[key] = value.strip()
+            prior.add(source)
+            packages.setdefault(name, current)
+        elif key == b"Config" or (key == b"Description" and current is not None):
+            in_prose = True
+        elif current is not None and key in fields:
+            field = fields[key]
+            if field in current:
+                raise ValueError(f"duplicate {field} field in package metadata: {name}")
+            try:
+                current[field] = value.strip().decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"invalid ASCII metadata for {name}: {field}") from exc
     if not packages:
         raise ValueError(f"empty package metadata: {path}")
     return packages
@@ -302,7 +328,7 @@ def condition_value(expression, config):
 def audit_dependencies(config, packages):
     selected = {k[len("CONFIG_PACKAGE_"):] for k, v in config.items()
                 if k.startswith("CONFIG_PACKAGE_") and v == "y"}
-    available = set(selected)
+    available = selected | IMPLICIT_PACKAGES
     for name in selected:
         for provide in packages.get(name, {}).get("Provides", "").split():
             available.add(provide.lstrip("@"))
@@ -320,7 +346,7 @@ def audit_dependencies(config, packages):
                 condition, token = token.rsplit(":", 1)
                 if not condition_value(condition, config):
                     continue
-            if not re.fullmatch(r"[A-Za-z0-9_+.-]+", token):
+            if not PACKAGE_NAME.fullmatch(token):
                 raise ValueError(f"unsupported runtime dependency {name}: {token}")
             declared.add(token)
             checked += 1
@@ -334,7 +360,9 @@ def audit_dependencies(config, packages):
 def audit_package_origins(config, packages):
     """The packages feed must never override reviewed base package definitions."""
     errors = []
-    for name in REQUIRED_PACKAGES:
+    for name in sorted(IMPLICIT_PACKAGES & packages.keys()):
+        errors.append(f"unexpected package metadata for implicit package: {name}")
+    for name in sorted(REQUIRED_CONFIG_PACKAGES):
         if name not in packages:
             errors.append(f"required package definition missing: {name}")
         elif name in FEED_PACKAGES:
@@ -357,7 +385,7 @@ def verify(config, packages=None, seed=None):
               for key, value in REQUIRED_FLAGS.items() if config.get(key) != value]
     errors += [f"{key} must be disabled" for key in sorted(OFF_FLAGS)
                if config.get(key, "n") != "n"]
-    for name in sorted(REQUIRED_PACKAGES):
+    for name in sorted(REQUIRED_CONFIG_PACKAGES):
         if config.get("CONFIG_PACKAGE_" + name) != "y":
             errors.append(f"required package {name} must be y, not m/n/absent")
     enabled = {k[len("CONFIG_PACKAGE_"):] for k, v in config.items()
@@ -401,9 +429,9 @@ def normalize(path, seed_path, packageinfo, initialize):
         config.update({"CONFIG_PACKAGE_" + name: "n" for name in packages})
         generated = Path(packageinfo).parent / ".config-package.in"
         if generated.is_file():
-            for name in re.findall(r"^\s*config\s+(PACKAGE_[A-Za-z0-9_+.-]+)\s*$",
-                                   generated.read_text(encoding="utf-8"), re.M):
-                config["CONFIG_" + name] = "n"
+            for name in re.findall(rb"^\s*config\s+(PACKAGE_[A-Za-z0-9_+.-]+)\s*$",
+                                    generated.read_bytes(), re.M):
+                config["CONFIG_" + name.decode("ascii")] = "n"
     for name in packages:
         if forbidden_package(name):
             config["CONFIG_PACKAGE_" + name] = "n"
@@ -416,7 +444,7 @@ def normalize(path, seed_path, packageinfo, initialize):
 
 
 def self_test():
-    good = {**REQUIRED_FLAGS, **{"CONFIG_PACKAGE_" + p: "y" for p in REQUIRED_PACKAGES}}
+    good = {**REQUIRED_FLAGS, **{"CONFIG_PACKAGE_" + p: "y" for p in REQUIRED_CONFIG_PACKAGES}}
     assert verify(good)["ok"]
     for key, value in [("CONFIG_BUSYBOX_CUSTOM", "y"),
                        ("CONFIG_BUSYBOX_DEFAULT_NTPD", "n"),
@@ -463,7 +491,7 @@ def self_test():
     packages = {
         name: {"Repository": "packages" if name in FEED_PACKAGES else "base",
                "Depends": " ".join("+" + dep for dep in sorted(REQUIRED_RUNTIME_DEPENDENCIES.get(name, set())))}
-        for name in REQUIRED_PACKAGES
+        for name in REQUIRED_CONFIG_PACKAGES
     }
     packages["libcurl"]["Depends"] = "+LIBCURL_OPENSSL:libopenssl +ca-bundle"
     assert verify(good, packages)["ok"]
