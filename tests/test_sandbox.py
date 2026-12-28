@@ -44,6 +44,7 @@ class SandboxDriverTests(unittest.TestCase):
         self.harness.base_env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C',
                                  'LC_ALL': 'C', 'HOME': '/', 'TZ': 'UTC'}
         self.harness.count = 0
+        self.harness.watchdog_runs = 0
         self.harness.step = 'mock driver unit test'
         self.harness.lan_ip = '192.168.8.1'
         self.harness.watchdog = None
@@ -553,6 +554,26 @@ class SandboxDriverTests(unittest.TestCase):
         self.assertIsNone(self.harness.watchdog)
         self.assertIsNone(self.harness.watchdog_log)
         self.assertIsNone(self.harness.watchdog_identity)
+
+    def test_watchdog_restarts_use_separate_logs_without_cgi_requests(self):
+        process = mock.Mock(pid=4321)
+        process.poll.return_value = None
+        process.wait.return_value = 0
+        self.popen.side_effect = None
+        self.popen.return_value = process
+        first_log, second_log = mock.Mock(), mock.Mock()
+        with mock.patch.object(pathlib.Path, 'open', autospec=True,
+                               side_effect=[first_log, second_log]) as open_log:
+            for _ in range(2):
+                self.harness.start_watchdog(wait_ready=False)
+                self.harness.stop_watchdog()
+        self.assertEqual(open_log.call_args_list, [
+            mock.call(self.harness.root / '.watchdog-1.log', 'xb'),
+            mock.call(self.harness.root / '.watchdog-2.log', 'xb'),
+        ])
+        self.assertEqual(self.harness.count, 0)
+        first_log.close.assert_called_once()
+        second_log.close.assert_called_once()
 
     def test_watchdog_timeout_kills_only_its_process_group_and_fails(self):
         process, log = mock.Mock(), mock.Mock()
