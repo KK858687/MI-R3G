@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=r3g-ui
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=3
 PKG_LICENSE:=GPL-2.0-only
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 PKG_BUILD_PARALLEL:=1
@@ -17,7 +17,8 @@ define Package/r3g-ui
   TITLE:=R3G Lite native management interface (without LuCI)
   DEPENDS:=+uhttpd +libustream-openssl +openssl-util +libuci +libjson-c +ubus +uci \
            +netifd +dnsmasq +firewall4 +odhcpd-ipv6only +procd \
-           +ddns-scripts +ddns-scripts-services +ddns-scripts-cloudflare +ddns-scripts-dnspod
+           +ddns-scripts +ddns-scripts-services +ddns-scripts-cloudflare +ddns-scripts-dnspod \
+           +smartdns +curl +ca-bundle
 endef
 
 define Package/r3g-ui/description
@@ -48,8 +49,16 @@ define Package/r3g-ui/install
 	ln -s /www/cgi-bin/r3g-api $(1)/usr/sbin/r3g-api
 	$(INSTALL_BIN) ./files/etc/init.d/r3g-ui $(1)/etc/init.d/r3g-ui
 	$(INSTALL_BIN) ./files/etc/uci-defaults/95-r3g-ui $(1)/etc/uci-defaults/95-r3g-ui
+	$(INSTALL_BIN) ./files/etc/uci-defaults/96-r3g-dns $(1)/etc/uci-defaults/96-r3g-dns
+	$(INSTALL_BIN) ./files/etc/uci-defaults/97-r3g-ui-cgi-timeout-v1 $(1)/etc/uci-defaults/97-r3g-ui-cgi-timeout-v1
+	$(INSTALL_BIN) ./files/etc/uci-defaults/98-r3g-pppoe-redial $(1)/etc/uci-defaults/98-r3g-pppoe-redial
 	$(INSTALL_DATA) ./files/etc/r3g-ui/headers.json $(1)/etc/r3g-ui/headers.json
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-cert-info $(1)/usr/sbin/r3g-cert-info
+	$(INSTALL_BIN) ./files/usr/sbin/r3g-dns-filter $(1)/usr/sbin/r3g-dns-filter
+	$(INSTALL_BIN) ./files/usr/sbin/r3g-dns-intercept $(1)/usr/sbin/r3g-dns-intercept
+	$(INSTALL_BIN) ./files/usr/sbin/r3g-pppoe-redial $(1)/usr/sbin/r3g-pppoe-redial
+	$(INSTALL_DIR) $(1)/etc/nftables.d
+	$(INSTALL_DATA) ./files/etc/nftables.d/40-r3g-dns-intercept.nft $(1)/etc/nftables.d/
 endef
 
 $(eval $(call BuildPackage,r3g-ui))
