@@ -26,6 +26,7 @@ static const char *reason(int code)
     case 413: return "Content Too Large";
     case 415: return "Unsupported Media Type";
     case 429: return "Too Many Requests";
+    case 502: return "Bad Gateway";
     case 503: return "Service Unavailable";
     default: return "Internal Server Error";
     }
@@ -208,7 +209,7 @@ int main(int argc, char **argv)
         set_error(&error, 400, "ACTION", "无效的 API 操作。"); goto done;
     }
     if (post && !(body = read_body(&error))) goto done;
-    if (post && !config_action(action)) {
+    if (post && !config_action(action) && strcmp(action, "dns.refresh")) {
         const char *const *allowed;
         const char *none[] = {NULL};
         const char *login[] = {"password", NULL};
@@ -260,14 +261,25 @@ int main(int argc, char **argv)
     else if (post && !strcmp(action, "reboot")) data = queue_reboot(&error);
     else if (!post && !strcmp(action, "wol")) data = wol_get(&error);
     else if (post && !strcmp(action, "wol")) data = wol_wake(body, &error);
+    else if (post && !strcmp(action, "dns.refresh")) {
+        /* 75 s for the helper, 10 s for validation, locking and the reply.
+         * With up to 30 s before authentication, keep this below uhttpd's
+         * 120 s script timeout. Other actions retain their normal alarms. */
+        alarm(R3G_DNS_REFRESH_TIMEOUT + 10);
+        data = dns_refresh(body, &error);
+    }
     else if (post && !strcmp(action, "ntp.sync")) {
         if (json_object_object_length(body) != 0)
             set_error(&error, 400, "NTP_SYNC_BODY", "立即对时不接受请求字段。");
         else
             data = ntp_sync(body, &error);
     }
-    else if (config_action(action))
+    else if (config_action(action)) {
+        /* Offline DNS apply and interception each have an 8 s limit, plus
+         * up to three 4 s service reloads and bounded configuration writes. */
+        if (post && !strcmp(action, "dns")) alarm(50);
         data = post ? config_set(action, body, &session, &error) : config_get(action, &error);
+    }
     else set_error(&error, 404, "NOT_FOUND", "操作不存在或不支持此方法。");
 done:
     reply(data, &error, &session, cookie);

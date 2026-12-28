@@ -29,6 +29,17 @@
 #define MAX_DNS_RULES 32
 #define MAX_DNS_OVERRIDES 32
 #define MAX_DNS_UPSTREAMS 4
+#define MAX_NETWORK_DNS 4
+#define MAX_DNS_SUBSCRIPTIONS 4
+#define MAX_DNS_SUBSCRIPTION_URL 512
+#define MAX_DNS_SUBSCRIPTION_NAME 64
+#define DNS_SMART_PORT 6053
+#define DNS_DEFAULT_CACHE 1500
+#define DNS_FILTER_CONF "/etc/smartdns/r3g-filter.conf"
+#define DNS_FILTER_INCLUDE "conf-file " DNS_FILTER_CONF
+#define DNS_FILTER_SCRIPT "/usr/sbin/r3g-dns-filter"
+#define DNS_INTERCEPT_SCRIPT "/usr/sbin/r3g-dns-intercept"
+#define DNS_INTERCEPT_RULES "/var/run/r3g-dns-intercept/rules.nft"
 #define MAX_NTP_SERVERS 4
 #define MAX_NTP_INTERFACES 4
 #define MAX_ARP_ENTRIES 64
@@ -120,6 +131,7 @@ struct changes {
     char lan_ip[INET_ADDRSTRLEN];
     char generated_duid[64];
     bool dns_rules_set;
+    bool dns_filter_apply;
     char dns_rules[MAX_DNS_RULE_TEXT];
 };
 
@@ -480,6 +492,8 @@ static bool delete_option(struct uci_context *ctx, struct uci_section *s,
 static bool dhcp_host_mask_get(struct uci_context *ctx, struct uci_package *dhcp,
                                struct uci_section *host, char *out, size_t capacity,
                                struct api_error *e);
+static bool dhcp_stable_section(struct uci_context *ctx, struct uci_section *s,
+                                const char *prefix, struct api_error *e);
 static bool dhcp_host_mask_set(struct uci_context *ctx, struct uci_package *dhcp,
                                struct uci_section *host, const char *mask,
                                struct api_error *e);
@@ -1383,6 +1397,16 @@ static json_object *get_routes(struct uci_context *ctx, struct api_error *e)
     return root;
 }
 
+#define REDIAL_DEFAULT "04:30"
+
+static bool redial_time_valid(const char *time)
+{
+    return strlen(time) == 5 && time[2] == ':' &&
+           time[0] >= '0' && time[0] <= '2' &&
+           time[1] >= '0' && time[1] <= (time[0] == '2' ? '3' : '9') &&
+           time[3] >= '0' && time[3] <= '5' && time[4] >= '0' && time[4] <= '9';
+}
+
 static json_object *get_network(struct uci_context *ctx, struct api_error *e)
 {
     struct uci_package *p = load_package(ctx, "network", e);
@@ -1405,6 +1429,10 @@ static json_object *get_network(struct uci_context *ctx, struct api_error *e)
     v6 = json_object_new_object();
     a = json_object_new_array();
     add_string(w, "proto", option(ctx, wan, "proto", "dhcp"));
+    if (uci_lookup_option(ctx, wan, "mtu")) add_int(w, "mtu", option_integer(ctx, wan, "mtu", -1));
+    else json_object_object_add(w, "mtu", NULL);
+    add_bool(w, "redial_enabled", !strcmp(option(ctx, wan, "r3g_redial", "0"), "1"));
+    add_string(w, "redial_time", option(ctx, wan, "r3g_redial_time", REDIAL_DEFAULT));
     add_string(w, "username", option(ctx, wan, "username", ""));
     add_bool(w, "password_set", *option(ctx, wan, "password", "") != 0);
     add_string(w, "ipaddr", option(ctx, wan, "ipaddr", ""));
@@ -1443,75 +1471,79 @@ static const char *physical_switch_port(size_t index)
     return index < 3 ? ports[index] : "";
 }
 
+#define DHCP_DNS_TO_ROUTER "6,0.0.0.0"
+#define DHCP_LEASE_DNS_MAX 2
+#define DHCP_LEGACY_LEASE_DNS_MAX 3
+#define DHCP_POOL_DNS_MAX 4
+#define DHCP_DNS_OPTION_SIZE (2 + DHCP_POOL_DNS_MAX * INET6_ADDRSTRLEN)
+
+struct dhcp_dns_addresses {
+    size_t count;
+    char values[DHCP_POOL_DNS_MAX][INET6_ADDRSTRLEN];
+};
+
+static bool dhcp_dns_address_add(struct dhcp_dns_addresses *dns, const char *p, size_t n)
+{
+    char address[INET6_ADDRSTRLEN];
+    if (!n || n >= sizeof(address) || dns->count == sizeof(dns->values) / sizeof(dns->values[0]))
+        return false;
+    memcpy(address, p, n); address[n] = 0;
+    /* Read the old UI's ordered dual-stack values verbatim for explicit repair. */
+    if (!dns_unicast(address)) return false;
+    for (size_t i = 0; i < dns->count; i++)
+        if (!strcasecmp(address, dns->values[i])) return false;
+    memcpy(dns->values[dns->count++], address, n + 1);
+    return true;
+}
+
+static bool dhcp_dns_option_parse(const char *raw, struct dhcp_dns_addresses *dns)
+{
+    if (!strcmp(raw, DHCP_DNS_TO_ROUTER)) return true;
+    if (strncmp(raw, "6,", 2)) return false;
+    for (const char *p = raw + 2;;) {
+        const char *end = strchr(p, ',');
+        if (dns->count >= DHCP_LEGACY_LEASE_DNS_MAX ||
+            !dhcp_dns_address_add(dns, p, end ? (size_t)(end - p) : strlen(p))) return false;
+        if (!end) return true;
+        p = end + 1;
+    }
+}
+
+static void dhcp_dns_option_format(const struct dhcp_dns_addresses *dns,
+                                   char out[DHCP_DNS_OPTION_SIZE])
+{
+    size_t used = 1;
+    out[0] = '6';
+    for (size_t i = 0; i < dns->count; i++) {
+        size_t n = strlen(dns->values[i]);
+        out[used++] = ',';
+        memcpy(out + used, dns->values[i], n);
+        used += n;
+    }
+    out[used] = 0;
+}
+
+static bool dhcp_pool_dns_get(struct uci_context *ctx, struct uci_section *pool,
+                              struct dhcp_dns_addresses *dns, struct api_error *e)
+{
+    struct uci_option *stored = uci_lookup_option(ctx, pool, "r3g_dns");
+    struct uci_element *el;
+    if (!stored) return true;
+    if (stored->type == UCI_TYPE_STRING) {
+        const char *p = stored->v.string;
+        if (!*p || dhcp_dns_address_add(dns, p, strlen(p))) return true;
+    } else if (stored->type == UCI_TYPE_LIST) {
+        uci_foreach_element(&stored->v.list, el)
+            if (!dhcp_dns_address_add(dns, el->name, strlen(el->name))) goto bad;
+        return true;
+    }
+bad:
+    return fail(e, 409, "unsupported_dhcp_options", "The stored DHCP pool DNS list is malformed.");
+}
+
 static bool dhcp_host_dns_get(struct uci_context *ctx, struct uci_package *dhcp,
                               struct uci_section *host, json_object *dns,
-                              struct api_error *e)
-{
-    const char *tag_id = option(ctx, host, "r3g_dns_tag", "");
-    struct uci_section *tag;
-    struct uci_option *options;
-    struct uci_element *entry;
-    bool found = false;
-    if (!*tag_id) return true;
-    tag = named_section(ctx, dhcp, tag_id, "tag");
-    if (!tag || strcmp(option(ctx, tag, "r3g_lease_dns", ""), "1") ||
-        strcmp(option(ctx, tag, "r3g_host", ""), host->e.name))
-        return fail(e, 409, "unsupported_dhcp_host_dns",
-                    "A static lease DNS override has a missing or unrelated dnsmasq tag.");
-    options = uci_lookup_option(ctx, tag, "dhcp_option");
-    if (!options) return fail(e, 409, "unsupported_dhcp_host_dns",
-                              "A static lease DNS override is missing its DHCP option.");
-    if (options->type == UCI_TYPE_STRING) {
-        const char *raw = options->v.string;
-        if (strncmp(raw, "6,", 2))
-            return fail(e, 409, "unsupported_dhcp_host_dns", "A static lease DNS tag contains an unsupported DHCP option.");
-        raw += 2;
-        while (*raw) {
-            const char *end = strchr(raw, ',');
-            size_t length = end ? (size_t)(end - raw) : strlen(raw);
-            char address[INET6_ADDRSTRLEN];
-            if (!length || length >= sizeof(address) || json_object_array_length(dns) >= 3)
-                return fail(e, 409, "unsupported_dhcp_host_dns", "A static lease DNS override is malformed.");
-            memcpy(address, raw, length); address[length] = 0;
-            if (!ipv4_unicast(address))
-                return fail(e, 409, "unsupported_dhcp_host_dns", "A static lease DNS override contains an invalid address.");
-            for (size_t i = 0; i < json_object_array_length(dns); i++)
-                if (!strcasecmp(json_object_get_string(json_object_array_get_idx(dns, i)), address))
-                    return fail(e, 409, "unsupported_dhcp_host_dns", "A static lease DNS override contains duplicate addresses.");
-            json_object_array_add(dns, json_object_new_string(address));
-            if (!end) break;
-            raw = end + 1;
-        }
-        found = true;
-    } else {
-        uci_foreach_element(&options->v.list, entry) {
-            const char *raw = entry->name;
-            if (strncmp(raw, "6,", 2)) continue;
-            if (found) return fail(e, 409, "unsupported_dhcp_host_dns",
-                                   "A static lease DNS tag contains multiple DNS overrides.");
-            raw += 2;
-            while (*raw) {
-                const char *end = strchr(raw, ',');
-                size_t length = end ? (size_t)(end - raw) : strlen(raw);
-                char address[INET6_ADDRSTRLEN];
-                if (!length || length >= sizeof(address) || json_object_array_length(dns) >= 3)
-                    return fail(e, 409, "unsupported_dhcp_host_dns", "A static lease DNS override is malformed.");
-                memcpy(address, raw, length); address[length] = 0;
-                if (!ipv4_unicast(address))
-                    return fail(e, 409, "unsupported_dhcp_host_dns", "A static lease DNS override contains an invalid address.");
-                for (size_t i = 0; i < json_object_array_length(dns); i++)
-                    if (!strcasecmp(json_object_get_string(json_object_array_get_idx(dns, i)), address))
-                        return fail(e, 409, "unsupported_dhcp_host_dns", "A static lease DNS override contains duplicate addresses.");
-                json_object_array_add(dns, json_object_new_string(address));
-                if (!end) break;
-                raw = end + 1;
-            }
-            found = true;
-        }
-    }
-    return found || fail(e, 409, "unsupported_dhcp_host_dns",
-                         "A static lease DNS tag has no DHCP option 6 value.");
-}
+                              struct api_error *e);
 
 static struct uci_section *vlan_for_port(struct uci_context *ctx, struct uci_package *p,
                                          const char *port, bool *ambiguous)
@@ -1717,6 +1749,18 @@ too_many:
     return NULL;
 }
 
+/* Keep native section IDs (especially dhcp.lan) independent of UI names.
+ * Use the binding, not section order, for the two supported VLAN defaults. */
+static const char *dhcp_pool_name(struct uci_context *ctx, struct uci_section *pool,
+                                  const char *binding)
+{
+    const char *name = option(ctx, pool, "r3g_name", "");
+    if (*name) return name;
+    if (!strcmp(pool->e.name, "lan")) return "DHCP_1";
+    if (pool->anonymous && !strcmp(binding, "r3g_lan2")) return "DHCP_2";
+    return pool->e.name;
+}
+
 static json_object *get_dhcp(struct uci_context *ctx, struct api_error *e)
 {
     struct uci_package *p = load_package(ctx, "dhcp", e);
@@ -1753,6 +1797,7 @@ static json_object *get_dhcp(struct uci_context *ctx, struct api_error *e)
         struct uci_section *pool = uci_to_section(el), *iface;
         const char *binding;
         json_object *server, *dns;
+        struct dhcp_dns_addresses addresses = {0};
         if (strcmp(pool->type, "dhcp") ||
             (strcmp(pool->e.name, "lan") && strcmp(option(ctx, pool, "r3g_managed", ""), "1")) ||
             !(binding = option(ctx, pool, "interface", "")) ||
@@ -1763,14 +1808,20 @@ static json_object *get_dhcp(struct uci_context *ctx, struct api_error *e)
             fail(e, 409, "too_many_dhcp_servers", "At most eight DHCP servers can be managed.");
             return NULL;
         }
+        if (!dhcp_pool_dns_get(ctx, pool, &addresses, e)) {
+            json_object_put(root);
+            return NULL;
+        }
         server = json_object_new_object();
         add_string(server, "id", pool->e.name);
+        add_string(server, "name", dhcp_pool_name(ctx, pool, binding));
         add_string(server, "interface", binding);
         add_string(server, "ipaddr", option(ctx, iface, "ipaddr", ""));
         add_string(server, "netmask", option(ctx, iface, "netmask", ""));
         add_string(server, "gateway", option(ctx, pool, "r3g_gateway", option(ctx, iface, "ipaddr", "")));
         dns = json_object_new_array();
-        option_array(ctx, pool, "r3g_dns", dns);
+        for (size_t i = 0; i < addresses.count; i++)
+            json_object_array_add(dns, json_object_new_string(addresses.values[i]));
         json_object_object_add(server, "dns", dns);
         add_int(server, "start", option_integer(ctx, pool, "start", 100));
         add_int(server, "limit", option_integer(ctx, pool, "limit", 150));
@@ -1906,6 +1957,7 @@ static bool smartdns_installed(void)
         "config_get serve_expired \"$section\" \"serve_expired\"",
         "config_get cache_size \"$section\" \"cache_size\"",
         "config_get force_aaaa_soa \"$section\" \"force_aaaa_soa\"",
+        "config_get dualstack_ip_selection \"$section\" \"dualstack_ip_selection\"",
         "config_get proxy_server \"$section\" \"proxy_server\"",
         "config_get server_group \"$section\" \"server_group\"",
         "config_get_bool use_proxy \"$section\" \"use_proxy\"",
@@ -2034,6 +2086,370 @@ static bool dns_rule_domain(const char *domain)
         for (size_t i = 0; i < length; i++)
             if (!isalnum((unsigned char)start[i]) && start[i] != '-') return false;
         if (*p) p++;
+    }
+    return true;
+}
+
+static const struct {
+    const char *field, *option;
+    size_t limit;
+} dns_filter_fields[] = {
+    { "blacklist_domains", "r3g_blacklist_domains", 64 },
+    { "whitelist_domains", "r3g_whitelist_domains", 64 }
+};
+
+struct dns_subscription_fields {
+    const char *category, *field, *legacy, *active, *disabled, *names;
+};
+
+static const struct dns_subscription_fields dns_subscriptions[] = {
+    { "blacklist", "blacklist_subscriptions", "blacklist_urls", "r3g_blacklist_urls",
+      "r3g_blacklist_disabled_urls", "r3g_blacklist_subscription_names" },
+    { "whitelist", "whitelist_subscriptions", "whitelist_urls", "r3g_whitelist_urls",
+      "r3g_whitelist_disabled_urls", "r3g_whitelist_subscription_names" }
+};
+
+static const struct dns_subscription_fields *dns_subscription_category(const char *category)
+{
+    for (size_t i = 0; i < sizeof(dns_subscriptions) / sizeof(dns_subscriptions[0]); i++)
+        if (!strcmp(category, dns_subscriptions[i].category)) return &dns_subscriptions[i];
+    return NULL;
+}
+
+struct dns_subscription_value {
+    const char *url, *name;
+    bool enabled;
+};
+
+static bool dns_filter_value(const char *value, bool url)
+{
+    static const char *const reserved[] = {
+        "localhost", "local", "lan", "internal", "onion", "intranet", "test", "invalid", NULL
+    };
+    const char *host, *path, *tld;
+    char name[254];
+    size_t length;
+    if (!url) return dns_rule_domain(value) && value[strspn(value, "0123456789.")] != 0;
+    if (!v_clean_string(value, 11, MAX_DNS_SUBSCRIPTION_URL) || strncmp(value, "https://", 8))
+        return false;
+    host = value + 8;
+    length = strcspn(host, "/?");
+    path = host + length;
+    if (!length || length >= sizeof(name)) return false;
+    memcpy(name, host, length);
+    name[length] = 0;
+    if (!dns_rule_domain(name) || !(tld = strrchr(name, '.')) ||
+        !strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", tld[1])) return false;
+    for (size_t i = 0; reserved[i]; i++)
+        if (!strcasecmp(tld + 1, reserved[i])) return false;
+    if (!strcasecmp(name, "home.arpa") ||
+        (length > 10 && !strcasecmp(name + length - 10, ".home.arpa"))) return false;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        if (*p == '%') {
+            if (!isxdigit(p[1]) || !isxdigit(p[2])) return false;
+            p += 2;
+        } else if (!strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~!$&()*+;=:@/?-", *p))
+            return false;
+    }
+    return true;
+}
+
+static bool dns_subscription_name_valid(const char *name)
+{
+    return v_clean_string(name, 1, MAX_DNS_SUBSCRIPTION_NAME) && name[strspn(name, " ")] != 0;
+}
+
+static void dns_subscription_fallback(const char *url, char name[MAX_DNS_SUBSCRIPTION_NAME + 1])
+{
+    const char *host = url + 8;
+    size_t length = strcspn(host, "/?");
+    if (length > MAX_DNS_SUBSCRIPTION_NAME) length = MAX_DNS_SUBSCRIPTION_NAME;
+    memcpy(name, host, length);
+    name[length] = 0;
+}
+
+static void dns_subscription_add(json_object *array, const char *url, const char *name, bool enabled)
+{
+    char fallback[MAX_DNS_SUBSCRIPTION_NAME + 1];
+    json_object *item = json_object_new_object();
+    if (!name) {
+        dns_subscription_fallback(url, fallback);
+        name = fallback;
+    }
+    add_string(item, "name", name);
+    add_string(item, "url", url);
+    add_bool(item, "enabled", enabled);
+    json_object_object_add(item, "count", NULL);
+    json_object_object_add(item, "updated_at", NULL);
+    json_object_array_add(array, item);
+}
+
+static json_object *dns_subscription_find(json_object *array, const char *url)
+{
+    for (size_t i = 0; i < json_object_array_length(array); i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        if (!strcmp(jstr(item, "url"), url)) return item;
+    }
+    return NULL;
+}
+
+static bool dns_subscriptions_get(struct uci_context *ctx, struct uci_section *main,
+                                  const struct dns_subscription_fields *fields,
+                                  json_object *array, json_object *legacy, struct api_error *e)
+{
+    struct dns_subscription_value entries[MAX_DNS_SUBSCRIPTIONS] = {{0}};
+    size_t count = 0;
+    struct uci_option *o;
+    json_object *names = NULL;
+    if (!main) return true;
+    for (size_t i = 0; i < 2; i++) {
+        struct uci_element *el;
+        o = uci_lookup_option(ctx, main, i ? fields->disabled : fields->active);
+        if (!o) continue;
+        if (o->type != UCI_TYPE_LIST) goto bad;
+        uci_foreach_element(&o->v.list, el) {
+            if (count >= MAX_DNS_SUBSCRIPTIONS || !dns_filter_value(el->name, true)) goto bad;
+            for (size_t j = 0; j < count; j++)
+                if (!strcmp(entries[j].url, el->name)) goto bad;
+            entries[count++] = (struct dns_subscription_value){ .url = el->name, .enabled = i == 0 };
+            if (!i && legacy) json_object_array_add(legacy, json_object_new_string(el->name));
+        }
+    }
+    o = uci_lookup_option(ctx, main, fields->names);
+    if (o) {
+        /* Keep presentation-only names and row order separate from the lists
+         * consumed by SmartDNS. Use the same bounded, strict parser as requests. */
+        const size_t limit = 2 + MAX_DNS_SUBSCRIPTIONS *
+            (2 * MAX_DNS_SUBSCRIPTION_URL + 2 * MAX_DNS_SUBSCRIPTION_NAME + 8);
+        if (o->type != UCI_TYPE_STRING || strlen(o->v.string) > limit) goto bad;
+        names = parse_json_request(o->v.string, strlen(o->v.string));
+        if (!names || json_object_object_length(names) > MAX_DNS_SUBSCRIPTIONS) goto bad;
+        json_object_object_foreach(names, url, name) {
+            const char *label;
+            if (!dns_filter_value(url, true) || !name || !json_object_is_type(name, json_type_string))
+                goto bad;
+            label = json_object_get_string(name);
+            if (strlen(label) != (size_t)json_object_get_string_len(name) ||
+                !dns_subscription_name_valid(label)) goto bad;
+            /* Local changes can remove a URL without touching its UI name. */
+            for (size_t i = 0; i < count; i++) {
+                if (strcmp(entries[i].url, url)) continue;
+                dns_subscription_add(array, url, label, entries[i].enabled);
+                entries[i].name = label;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < count; i++)
+        if (!entries[i].name) dns_subscription_add(array, entries[i].url, NULL, entries[i].enabled);
+    if (names) json_object_put(names);
+    return true;
+bad:
+    if (names) json_object_put(names);
+    return fail(e, 409, "unsupported_dns_filter", "Stored DNS subscriptions have an unsupported value or format.");
+}
+
+static bool dns_filter_get(struct uci_context *ctx, struct uci_section *main,
+                           json_object *root, struct api_error *e)
+{
+    for (size_t i = 0; i < sizeof(dns_subscriptions) / sizeof(dns_subscriptions[0]); i++) {
+        json_object *array = json_object_new_array(), *legacy = json_object_new_array();
+        json_object_object_add(root, dns_subscriptions[i].field, array);
+        json_object_object_add(root, dns_subscriptions[i].legacy, legacy);
+        if (!dns_subscriptions_get(ctx, main, &dns_subscriptions[i], array, legacy, e)) return false;
+    }
+    for (size_t i = 0; i < sizeof(dns_filter_fields) / sizeof(dns_filter_fields[0]); i++) {
+        struct uci_option *o = main ? uci_lookup_option(ctx, main, dns_filter_fields[i].option) : NULL;
+        json_object *array = json_object_new_array();
+        struct uci_element *el;
+        json_object_object_add(root, dns_filter_fields[i].field, array);
+        if (!o) continue;
+        if (o->type != UCI_TYPE_LIST) goto bad;
+        uci_foreach_element(&o->v.list, el) {
+            if (json_object_array_length(array) >= dns_filter_fields[i].limit ||
+                !dns_filter_value(el->name, false)) goto bad;
+            json_object_array_add(array, json_object_new_string(el->name));
+        }
+    }
+    return true;
+bad:
+    return fail(e, 409, "unsupported_dns_filter", "Stored DNS filter entries have an unsupported value or format.");
+}
+
+static void dns_subscriptions_status(json_object *root)
+{
+    enum { max_rows = 2 * MAX_DNS_SUBSCRIPTIONS };
+    /* Category, URL, two numbers, tabs, newline and the final NUL. */
+    char text[max_rows * (9 + MAX_DNS_SUBSCRIPTION_URL + 4 + 12 + 4) + 1];
+    struct {
+        const struct dns_subscription_fields *fields;
+        const char *url;
+        uint64_t count, epoch;
+    } rows[max_rows];
+    const char *const argv[] = { DNS_FILTER_SCRIPT, "status", NULL };
+    size_t count = 0;
+    if (!json_object_array_length(jget(root, "blacklist_subscriptions")) &&
+        !json_object_array_length(jget(root, "whitelist_subscriptions"))) return;
+    if (run_command(argv, text, sizeof(text), 3)) return;
+    for (char *line = text; *line;) {
+        char *end = strchr(line, '\n'), *url, *domains, *epoch;
+        const struct dns_subscription_fields *fields;
+        if (count == max_rows || !end) return;
+        *end = 0;
+        if (!(url = strchr(line, '\t'))) return;
+        *url++ = 0;
+        if (!(domains = strchr(url, '\t'))) return;
+        *domains++ = 0;
+        if (!(epoch = strchr(domains, '\t'))) return;
+        *epoch++ = 0;
+        fields = dns_subscription_category(line);
+        if (!fields || !dns_filter_value(url, true) || strlen(domains) > 4 ||
+            (domains[0] == '0' && domains[1]) || !decimal(domains, 8192, &rows[count].count) ||
+            strlen(epoch) > 12 || epoch[0] == '0' ||
+            !decimal(epoch, 999999999999ULL, &rows[count].epoch)) return;
+        for (size_t i = 0; i < count; i++)
+            if (rows[i].fields == fields && !strcmp(rows[i].url, url)) return;
+        rows[count].fields = fields;
+        rows[count++].url = url;
+        line = end + 1;
+    }
+    /* A concurrent settings change can add or remove rows between the reads.
+     * Join on the category and literal URL; never infer a match by row order. */
+    for (size_t i = 0; i < count; i++) {
+        json_object *item = dns_subscription_find(jget(root, rows[i].fields->field), rows[i].url);
+        if (item) {
+            add_int(item, "count", (int64_t)rows[i].count);
+            add_int(item, "updated_at", (int64_t)rows[i].epoch);
+        }
+    }
+}
+
+static bool dns_subscriptions_prepare(struct uci_context *ctx, struct uci_section *main,
+                                      const struct dns_subscription_fields *fields,
+                                      json_object *body, json_object *current,
+                                      bool *configured, struct api_error *e)
+{
+    static const char *const keys[] = { "name", "url", "enabled", NULL };
+    struct dns_subscription_value entries[MAX_DNS_SUBSCRIPTIONS];
+    json_object *array, *legacy, *names;
+    bool supplied = json_object_object_get_ex(body, fields->field, &array);
+    bool legacy_supplied = json_object_object_get_ex(body, fields->legacy, &legacy);
+    size_t count = 0;
+    if (supplied && legacy_supplied)
+        return invalid(e, "Submit either DNS subscriptions or legacy URLs for a list.");
+    if (!supplied && !legacy_supplied) {
+        for (size_t i = 0; i < json_object_array_length(current); i++)
+            if (jbool(json_object_array_get_idx(current, i), "enabled", false)) *configured = true;
+        return true;
+    }
+    if (legacy_supplied) array = legacy;
+    if (!array || !json_object_is_type(array, json_type_array) ||
+        json_object_array_length(array) > MAX_DNS_SUBSCRIPTIONS)
+        return invalid(e, "Each DNS filter supports up to 4 subscriptions, including disabled entries.");
+    for (size_t i = 0; i < json_object_array_length(array); i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        struct dns_subscription_value entry = { .enabled = true };
+        if (legacy_supplied) {
+            if (!string_value(item, &entry.url, e)) return false;
+        } else {
+            if (!object_keys(item, keys, e)) return false;
+            if (json_object_object_length(item) != 3)
+                return invalid(e, "Each DNS subscription requires name, url and enabled.");
+            if (!string_field(item, "name", "", &entry.name, e) ||
+                !string_field(item, "url", "", &entry.url, e) ||
+                !bool_field(item, "enabled", false, &entry.enabled, e)) return false;
+            if (!dns_subscription_name_valid(entry.name))
+                return invalid(e, "Subscription names must contain 1 to 64 UTF-8 bytes and no control characters.");
+        }
+        if (!dns_filter_value(entry.url, true))
+            return invalid(e, "Subscription URLs must be plain HTTPS list URLs on port 443.");
+        for (size_t j = 0; j < count; j++)
+            if (!strcmp(entries[j].url, entry.url))
+                return invalid(e, "A subscription URL must be unique within its list.");
+        if (legacy_supplied) {
+            json_object *existing = dns_subscription_find(current, entry.url);
+            if (existing) entry.name = jstr(existing, "name");
+        }
+        entries[count++] = entry;
+    }
+    if (legacy_supplied) {
+        /* Older clients only know the active URLs. Preserve hidden disabled
+         * subscriptions unless an exact URL is supplied to enable it again. */
+        for (size_t i = 0; i < json_object_array_length(current); i++) {
+            json_object *item = json_object_array_get_idx(current, i);
+            const char *url = jstr(item, "url");
+            size_t j;
+            if (jbool(item, "enabled", false)) continue;
+            for (j = 0; j < count && strcmp(entries[j].url, url); j++) {}
+            if (j != count) continue;
+            if (count == MAX_DNS_SUBSCRIPTIONS)
+                return invalid(e, "Each DNS filter supports up to 4 subscriptions, including disabled entries.");
+            entries[count++] = (struct dns_subscription_value){ url, jstr(item, "name"), false };
+        }
+    }
+    if (!main) {
+        if (!count) return true;
+        return fail(e, 409, "dns_acceleration_unavailable", "DNS filtering requires the SmartDNS package.");
+    }
+    if (!delete_option(ctx, main, fields->active, e) ||
+        !delete_option(ctx, main, fields->disabled, e) ||
+        !delete_option(ctx, main, fields->names, e)) return false;
+    if (!count) return true;
+    names = json_object_new_object();
+    if (!names) return fail(e, 500, "out_of_memory", "Cannot allocate DNS subscription names.");
+    for (size_t i = 0; i < count; i++) {
+        char fallback[MAX_DNS_SUBSCRIPTION_NAME + 1];
+        const struct dns_subscription_value *entry = &entries[i];
+        const char *name = entry->name;
+        if (entry->enabled) *configured = true;
+        if (!add_list(ctx, main, entry->enabled ? fields->active : fields->disabled, entry->url, e)) {
+            json_object_put(names);
+            return false;
+        }
+        if (!name) {
+            dns_subscription_fallback(entry->url, fallback);
+            name = fallback;
+        }
+        add_string(names, entry->url, name);
+    }
+    bool ok = set_option(ctx, main, fields->names,
+                         json_object_to_json_string_ext(names, JSON_C_TO_STRING_PLAIN), e);
+    json_object_put(names);
+    return ok;
+}
+
+static bool dns_filter_prepare(struct uci_context *ctx, struct uci_section *main,
+                               json_object *body, json_object *current, bool *configured,
+                               struct api_error *e)
+{
+    *configured = false;
+    for (size_t i = 0; i < sizeof(dns_subscriptions) / sizeof(dns_subscriptions[0]); i++)
+        if (!dns_subscriptions_prepare(ctx, main, &dns_subscriptions[i], body,
+                                       jget(current, dns_subscriptions[i].field), configured, e)) return false;
+    for (size_t i = 0; i < sizeof(dns_filter_fields) / sizeof(dns_filter_fields[0]); i++) {
+        json_object *array;
+        bool supplied = json_object_object_get_ex(body, dns_filter_fields[i].field, &array);
+        if (!supplied) array = jget(current, dns_filter_fields[i].field);
+        if (!array || !json_object_is_type(array, json_type_array) ||
+            json_object_array_length(array) > dns_filter_fields[i].limit)
+            return invalid(e, "Each DNS filter supports up to 64 manual domains.");
+        size_t count = json_object_array_length(array);
+        if (count) *configured = true;
+        if (count && !main)
+            return fail(e, 409, "dns_acceleration_unavailable", "DNS filtering requires the SmartDNS package.");
+        if (supplied && main && !delete_option(ctx, main, dns_filter_fields[i].option, e)) return false;
+        for (size_t j = 0; j < count; j++) {
+            const char *value;
+            if (!string_value(json_object_array_get_idx(array, j), &value, e)) return false;
+            if (!dns_filter_value(value, false))
+                return invalid(e, "DNS filter entries require a valid domain.");
+            for (size_t k = 0; k < j; k++) {
+                const char *previous = json_object_get_string(json_object_array_get_idx(array, k));
+                if (!strcasecmp(previous, value))
+                    return invalid(e, "DNS filter entries must not be duplicated within a list.");
+            }
+            if (supplied && !add_list(ctx, main, dns_filter_fields[i].option, value, e)) return false;
+        }
     }
     return true;
 }
@@ -2227,7 +2643,13 @@ static bool dns_rules_get(json_object *array, bool proxy, struct api_error *e)
         while (end < used && text[end] != '\n') end++;
         if (end == pos || text[pos] == '#' ||
             (end - pos == 16 && !memcmp(text + pos, "serve-expired no", 16)) ||
-            (end - pos == 17 && !memcmp(text + pos, "serve-expired yes", 17))) goto next;
+            (end - pos == 17 && !memcmp(text + pos, "serve-expired yes", 17)) ||
+            (end - pos == sizeof("dualstack-ip-selection no") - 1 &&
+             !memcmp(text + pos, "dualstack-ip-selection no", end - pos)) ||
+            (end - pos == sizeof("dualstack-ip-selection yes") - 1 &&
+             !memcmp(text + pos, "dualstack-ip-selection yes", end - pos)) ||
+            (end - pos == sizeof(DNS_FILTER_INCLUDE) - 1 &&
+             !memcmp(text + pos, DNS_FILTER_INCLUDE, end - pos))) goto next;
         if (end - pos <= prefix_len || strncmp(text + pos, prefix, prefix_len)) goto bad;
         line = text + pos + prefix_len;
         close = memchr(line, '/', (size_t)(text + end - line));
@@ -2396,12 +2818,17 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
     add_bool(root, "force_proxy", proxy);
     add_bool(root, "serve_expired", smart_enabled &&
              option_bool(ctx, main, "serve_expired", false));
-    add_int(root, "upstream_port", smart_enabled ?
-            option_integer(ctx, main, "port", 6053) : 6053);
+    add_bool(root, "dualstack", main && option_bool(ctx, main, "r3g_dualstack", false));
+    add_bool(root, "intercept", smart_enabled && option_bool(ctx, dnsmasq, "r3g_dns_intercept", false));
+    add_int(root, "upstream_port", DNS_SMART_PORT);
     add_int(root, "cache_size", smart_enabled ?
             option_integer(ctx, main, "cache_size",
-                          option_integer(ctx, dnsmasq, "cachesize", 150)) :
-            option_integer(ctx, dnsmasq, "cachesize", 150));
+                          option_integer(ctx, dnsmasq, "cachesize", DNS_DEFAULT_CACHE)) :
+            option_integer(ctx, dnsmasq, "cachesize", DNS_DEFAULT_CACHE));
+    if (!dns_filter_get(ctx, main, root, e)) {
+        json_object_put(root);
+        return NULL;
+    }
     rules = json_object_new_array();
     if (!dns_rules_get(rules, rules_proxy, e)) {
         json_object_put(root); json_object_put(rules); return NULL;
@@ -4419,13 +4846,119 @@ static bool check_lan_pool(struct uci_context *ctx, const char *ip, const char *
     return true;
 }
 
+/* Match config_generate: ppp.sh treats an absent/auto ipv6 as AUTOIPV6,
+ * so ppp6-up would create wan_6 without the configured wan6 DNS or DUID.
+ * Call before changing WAN protocol/device so we can recognize the old VLAN. */
+static bool wan6_sync(struct uci_context *ctx, struct uci_package *p,
+                      struct uci_section *wan, const char *proto, const char *device,
+                      bool enable, struct api_error *e)
+{
+    struct uci_section *v6 = named_section(ctx, p, "wan6", "interface");
+    const char *old = option(ctx, wan, "device", "");
+    const char *ipv6 = option(ctx, wan, "ipv6", "auto");
+    const char *binding, *mode;
+    bool was_ppp = !strcmp(option(ctx, wan, "proto", ""), "pppoe");
+    if (!v6) return true;
+    binding = option(ctx, v6, "device", "");
+    mode = option(ctx, v6, "proto", "");
+    if (!*old || uci_lookup_option(ctx, v6, "ifname") || uci_lookup_option(ctx, v6, "ports") ||
+        uci_lookup_option(ctx, v6, "network") || (strcmp(binding, "@wan") && strcmp(binding, old)) ||
+        (strcmp(mode, "dhcpv6") && strcmp(mode, "static")))
+        return !enable || strcmp(ipv6, "0") || set_option(ctx, wan, "ipv6", "auto", e);
+    if (!enable && (!strcmp(ipv6, "0") || option_bool(ctx, v6, "disabled", false))) {
+        if (!strcmp(binding, old) && strcmp(old, device) && !set_option(ctx, v6, "device", device, e))
+            return false;
+        return !strcmp(ipv6, "0") || set_option(ctx, wan, "ipv6", "0", e);
+    }
+    if (!strcmp(proto, "pppoe"))
+        return set_option(ctx, wan, "ipv6", "1", e) && set_option(ctx, v6, "device", "@wan", e);
+    if ((enable || was_ppp || !strcmp(binding, old)) && strcmp(binding, device) &&
+        !set_option(ctx, v6, "device", device, e)) return false;
+    return (!enable && !was_ppp) || set_option(ctx, wan, "ipv6", "auto", e);
+}
+
+/* Pinned netifd only inherits interface settings on implicit devices. Keep
+ * the WAN VLAN explicit so pppd's MTU never shrinks the Ethernet carrier.
+ * For DHCP/static mirror the override on that VLAN, never on eth0. */
+static bool wan_mtu_sync(struct uci_context *ctx, struct uci_package *p,
+                         struct uci_section *wan, struct api_error *e)
+{
+    struct uci_section *vlan, *dev;
+    struct uci_element *el;
+    const char *mtu = option(ctx, wan, "mtu", NULL);
+    const char *previous = option(ctx, wan, "r3g_mtu_device", NULL);
+    char name[32];
+    bool ambiguous;
+    int64_t vid;
+    if (previous) {
+        uint64_t old_vid;
+        struct uci_section *s = device_section(ctx, p, previous, NULL, &ambiguous);
+        if (!s || ambiguous || strncmp(previous, "eth0.", 5) || !decimal(previous + 5, 4094, &old_vid) ||
+            !old_vid || *option(ctx, s, "type", "")) goto unsupported;
+        if (uci_lookup_option(ctx, s, "r3g_wan_mtu")) {
+            if (strcmp(option(ctx, s, "r3g_wan_mtu", ""), option(ctx, s, "mtu", "-")))
+                return fail(e, 409, "unsupported_device", "The managed WAN device MTU was changed externally.");
+            if (!delete_option(ctx, s, "mtu", e) || !delete_option(ctx, s, "r3g_wan_mtu", e)) return false;
+        }
+        if (!strcmp(option(ctx, s, "r3g_mtu_created", ""), "1")) {
+            struct uci_element *o;
+            bool empty = true;
+            uci_foreach_element(&s->options, o) {
+                if (strcmp(o->name, "name") && strcmp(o->name, "r3g_mtu_created")) empty = false;
+            }
+            if (empty) {
+                if (!delete_section(ctx, s, e)) return false;
+            } else if (!delete_option(ctx, s, "r3g_mtu_created", e)) return false;
+        }
+        if (!delete_option(ctx, wan, "r3g_mtu_device", e)) return false;
+    }
+    if (!mtu || option_bool(ctx, wan, "disabled", false)) return true;
+    if (!vlan_layout_unique(ctx, p, e)) return false;
+    vlan = vlan_for_port(ctx, p, physical_switch_port(2), &ambiguous);
+    if (!vlan || ambiguous || !list_has(ctx, vlan, "ports", "6t") ||
+        !list_has(ctx, vlan, "ports", "1")) goto unsupported;
+    for (unsigned i = 0; i <= 5; i++) {
+        char port[] = { (char)('0' + i), '\0' };
+        if (i != 1 && switch_port_has(ctx, vlan, port)) goto unsupported;
+    }
+    vid = option_integer(ctx, vlan, "vlan", -1);
+    snprintf(name, sizeof(name), "eth0.%lld", (long long)vid);
+    if (strcmp(option(ctx, wan, "device", ""), name) || option_integer(ctx, vlan, "vid", vid) != vid)
+        goto unsupported;
+    uci_foreach_element(&p->sections, el) {
+        struct uci_section *s = uci_to_section(el);
+        if (s == wan) continue;
+        /* The stock WAN IPv6 interface can bind to the same VLAN. */
+        if (!strcmp(s->type, "interface") && !strcmp(s->e.name, "wan6") &&
+            !strcmp(option(ctx, s, "device", ""), name) &&
+            !uci_lookup_option(ctx, s, "ifname") && !uci_lookup_option(ctx, s, "ports") &&
+            (!strcmp(option(ctx, s, "proto", ""), "dhcpv6") ||
+             !strcmp(option(ctx, s, "proto", ""), "static"))) continue;
+        if (list_has(ctx, s, "ports", name) || list_has(ctx, s, "ifname", name) ||
+            list_has(ctx, s, "device", name)) goto unsupported;
+    }
+    dev = device_section(ctx, p, name, NULL, &ambiguous);
+    if (ambiguous || (dev && (*option(ctx, dev, "type", "") || uci_lookup_option(ctx, dev, "mtu"))))
+        goto unsupported;
+    if (!dev) {
+        if (uci_add_section(ctx, p, "device", &dev) != UCI_OK)
+            return fail(e, 500, "uci_set_failed", "Cannot create the WAN VLAN device section.");
+        if (!set_option(ctx, dev, "name", name, e) || !set_option(ctx, dev, "r3g_mtu_created", "1", e)) return false;
+    }
+    if (!set_option(ctx, wan, "r3g_mtu_device", name, e)) return false;
+    if (!strcmp(option(ctx, wan, "proto", "dhcp"), "pppoe")) return true;
+    return set_option(ctx, dev, "mtu", mtu, e) && set_option(ctx, dev, "r3g_wan_mtu", mtu, e);
+unsupported:
+    return fail(e, 409, "unsupported_device", "WAN MTU requires a dedicated WAN VLAN without a separate device MTU.");
+}
+
 static bool prepare_network(struct uci_context *ctx, json_object *body,
                                struct changes *ch, struct api_error *e)
 {
     static const char *const topkeys[] = { "wan", "lan", NULL };
     static const char *const wankeys[] = {
         "proto", "username", "password", "password_clear", "ipaddr", "netmask",
-        "gateway", "dns", "peerdns", "macaddr", NULL
+        "gateway", "dns", "peerdns", "macaddr", "mtu", "redial_enabled", "redial_time", NULL
     };
     static const char *const lankeys[] = { "ipaddr", "netmask", "macaddr", NULL };
     struct uci_package *p;
@@ -4435,6 +4968,9 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
     const char *lan_ip, *lan_mask;
     const char *wan_mac = "", *lan_mac = "";
     bool clear = false, peerdns, pppoe, is_static, lan_changed;
+    bool redial = false, set_redial = false, set_mtu = false, sync_mtu = false;
+    const char *redial_time = NULL;
+    int64_t mtu = 0;
     if (!object_keys(body, topkeys, e) || !json_object_object_length(body))
         return invalid(e, "No network fields were supplied.");
     if (!(p = load_package(ctx, "network", e))) return false;
@@ -4455,6 +4991,7 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
         if (device_name(ctx, p, lan, device, sizeof(device), 0)) lan_mac = device_mac(ctx, p, device);
     }
     if (json_object_object_get_ex(body, "wan", &w)) {
+        json_object *field;
         if (!object_keys(w, wankeys, e) ||
             !string_field(w, "proto", proto, &proto, e) ||
             !string_field(w, "username", username, &username, e) ||
@@ -4465,14 +5002,30 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
             !string_field(w, "macaddr", wan_mac, &wan_mac, e) ||
             !bool_field(w, "password_clear", false, &clear, e) ||
             !bool_field(w, "peerdns", peerdns, &peerdns, e)) return false;
+        set_redial = json_object_object_get_ex(w, "redial_enabled", &field);
+        if (!bool_field(w, "redial_enabled", false, &redial, e) ||
+            !string_field(w, "redial_time", NULL, &redial_time, e)) return false;
+        if (redial && !redial_time && !uci_lookup_option(ctx, wan, "r3g_redial_time"))
+            redial_time = REDIAL_DEFAULT;
+        if ((redial_time || redial) && !redial_time_valid(redial_time ? redial_time :
+                option(ctx, wan, "r3g_redial_time", "")))
+            return invalid(e, "Redial time must be HH:MM from 00:00 to 23:59.");
+        set_mtu = json_object_object_get_ex(w, "mtu", &field);
+        sync_mtu = set_mtu || (strcmp(proto, option(ctx, wan, "proto", "dhcp")) &&
+                               uci_lookup_option(ctx, wan, "mtu"));
+        if (sync_mtu && (!set_mtu || field)) {
+            if (!int_field(w, "mtu", option_integer(ctx, wan, "mtu", -1), &mtu, e)) return false;
+            if (mtu < 1280 || mtu > (!strcmp(proto, "pppoe") ? 1492 : 1500))
+                return invalid(e, "WAN MTU must be 1280-1492 for PPPoE or 1280-1500 for DHCP/static.");
+        }
         if (!v_clean_string(username, 0, 128) || !v_clean_string(password, 0, 128))
             return invalid(e, "PPP credentials must be at most 128 bytes without control characters.");
         if (clear && *password)
             return invalid(e, "Do not set and clear the PPP password in the same request.");
         if (json_object_object_get_ex(w, "dns", &dns)) {
             if (!dns || !json_object_is_type(dns, json_type_array) ||
-                json_object_array_length(dns) > 3)
-                return invalid(e, "At most three DNS addresses are allowed.");
+                json_object_array_length(dns) > MAX_NETWORK_DNS)
+                return invalid(e, "At most four DNS addresses are allowed.");
             for (size_t i = 0; i < json_object_array_length(dns); i++) {
                 const char *d;
                 if (!string_value(json_object_array_get_idx(dns, i), &d, e)) return false;
@@ -4519,7 +5072,8 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
                                      option(ctx, lan, "netmask", ""), e)) return false;
     snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", lan_ip);
     if (w) {
-        if (!set_option(ctx, wan, "proto", proto, e) ||
+        if (!wan6_sync(ctx, p, wan, proto, option(ctx, wan, "device", ""), false, e) ||
+            !set_option(ctx, wan, "proto", proto, e) ||
             !set_option(ctx, wan, "username", username, e) ||
             !set_option(ctx, wan, "peerdns", peerdns ? "1" : "0", e)) return false;
         if (clear) {
@@ -4539,6 +5093,21 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
                     return false;
         }
         if (!set_device_mac(ctx, p, wan, wan_mac, e)) return false;
+        if (set_redial && !set_option(ctx, wan, "r3g_redial", redial ? "1" : "0", e)) return false;
+        if (redial_time && !set_option(ctx, wan, "r3g_redial_time", redial_time, e)) return false;
+        if (set_mtu) {
+            char value[24];
+            snprintf(value, sizeof(value), "%lld", (long long)mtu);
+            if (mtu) {
+                if (!set_option(ctx, wan, "mtu", value, e)) return false;
+            } else if (!delete_option(ctx, wan, "mtu", e)) return false;
+        }
+        if (sync_mtu) {
+            if (!wan_mtu_sync(ctx, p, wan, e)) return false;
+            if (mtu) {
+                if (!set_option(ctx, wan, "r3g_mtu_managed", "1", e)) return false;
+            } else if (!delete_option(ctx, wan, "r3g_mtu_managed", e)) return false;
+        }
     }
     if (l && (!set_option(ctx, lan, "ipaddr", lan_ip, e) ||
               !set_option(ctx, lan, "netmask", lan_mask, e) ||
@@ -4560,10 +5129,11 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
     return true;
 }
 
-static bool json_dns_valid(json_object *array, struct api_error *e)
+static bool json_dns_valid(json_object *array, size_t max, const char *limit_error,
+                           struct api_error *e)
 {
     if (!array || !json_object_is_type(array, json_type_array) ||
-        json_object_array_length(array) > 3) return invalid(e, "At most three IPv4 or IPv6 DNS addresses are allowed.");
+        json_object_array_length(array) > max) return invalid(e, limit_error);
     for (size_t i = 0; i < json_object_array_length(array); i++) {
         const char *value;
         if (!string_value(json_object_array_get_idx(array, i), &value, e)) return false;
@@ -4577,16 +5147,19 @@ static bool json_dns_valid(json_object *array, struct api_error *e)
 
 static bool json_ipv6_dns_valid(json_object *array, struct api_error *e)
 {
-    if (!json_dns_valid(array, e)) return false;
+    if (!json_dns_valid(array, MAX_NETWORK_DNS,
+                        "At most four IPv4 or IPv6 DNS addresses are allowed.", e)) return false;
     for (size_t i = 0; i < json_object_array_length(array); i++)
         if (!ipv6_unicast(json_object_get_string(json_object_array_get_idx(array, i))))
             return invalid(e, "IPv6 DNS entries must be usable unicast IPv6 addresses.");
     return true;
 }
 
-static bool json_ipv4_dns_valid(json_object *array, struct api_error *e)
+static bool json_ipv4_dns_valid(json_object *array, size_t max, struct api_error *e)
 {
-    if (!json_dns_valid(array, e)) return false;
+    if (!json_dns_valid(array, max, max == DHCP_LEASE_DNS_MAX ?
+                        "A static lease accepts at most two DNS addresses." :
+                        "A DHCP pool accepts at most four DNS addresses.", e)) return false;
     for (size_t i = 0; i < json_object_array_length(array); i++)
         if (!ipv4_unicast(json_object_get_string(json_object_array_get_idx(array, i))))
             return invalid(e, "DHCPv4 DNS entries must be usable unicast IPv4 addresses.");
@@ -4759,7 +5332,8 @@ static bool prepare_ipv6(struct uci_context *ctx, json_object *body,
     }
     if (wan_enabled) {
         if (!set_option(ctx, wan6, "disabled", "0", e) ||
-            !set_option(ctx, wan, "ipv6", "auto", e) ||
+            !wan6_sync(ctx, network, wan, option(ctx, wan, "proto", "dhcp"),
+                       option(ctx, wan, "device", ""), true, e) ||
             !delete_option(ctx, wan6, "r3g_ipv6_saved_mode", e)) return false;
         if (!strcmp(mode, "dhcpv6") || !strcmp(mode, "relay")) {
             if (!set_option(ctx, wan6, "proto", "dhcpv6", e) ||
@@ -5245,7 +5819,12 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
                 !set_option(ctx, iface, "proto", "static", e) ||
                 !set_option(ctx, iface, "ipaddr", entries[i].ip, e) ||
                 !set_option(ctx, iface, "netmask", entries[i].mask, e)) return false;
-        } else if (!set_option(ctx, iface, "device", device, e)) return false;
+        } else {
+            if (i == 2 && !wan6_sync(ctx, network, iface,
+                    *entries[i].ip ? "static" : option(ctx, iface, "proto", "dhcp"),
+                    device, false, e)) return false;
+            if (!set_option(ctx, iface, "device", device, e)) return false;
+        }
         if (i == 1 && !*entries[i].ip) {
             if (!set_option(ctx, iface, "proto", "none", e) ||
                 !delete_option(ctx, iface, "ipaddr", e) ||
@@ -5260,6 +5839,9 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
         if (!set_option(ctx, iface, "disabled", "0", e) ||
             !set_device_mac(ctx, network, iface, entries[i].mac, e)) return false;
     }
+    iface = named_section(ctx, network, "wan", "interface");
+    if (iface && !strcmp(option(ctx, iface, "r3g_mtu_managed", ""), "1") &&
+        !wan_mtu_sync(ctx, network, iface, e)) return false;
     ch->packages[ch->count++] = firewall;
     {
         struct uci_section *lan = named_section(ctx, network, "lan", "interface");
@@ -6019,7 +6601,7 @@ static bool replace_exact_option(struct uci_context *ctx, struct uci_section *s,
                                  const char *add_a, const char *add_b, struct api_error *e)
 {
     struct uci_option *old = uci_lookup_option(ctx, s, key);
-    char retained[32][128];
+    char retained[32][DHCP_DNS_OPTION_SIZE];
     size_t count = 0;
     if (old) {
         if (old->type == UCI_TYPE_STRING) {
@@ -6055,32 +6637,44 @@ static bool replace_exact_option(struct uci_context *ctx, struct uci_section *s,
     return true;
 }
 
+static bool dhcp_option_is_dns(const char *value);
+static bool dhcp_options_have_dns(struct uci_option *options);
+
 static bool dhcp_option_value_safe(const char *value, const char *old1,
-                                  const char *old3, const char *old6)
+                                  const char *old3, const char *old6, bool update_dns,
+                                  bool *seen_dns)
 {
     const char *comma = strchr(value, ',');
     char code[4];
     size_t n;
+    if (dhcp_option_is_dns(value)) {
+        if (!update_dns) return true;
+        if (*seen_dns || !old6 || strcmp(value, old6)) return false;
+        *seen_dns = true;
+        return true;
+    }
     if (!comma || comma == value || (n = (size_t)(comma - value)) >= sizeof(code)) return true;
     memcpy(code, value, n); code[n] = 0;
     if (!strcmp(code, "1")) return old1 && !strcmp(value, old1);
     if (!strcmp(code, "3")) return old3 && !strcmp(value, old3);
-    if (!strcmp(code, "6")) return old6 && !strcmp(value, old6);
     return true;
 }
 
 static bool dhcp_options_safe(struct uci_context *ctx, struct uci_section *s,
-                              const char *old1, const char *old3, const char *old6)
+                              const char *old1, const char *old3, const char *old6,
+                              bool update_dns)
 {
     struct uci_option *o = uci_lookup_option(ctx, s, "dhcp_option");
     struct uci_element *el;
+    bool seen_dns = false;
+    if (update_dns && dhcp_options_have_dns(uci_lookup_option(ctx, s, "dhcp_option_force"))) return false;
     if (!o) return true;
     if (o->type == UCI_TYPE_STRING) {
         const char *p = o->v.string;
         while (*p) {
             const char *start;
             size_t n;
-            char item[128];
+            char item[DHCP_DNS_OPTION_SIZE];
             while (isspace((unsigned char)*p)) p++;
             start = p;
             while (*p && !isspace((unsigned char)*p)) p++;
@@ -6088,12 +6682,12 @@ static bool dhcp_options_safe(struct uci_context *ctx, struct uci_section *s,
             if (!n) continue;
             if (n >= sizeof(item)) return false;
             memcpy(item, start, n); item[n] = 0;
-            if (!dhcp_option_value_safe(item, old1, old3, old6)) return false;
+            if (!dhcp_option_value_safe(item, old1, old3, old6, update_dns, &seen_dns)) return false;
         }
         return true;
     }
     uci_foreach_element(&o->v.list, el)
-        if (!dhcp_option_value_safe(el->name, old1, old3, old6)) return false;
+        if (!dhcp_option_value_safe(el->name, old1, old3, old6, update_dns, &seen_dns)) return false;
     return true;
 }
 
@@ -6455,6 +7049,7 @@ static bool dhcp_host_mask_set(struct uci_context *ctx, struct uci_package *dhcp
     snprintf(option_value, sizeof(option_value), "1,%s", mask);
     if (!tag && uci_add_section(ctx, dhcp, "tag", &tag) != UCI_OK)
         return fail(e, 500, "uci_set_failed", "Cannot create a static lease mask tag.");
+    if (!dhcp_stable_section(ctx, tag, "r3g_mask_", e)) return false;
     /* Keep this tag separate from the option-6 DNS tag: UCI's force flag is
      * section-wide, and option 1 must be sent even when a client omits it
      * from its parameter request list. */
@@ -6521,27 +7116,40 @@ static struct uci_section *lease_dns_tag(struct uci_context *ctx, struct uci_pac
                                          struct uci_section *host, const char **tag_id,
                                          struct api_error *e)
 {
+    struct uci_option *marker = uci_lookup_option(ctx, host, "r3g_dns_tag");
     struct uci_section *tag;
-    *tag_id = option(ctx, host, "r3g_dns_tag", "");
-    if (!**tag_id) return NULL;
+    *tag_id = "";
+    if (!marker) return NULL;
+    if (marker->type != UCI_TYPE_STRING || !v_identifier(marker->v.string)) goto bad;
+    *tag_id = marker->v.string;
     tag = named_section(ctx, dhcp, *tag_id, "tag");
     if (!tag || strcmp(option(ctx, tag, "r3g_lease_dns", ""), "1") ||
-        strcmp(option(ctx, tag, "r3g_host", ""), host->e.name)) {
-        fail(e, 409, "unsupported_dhcp_host_dns",
-             "A static lease DNS override has a missing or unrelated dnsmasq tag.");
-        return NULL;
-    }
+        strcmp(option(ctx, tag, "r3g_host", ""), host->e.name)) goto bad;
     return tag;
+bad:
+    fail(e, 409, "unsupported_dhcp_host_dns",
+         "A static lease DNS override has a missing or unrelated dnsmasq tag.");
+    return NULL;
 }
 
 static bool dhcp_option_is_dns(const char *value)
 {
-    return !strncmp(value, "6,", 2) || !strncmp(value, "option:dns-server,", 18);
+    static const char named[] = "option:dns-server";
+    while (isspace((unsigned char)*value)) value++;
+    while (!strncmp(value, "tag:", 4) || !strncmp(value, "net:", 4)) {
+        value = strchr(value, ',');
+        if (!value) return false;
+        value++;
+        while (isspace((unsigned char)*value)) value++;
+    }
+    if (!strncasecmp(value, named, sizeof(named) - 1) &&
+        (!value[sizeof(named) - 1] || value[sizeof(named) - 1] == ',')) return true;
+    while (*value == '0') value++;
+    return *value == '6' && (!value[1] || value[1] == ',');
 }
 
-static bool dhcp_tag_option_is_dns(struct uci_context *ctx, struct uci_section *tag)
+static bool dhcp_options_have_dns(struct uci_option *options)
 {
-    struct uci_option *options = uci_lookup_option(ctx, tag, "dhcp_option");
     struct uci_element *el;
     if (!options) return false;
     if (options->type == UCI_TYPE_STRING) {
@@ -6561,6 +7169,7 @@ static bool dhcp_tag_option_is_dns(struct uci_context *ctx, struct uci_section *
         }
         return false;
     }
+    if (options->type != UCI_TYPE_LIST) return true;
     uci_foreach_element(&options->v.list, el)
         if (dhcp_option_is_dns(el->name)) return true;
     return false;
@@ -6572,6 +7181,15 @@ static bool lease_dns_tags_safe(struct uci_context *ctx, struct uci_package *dhc
     struct uci_option *tags = uci_lookup_option(ctx, host, "tag");
     struct uci_element *el;
     const char *managed = option(ctx, host, "r3g_dns_tag", "");
+    const char *networkid = option(ctx, host, "networkid", "");
+    if (dhcp_options_have_dns(uci_lookup_option(ctx, host, "dhcp_option")) ||
+        dhcp_options_have_dns(uci_lookup_option(ctx, host, "dhcp_option_force")))
+        goto conflict;
+    if (*networkid) {
+        struct uci_section *tag = named_section(ctx, dhcp, networkid, "tag");
+        if (tag && dhcp_options_have_dns(uci_lookup_option(ctx, tag, "dhcp_option")))
+            goto conflict;
+    }
     if (!tags) return true;
     if (tags->type == UCI_TYPE_STRING) {
         const char *p = tags->v.string;
@@ -6589,73 +7207,167 @@ static bool lease_dns_tags_safe(struct uci_context *ctx, struct uci_package *dhc
             memcpy(id, start, length); id[length] = 0;
             if (!strcmp(id, managed)) continue;
             tag = named_section(ctx, dhcp, id, "tag");
-            if (tag && dhcp_tag_option_is_dns(ctx, tag))
-                return fail(e, 409, "dhcp_host_dns_conflict",
-                            "A static lease already has another tag-specific DNS option; remove that option before setting a per-lease DNS override.");
+            if (tag && dhcp_options_have_dns(uci_lookup_option(ctx, tag, "dhcp_option")))
+                goto conflict;
         }
         return true;
     }
+    if (tags->type != UCI_TYPE_LIST)
+        return fail(e, 409, "unsupported_dhcp_host_dns", "A DHCP host tag has an unsupported UCI type.");
     uci_foreach_element(&tags->v.list, el) {
         struct uci_section *tag;
         if (!strcmp(el->name, managed)) continue;
         tag = named_section(ctx, dhcp, el->name, "tag");
-        if (tag && dhcp_tag_option_is_dns(ctx, tag))
-            return fail(e, 409, "dhcp_host_dns_conflict",
-                        "A static lease already has another tag-specific DNS option; remove that option before setting a per-lease DNS override.");
+        if (tag && dhcp_options_have_dns(uci_lookup_option(ctx, tag, "dhcp_option")))
+            goto conflict;
     }
     return true;
+conflict:
+    return fail(e, 409, "dhcp_host_dns_conflict",
+                "A static lease already has an external host-specific DHCPv4 DNS option.");
+}
+
+static bool lease_dns_read(struct uci_context *ctx, struct uci_package *dhcp,
+                           struct uci_section *host, struct uci_section **tag_out,
+                           struct dhcp_dns_addresses *addresses, struct api_error *e)
+{
+    const char *tag_id, *raw = NULL;
+    struct uci_section *tag = lease_dns_tag(ctx, dhcp, host, &tag_id, e);
+    struct uci_option *options;
+    struct uci_element *el;
+    size_t matches;
+    char negated_tag[65];
+    *tag_out = tag;
+    if (!tag) return e->status < 400;
+    uci_foreach_element(&tag->options, el)
+        if (strcmp(el->name, "r3g_lease_dns") && strcmp(el->name, "r3g_host") &&
+            strcmp(el->name, "dhcp_option")) goto bad;
+    if (!dhcp_host_tag_references(ctx, host, tag_id, &matches, e)) return false;
+    if (matches != 1) goto bad;
+    snprintf(negated_tag, sizeof(negated_tag), "!%s", tag_id);
+    uci_foreach_element(&dhcp->sections, el) {
+        struct uci_section *other = uci_to_section(el);
+        if (other == tag) continue;
+        /* LEDE also uses networkid on class/match/boot sections and hosts. */
+        if (!strcmp(option(ctx, other, "networkid", ""), tag_id)) goto bad;
+        if (!strcmp(other->type, "host") &&
+            (list_has(ctx, other, "match_tag", tag_id) ||
+             list_has(ctx, other, "match_tag", negated_tag))) goto bad;
+        if (other == host || strcmp(other->type, "host")) continue;
+        if (!dhcp_host_tag_references(ctx, other, tag_id, &matches, e)) return false;
+        if (matches || !strcmp(option(ctx, other, "r3g_dns_tag", ""), tag_id)) goto bad;
+    }
+    options = uci_lookup_option(ctx, tag, "dhcp_option");
+    if (!options) goto bad;
+    if (options->type == UCI_TYPE_STRING) raw = options->v.string;
+    else if (options->type == UCI_TYPE_LIST) {
+        uci_foreach_element(&options->v.list, el) {
+            if (raw) goto bad;
+            raw = el->name;
+        }
+    }
+    if (raw && dhcp_dns_option_parse(raw, addresses)) return true;
+bad:
+    return fail(e, 409, "unsupported_dhcp_host_dns",
+                "A static lease DNS tag must belong to one host and contain only its managed DNS list.");
+}
+
+static bool dhcp_host_dns_get(struct uci_context *ctx, struct uci_package *dhcp,
+                              struct uci_section *host, json_object *dns,
+                              struct api_error *e)
+{
+    struct uci_section *tag;
+    struct dhcp_dns_addresses addresses = {0};
+    if (!lease_dns_read(ctx, dhcp, host, &tag, &addresses, e)) return false;
+    for (size_t i = 0; i < addresses.count; i++)
+        json_object_array_add(dns, json_object_new_string(addresses.values[i]));
+    return true;
+}
+
+static bool dhcp_stable_section(struct uci_context *ctx, struct uci_section *s,
+                                const char *prefix, struct api_error *e)
+{
+    char id[40], suffix[17];
+    struct uci_ptr ptr;
+    if (!s->anonymous) return true;
+    if (!random_hex(suffix, 8))
+        return fail(e, 500, "random_failed", "Cannot generate a stable DHCP section identifier.");
+    snprintf(id, sizeof(id), "%s%s", prefix, suffix);
+    ptr = option_ptr(ctx, s, NULL, id);
+    if (uci_lookup_section(ctx, s->package, id) || uci_rename(ctx, &ptr) != UCI_OK)
+        return fail(e, 500, "uci_set_failed", "Cannot assign a stable DHCP section identifier.");
+    return true;
+}
+
+static bool dhcp_stabilize_tag(struct uci_context *ctx, struct uci_section *host,
+                                struct uci_section *tag, const char *marker,
+                                const char *prefix, struct api_error *e)
+{
+    if (tag->anonymous) {
+        const char *old = option(ctx, host, marker, "");
+        if (!dhcp_stable_section(ctx, tag, prefix, e) ||
+            !replace_exact_option(ctx, host, "tag", old, NULL, tag->e.name, NULL, e) ||
+            !set_option(ctx, host, marker, tag->e.name, e)) return false;
+    }
+    return set_option(ctx, tag, "r3g_host", host->e.name, e);
 }
 
 static bool lease_dns_clear(struct uci_context *ctx, struct uci_package *dhcp,
                             struct uci_section *host, struct api_error *e)
 {
-    const char *tag_id;
+    struct dhcp_dns_addresses addresses = {0};
     struct uci_section *tag;
-    if (!*option(ctx, host, "r3g_dns_tag", "")) return true;
-    tag = lease_dns_tag(ctx, dhcp, host, &tag_id, e);
-    if (!tag) return false;
-    if (!replace_exact_option(ctx, host, "tag", tag_id, NULL, NULL, NULL, e) ||
-        !delete_option(ctx, host, "r3g_dns_tag", e) ||
-        !delete_section(ctx, tag, e)) return false;
-    return true;
+    if (!lease_dns_read(ctx, dhcp, host, &tag, &addresses, e)) return false;
+    return !tag || (replace_exact_option(ctx, host, "tag", tag->e.name, NULL, NULL, NULL, e) &&
+                    delete_option(ctx, host, "r3g_dns_tag", e) && delete_section(ctx, tag, e));
 }
 
 static bool lease_dns_set(struct uci_context *ctx, struct uci_package *dhcp,
                           struct uci_section *host, json_object *dns,
                           struct api_error *e)
 {
-    const char *old_id;
-    struct uci_section *tag = NULL;
-    char option_value[160];
-    size_t used;
-    old_id = option(ctx, host, "r3g_dns_tag", "");
-    if (*old_id) {
-        tag = lease_dns_tag(ctx, dhcp, host, &old_id, e);
-        if (!tag) return false;
+    struct dhcp_dns_addresses addresses = {0};
+    struct uci_section *tag, *mask_tag = NULL;
+    const char *mask_id;
+    char option_value[DHCP_DNS_OPTION_SIZE], saved_mask[INET_ADDRSTRLEN];
+    if (!lease_dns_read(ctx, dhcp, host, &tag, &addresses, e)) return false;
+    if (!dns && !tag) {
+        struct api_error conflict = {0};
+        /* An implicit upgrade must leave externally configured host DNS alone. */
+        if (!lease_dns_tags_safe(ctx, dhcp, host, &conflict)) return true;
+    } else if (dns && !lease_dns_tags_safe(ctx, dhcp, host, e)) return false;
+    if (uci_lookup_option(ctx, host, "r3g_mask_tag")) {
+        if (!dhcp_host_mask_get(ctx, dhcp, host, saved_mask, sizeof(saved_mask), e)) return false;
+        if (*saved_mask && !(mask_tag = lease_mask_tag(ctx, dhcp, host, &mask_id, e))) return false;
     }
-    if (!json_object_array_length(dns)) return lease_dns_clear(ctx, dhcp, host, e);
-    if (!lease_dns_tags_safe(ctx, dhcp, host, e)) return false;
+    if (!dhcp_stable_section(ctx, host, "r3g_lease_", e) ||
+        (mask_tag && !dhcp_stabilize_tag(ctx, host, mask_tag, "r3g_mask_tag", "r3g_mask_", e)) ||
+        (tag && !dhcp_stabilize_tag(ctx, host, tag, "r3g_dns_tag", "r3g_dns_", e))) return false;
+    /* Omission keeps even legacy values. Stabilize both references first so
+     * deleting an earlier anonymous host cannot invalidate them on reload. */
+    if (tag && !dns) return true;
     if (!tag) {
         if (uci_add_section(ctx, dhcp, "tag", &tag) != UCI_OK)
             return fail(e, 500, "uci_set_failed", "Cannot create a per-lease DNS tag.");
+        if (!dhcp_stable_section(ctx, tag, "r3g_dns_", e) ||
+            !set_option(ctx, tag, "r3g_lease_dns", "1", e) ||
+            !set_option(ctx, tag, "r3g_host", host->e.name, e) ||
+            !replace_exact_option(ctx, host, "tag", NULL, NULL, tag->e.name, NULL, e) ||
+            !set_option(ctx, host, "r3g_dns_tag", tag->e.name, e)) return false;
     }
-    used = (size_t)snprintf(option_value, sizeof(option_value), "6");
-    for (size_t i = 0; i < json_object_array_length(dns); i++) {
+    addresses.count = 0;
+    for (size_t i = 0; dns && i < json_object_array_length(dns); i++) {
         const char *address = json_object_get_string(json_object_array_get_idx(dns, i));
-        int written = snprintf(option_value + used, sizeof(option_value) - used,
-                               "%s%s", i ? "," : ",", address);
-        if (written < 0 || (size_t)written >= sizeof(option_value) - used)
-            return invalid(e, "A static lease DNS override is too long.");
-        used += (size_t)written;
+        if (!ipv4_unicast(address) ||
+            !dhcp_dns_address_add(&addresses, address, strlen(address)))
+            return invalid(e, "A static lease DNS override must contain distinct unicast IPv4 addresses.");
     }
-    if (!set_option(ctx, tag, "r3g_lease_dns", "1", e) ||
-        !set_option(ctx, tag, "r3g_host", host->e.name, e) ||
-        !delete_option(ctx, tag, "dhcp_option", e) ||
-        !add_list(ctx, tag, "dhcp_option", option_value, e) ||
-        !replace_exact_option(ctx, host, "tag", old_id, NULL, tag->e.name, NULL, e) ||
-        !set_option(ctx, host, "r3g_dns_tag", tag->e.name, e))
-        return false;
-    return true;
+    /* A host tag takes precedence over pool option 6. dnsmasq expands the
+     * zero address to the local address of this DHCP context. */
+    if (addresses.count) dhcp_dns_option_format(&addresses, option_value);
+    else snprintf(option_value, sizeof(option_value), "%s", DHCP_DNS_TO_ROUTER);
+    return delete_option(ctx, tag, "dhcp_option", e) &&
+           add_list(ctx, tag, "dhcp_option", option_value, e);
 }
 
 static bool mac_array_validate(json_object *array, struct api_error *e)
@@ -6928,7 +7640,7 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
         "id", "name", "mac", "ip", "netmask", "dns", "disabled", NULL
     };
     static const char *const serverkeys[] = {
-        "id", "interface", "ipaddr", "netmask", "gateway", "dns", "start", "limit", "leasetime", "disabled", NULL
+        "id", "name", "interface", "ipaddr", "netmask", "gateway", "dns", "start", "limit", "leasetime", "disabled", NULL
     };
     static const char *const blacklistkeys[] = { "ipv4", "ipv6", NULL };
     struct reservation {
@@ -7051,7 +7763,7 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                             r->section ? !option_bool(ctx, r->section, "enable", true) : false,
                             &r->disabled, e)) return false;
             r->dns_present = json_object_object_get_ex(h, "dns", &r->dns);
-            if (r->dns_present && !json_ipv4_dns_valid(r->dns, e)) return false;
+            if (r->dns_present && !json_ipv4_dns_valid(r->dns, DHCP_LEASE_DNS_MAX, e)) return false;
             if (*r->name && !v_hostname(r->name))
                 return invalid(e, "Reservation name must be empty or an ASCII hostname of 1-63 bytes (letters, digits, internal hyphens).");
             if (!v_mac(r->mac) || !host_ip_valid(r->ip, reservation_lan_ip, reservation_lan_mask))
@@ -7089,16 +7801,13 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                 }
             }
         }
-        /* Replace only the narrowly defined host whitelist exposed by GET:
-         * managed LAN hosts, or existing valid hosts in this LAN. Hidden,
-         * malformed and explicitly other-network sections are never removed. */
-        uci_foreach_element_safe(&p->sections, tmp, el) {
-            struct uci_section *host = uci_to_section(el);
-            bool keep = false, allowed = false;
-            if (strcmp(host->type, "host")) continue;
-            for (size_t j = 0; j < nw; j++) if (whitelist[j] == host) allowed = true;
+        /* Removing a host can also free the next section (a DNS or mask
+         * tag). Walk only the captured whitelist of visible LAN hosts. */
+        for (size_t i = 0; i < nw; i++) {
+            struct uci_section *host = whitelist[i];
+            bool keep = false;
             for (size_t j = 0; j < nr; j++) if (reservations[j].section == host) keep = true;
-            if (allowed && !keep &&
+            if (!keep &&
                 (!lease_dns_clear(ctx, p, host, e) ||
                  !dhcp_host_mask_clear(ctx, p, host, e) ||
                  !delete_section(ctx, host, e))) return false;
@@ -7112,11 +7821,15 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                 !set_option(ctx, r->section, "ip", r->ip, e) ||
                 !set_option(ctx, r->section, "r3g_managed", "1", e) ||
                 !set_option(ctx, r->section, "enable", r->disabled ? "0" : "1", e)) return false;
-            if (r->dns_present && !lease_dns_set(ctx, p, r->section, r->dns, e)) return false;
+            if (!lease_dns_set(ctx, p, r->section, r->dns, e)) return false;
             if (r->netmask_present &&
                 (*r->netmask ? !dhcp_host_mask_set(ctx, p, r->section, r->netmask, e) :
                                !dhcp_host_mask_clear(ctx, p, r->section, e))) return false;
         }
+    } else {
+        for (size_t i = 0; i < nw; i++)
+            if (!strcmp(option(ctx, whitelist[i], "r3g_managed", ""), "1") &&
+                !lease_dns_set(ctx, p, whitelist[i], NULL, e)) return false;
     }
     snprintf(value, sizeof(value), "%lld", (long long)start);
     if (!set_option(ctx, lan, "start", value, e)) return false;
@@ -7133,11 +7846,14 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             json_object *item = json_object_array_get_idx(servers, i), *dns = NULL;
             struct uci_section *netif, *pool = NULL;
             const char *id, *binding, *server_ip, *server_mask, *server_gateway, *server_lease;
+            const char *name, *current_name;
             int64_t server_start, server_limit;
-            bool server_disabled;
-            char opt1[64], opt3[64], opt6[192], old1[64], old3[64], old6[192], num[16];
+            bool server_disabled, dns_present;
+            char opt1[64], opt3[64], opt6[DHCP_DNS_OPTION_SIZE], old1[64], old3[64];
+            char old6[DHCP_DNS_OPTION_SIZE], num[16];
             if (!object_keys(item, serverkeys, e) ||
                 !string_field(item, "id", "", &id, e) ||
+                !string_field(item, "name", NULL, &name, e) ||
                 !string_field(item, "interface", "", &binding, e) ||
                 !string_field(item, "ipaddr", "", &server_ip, e) ||
                 !string_field(item, "netmask", "", &server_mask, e) ||
@@ -7177,8 +7893,8 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                 if (strcmp(resolved, expected))
                     return fail(e, 409, "unsupported_dhcp", "The LAN2 logical interface does not match its R3G v1 switch VLAN.");
             }
-            if (json_object_object_get_ex(item, "dns", &dns) &&
-                !json_ipv4_dns_valid(dns, e)) return false;
+            dns_present = json_object_object_get_ex(item, "dns", &dns);
+            if (dns_present && !json_ipv4_dns_valid(dns, DHCP_POOL_DNS_MAX, e)) return false;
             for (size_t j = 0; j < i; j++)
                 if (!strcmp(binding, seen_interfaces[j]))
                     return invalid(e, "Each DHCP server must bind to a different interface.");
@@ -7209,6 +7925,16 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             }
             if (!pool && uci_add_section(ctx, p, "dhcp", &pool) != UCI_OK)
                 return fail(e, 500, "uci_set_failed", "Cannot create a DHCP server section.");
+            current_name = dhcp_pool_name(ctx, pool, binding);
+            if (!name) name = current_name;
+            if (strcmp(name, current_name)) {
+                if (!v_identifier(name) || strlen(name) > 32)
+                    return invalid(e, "A DHCP server name requires 1-32 letters, digits or underscores.");
+                if (!set_option(ctx, pool, "r3g_name", name, e)) return false;
+            }
+            for (size_t j = 0; j < i; j++)
+                if (!strcmp(name, dhcp_pool_name(ctx, seen_servers[j], seen_interfaces[j])))
+                    return invalid(e, "DHCP server names must be unique.");
             seen_servers[i] = pool; seen_interfaces[i] = binding;
             if (!strcmp(binding, "lan") &&
                 (strcmp(server_ip, original_lan_ip) || strcmp(server_mask, original_lan_mask))) {
@@ -7220,28 +7946,17 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             old1[0] = old3[0] = old6[0] = opt6[0] = 0;
             if (*option(ctx, pool, "r3g_netmask", "")) snprintf(old1, sizeof(old1), "1,%s", option(ctx, pool, "r3g_netmask", ""));
             if (*option(ctx, pool, "r3g_gateway", "")) snprintf(old3, sizeof(old3), "3,%s", option(ctx, pool, "r3g_gateway", ""));
-            {
-                struct uci_option *old_dns = uci_lookup_option(ctx, pool, "r3g_dns");
-                struct uci_element *entry;
-                if (old_dns && old_dns->type == UCI_TYPE_LIST)
-                    uci_foreach_element(&old_dns->v.list, entry) {
-                        size_t used = strlen(old6);
-                        if (!ipv4_unicast(entry->name))
-                            return invalid(e, "Existing DHCPv4 DNS options must contain only usable unicast IPv4 addresses.");
-                        snprintf(old6 + used, sizeof(old6) - used, "%s%s", used ? "," : "6,", entry->name);
-                    }
-                else if (old_dns && old_dns->type == UCI_TYPE_STRING && *old_dns->v.string) {
-                    if (!ipv4_unicast(old_dns->v.string))
-                        return invalid(e, "Existing DHCPv4 DNS options must contain only usable unicast IPv4 addresses.");
-                    snprintf(old6, sizeof(old6), "6,%s", old_dns->v.string);
-                }
+            if (dns_present) {
+                struct dhcp_dns_addresses prior = {0};
+                if (!dhcp_pool_dns_get(ctx, pool, &prior, e)) return false;
+                if (prior.count) dhcp_dns_option_format(&prior, old6);
             }
             for (size_t j = 0; dns && j < json_object_array_length(dns); j++) {
                 const char *d = json_object_get_string(json_object_array_get_idx(dns, j));
                 size_t used = strlen(opt6);
                 snprintf(opt6 + used, sizeof(opt6) - used, "%s%s", used ? "," : "6,", d);
             }
-            if (!dhcp_options_safe(ctx, pool, old1, old3, old6))
+            if (!dhcp_options_safe(ctx, pool, old1, old3, old6, dns_present))
                 return fail(e, 409, "unsupported_dhcp_options",
                             "An existing DHCP option 1, 3 or 6 is not managed by R3G Lite; edit that option manually before adding per-server settings.");
             snprintf(opt1, sizeof(opt1), "1,%s", server_mask);
@@ -7259,11 +7974,9 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                 !set_option(ctx, pool, "r3g_managed", "1", e) ||
                 !set_option(ctx, pool, "r3g_gateway", server_gateway, e) ||
                 !set_option(ctx, pool, "r3g_netmask", server_mask, e)) return false;
-            if (json_object_object_get_ex(item, "dns", &dns)) {
-                if (!replace_list(ctx, pool, "r3g_dns", dns, e)) return false;
-            } else if (!delete_option(ctx, pool, "r3g_dns", e)) return false;
             if (!replace_exact_option(ctx, pool, "dhcp_option", old1, old3, opt1, opt3, e) ||
-                !replace_exact_option(ctx, pool, "dhcp_option", old6, NULL, *opt6 ? opt6 : NULL, NULL, e))
+                (dns_present && (!replace_list(ctx, pool, "r3g_dns", dns, e) ||
+                 !replace_exact_option(ctx, pool, "dhcp_option", old6, NULL, *opt6 ? opt6 : NULL, NULL, e))))
                 return false;
         }
         if (!has_lan) return invalid(e, "Keep an explicit DHCP server bound to the LAN interface; disable it instead of removing it.");
@@ -7743,7 +8456,8 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
     static const char *const keys[] = {
         "enabled", "primary", "secondary", "upstreams", "block_aaaa", "mode",
         "force_proxy", "serve_expired", "upstream_port", "cache_size", "rules",
-        "overrides", NULL
+        "overrides", "dualstack", "intercept", "blacklist_urls", "whitelist_urls",
+        "blacklist_subscriptions", "whitelist_subscriptions", "blacklist_domains", "whitelist_domains", NULL
     };
     static const char *const rulekeys[] = { "domain", "mode", "target", NULL };
     struct uci_package *network, *dhcp, *smartdns = NULL;
@@ -7757,11 +8471,11 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
     const char *primary, *secondary, *mode, *current_mode;
     const char *current_primary, *current_secondary;
     const char *lan_ip, *lan_mask;
-    int64_t port = 6053, cache = 150;
-    bool enabled, block_aaaa, force_proxy, serve_expired;
+    int64_t port = DNS_SMART_PORT, cache = DNS_DEFAULT_CACHE;
+    bool enabled, block_aaaa, force_proxy, serve_expired, dualstack, intercept, filters;
     bool rules_present, overrides_present, advanced;
     bool upstreams_present, primary_present, secondary_present;
-    char cache_value[32], port_value[32];
+    char cache_value[32];
     size_t text_used = 0;
 
     if (!object_keys(body, keys, e) ||
@@ -7787,7 +8501,9 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         !bool_field(body, "block_aaaa", jbool(current, "block_aaaa", false), &block_aaaa, e) ||
         !string_field(body, "mode", *current_mode ? current_mode : "udp", &mode, e) ||
         !bool_field(body, "force_proxy", jbool(current, "force_proxy", false), &force_proxy, e) ||
-        !bool_field(body, "serve_expired", jbool(current, "serve_expired", false), &serve_expired, e)) {
+        !bool_field(body, "serve_expired", jbool(current, "serve_expired", false), &serve_expired, e) ||
+        !bool_field(body, "dualstack", jbool(current, "dualstack", false), &dualstack, e) ||
+        !bool_field(body, "intercept", jbool(current, "intercept", false), &intercept, e)) {
         json_object_put(current);
         return false;
     }
@@ -7797,11 +8513,9 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         json_object_put(current);
         return invalid(e, "At most four DNS upstreams may be submitted.");
     }
-    if (json_object_object_get_ex(current, "upstream_port", &v) &&
-        json_object_is_type(v, json_type_int)) port = json_object_get_int64(v);
     if (json_object_object_get_ex(current, "cache_size", &v) &&
         json_object_is_type(v, json_type_int)) cache = json_object_get_int64(v);
-    if (!int_field(body, "upstream_port", port, &port, e) ||
+    if (!int_field(body, "upstream_port", DNS_SMART_PORT, &port, e) ||
         !int_field(body, "cache_size", cache, &cache, e)) {
         json_object_put(current);
         return false;
@@ -7889,10 +8603,15 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         }
     }
     advanced = enabled && strcmp(mode, "udp");
-    if (port < 1024 || port > 65535 || cache < 0 || cache > 65535) {
+    if (port != DNS_SMART_PORT || cache < 0 || cache > 65535) {
         json_object_put(current);
-        return invalid(e, "SmartDNS port or cache size is outside the supported range.");
+        return invalid(e, "SmartDNS uses fixed port 6053 and cache size must be 0 to 65535.");
     }
+    if (!advanced && intercept && json_object_object_get_ex(body, "intercept", &v)) {
+        json_object_put(current);
+        return dns_unavailable(e, "Forced client DNS requires an active SmartDNS mode.");
+    }
+    intercept = intercept && advanced;
     if (advanced &&
         (!smartdns_installed() || !regular_config(R3G_SMARTDNS_CONFIG))) {
         json_object_put(current);
@@ -7954,6 +8673,38 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
             return false;
         }
     }
+    if (!dns_filter_prepare(ctx, main, body, current, &filters, e)) {
+        json_object_put(current);
+        return false;
+    }
+    /* A DNS save may delete subscriptions while SmartDNS is disabled or in
+     * UDP mode. Reconcile an existing cache on list edits in those modes too.
+     * There is nothing to prune on such a save when no cache exists. */
+    ch->dns_filter_apply = advanced;
+    if (!advanced && main && path_exists(DNS_FILTER_CONF)) {
+        json_object *supplied;
+        for (size_t i = 0; i < sizeof(dns_subscriptions) / sizeof(dns_subscriptions[0]); i++) {
+            if (json_object_object_get_ex(body, dns_subscriptions[i].field, &supplied) ||
+                json_object_object_get_ex(body, dns_subscriptions[i].legacy, &supplied))
+                ch->dns_filter_apply = true;
+        }
+        for (size_t i = 0; i < sizeof(dns_filter_fields) / sizeof(dns_filter_fields[0]); i++) {
+            if (json_object_object_get_ex(body, dns_filter_fields[i].field, &supplied))
+                ch->dns_filter_apply = true;
+        }
+    }
+    if (ch->dns_filter_apply && access(DNS_FILTER_SCRIPT, X_OK) != 0) {
+        json_object_put(current);
+        return dns_unavailable(e, "The fixed DNS filter updater is missing.");
+    }
+    if (intercept && access(DNS_INTERCEPT_SCRIPT, X_OK) != 0) {
+        json_object_put(current);
+        return dns_unavailable(e, "The fixed LAN DNS interception helper is missing.");
+    }
+    if (main && !set_option(ctx, main, "r3g_dualstack", dualstack ? "1" : "0", e)) {
+        json_object_put(current);
+        return false;
+    }
     if (enabled && !upstream_count) {
         json_object_put(current);
         return invalid(e, "An enabled DNS configuration requires at least one upstream.");
@@ -7970,8 +8721,13 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         }
     }
     if (advanced) {
+        /* The init script emits a disabled directive but does not emit an
+         * enabled one. Make the effective preference explicit in our file. */
         text_used = (size_t)snprintf(ch->dns_rules, sizeof(ch->dns_rules),
-                                     "serve-expired %s\n", serve_expired ? "yes" : "no");
+                                     "serve-expired %s\ndualstack-ip-selection %s\n%s",
+                                     serve_expired ? "yes" : "no",
+                                     dualstack && !block_aaaa ? "yes" : "no",
+                                     filters ? DNS_FILTER_INCLUDE "\n" : "");
     }
     if (rules_present || advanced) {
         for (size_t i = 0; rules && i < json_object_array_length(rules); i++) {
@@ -8033,20 +8789,25 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
     snprintf(cache_value, sizeof(cache_value), "%lld", (long long)cache);
     if (!set_option(ctx, dnsmasq, "cachesize", cache_value, e) ||
         !set_option(ctx, dnsmasq, "filter_aaaa", block_aaaa ? "1" : "0", e) ||
+        !set_option(ctx, dnsmasq, "r3g_dns_intercept", intercept ? "1" : "0", e) ||
         !set_option(ctx, dnsmasq, "r3g_dns_enabled", enabled ? "1" : "0", e)) {
         json_object_put(current);
         return false;
     }
     if (advanced) {
-        char local[32];
-        snprintf(port_value, sizeof(port_value), "%lld", (long long)port);
-        snprintf(local, sizeof(local), "127.0.0.1#%lld", (long long)port);
+        char local[32], port_value[8];
+        snprintf(port_value, sizeof(port_value), "%d", DNS_SMART_PORT);
+        snprintf(local, sizeof(local), "127.0.0.1#%d", DNS_SMART_PORT);
         if (!delete_option(ctx, dnsmasq, "server", e) ||
             !add_list(ctx, dnsmasq, "server", local, e) ||
             !set_option(ctx, dnsmasq, "noresolv", "1", e) ||
             !set_option(ctx, dnsmasq, "allservers", "0", e) ||
             !set_option(ctx, main, "enabled", "1", e) ||
             !set_option(ctx, main, "port", port_value, e) ||
+            !set_option(ctx, main, "bind_device", "1", e) ||
+            !set_option(ctx, main, "bind_device_name", "lo", e) ||
+            !set_option(ctx, main, "ipv6_server", "0", e) ||
+            !set_option(ctx, main, "tcp_server", "1", e) ||
             !set_option(ctx, main, "auto_set_dnsmasq", "0", e) ||
             !set_option(ctx, main, "old_auto_set_dnsmasq", "0", e) ||
             !set_option(ctx, main, "seconddns_enabled", "0", e) ||
@@ -8057,6 +8818,7 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
             !set_option(ctx, main, "serve_expired", serve_expired ? "1" : "0", e) ||
             !set_option(ctx, main, "cache_size", cache_value, e) ||
             !set_option(ctx, main, "force_aaaa_soa", block_aaaa ? "1" : "0", e) ||
+            !set_option(ctx, main, "dualstack_ip_selection", dualstack && !block_aaaa ? "1" : "0", e) ||
             !set_option(ctx, main, "r3g_mode", mode, e)) {
             json_object_put(current);
             return false;
@@ -9018,6 +9780,28 @@ static bool finish_restored(struct pending *p)
     return save_pending(p) && finish_snapshot();
 }
 
+/* Regenerate ephemeral fw4 input from committed UCI. A failed render must not
+ * leave a stale capture rule active on the next firewall load. */
+static bool prepare_dns_interception(bool *reload)
+{
+    const char *const render[] = { DNS_INTERCEPT_SCRIPT, NULL };
+    bool active = false, ok = true;
+    struct uci_context *ctx = uci_alloc_context();
+    if (ctx) {
+        struct uci_package *p = load_optional_package(ctx, "dhcp");
+        struct uci_section *main = p ? first_section(p, "dnsmasq") : NULL;
+        active = main && option_bool(ctx, main, "r3g_dns_intercept", false);
+        ok = main != NULL;
+        uci_free_context(ctx);
+    } else ok = false;
+    *reload = active || path_exists(DNS_INTERCEPT_RULES);
+    if (!*reload) return ok;
+    if (active && access(DNS_INTERCEPT_SCRIPT, X_OK) == 0 &&
+        run_command(render, NULL, 0, 8) == 0) return true;
+    if (unlink(DNS_INTERCEPT_RULES) != 0 && errno != ENOENT) ok = false;
+    return ok && !active;
+}
+
 static bool reload_pending(const char *kind)
 {
     const char *const network[] = { "/etc/init.d/network", "reload", NULL };
@@ -9030,24 +9814,23 @@ static bool reload_pending(const char *kind)
     const char *const ddns[] = { "/etc/init.d/ddns", "reload", NULL };
     const char *const ntp[] = { "/etc/init.d/sysntpd", "reload", NULL };
     const char *const system[] = { "/etc/init.d/system", "reload", NULL };
-    bool ok;
+    bool ok, intercept_reload;
     if (!strcmp(kind, "ddns"))
         return run_command(ddns, NULL, 0, RELOAD_TIMEOUT) == 0;
     if (!strcmp(kind, "system"))
         return run_command(system, NULL, 0, RELOAD_TIMEOUT) == 0;
-    if (!strcmp(kind, "firewall"))
-        return run_command(firewall, NULL, 0, RELOAD_TIMEOUT) == 0;
+    if (!strcmp(kind, "firewall") || !strcmp(kind, "nat")) {
+        ok = prepare_dns_interception(&intercept_reload);
+        return (run_command(firewall, NULL, 0, RELOAD_TIMEOUT) == 0) && ok;
+    }
     if (!strcmp(kind, "dns")) {
         ok = true;
         if (access("/etc/init.d/smartdns", X_OK) == 0 &&
             run_command(smartdns, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
         if (run_command(dhcp, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
+        if (!prepare_dns_interception(&intercept_reload)) ok = false;
+        if (intercept_reload && run_command(firewall, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
         return ok;
-    }
-    if (!strcmp(kind, "nat")) {
-        /* NAT only changes firewall4 redirects. miniupnpd is deliberately not
-         * part of this pinned image, so there is no second service to reload. */
-        return run_command(firewall, NULL, 0, RELOAD_TIMEOUT) == 0;
     }
     if (!strcmp(kind, "ntp"))
         return run_command(ntp, NULL, 0, RELOAD_TIMEOUT) == 0;
@@ -9062,7 +9845,8 @@ static bool reload_pending(const char *kind)
          !strcmp(kind, "ipv6") || !strcmp(kind, "vlan")) &&
         run_command(dhcp, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
     if (!strcmp(kind, "ipv6") && run_command(odhcpd, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
-    if ((!strcmp(kind, "dhcp") || !strcmp(kind, "vlan")) &&
+    if (!prepare_dns_interception(&intercept_reload)) ok = false;
+    if ((intercept_reload || !strcmp(kind, "dhcp") || !strcmp(kind, "vlan")) &&
         run_command(firewall, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
     /* Always attempt the LAN-only HTTPS listener restart, even after a network
      * reload error. Its failure is not silently accepted either. */
@@ -9118,6 +9902,12 @@ static bool commit_changes(struct uci_context *ctx, struct changes *ch, struct a
         if (!ok)
             return fail(e, 500, "uci_commit_failed",
                         "Configuration could not be durably committed; files may already be partially committed and services were not reloaded.");
+    }
+    if (ch->dns_filter_apply) {
+        const char *const filter[] = { DNS_FILTER_SCRIPT, "apply", NULL };
+        if (run_command(filter, NULL, 0, 8) != 0)
+            return fail(e, 500, "reload_failed_committed",
+                        "DNS configuration was committed, but DNS filter rules could not be prepared; services were not reloaded.");
     }
     if (ch->dns_rules_set) {
         size_t length = strlen(ch->dns_rules);
@@ -9203,6 +9993,7 @@ json_object *config_get(const char *action, struct api_error *e)
         uci_free_context(ctx);
     }
     global_unlock(lock);
+    if (o && !strcmp(action, "dns")) dns_subscriptions_status(o);
     return o;
 }
 
@@ -9268,6 +10059,75 @@ json_object *config_set(const char *action, json_object *body,
 done:
     if (ctx) uci_free_context(ctx);
     global_unlock(lock);
+    return out;
+}
+
+json_object *dns_refresh(json_object *body, struct api_error *e)
+{
+    static const char *const keys[] = { "list", "url", NULL };
+    const struct dns_subscription_fields *fields;
+    struct uci_context *ctx;
+    struct uci_package *smartdns;
+    struct uci_section *main;
+    struct uci_option *active;
+    const char *category, *url;
+    bool enabled = false, found = false;
+    int lock, rc;
+    if (!object_keys(body, keys, e) ||
+        !string_field(body, "list", "", &category, e) ||
+        !string_field(body, "url", "", &url, e)) return NULL;
+    fields = dns_subscription_category(category);
+    if (!fields || !dns_filter_value(url, true)) {
+        invalid(e, "Select a blacklist or whitelist source with a valid HTTPS subscription URL.");
+        return NULL;
+    }
+
+    lock = global_lock();
+    if (lock < 0) {
+        fail(e, 503, "busy", "Configuration is busy; retry shortly.");
+        return NULL;
+    }
+    if (apply_is_pending() || path_exists(R3G_RUNTIME "/reboot")) {
+        fail(e, 409, "apply_pending", "Confirm or revert the pending change before refreshing DNS subscriptions.");
+        global_unlock(lock);
+        return NULL;
+    }
+    ctx = uci_alloc_context();
+    if (!ctx) fail(e, 500, "out_of_memory", "Cannot allocate configuration context.");
+    /* Absolute-path UCI loading reads the committed file without CLI deltas. */
+    else if (!(smartdns = load_optional_package(ctx, "smartdns")))
+        fail(e, 409, "dns_refresh_unavailable", "The committed SmartDNS configuration is unavailable.");
+    else if ((main = smartdns_main_section(ctx, smartdns, e)) &&
+             dns_option_bool(ctx, main, "enabled", false, &enabled, e) && enabled &&
+             (active = uci_lookup_option(ctx, main, fields->active)) && active->type == UCI_TYPE_LIST) {
+        struct uci_element *el;
+        size_t count = 0;
+        uci_foreach_element(&active->v.list, el) {
+            if (++count > MAX_DNS_SUBSCRIPTIONS) { found = false; break; }
+            if (!strcmp(el->name, url)) found = true;
+        }
+    }
+    if (ctx) uci_free_context(ctx);
+    global_unlock(lock);
+    if (!found) {
+        if (!e || !e->status)
+            fail(e, 409, "dns_refresh_unavailable", "The subscription is not enabled in the committed SmartDNS list.");
+        return NULL;
+    }
+
+    /* The helper checks enabled membership again before fetching, and verifies
+     * the committed settings at publication. No CGI lock is held while it runs. */
+    const char *const argv[] = { DNS_FILTER_SCRIPT, "refresh-one", fields->category, url, NULL };
+    rc = run_command(argv, NULL, 0, R3G_DNS_REFRESH_TIMEOUT);
+    if (rc != 0) {
+        if (rc == 3) fail(e, 503, "busy", "A DNS refresh or configuration update is already in progress.");
+        else if (rc == 4) fail(e, 409, "dns_refresh_unavailable", "The requested subscription is no longer available.");
+        else if (rc == 5) fail(e, 502, "dns_refresh_upstream_failed", "The subscription download or list validation failed.");
+        else fail(e, 500, "dns_refresh_failed", "The DNS subscription refresh did not return success.");
+        return NULL;
+    }
+    json_object *out = json_object_new_object();
+    add_bool(out, "updated", true);
     return out;
 }
 
@@ -9685,7 +10545,7 @@ int apply_watchdog(void)
 
 int apply_boot_restore(void)
 {
-    bool marker, ok = false;
+    bool marker, intercept_reload, ok = false;
     struct pending p;
     struct snapshot snap;
     int lock = global_lock();
@@ -9705,6 +10565,8 @@ int apply_boot_restore(void)
         ok = finish_snapshot();
     }
 done:
+    if (ok && !prepare_dns_interception(&intercept_reload))
+        syslog(LOG_ERR, "r3g-ui: LAN DNS interception could not be prepared at boot");
     global_unlock(lock);
     if (!ok) syslog(LOG_ERR, "r3g-ui: boot recovery failed; rollback files and marker retained");
     return ok ? 0 : 1;

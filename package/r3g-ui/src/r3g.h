@@ -20,6 +20,7 @@
 #define R3G_LOCK "/var/lock/r3g-ui.lock"
 #define R3G_SMARTDNS_CONFIG "/etc/config/smartdns"
 #define R3G_SMARTDNS_RULES "/etc/smartdns/conf.d/r3g-ui.conf"
+#define R3G_DNS_REFRESH_TIMEOUT 75
 #define R3G_MAX_BODY 16384
 #define R3G_MAX_JSON_KEYS 512
 #define R3G_SESSION_IDLE 900
@@ -89,6 +90,7 @@ bool auth_request_allowed(struct api_error *e);
 json_object *config_get(const char *action, struct api_error *e);
 json_object *config_set(const char *action, json_object *body,
                         const struct session *s, struct api_error *e);
+json_object *dns_refresh(json_object *body, struct api_error *e);
 json_object *ntp_sync(json_object *body, struct api_error *e);
 json_object *apply_status(const struct session *s, struct api_error *e);
 json_object *apply_confirm(json_object *body, const struct session *s, struct api_error *e);
