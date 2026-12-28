@@ -6,7 +6,7 @@
 
 R3G Lite 的原创 C CGI、原生 HTML/CSS/JS、集成脚本和文档采用 **GNU GPL version 2 only（`GPL-2.0-only`）**，完整文本见 [LICENSE](LICENSE)。这不将固件镜像中的所有独立组件重新授权为 GPLv2，也不改变其原作者版权。新增原创文件应保留 SPDX 标识，版权署名应使用实际作者/贡献者，不冒用上游身份。
 
-目前为开发原型，待 CI 目标编译、许可证清单核对及实机测试。本文不是完整固件 SBOM，也不是全部二进制已经合规发行的证明。
+目前为开发版本，构建状态见 [验证记录](docs/VALIDATION.md)。发行前仍须核对实际组件的许可证清单；本文不提供完整固件 SBOM 或发行合规证明。
 
 ## 2. FreshTomato：只参考风格，不复制 GUI
 
@@ -57,7 +57,7 @@ R3G Lite 的原创 C CGI、原生 HTML/CSS/JS、集成脚本和文档采用 **GN
 | ubus、libubox、procd、BusyBox 等 | 状态采集、服务监管与基础命令 | 按实际选包逐项核对；libubox 包标 ISC，procd/BusyBox 含 GPLv2 组件，不能从依赖关系推断所有文件相同 |
 | SmartDNS | 独立 DNS 服务，不链接至 CGI；不安装 smartdns-ui | 固定 packages feed 包为 47.1-5，声明 `GPL-3.0-or-later`；保留对应源包 `LICENSE` |
 | ddns-scripts、services、Cloudflare / DNSPod 扩展 | 独立 DDNS shell 服务和服务定义；不复制进 CGI | 固定 packages feed 包为 2.8.2-58，包声明 `GPL-2.0`；仍须核对脚本/数据文件的具体声明 |
-| curl / libcurl | DDNS 的独立 HTTPS 客户端及其库，不链接至 CGI | 固定 packages feed 包为 8.15.0-1，包声明 MIT；保留上游 `COPYING`，不能把包构建脚本的 GPLv2 注释误当作 curl 上游许可 |
+| curl / libcurl | DDNS、SmartDNS 订阅的独立 HTTPS 客户端及其库，不链接至 CGI | 固定 packages feed 包为 8.15.0-1，包声明 MIT；保留上游 `COPYING`，不能把包构建脚本的 GPLv2 注释误当作 curl 上游许可 |
 
 可复核链接：
 

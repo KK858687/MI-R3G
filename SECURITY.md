@@ -2,9 +2,9 @@
 
 本项目面向受信 LAN 内的 OpenWrt/LEDE 路由器管理。**一期 C CGI 由 uhttpd 以 root 运行**，只允许 LAN IPv4:443、HTTPS-only；不存在非 root 权限代理或已证明的沙箱隔离。CGI 漏洞可能导致整机失陷，不适合直接暴露 WAN。
 
-这是开发期方案，尚无可据此宣称的完整固件、真机或独立安全审计认证；不承诺未公布的长期支持版本或响应时限。设计要求、编译成功和安全行为实测必须区分。
+这是开发期方案，尚无真机验收或独立安全审计认证；不承诺未公布的长期支持版本或响应时限。设计要求、编译结果和安全行为实测分开记录，见 [验证记录](docs/VALIDATION.md)。
 
-- 工程边界、认证/会话与回滚：[docs/SECURITY.md](docs/SECURITY.md)
+- 工程边界、认证、会话及人工恢复：[docs/SECURITY.md](docs/SECURITY.md)
 - 测试入口、矩阵与未验证范围：[docs/TESTING.md](docs/TESTING.md)
 
 ## 私下报告
