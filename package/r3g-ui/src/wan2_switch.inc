@@ -530,7 +530,7 @@ static bool wan2_switch(struct uci_context *ctx, struct uci_package *network,
     if (!network || !firewall || !dhcp || !w2_network(ctx, network, &w) ||
         !w2_firewall(ctx, firewall, &w, e) || !w2_dhcp(ctx, dhcp, &w)) {
         if (w.vid3_conflict) {
-            char message[160];
+            char message[sizeof(e->message)];
             snprintf(message, sizeof(message), "Switch VLAN section '%.100s' occupies VLAN 3, which WAN2 requires.",
                      w.vid3_conflict);
             return fail(e, 409, "unsupported_wan2", message);
