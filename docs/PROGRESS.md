@@ -2,6 +2,16 @@
 
 更新：2026-12-31。本文件用于会话压缩及后续接手；**不是发布验收证明**。
 
+## 2026-12-31：Build 成功后自动发布 Releases
+
+以 20261230 开发源码加 `r3g-lite-v1-ci-fix-20261231.zip` 为增量基线。本次仅修改 `.github/workflows/build.yml`、`tests/test_build.py`、`README.md` 和本文件；`dist/r3g-lite-v1-build-releases-20261231.zip` 保留这四个仓库相对路径。未更改固件内容或固定版本，也未操作陌生的 `MI-R3G-main/` 副本。
+
+- 保留手动 Build、push/PR 静态检查及原 Artifacts。构建、校验和固件上传都成功后，独立 `release` job 通过 artifact ID 下载已验证文件；只有此 job 获得 `contents: write`，不 checkout 或执行项目脚本。失败诊断不发布到 Releases。
+- 发布前验证 R3G v1 profile、严格布尔成功标志、平面普通文件精确集合、报告 SHA-256 和完整 `SHA256SUMS`。拒绝多余文件、路径穿越、目录、符号链接、重复 JSON 键及摘要不符。该步骤核对受信任构建任务的 staging，不替代原固件校验，也不是对自签报告的独立认证。
+- `gh release create` 使用 `r3g-v1-dev-运行编号-发布尝试次数`、项目 `GITHUB_SHA`、`--prerelease --latest=false`。创建前只读确认同名 tag 不存在；查询错误立即失败，不覆盖、删除、移动标签或重试写入。说明含 R3G v1/v2 边界、NAND/校准备份、initramfs 用途及未经实机验收提醒。部分重跑可使用之前 attempt 的 artifact ID，说明和 summary 记录发布 attempt、artifact ID 和项目 SHA。artifact 保留 30 天。
+- 本地验证：已有 PyYAML 6.0.2 解析 YAML，全部五段 Bash 语法、工作流内 Python 和权限/条件合同通过。Python 全量 309 项中 188 通过、121 跳过；其中发布预检以真实 `stage()` 生成的合成文件验证正反例，Windows 夹具仅将校验清单换行为 Linux LF。七个 `gh` shell 替身场景另用现有 GNU Bash 运行通过，不发起网络请求。两项构建校验器自测通过。此修订未改变 UI/C 代码，未重新运行固件或硬件测试。
+- 下一步：上传修改到仓库（建议先合入默认分支），手动运行 Build，在真实 Actions 核对 artifact ID、发布标签/源码、资产摘要和下载结果。组织/标签规则及非默认分支工作流提交的权限可能阻止发布；不自动升级令牌。发布非原子操作，失败可能留下草稿或部分资产；检查现有 summary 后人工处理。同名 tag 查询与创建仍有外部并发窗口。不以预发布代表安全可刷。
+
 ## 2026-12-31：Tests / Build 修复增量（R3G v1）
 
 以 20261230 开发源码 ZIP 为基线，`dist/r3g-lite-v1-ci-fix-20261231.zip` 仅收录变更文件，按仓库相对路径覆盖。选包、LEDE 和 feeds 锁定、双 WAN 及双 IPv6 功能保持原样。下方验证记录属于旧版。
