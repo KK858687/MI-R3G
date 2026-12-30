@@ -14,6 +14,10 @@ on:
       - 'config/**'
       - 'scripts/**'
       - 'package/r3g-ui/**'
+      - 'package/r3g-mwan3/**'
+      - 'patches/firewall4/**'
+      - 'patches/lede/**'
+      - 'patches/miniupnpd/**'
       - 'tests/test_build.py'
       - '.github/workflows/build.yml'
   pull_request:
@@ -21,6 +25,10 @@ on:
       - 'config/**'
       - 'scripts/**'
       - 'package/r3g-ui/**'
+      - 'package/r3g-mwan3/**'
+      - 'patches/firewall4/**'
+      - 'patches/lede/**'
+      - 'patches/miniupnpd/**'
       - 'tests/test_build.py'
       - '.github/workflows/build.yml'
 
@@ -49,6 +57,10 @@ jobs:
           python3 - <<'PY'
           import ast, json, pathlib, re
           files = ['config/r3g.config', 'config/sources.lock.json', 'scripts/prepare.sh',
+                    'patches/firewall4/900-r3g-nat.patch',
+                    'patches/firewall4/901-r3g-dhcp.patch',
+                    'patches/lede/900-r3g-connlimit.patch',
+                    'patches/miniupnpd/900-r3g-control.patch',
                     'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
                     'scripts/network-retry.py', 'scripts/package-source.py',
                     'tests/test_build.py', 'tests/test_package_source.py',
