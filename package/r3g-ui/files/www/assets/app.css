@@ -1,22 +1,22 @@
 :root{--red:#a72d32;--red-dark:#862127;--red-soft:#fbf0f0;--sidebar:#292e34;--sidebar-text:#c1c6cc;--ink:#2c343c;--muted:#7b838c;--line:#e0e4e8;--canvas:#f1f3f5;--green:#34765b;--blue:#4c7e9c;--amber:#aa7427;--radius:4px;font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-size:13px;color:var(--ink);background:var(--canvas);font-synthesis:none}
-*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit}button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}button{cursor:pointer}button:disabled,input:disabled,select:disabled{cursor:not-allowed;opacity:.58}a{color:var(--red)}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,pre:focus-visible{outline:2px solid var(--focus-color);outline-offset:3px}[hidden]{display:none!important}h1,h2,h3,p{margin-top:0}h1{font-size:25px;font-weight:600;letter-spacing:.025em}h2{font-size:14px;font-weight:600;margin:0}h3{font-size:14px}p{line-height:1.7}input[type=text],input[type=password],input[type=number],input[type=search],select{min-height:35px;width:100%;border:1px solid #ccd2d8;border-radius:3px;padding:7px 10px;background:#fff;color:var(--ink);box-shadow:inset 0 1px 2px #26344205;transition:border-color .15s}input::placeholder{color:#a0a6ad}input:focus,select:focus{border-color:var(--focus-color);outline:2px solid #4794eb24}input[type=checkbox]{width:15px;height:15px;accent-color:var(--red);flex-shrink:0;margin:0}input[type=number]{max-width:180px}.muted{color:var(--muted)}.mono{font-family:Consolas,"Courier New",monospace;font-size:12px;font-variant-numeric:tabular-nums}.break-anywhere{overflow-wrap:anywhere}.button{border:1px solid #cdd2d7;background:linear-gradient(#fff,#f6f7f8);color:#4c555f;border-radius:3px;min-height:34px;padding:7px 15px;font-weight:500;white-space:nowrap;line-height:1.4;box-shadow:0 1px 1px #1c273008}.button:hover:not(:disabled){background:#f1f3f5;border-color:#aeb6be}.button-primary,.button-danger{color:#fff;background:var(--red);border-color:var(--red-dark)}.button-primary:hover:not(:disabled),.button-danger:hover:not(:disabled){background:var(--red-dark);border-color:#702027}.button-small{font-size:12px;min-height:29px;padding:4px 10px}.button-block{width:100%}.text-button{padding:0;border:0;background:none;color:var(--red);font-size:12px;line-height:1.6}.text-button:hover{text-decoration:underline}.small-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#b7bdc2;flex-shrink:0}.small-dot.is-online{background:#9fcca6}.small-dot.is-offline{background:#f0ba79}.notice{border:1px solid var(--line);border-left-width:3px;background:#fff;padding:11px 14px;margin:0 0 18px;line-height:1.7;overflow-wrap:anywhere;font-size:12px}.notice-info{border-color:#c6d9e4;border-left-color:var(--blue);background:#f2f7fa;color:#44677d}.notice-warning{border-color:#ead7b6;border-left-color:#bd8c3d;background:#fffaf1;color:#82602e}.notice-error{border-color:#e6bec1;border-left-color:var(--red);background:#fcf3f3;color:#a03035}.notice-success{border-color:#bfd8ca;border-left-color:var(--green);background:#f2f8f4;color:#386d52}#notice{display:flex;justify-content:space-between;align-items:flex-start;gap:15px}#notice-dismiss{background:none;border:0;color:inherit;font-size:20px;line-height:1;padding:2px}.noscript{padding:20px;background:#fff0dc;color:#7b4424}.demo-banner{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;background:#fff0c8;color:#694d16;border-bottom:1px solid #d1b66e;padding:9px 23px;font-size:12px}.demo-banner strong{font-size:13px}.demo-actions{margin-left:auto;display:flex;align-items:center;gap:12px}.demo-actions button,.demo-actions a{border:0;background:none;text-decoration:underline;color:#694d16;padding:0;font-size:12px}.app-shell{display:grid;grid-template-columns:216px minmax(0,1fr);grid-template-rows:60px minmax(0,1fr);min-height:100vh}.demo-active .app-shell,.demo-active .auth-shell{min-height:calc(100vh - 40px)}.topbar{grid-column:1/-1;display:flex;align-items:center;background:linear-gradient(110deg,#a72d32,#93262c);color:#fff;box-shadow:0 2px 5px #18202c18;z-index:2;min-width:0}.brand{display:flex;align-items:center;gap:10px;flex:0 0 216px;padding:0 22px;font-size:22px;letter-spacing:.2px;white-space:nowrap}.brand b,.auth-identity b{font-weight:300;opacity:.78}.brand-caption{display:none}.brand-mark{display:flex;width:28px;height:28px;align-items:center;justify-content:center;border:1px solid #ffffff72;border-radius:4px;font-size:19px;font-weight:650;line-height:1;color:#fff;transform:skew(-4deg)}.header-device{display:flex;gap:12px;align-items:center;font-size:12px;padding-left:26px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#f3dfe0}.header-device #header-hostname{font-weight:600;color:#fff}.header-device #header-model{overflow:hidden;text-overflow:ellipsis}.header-divider{opacity:.5}.header-tools{margin-left:auto;display:flex;align-items:center;gap:21px;padding:0 26px;font-size:12px;white-space:nowrap}.header-status{display:flex;align-items:center;gap:7px}.header-tools button{border:1px solid #ffffff45;background:#0000000b;border-radius:3px;padding:5px 11px;color:#fff;font-size:12px}.header-tools button:hover{background:#ffffff16}.session-timeout{color:#edcdd0}.menu-toggle{display:none;background:none;border:1px solid #ffffff55;color:#fff;border-radius:3px;padding:4px 9px;font-size:20px}.sidebar{grid-column:1;grid-row:2;background:var(--sidebar);color:var(--sidebar-text);display:flex;flex-direction:column;min-height:calc(100vh - 60px);padding-top:26px}.sidebar-label{font-size:10px;letter-spacing:3px;padding:0 24px 17px;color:#7d8790}.nav-item{display:flex;width:100%;min-height:44px;align-items:center;gap:12px;border:0;border-left:3px solid transparent;padding:10px 20px 10px 19px;background:none;color:var(--sidebar-text);text-align:left;font-size:13px;transition:background .12s}.nav-item:hover{background:#ffffff06;color:#fff}.nav-item.is-active{background:#3b3035;border-left-color:#d15a60;color:#fff}.nav-index{font-family:Consolas,monospace;font-size:10px;color:#727c86}.nav-item.is-active .nav-index{color:#c67c80}.nav-chevron{margin-left:auto;color:#626c76;font-size:20px;line-height:1}.nav-item.is-active .nav-chevron{color:#c87b80}.nav-section-label{font-size:10px;color:#747e88;letter-spacing:1.5px;padding:24px 24px 9px}.sidebar-note{display:flex;flex-direction:column;gap:7px;font-size:10px;color:#78828b;line-height:1.6;margin:auto 23px 0;padding:50px 0 24px}.sidebar-note strong{font-size:11px;color:#9da5ad;font-weight:400}.sidebar-note span:last-child{padding-top:10px;border-top:1px solid #ffffff0c;overflow-wrap:anywhere}.main-content{grid-column:2;grid-row:2;padding:26px 30px 0;min-width:0;max-width:1800px;width:100%;margin:0 auto}.page-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:22px}.breadcrumb{font-size:10px;color:#959ca4;letter-spacing:.4px;margin-bottom:11px}.breadcrumb>span:first-child{margin:0 8px;color:#b5bbc1}.page-heading h1{margin-bottom:6px;line-height:1.35}.page-heading h1:focus{outline:0}.page-heading p{font-size:12px;color:var(--muted);margin:0}.page-tools{display:flex;align-items:center;gap:13px;align-self:flex-end;padding-bottom:3px}.page-tools .muted{font-size:11px;white-space:nowrap}.metric-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:20px}.metric-card{background:#fff;border:1px solid var(--line);border-top:2px solid #89949e;border-radius:var(--radius);padding:17px 19px 15px;display:flex;flex-direction:column;gap:10px;min-height:123px;box-shadow:0 2px 3px #24303d02;min-width:0}.metric-label{font-size:11px;color:#7c858f}.metric-card>strong{font-size:24px;font-weight:500;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;letter-spacing:-.4px}.metric-foot{font-size:10px;color:#9aA1a9;overflow-wrap:anywhere}.metric-card:nth-child(2){border-top-color:#719c8a}.metric-card:nth-child(3){border-top-color:#7390a8}.metric-card.metric-wan{border-top-color:var(--red)}.metric-wan>strong{font-family:Consolas,"Courier New",monospace;font-size:22px;color:var(--red)}.dashboard-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.panel{border:1px solid var(--line);border-radius:var(--radius);background:#fff;margin-bottom:20px;overflow:hidden;min-width:0;box-shadow:0 1px 2px #24303d02}.panel-heading{min-height:47px;border-bottom:1px solid var(--line);padding:12px 17px;display:flex;align-items:center;justify-content:space-between;gap:15px;background:linear-gradient(#fff,#fcfcfd)}.panel-title-with-note{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.panel-kicker{font-family:Consolas,monospace;font-size:9px;letter-spacing:1.2px;color:#a2a9b0}.panel-note{font-size:10px;color:#949ba3;font-weight:400}.panel-foot{padding:10px 17px;border-top:1px solid #edf0f2;font-size:10px;color:#89929a;display:flex;justify-content:space-between;align-items:center;gap:12px;line-height:1.6}.detail-table{border-collapse:collapse;width:100%;font-size:12px}.detail-table th,.detail-table td{padding:10px 17px;border-bottom:1px solid #edf0f2;text-align:left;line-height:1.5;height:39px}.detail-table tr:last-child th,.detail-table tr:last-child td{border-bottom:0}.detail-table th{color:#7d8790;font-weight:400;background:#fdfdfe;width:135px;white-space:nowrap}.detail-table td{color:#4c5661;overflow-wrap:anywhere}.inline-help{margin-left:12px;color:#a2a9b0;font-size:9px;white-space:nowrap}.memory-line{display:flex;align-items:center;gap:10px;font-size:10px;flex-wrap:wrap}meter{height:8px;width:100px;appearance:none;border:0;background:#edf0f2;border-radius:2px}meter::-webkit-meter-bar{height:8px;border:0;background:#edf0f2;border-radius:2px}meter::-webkit-meter-optimum-value{background:#7b9c8e;border-radius:2px}meter::-moz-meter-bar{background:#7b9c8e;border-radius:2px}.status-tag{font-size:10px;color:#7e8892;border:1px solid #dfe4e8;background:#f4f6f8;padding:2px 7px;border-radius:3px;display:inline-block;line-height:1.5}.status-tag.is-up{background:#f0f7f2;border-color:#d5e5da;color:#47775a}.status-tag.is-down{background:#fbf0f0;border-color:#ecd2d4;color:#aa5156}.table-scroll{overflow-x:auto}.data-table{border-collapse:collapse;width:100%;font-size:12px;white-space:nowrap}.data-table thead th{text-align:left;padding:10px 17px;background:#f7f8fa;color:#77828d;font-size:10px;font-weight:500;border-bottom:1px solid var(--line)}.data-table td{padding:11px 17px;border-bottom:1px solid #edf0f2;color:#56616b;max-width:350px;overflow:hidden;text-overflow:ellipsis}.data-table tr:last-child td{border-bottom:0}.data-table tbody tr:hover{background:#fcfcfd}.data-table .table-empty{text-align:center;white-space:normal;color:#969ea6;padding:29px 17px;font-size:12px}.count-badge{background:#f0f2f4;border:1px solid #e6e9ec;color:#939ba4;font-family:Consolas,monospace;font-size:10px;min-width:23px;text-align:center;border-radius:3px;padding:1px 5px}.traffic-legend{display:flex;gap:23px;align-items:center;font-size:10px;color:#8d959d;flex-wrap:wrap}.traffic-legend>span{display:flex;gap:6px;align-items:center}.traffic-legend b{font-family:Consolas,monospace;font-size:11px;font-weight:500;color:#5a6570;min-width:60px}.legend-dot{width:7px;height:7px;border-radius:2px;display:inline-block}.rx-dot{background:#759f8e}.tx-dot{background:#b75e64}.traffic-chart{position:relative;padding:10px 15px 0;min-height:175px}.traffic-chart svg{display:block;width:100%;height:auto;max-height:260px;overflow:visible}.chart-grid{stroke:#eaf0f2;stroke-width:1;stroke-dasharray:3 4}.chart-baseline{stroke:#dce3e8;stroke-width:1}.chart-axis-text{font:9px Consolas,monospace;fill:#9ba4ad}.chart-rx-fill{fill:#76a38d18}.chart-rx-line{fill:none;stroke:#759f8e;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}.chart-tx-line{fill:none;stroke:#b75e64;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}.chart-rx-line,.chart-tx-line{vector-effect:non-scaling-stroke}.chart-empty{font:11px "Segoe UI","Microsoft YaHei",sans-serif;fill:#a2aab2}.tabs{display:flex;border-bottom:1px solid var(--line);background:#fafbfc;padding-left:5px}.tab{border:0;border-bottom:2px solid transparent;padding:15px 21px;background:none;font-size:12px;color:#7f8993;margin-bottom:-1px}.tab.is-active{border-bottom-color:var(--red);background:#fff;color:var(--red);font-weight:600}.tab:hover{color:var(--red)}.form-row{display:grid;grid-template-columns:165px minmax(180px,330px) minmax(130px,1fr);gap:12px 22px;align-items:start;padding:15px 21px;border-bottom:1px solid #edf0f2;min-height:66px}.form-row:last-child{border-bottom:0}.form-row>label,.form-row>.row-label{padding-top:8px;color:#65717d;font-size:12px}.field-control{min-width:0}.field-control>.check-line{min-height:34px}.field-help{font-size:11px;line-height:1.8;color:#929aa3;margin:6px 0 0}.check-line{display:flex;gap:8px;align-items:center;font-size:12px;line-height:1.6;font-weight:400;color:#646e79}.field-control input+.check-line{margin-top:10px;font-size:11px}.inset-note{margin:17px 21px;padding:11px 13px;background:#f7f8fa;border-left:2px solid #d4d9df;color:#8a939e;line-height:1.8;font-size:11px}.save-bar{display:flex;justify-content:space-between;align-items:center;gap:20px;margin:-5px 0 25px;padding:12px 0;border-bottom:1px solid #dfe4e9}.save-bar p{margin:0;color:#8a949d;font-size:11px}.save-bar .button{min-width:118px}.read-only{font-size:10px;border:1px solid #e1e5e9;background:#f8f9fa;color:#89929b;padding:2px 7px;border-radius:3px;white-space:nowrap}.wifi-radio-info{font-size:11px;color:#939ba4}.wifi-interface-heading{background:#f7f8fa;border-block:1px solid var(--line);padding:11px 21px;display:flex;align-items:center;justify-content:space-between;gap:12px;color:#697581;font-size:12px}.wifi-open-warning{margin:15px 21px}.wifi-open-warning .check-line{margin-top:8px;color:inherit;font-size:11px}.lease-table input{font-size:12px;min-width:145px;min-height:32px;padding:6px 8px}.lease-table td{padding:10px 14px;max-width:none}.lease-table td:first-child{min-width:170px}.lease-table td:nth-child(2){min-width:190px}.lease-table td:nth-child(3){min-width:170px}.action-column{width:65px}.remove-lease{color:#a8585d}.lease-empty td{padding:28px!important;text-align:center;color:#919aa3!important}.loading-line{height:3px;overflow:hidden;font-size:0;background:#e5d1d3;margin:-6px 0 18px;border-radius:2px}.loading-line::after{content:"";display:block;width:25%;height:3px;background:#b55b60;animation:loading 1.1s ease-in-out infinite}@keyframes loading{0%{transform:translateX(-100%)}100%{transform:translateX(500%)}}.view.is-loading{opacity:.6;pointer-events:none}.view.is-unavailable form[data-config]{opacity:.55;pointer-events:none}.view.is-unavailable form[data-config] button[type=submit]{visibility:hidden}.logs-heading{flex-wrap:wrap}.log-tools{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.log-tools .check-line{font-size:11px;color:#85909b}.log-filter{padding:13px 17px;display:flex;align-items:center;gap:13px;border-bottom:1px solid var(--line);font-size:11px;color:#85909b}.log-filter input{max-width:360px;font-size:12px;min-height:32px}.log-filter .muted{margin-left:auto;white-space:nowrap}.log-lines{margin:0;padding:17px;background:#2c3239;color:#c3cbd2;min-height:360px;max-height:62vh;overflow:auto;font:11px/1.9 Consolas,"Courier New",monospace;tab-size:4;white-space:pre;scrollbar-color:#58616a #2c3239}.reboot-content{text-align:center;padding:35px 30px 45px;max-width:650px;margin:auto}.reboot-symbol{width:65px;height:65px;margin:0 auto 23px;border-radius:50%;background:#fbefef;color:var(--red);font-size:43px;line-height:62px;font-weight:300}.reboot-content h2{font-size:19px;font-weight:500;margin-bottom:15px}.reboot-content p{font-size:12px;color:#9199a2;line-height:2}.reboot-content .check-line{justify-content:center;font-size:11px;margin:24px 0 18px}.reboot-content .button-danger{min-width:145px}#reboot-result{margin-top:22px}#reconnect-button{margin-top:7px}.main-footer{display:flex;justify-content:space-between;gap:15px;border-top:1px solid #dce1e6;padding:18px 0 20px;margin-top:8px;font-size:10px;color:#9aa2aa;line-height:1.6}.main-footer strong{font-weight:500;color:#7e8993}.action-dialog{padding:0;border:1px solid #d8dce0;border-radius:5px;width:min(500px,calc(100% - 30px));max-height:85vh;color:var(--ink);box-shadow:0 14px 70px #19232d40}.action-dialog::backdrop{background:#1e26366b}.dialog-heading{padding:23px 25px 18px;border-top:3px solid var(--red);border-bottom:1px solid var(--line)}.eyebrow{font-family:Consolas,monospace;font-size:9px;letter-spacing:2px;color:#aa8487}.dialog-heading h2{font-size:20px;font-weight:500;margin-top:8px}.dialog-body{padding:19px 25px;font-size:12px;color:#79838c;overflow-wrap:anywhere}.dialog-body>p{margin-bottom:12px}.dialog-body ul{margin:0;padding-left:18px;line-height:2.1;color:#56636e;max-height:35vh;overflow:auto}.dialog-body .notice{margin:17px 0 0;font-size:11px}.dialog-actions{padding:15px 25px;display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line);background:#fafbfc}.auth-shell{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:55px 20px 35px;background:linear-gradient(150deg,#f2f4f6,#e9edf0);border-top:6px solid var(--red)}.auth-identity{display:flex;align-items:center;gap:11px;color:#454f5a;font-size:28px;margin-bottom:28px;letter-spacing:.3px}.auth-identity .brand-mark{background:var(--red);border-color:var(--red);width:34px;height:34px;font-size:23px}.auth-identity b{color:#77818c}.auth-identity small{font-size:11px;color:#8d969f;margin-left:8px;padding-left:17px;border-left:1px solid #cdd3d9;letter-spacing:1px}.auth-card{background:#fff;border:1px solid #dce1e6;border-top:3px solid var(--red);border-radius:4px;box-shadow:0 8px 30px #26334109;width:100%;max-width:410px;padding:32px 33px 22px}.auth-card h1{font-size:23px;margin:11px 0 9px;font-weight:500}.auth-card>.muted{font-size:12px;line-height:1.9;margin-bottom:25px}.auth-field{margin-bottom:18px}.auth-field label{display:block;font-size:12px;color:#65727e;margin-bottom:8px}.auth-field input{min-height:41px}.auth-card .field-help{font-size:10px;margin:0 0 21px;line-height:1.9}.auth-card .button-block{min-height:40px}.auth-security{display:flex;align-items:center;justify-content:center;gap:7px;font-size:10px;color:#a2a9b0;border-top:1px solid #edf0f2;padding-top:19px;margin-top:25px}.auth-security .small-dot{width:5px;height:5px;background:#8aa996}.auth-footer{font-size:10px;text-align:center;color:#9aa3ab;line-height:2;margin:24px 0 0}.auth-card[aria-busy=true]{opacity:.7}.auth-card .notice{font-size:11px}
+*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit}button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}button{cursor:pointer}button:disabled,input:disabled,select:disabled{cursor:not-allowed;opacity:.58}a{color:var(--red)}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,pre:focus-visible{outline:2px solid var(--focus-color);outline-offset:3px}[hidden]{display:none!important}h1,h2,h3,p{margin-top:0}h1{font-size:25px;font-weight:600;letter-spacing:.025em}h2{font-size:14px;font-weight:600;margin:0}h3{font-size:14px}p{line-height:1.7}input[type=text],input[type=password],input[type=number],input[type=search],select{min-height:35px;width:100%;border:1px solid #ccd2d8;border-radius:3px;padding:7px 10px;background:#fff;color:var(--ink);box-shadow:inset 0 1px 2px #26344205;transition:border-color .15s}input::placeholder{color:#a0a6ad}input:focus,select:focus{border-color:var(--focus-color);outline:2px solid #4794eb24}input[type=checkbox]{width:15px;height:15px;accent-color:var(--red);flex-shrink:0;margin:0}input[type=number]{max-width:180px}.muted{color:var(--muted)}.mono{font-family:Consolas,"Courier New",monospace;font-size:12px;font-variant-numeric:tabular-nums}.break-anywhere{overflow-wrap:anywhere}.button{border:1px solid #cdd2d7;background:linear-gradient(#fff,#f6f7f8);color:#4c555f;border-radius:3px;min-height:34px;padding:7px 15px;font-weight:500;white-space:nowrap;line-height:1.4;box-shadow:0 1px 1px #1c273008}.button:hover:not(:disabled){background:#f1f3f5;border-color:#aeb6be}.button-primary,.button-danger{color:#fff;background:var(--red);border-color:var(--red-dark)}.button-primary:hover:not(:disabled),.button-danger:hover:not(:disabled){background:var(--red-dark);border-color:#702027}.button-small{font-size:12px;min-height:29px;padding:4px 10px}.button-block{width:100%}.text-button{padding:0;border:0;background:none;color:var(--red);font-size:12px;line-height:1.6}.text-button:hover{text-decoration:underline}.small-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#b7bdc2;flex-shrink:0}.small-dot.is-online{background:#9fcca6}.small-dot.is-offline{background:#f0ba79}.notice{border:1px solid var(--line);border-left-width:3px;background:#fff;padding:11px 14px;margin:0 0 18px;line-height:1.7;overflow-wrap:anywhere;font-size:12px}.notice-info{border-color:#c6d9e4;border-left-color:var(--blue);background:#f2f7fa;color:#44677d}.notice-warning{border-color:#ead7b6;border-left-color:#bd8c3d;background:#fffaf1;color:#82602e}.notice-error{border-color:#e6bec1;border-left-color:var(--red);background:#fcf3f3;color:#a03035}.notice-success{border-color:#bfd8ca;border-left-color:var(--green);background:#f2f8f4;color:#386d52}#notice{display:flex;justify-content:space-between;align-items:flex-start;gap:15px}#notice-dismiss{background:none;border:0;color:inherit;font-size:20px;line-height:1;padding:2px}.noscript{padding:20px;background:#fff0dc;color:#7b4424}.demo-banner{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;background:#fff0c8;color:#694d16;border-bottom:1px solid #d1b66e;padding:9px 23px;font-size:12px}.demo-banner strong{font-size:13px}.demo-actions{margin-left:auto;display:flex;align-items:center;gap:12px}.demo-actions button,.demo-actions a{border:0;background:none;text-decoration:underline;color:#694d16;padding:0;font-size:12px}.app-shell{display:grid;grid-template-columns:216px minmax(0,1fr);grid-template-rows:60px minmax(0,1fr);min-height:100vh}.demo-active .app-shell,.demo-active .auth-shell{min-height:calc(100vh - 40px)}.topbar{grid-column:1/-1;display:flex;align-items:center;background:linear-gradient(110deg,#a72d32,#93262c);color:#fff;box-shadow:0 2px 5px #18202c18;z-index:2;min-width:0}.brand{display:flex;align-items:center;gap:10px;flex:0 0 216px;padding:0 22px;font-size:22px;letter-spacing:.2px;white-space:nowrap}.brand b,.auth-identity b{font-weight:300;opacity:.78}.brand-caption{display:none}.brand-mark{display:flex;width:28px;height:28px;align-items:center;justify-content:center;border:1px solid #ffffff72;border-radius:4px;font-size:19px;font-weight:650;line-height:1;color:#fff;transform:skew(-4deg)}.header-device{display:flex;gap:12px;align-items:center;font-size:12px;padding-left:26px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#f3dfe0}.header-device #header-hostname{font-weight:600;color:#fff}.header-device #header-model{overflow:hidden;text-overflow:ellipsis}.header-divider{opacity:.5}.header-tools{margin-left:auto;display:flex;align-items:center;gap:21px;padding:0 26px;font-size:12px;white-space:nowrap}.header-status{display:flex;align-items:center;gap:7px}.header-tools button{border:1px solid #ffffff45;background:#0000000b;border-radius:3px;padding:5px 11px;color:#fff;font-size:12px}.header-tools button:hover{background:#ffffff16}.session-timeout{color:#edcdd0}.menu-toggle{display:none;background:none;border:1px solid #ffffff55;color:#fff;border-radius:3px;padding:4px 9px;font-size:20px}.sidebar{grid-column:1;grid-row:2;background:var(--sidebar);color:var(--sidebar-text);display:flex;flex-direction:column;min-height:calc(100vh - 60px);padding-top:26px}.sidebar-label{font-size:10px;letter-spacing:3px;padding:0 24px 17px;color:#7d8790}.nav-item{display:flex;width:100%;min-height:44px;align-items:center;gap:12px;border:0;border-left:3px solid transparent;padding:10px 20px 10px 19px;background:none;color:var(--sidebar-text);text-align:left;font-size:13px;transition:background .12s}.nav-item:hover{background:#ffffff06;color:#fff}.nav-item.is-active{background:#3b3035;border-left-color:#d15a60;color:#fff}.nav-index{font-family:Consolas,monospace;font-size:10px;color:#727c86}.nav-item.is-active .nav-index{color:#c67c80}.nav-chevron{margin-left:auto;color:#626c76;font-size:20px;line-height:1}.nav-item.is-active .nav-chevron{color:#c87b80}.nav-section-label{font-size:10px;color:#747e88;letter-spacing:1.5px;padding:24px 24px 9px}.sidebar-note{display:flex;flex-direction:column;gap:7px;font-size:10px;color:#78828b;line-height:1.6;margin:auto 23px 0;padding:50px 0 24px}.sidebar-note strong{font-size:11px;color:#9da5ad;font-weight:400}.sidebar-note span:last-child{padding-top:10px;border-top:1px solid #ffffff0c;overflow-wrap:anywhere}.main-content{grid-column:2;grid-row:2;padding:26px 30px 0;min-width:0;max-width:1800px;width:100%;margin:0 auto}.page-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:22px}.breadcrumb{font-size:10px;color:#959ca4;letter-spacing:.4px;margin-bottom:11px}.breadcrumb>span:first-child{margin:0 8px;color:#b5bbc1}.page-heading h1{margin-bottom:6px;line-height:1.35}.page-heading h1:focus{outline:0}.page-heading p{font-size:12px;color:var(--muted);margin:0}.page-tools{display:flex;align-items:center;gap:13px;align-self:flex-end;padding-bottom:3px}.page-tools .muted{font-size:11px;white-space:nowrap}.metric-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:20px}.metric-card{background:#fff;border:1px solid var(--line);border-top:2px solid #89949e;border-radius:var(--radius);padding:17px 19px 15px;display:flex;flex-direction:column;gap:10px;min-height:123px;box-shadow:0 2px 3px #24303d02;min-width:0}.metric-label{font-size:11px;color:#7c858f}.metric-card>strong{font-size:24px;font-weight:500;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;letter-spacing:-.4px}.metric-foot{font-size:10px;color:#9aA1a9;overflow-wrap:anywhere}.metric-card:nth-child(2){border-top-color:#719c8a}.metric-card:nth-child(3){border-top-color:#7390a8}.metric-card.metric-wan{border-top-color:var(--red)}.metric-wan>strong{font-family:Consolas,"Courier New",monospace;font-size:22px;color:var(--red)}.dashboard-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.panel{border:1px solid var(--line);border-radius:var(--radius);background:#fff;margin-bottom:20px;overflow:hidden;min-width:0;box-shadow:0 1px 2px #24303d02}.panel-heading{min-height:47px;border-bottom:1px solid var(--line);padding:12px 17px;display:flex;align-items:center;justify-content:space-between;gap:15px;background:linear-gradient(#fff,#fcfcfd)}.panel-title-with-note{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.panel-kicker{font-family:Consolas,monospace;font-size:9px;letter-spacing:1.2px;color:#a2a9b0}.panel-note{font-size:10px;color:#949ba3;font-weight:400}.panel-foot{padding:10px 17px;border-top:1px solid #edf0f2;font-size:10px;color:#89929a;display:flex;justify-content:space-between;align-items:center;gap:12px;line-height:1.6}.detail-table{border-collapse:collapse;width:100%;font-size:12px}.detail-table th,.detail-table td{padding:10px 17px;border-bottom:1px solid #edf0f2;text-align:left;line-height:1.5;height:39px}.detail-table tr:last-child th,.detail-table tr:last-child td{border-bottom:0}.detail-table th{color:#7d8790;font-weight:400;background:#fdfdfe;white-space:nowrap}.detail-table td{color:#4c5661;overflow-wrap:anywhere}.inline-help{margin-left:12px;color:#a2a9b0;font-size:9px;white-space:nowrap}.memory-line{display:flex;align-items:center;gap:10px;font-size:10px;flex-wrap:wrap}meter{height:8px;width:100px;appearance:none;border:0;background:#edf0f2;border-radius:2px}meter::-webkit-meter-bar{height:8px;border:0;background:#edf0f2;border-radius:2px}meter::-webkit-meter-optimum-value{background:#7b9c8e;border-radius:2px}meter::-moz-meter-bar{background:#7b9c8e;border-radius:2px}.status-tag{font-size:10px;color:#7e8892;border:1px solid #dfe4e8;background:#f4f6f8;padding:2px 7px;border-radius:3px;display:inline-block;line-height:1.5}.status-tag.is-up{background:#f0f7f2;border-color:#d5e5da;color:#47775a}.status-tag.is-down{background:#fbf0f0;border-color:#ecd2d4;color:#aa5156}.table-scroll{overflow-x:auto}.data-table{border-collapse:collapse;width:100%;font-size:12px;white-space:nowrap}.data-table thead th{text-align:left;padding:10px 17px;background:#f7f8fa;color:#77828d;font-size:10px;font-weight:500;border-bottom:1px solid var(--line)}.data-table td{padding:11px 17px;border-bottom:1px solid #edf0f2;color:#56616b;max-width:none;overflow:hidden;text-overflow:ellipsis}.data-table tr:last-child td{border-bottom:0}.data-table tbody tr:hover{background:#fcfcfd}.data-table .table-empty{text-align:center;white-space:normal;color:#969ea6;padding:29px 17px;font-size:12px}.count-badge{background:#f0f2f4;border:1px solid #e6e9ec;color:#939ba4;font-family:Consolas,monospace;font-size:10px;min-width:23px;text-align:center;border-radius:3px;padding:1px 5px}.traffic-legend{display:flex;gap:23px;align-items:center;font-size:10px;color:#8d959d;flex-wrap:wrap}.traffic-legend>span{display:flex;gap:6px;align-items:center}.traffic-legend b{font-family:Consolas,monospace;font-size:11px;font-weight:500;color:#5a6570;min-width:60px}.legend-dot{width:7px;height:7px;border-radius:2px;display:inline-block}.rx-dot{background:#759f8e}.tx-dot{background:#b75e64}.traffic-chart{position:relative;padding:10px 15px 0;min-height:175px}.traffic-chart svg{display:block;width:100%;height:auto;max-height:260px;overflow:visible}.chart-grid{stroke:#eaf0f2;stroke-width:1;stroke-dasharray:3 4}.chart-baseline{stroke:#dce3e8;stroke-width:1}.chart-axis-text{font:9px Consolas,monospace;fill:#9ba4ad}.chart-rx-fill{fill:#76a38d18}.chart-rx-line{fill:none;stroke:#759f8e;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}.chart-tx-line{fill:none;stroke:#b75e64;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}.chart-rx-line,.chart-tx-line{vector-effect:non-scaling-stroke}.chart-empty{font:11px "Segoe UI","Microsoft YaHei",sans-serif;fill:#a2aab2}.tabs{display:flex;border-bottom:1px solid var(--line);background:#fafbfc;padding-left:5px}.tab{border:0;border-bottom:2px solid transparent;padding:15px 21px;background:none;font-size:12px;color:#7f8993;margin-bottom:-1px}.tab.is-active{border-bottom-color:var(--red);background:#fff;color:var(--red);font-weight:600}.tab:hover{color:var(--red)}.form-row{display:grid;grid-template-columns:165px minmax(180px,330px) minmax(130px,1fr);gap:12px 22px;align-items:start;padding:15px 21px;border-bottom:1px solid #edf0f2;min-height:66px}.form-row:last-child{border-bottom:0}.form-row>label,.form-row>.row-label{padding-top:8px;color:#65717d;font-size:12px}.field-control{min-width:0}.field-control>.check-line{min-height:34px}.field-help{font-size:11px;line-height:1.8;color:#929aa3;margin:6px 0 0}.check-line{display:flex;gap:8px;align-items:center;font-size:12px;line-height:1.6;font-weight:400;color:#646e79}.field-control input+.check-line{margin-top:10px;font-size:11px}.inset-note{margin:17px 21px;padding:11px 13px;background:#f7f8fa;border-left:2px solid #d4d9df;color:#8a939e;line-height:1.8;font-size:11px}.save-bar{display:flex;justify-content:space-between;align-items:center;gap:20px;margin:-5px 0 25px;padding:12px 0;border-bottom:1px solid #dfe4e9}.save-bar p{margin:0;color:#8a949d;font-size:11px}.save-bar .button{min-width:118px}.read-only{font-size:10px;border:1px solid #e1e5e9;background:#f8f9fa;color:#89929b;padding:2px 7px;border-radius:3px;white-space:nowrap}.wifi-radio-info{font-size:11px;color:#939ba4}.wifi-interface-heading{background:#f7f8fa;border-block:1px solid var(--line);padding:11px 21px;display:flex;align-items:center;justify-content:space-between;gap:12px;color:#697581;font-size:12px}.wifi-open-warning{margin:15px 21px}.wifi-open-warning .check-line{margin-top:8px;color:inherit;font-size:11px}.lease-table input{font-size:12px;min-width:0;min-height:32px;padding:6px 8px}.lease-table td{padding:10px 14px;max-width:none}.remove-lease{color:#a8585d}.lease-empty td{padding:28px!important;text-align:center;color:#919aa3!important}.loading-line{height:3px;overflow:hidden;font-size:0;background:#e5d1d3;margin:-6px 0 18px;border-radius:2px}.loading-line::after{content:"";display:block;width:25%;height:3px;background:#b55b60;animation:loading 1.1s ease-in-out infinite}@keyframes loading{0%{transform:translateX(-100%)}100%{transform:translateX(500%)}}.view.is-loading{opacity:.6;pointer-events:none}.view.is-unavailable form[data-config]{opacity:.55;pointer-events:none}.view.is-unavailable form[data-config] button[type=submit]{visibility:hidden}.logs-heading{flex-wrap:wrap}.log-tools{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.log-tools .check-line{font-size:11px;color:#85909b}.log-filter{padding:13px 17px;display:flex;align-items:center;gap:13px;flex-wrap:wrap}.log-filter input{max-width:360px;font-size:12px;min-height:32px}.log-filter .muted{margin-left:auto;white-space:nowrap}.log-lines{margin:0;padding:17px;background:#2c3239;color:#c3cbd2;min-height:360px;max-height:62vh;overflow:auto;font:11px/1.9 Consolas,"Courier New",monospace;tab-size:4;white-space:pre;scrollbar-color:#58616a #2c3239}.reboot-content{text-align:center;padding:35px 30px 45px;max-width:650px;margin:auto}.reboot-symbol{width:65px;height:65px;margin:0 auto 23px;border-radius:50%;background:#fbefef;color:var(--red);font-size:43px;line-height:62px;font-weight:300}.reboot-content h2{font-size:19px;font-weight:500;margin-bottom:15px}.reboot-content p{font-size:12px;color:#9199a2;line-height:2}.reboot-content .check-line{justify-content:center;font-size:11px;margin:24px 0 18px}.reboot-content .button-danger{min-width:145px}#reboot-result{margin-top:22px}#reconnect-button{margin-top:7px}.main-footer{display:flex;justify-content:space-between;gap:15px;border-top:1px solid #dce1e6;padding:18px 0 20px;margin-top:8px;font-size:10px;color:#9aa2aa;line-height:1.6}.main-footer strong{font-weight:500;color:#7e8993}.action-dialog{padding:0;border:1px solid #d8dce0;border-radius:5px;width:min(500px,calc(100% - 30px));max-height:85vh;color:var(--ink);box-shadow:0 14px 70px #19232d40}.action-dialog::backdrop{background:#1e26366b}.dialog-heading{padding:23px 25px 18px;border-top:3px solid var(--red);border-bottom:1px solid var(--line)}.eyebrow{font-family:Consolas,monospace;font-size:9px;letter-spacing:2px;color:#aa8487}.dialog-heading h2{font-size:20px;font-weight:500;margin-top:8px}.dialog-body{padding:19px 25px;font-size:12px;color:#79838c;overflow-wrap:anywhere}.dialog-body>p{margin-bottom:12px}.dialog-body ul{margin:0;padding-left:18px;line-height:2.1;color:#56636e;max-height:35vh;overflow:auto}.dialog-body .notice{margin:17px 0 0;font-size:11px}.dialog-actions{padding:15px 25px;display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line);background:#fafbfc}.auth-shell{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:55px 20px 35px;background:linear-gradient(150deg,#f2f4f6,#e9edf0);border-top:6px solid var(--red)}.auth-identity{display:flex;align-items:center;gap:11px;color:#454f5a;font-size:28px;margin-bottom:28px;letter-spacing:.3px}.auth-identity .brand-mark{background:var(--red);border-color:var(--red);width:34px;height:34px;font-size:23px}.auth-identity b{color:#77818c}.auth-identity small{font-size:11px;color:#8d969f;margin-left:8px;padding-left:17px;border-left:1px solid #cdd3d9;letter-spacing:1px}.auth-card{background:#fff;border:1px solid #dce1e6;border-top:3px solid var(--red);border-radius:4px;box-shadow:0 8px 30px #26334109;width:100%;max-width:410px;padding:32px 33px 22px}.auth-card h1{font-size:23px;margin:11px 0 9px;font-weight:500}.auth-card>.muted{font-size:12px;line-height:1.9;margin-bottom:25px}.auth-field{margin-bottom:18px}.auth-field label{display:block;font-size:12px;color:#65727e;margin-bottom:8px}.auth-field input{min-height:41px}.auth-card .field-help{font-size:10px;margin:0 0 21px;line-height:1.9}.auth-card .button-block{min-height:40px}.auth-security{display:flex;align-items:center;justify-content:center;gap:7px;font-size:10px;color:#a2a9b0;border-top:1px solid #edf0f2;padding-top:19px;margin-top:25px}.auth-security .small-dot{width:5px;height:5px;background:#8aa996}.auth-footer{font-size:10px;text-align:center;color:#9aa3ab;line-height:2;margin:24px 0 0}.auth-card[aria-busy=true]{opacity:.7}.auth-card .notice{font-size:11px}
+.log-filter{flex-wrap:nowrap;border-bottom:1px solid var(--line);font-size:11px;color:#85909b}
 @media(min-width:1500px){.main-content{padding:30px 38px 0}.metric-card{padding:19px 22px}.form-row{grid-template-columns:180px minmax(200px,380px) minmax(180px,1fr)}}
-@media(max-width:1150px){.app-shell{grid-template-columns:190px minmax(0,1fr)}.brand{flex-basis:190px;padding-left:19px;font-size:21px}.header-device{padding-left:22px}.header-tools{gap:14px;padding:0 21px}.session-timeout{display:none}.main-content{padding:23px 22px 0}.metric-grid{gap:12px}.metric-card{padding:15px 14px}.metric-card>strong{font-size:22px}.metric-wan>strong{font-size:18px}.dashboard-grid{gap:16px}.detail-table th{width:114px;padding-left:14px}.detail-table td{padding-right:14px;padding-left:10px}.inline-help{display:block;margin-left:0;margin-top:2px}.form-row{grid-template-columns:140px minmax(150px,1fr);gap:4px 20px}.form-row>.field-help{grid-column:2;margin-top:3px}.page-tools .muted{display:none}}
-@media(max-width:900px){.header-device #header-model,.header-divider{display:none}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metric-card{min-height:112px}.metric-wan>strong{font-size:22px}.dashboard-grid{grid-template-columns:1fr;gap:0}.dashboard-grid .detail-table th{width:160px}.dashboard-grid .inline-help{display:inline;margin-left:12px}.traffic-legend{gap:12px}.traffic-legend b{min-width:52px}.main-footer{flex-direction:column;gap:4px}}
-@media(max-width:700px){.app-shell{grid-template-columns:minmax(0,1fr);grid-template-rows:58px auto minmax(0,1fr)}.topbar{grid-row:1}.brand{flex:0 0 auto;font-size:21px;padding:0 15px;gap:8px}.brand-mark{width:25px;height:25px;font-size:17px}.menu-toggle{display:block;order:-1;margin-left:14px;font-size:17px;padding:3px 8px}.brand{padding-left:11px}.header-device{display:none}.header-tools{gap:11px;padding-right:15px}.header-tools button{padding:4px 9px;font-size:11px}.header-status{font-size:10px;gap:5px}.sidebar{display:none;grid-column:1;grid-row:2;padding:15px 10px;min-height:0}.app-shell.nav-open .sidebar{display:block}.sidebar-label,.sidebar-note,.nav-section-label{display:none}.sidebar nav{display:grid;grid-template-columns:1fr 1fr;gap:3px}.nav-item{padding:9px 12px;min-height:39px;font-size:12px;border-radius:2px}.nav-chevron{font-size:16px}.main-content{grid-column:1;grid-row:3;padding:20px 15px 0}.page-heading{margin-bottom:18px;gap:10px}.page-heading h1{font-size:23px}.breadcrumb{font-size:9px;margin-bottom:9px}.page-heading p{font-size:11px;max-width:240px}.page-tools .button{padding:7px 10px;font-size:11px}.metric-grid{gap:10px;margin-bottom:16px}.metric-card{min-height:112px;padding:14px}.metric-label{font-size:10px}.metric-card>strong{font-size:22px}.metric-wan>strong{font-size:19px}.metric-foot{font-size:9px}.panel{margin-bottom:16px}.panel-heading{padding:12px 13px;gap:10px}.panel-heading h2{font-size:13px}.panel-kicker{font-size:8px}.traffic-panel .panel-heading{flex-direction:column;align-items:flex-start;gap:10px}.traffic-legend{width:100%;gap:22px}.traffic-chart{padding:7px 7px 0;min-height:125px}.traffic-chart svg{min-height:120px}.panel-foot{padding:9px 13px;font-size:9px}.data-table th,.data-table td{padding:10px 13px}.detail-table th{width:125px!important;font-size:11px}.detail-table td{font-size:11px}.dashboard-grid .inline-help{display:inline;font-size:8px;margin-left:8px}.form-row{grid-template-columns:105px minmax(0,1fr);gap:5px 10px;padding:13px}.form-row>label,.form-row>.row-label{font-size:11px}.field-help{font-size:10px;line-height:1.7}.check-line{font-size:11px}.inset-note{margin:14px 13px;padding:10px;font-size:10px}.tab{padding:13px 12px;font-size:11px;flex:1}.tabs{padding-left:0}.save-bar{align-items:flex-start;gap:14px}.save-bar p{font-size:10px;line-height:1.8}.save-bar .button{min-width:100px;font-size:11px;padding:8px 11px}.notice{font-size:11px;padding:10px 12px;margin-bottom:16px}.wifi-interface-heading{padding:10px 13px}.wifi-open-warning{margin:13px}.log-tools{gap:12px}.log-tools .check-line{font-size:10px}.log-filter{padding:12px;gap:8px;flex-wrap:wrap}.log-filter input{order:3;max-width:none;flex-basis:100%}.log-filter .muted{font-size:10px}.log-lines{padding:12px;font-size:10px;min-height:330px}.reboot-content{padding:30px 17px}.reboot-content h2{font-size:17px}.reboot-content p{font-size:11px}.reboot-content .check-line{font-size:10px}.demo-banner{padding:9px 13px;gap:5px 10px;font-size:10px}.demo-banner strong{font-size:11px}.demo-banner>span{font-size:9px}.demo-actions{margin-left:0;width:100%;gap:16px}.demo-actions button,.demo-actions a{font-size:10px}.auth-shell{padding:40px 18px 25px}.auth-identity{font-size:26px;margin-bottom:24px}.auth-identity small{font-size:10px}.auth-card{padding:27px 25px 21px}.dialog-heading{padding:20px}.dialog-body{padding:17px 20px}.dialog-actions{padding:14px 20px}.main-footer{font-size:9px}.view-traffic .notice{font-size:10px}}
+@media(max-width:1150px){.app-shell{grid-template-columns:190px minmax(0,1fr)}.brand{flex-basis:190px;padding-left:19px;font-size:21px}.header-device{padding-left:22px}.header-tools{gap:14px;padding:0 21px}.session-timeout{display:none}.main-content{padding:23px 22px 0}.metric-grid{gap:12px}.metric-card{padding:15px 14px}.metric-card>strong{font-size:22px}.metric-wan>strong{font-size:18px}.dashboard-grid{gap:16px}.detail-table th{padding-left:14px}.detail-table td{padding-right:14px;padding-left:10px}.inline-help{display:block;margin-left:0;margin-top:2px}.form-row{grid-template-columns:140px minmax(150px,1fr);gap:4px 20px}.form-row>.field-help{grid-column:2;margin-top:3px}.page-tools .muted{display:none}}
+@media(max-width:900px){.header-device #header-model,.header-divider{display:none}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metric-card{min-height:112px}.metric-wan>strong{font-size:22px}.dashboard-grid{grid-template-columns:1fr;gap:0}.dashboard-grid .inline-help{display:inline;margin-left:12px}.traffic-legend{gap:12px}.traffic-legend b{min-width:52px}.main-footer{flex-direction:column;gap:4px}}
+@media(max-width:700px){.app-shell{grid-template-columns:minmax(0,1fr);grid-template-rows:58px auto minmax(0,1fr)}.topbar{grid-row:1}.brand{flex:0 0 auto;font-size:21px;padding:0 15px;gap:8px}.brand-mark{width:25px;height:25px;font-size:17px}.menu-toggle{display:block;order:-1;margin-left:14px;font-size:17px;padding:3px 8px}.brand{padding-left:11px}.header-device{display:none}.header-tools{gap:11px;padding-right:15px}.header-tools button{padding:4px 9px;font-size:11px}.header-status{font-size:10px;gap:5px}.sidebar{display:none;grid-column:1;grid-row:2;padding:15px 10px;min-height:0}.app-shell.nav-open .sidebar{display:block}.sidebar-label,.sidebar-note,.nav-section-label{display:none}.nav-item{padding:9px 12px;min-height:39px;font-size:12px;border-radius:2px}.sidebar nav{display:grid;grid-template-columns:1fr 1fr;gap:3px}.nav-chevron{font-size:16px}.main-content{grid-column:1;grid-row:3;padding:20px 15px 0}.page-heading{margin-bottom:18px;gap:10px}.page-heading h1{font-size:23px}.breadcrumb{font-size:9px;margin-bottom:9px}.page-heading p{font-size:11px;max-width:240px}.page-tools .button{padding:7px 10px;font-size:11px}.metric-grid{gap:10px;margin-bottom:16px}.metric-card{min-height:112px;padding:14px}.metric-label{font-size:10px}.metric-card>strong{font-size:22px}.metric-wan>strong{font-size:19px}.metric-foot{font-size:9px}.panel{margin-bottom:16px}.panel-heading{padding:12px 13px;gap:10px}.panel-heading h2{font-size:13px}.panel-kicker{font-size:8px}.traffic-panel .panel-heading{flex-direction:column;align-items:flex-start;gap:10px}.traffic-legend{width:100%;gap:22px}.traffic-chart{padding:7px 7px 0;min-height:125px}.traffic-chart svg{min-height:120px}.panel-foot{padding:9px 13px;font-size:9px}.data-table th,.data-table td{padding:10px 13px}.detail-table th{font-size:11px}.detail-table td{font-size:11px}.dashboard-grid .inline-help{display:inline;font-size:8px;margin-left:8px}.form-row{grid-template-columns:105px minmax(0,1fr);gap:5px 10px;padding:13px}.form-row>label,.form-row>.row-label{font-size:11px}.field-help{font-size:10px;line-height:1.7}.check-line{font-size:11px}.inset-note{margin:14px 13px;padding:10px;font-size:10px}.tab{padding:13px 12px;font-size:11px;flex:1}.tabs{padding-left:0}.save-bar{align-items:flex-start;gap:14px}.save-bar p{font-size:10px;line-height:1.8}.save-bar .button{min-width:100px;font-size:11px;padding:8px 11px}.notice{font-size:11px;padding:10px 12px;margin-bottom:16px}.wifi-interface-heading{padding:10px 13px}.wifi-open-warning{margin:13px}.log-tools{gap:12px}.log-tools .check-line{font-size:10px}.log-filter{padding:12px;gap:8px;flex-wrap:wrap}.log-filter input{order:3;max-width:none;flex-basis:100%}.log-filter .muted{font-size:10px}.log-lines{padding:12px;font-size:10px;min-height:330px}.reboot-content{padding:30px 17px}.reboot-content h2{font-size:17px}.reboot-content p{font-size:11px}.reboot-content .check-line{font-size:10px}.demo-banner{padding:9px 13px;gap:5px 10px;font-size:10px}.demo-banner strong{font-size:11px}.demo-banner>span{font-size:9px}.demo-actions{margin-left:0;width:100%;gap:16px}.demo-actions button,.demo-actions a{font-size:10px}.auth-shell{padding:40px 18px 25px}.auth-identity{font-size:26px;margin-bottom:24px}.auth-identity small{font-size:10px}.auth-card{padding:27px 25px 21px}.dialog-heading{padding:20px}.dialog-body{padding:17px 20px}.dialog-actions{padding:14px 20px}.main-footer{font-size:9px}.view-traffic .notice{font-size:10px}}
 .save-bar.has-changes{border-bottom-color:#d3a0a3}.save-bar.has-changes>p{color:#9a5559}.panel>.table-empty{text-align:center;color:#929aa3;padding:32px 20px;font-size:12px}input[aria-invalid=true],select[aria-invalid=true]{border-color:#b84c52;background:#fff9f9}.view.is-unavailable form[data-config],.view.is-unavailable>.panel{display:none}
 @media(max-width:360px){.header-status{display:none}.metric-card{padding:13px 11px}.metric-card>strong{font-size:20px}.metric-card:first-child>strong{font-size:18px;line-height:22px}.metric-wan>strong{font-size:16px}.brand{font-size:20px}.auth-identity small{margin-left:0;padding-left:10px}.auth-identity{gap:9px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .mac-control{display:flex;align-items:center;gap:8px}.mac-control input{min-width:0;flex:1}.mac-conflict{margin:8px 21px 16px}.blacklist-section+.blacklist-section{border-top:1px solid var(--line)}.blacklist-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 17px;background:#fcfcfd;color:#65717d;font-size:11px}.blacklist-section .panel-foot{border-top:1px solid #edf0f2}.dhcp-server-panel{margin:13px}.dhcp-server-panel .panel-heading h3{font-size:12px;font-weight:500;color:#596570}.dhcp-server-panel .form-row{grid-template-columns:145px minmax(150px,290px) minmax(130px,1fr);padding:11px 15px;min-height:56px}.route-editor-scroll{max-width:100%;overflow-x:auto}#routes-editor{min-width:0;max-width:100%}#routes-tab-ipv4,#routes-tab-ipv6,#dhcp-blacklist-tab-ipv4,#dhcp-blacklist-tab-ipv6{min-width:130px;text-align:center}#routes-ipv4-panel,#routes-ipv6-panel,#dhcp-blacklist-ipv4-panel,#dhcp-blacklist-ipv6-panel{min-width:0}#dhcp-server-tabs{display:flex;align-items:stretch;gap:0;overflow-x:auto;overscroll-behavior-inline:contain;border-bottom:1px solid var(--line);background:#fafbfc;padding-left:5px;scrollbar-width:thin}#dhcp-server-tabs .tab{flex:0 0 auto;min-width:128px;padding:13px 18px}#dhcp-server-tabs .tab[aria-selected=true]{border-bottom-color:var(--red);background:#fff;color:var(--red);font-weight:600}#dhcp-server-tabs .tab:focus-visible{outline:2px solid var(--focus-color);outline-offset:-3px}
 
 /* All editable column tables remain real tables; narrow panels scroll horizontally. */
-.data-table{width:100%;min-width:560px;table-layout:fixed}.route-editor-table{width:100%;min-width:980px;table-layout:fixed;white-space:normal}.route-editor-table>thead>tr,.route-editor-table>tbody>tr{display:table-row}.route-editor-table>thead>tr>th,.route-editor-table>tbody>tr>td{display:table-cell;vertical-align:middle;padding:8px 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}.route-editor-table>thead>tr>th,.route-editor-table>tbody>tr>td{min-width:0;max-width:none}.route-editor-table>thead>tr>th:nth-child(1),.route-editor-table>tbody>tr>td:nth-child(1){width:76px}.route-editor-table>thead>tr>th:nth-child(8),.route-editor-table>tbody>tr>td:nth-child(8){width:70px}.route-editor-table td>input,.route-editor-table td>select{display:block;width:100%;min-width:0;max-width:100%;min-height:32px;padding:5px 7px;font-size:11px;text-align:center;box-sizing:border-box}.route-editor-table .remove-route{display:inline-flex;align-items:center;justify-content:center;width:100%;min-width:0;white-space:normal}.route-editor-table .route-empty{display:table-row}
-.blacklist-section .lease-table{display:table;width:100%;table-layout:fixed;white-space:nowrap}.blacklist-section .lease-table{min-width:580px}.blacklist-section .lease-table>thead>tr,.blacklist-section .lease-table>tbody>tr{display:table-row}.blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{display:table-cell;vertical-align:middle;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center!important}.blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{padding:8px 7px}.blacklist-section .lease-table>thead>tr>th:nth-child(1),.blacklist-section .lease-table>tbody>tr>td:nth-child(1){width:76px}.blacklist-section .lease-table>thead>tr>th:nth-child(2),.blacklist-section .lease-table>tbody>tr>td:nth-child(2){width:auto;min-width:170px}.blacklist-section .lease-table>thead>tr>th:nth-child(3),.blacklist-section .lease-table>tbody>tr>td:nth-child(3){width:220px}.blacklist-section .lease-table>thead>tr>th:nth-child(4),.blacklist-section .lease-table>tbody>tr>td:nth-child(4){width:70px}.blacklist-section .lease-table td>input,.blacklist-section .lease-table td>select{display:block;width:100%;min-width:0;max-width:100%;min-height:32px;padding:5px 7px;font-size:11px;text-align:center;box-sizing:border-box}.blacklist-section .lease-table .remove-lease{display:inline-flex;align-items:center;justify-content:center;width:100%;min-width:0}.blacklist-enabled{display:block;width:100%;min-width:0;min-height:32px;padding:5px 7px;font-size:11px;text-align:center}
+.data-table{width:100%;min-width:560px;table-layout:fixed}.route-editor-table{width:100%;min-width:980px;table-layout:fixed;white-space:normal}.route-editor-table>thead>tr,.route-editor-table>tbody>tr{display:table-row}.route-editor-table>thead>tr>th,.route-editor-table>tbody>tr>td{display:table-cell;vertical-align:middle;padding:8px 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;min-width:0;max-width:none}.route-editor-table td>input,.route-editor-table td>select{display:block;width:100%;min-width:0;max-width:100%;min-height:32px;padding:5px 7px;font-size:11px;text-align:center;box-sizing:border-box}.route-editor-table .remove-route{display:inline-flex;align-items:center;justify-content:center;width:100%;min-width:0;white-space:normal}.route-editor-table .route-empty{display:table-row}
+.blacklist-section .lease-table{display:table;width:100%;table-layout:fixed;white-space:nowrap;min-width:580px}.blacklist-section .lease-table>thead>tr,.blacklist-section .lease-table>tbody>tr{display:table-row}.blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{display:table-cell;vertical-align:middle;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center!important;padding:8px 7px;min-width:0;max-width:none}.blacklist-section .lease-table td>input,.blacklist-section .lease-table td>select{display:block;width:100%;min-width:0;max-width:100%;min-height:32px;padding:5px 7px;font-size:11px;text-align:center;box-sizing:border-box}.blacklist-section .lease-table .remove-lease{display:inline-flex;align-items:center;justify-content:center;width:100%;min-width:0}.blacklist-enabled{display:block;width:100%;min-width:0;min-height:32px;padding:5px 7px;font-size:11px;text-align:center}
 .data-table thead th,.data-table tbody td{text-align:center!important}.route-editor-table>thead>tr>th{text-align:center!important;vertical-align:middle}.blacklist-section .lease-table>thead>tr>th{text-align:center!important;vertical-align:middle}.data-table tbody td>input,.data-table tbody td>select,.data-table tbody td>textarea{text-align:center}.data-table tbody td>.button,.data-table tbody td>.text-button,.data-table tbody td>.client-quick-actions{margin-inline:auto}
 @media(max-width:1150px){.dhcp-server-panel .form-row{grid-template-columns:95px minmax(0,1fr);gap:4px 10px;padding:12px}.dhcp-server-panel .form-row>.field-help{grid-column:2}}@media(max-width:700px){.mac-control{align-items:stretch;flex-wrap:wrap}.mac-control input{flex-basis:100%}.mac-control .button{align-self:flex-start}.mac-conflict{margin:8px 13px 13px}.blacklist-heading{padding:10px 13px}.dhcp-server-panel{margin:10px}.blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{padding:6px 5px}.blacklist-section .lease-table td>input,.blacklist-section .lease-table td>select{min-height:30px;padding:4px 5px;font-size:10px}.route-editor-table>thead>tr>th,.route-editor-table>tbody>tr>td{padding:6px 5px;font-size:10px}.route-editor-table td>input,.route-editor-table td>select{min-height:30px;padding:4px 5px;font-size:10px}}
 /* DNS page only: keep SmartDNS rule fields compact without changing DHCP tables. */
 .dns-rule-table{white-space:normal;table-layout:fixed}
-.dns-tabs{overflow:visible}
 #dns-panel-settings .field-control>input[type=url]{
   width:100%;min-width:0;min-height:35px;padding:7px 10px;
   border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:var(--ink);
@@ -30,26 +30,16 @@
 .dns-list-help p,#dns-panel-lists .notice p{margin:0}
 .dns-list-help p+p,#dns-panel-lists .notice p+p{margin-top:5px}
 .dns-rule-table th,.dns-rule-table td{overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
-.dns-rule-table th:nth-child(1),.dns-rule-table td:nth-child(1){width:36%}
-.dns-rule-table th:nth-child(2),.dns-rule-table td:nth-child(2){width:23%}
-.dns-rule-table th:nth-child(3),.dns-rule-table td:nth-child(3){width:29%}
-.dns-rule-table th:nth-child(4),.dns-rule-table td:nth-child(4){width:106px;padding-inline:8px;text-align:center}
 .dns-rule-table input,.dns-rule-table select{display:block;width:100%;min-width:0;min-height:32px;padding:5px 7px;font-size:11px}
 .dns-rule-table .text-button{margin-left:auto}
 .dns-override-notice{margin:0;border-left-width:0;border-top:1px solid #c6d9e4;border-bottom:1px solid #c6d9e4}
 .dns-override-table{white-space:normal;table-layout:fixed}
 .dns-override-table th,.dns-override-table td{overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
-.dns-override-table th:nth-child(2),.dns-override-table td:nth-child(2){width:50%}
-.dns-override-table th:nth-child(3),.dns-override-table td:nth-child(3){width:120px}
 .dns-override-table input{display:block;width:100%;min-width:0;min-height:32px;padding:5px 7px;font-size:11px}
-.dns-override-table td:nth-child(2) input{font-family:Consolas,"Courier New",monospace;font-size:12px}
+.dns-override-table td.col-address input{font-family:Consolas,"Courier New",monospace;font-size:12px}
 .dns-override-table .text-button{margin-inline:auto}
 @media(max-width:700px){
   .dns-rule-table th,.dns-rule-table td{padding:8px 6px}
-  .dns-rule-table th:nth-child(1),.dns-rule-table td:nth-child(1){width:35%}
-  .dns-rule-table th:nth-child(2),.dns-rule-table td:nth-child(2){width:25%}
-  .dns-rule-table th:nth-child(3),.dns-rule-table td:nth-child(3){width:25%}
-  .dns-rule-table th:nth-child(4),.dns-rule-table td:nth-child(4){width:106px;padding-inline:8px}
   .dns-override-table th,.dns-override-table td{padding:8px 6px}
 }
 /* DHCP navigation is a real group; its children retain their working views. */
@@ -69,13 +59,10 @@
 }
 
 .dhcp-clients-table thead th,.dhcp-clients-table td{padding-inline:8px}
-.dhcp-clients-table th:first-child{width:92px}
-.dhcp-clients-table th:nth-child(3){width:13%}
-.dhcp-clients-table th:nth-child(4){width:14%}
-.dhcp-clients-table td:nth-child(3),.dhcp-clients-table td:nth-child(4){white-space:nowrap}
-.dhcp-clients-table td:nth-child(5),.dhcp-clients-table td:nth-child(6){white-space:normal;overflow-wrap:anywhere}
-.dhcp-clients-table .client-device{min-width:140px;max-width:240px;white-space:normal;overflow-wrap:anywhere}
-.dhcp-clients-table .client-actions-column,.dhcp-clients-table .client-actions{width:280px;min-width:280px;max-width:280px;overflow:visible}
+.dhcp-clients-table td:is(.col-address,.col-mac){white-space:nowrap}
+.dhcp-clients-table td:is(.col-expires,.col-interface){white-space:normal;overflow-wrap:anywhere}
+.dhcp-clients-table .client-device{min-width:0;max-width:none;white-space:normal;overflow-wrap:anywhere}
+.dhcp-clients-table .client-actions-column,.dhcp-clients-table .client-actions{min-width:0;max-width:none}
 .client-quick-actions .button{width:100%;min-width:0;min-height:32px;padding:5px 3px;font-size:10.5px;line-height:1.3;white-space:nowrap}
 .client-static-remove,.client-blacklist-remove{color:var(--red)!important}
 .client-static-remove:hover:not(:disabled),.client-blacklist-remove:hover:not(:disabled),
@@ -103,14 +90,12 @@
 .wan2-details dd{margin:4px 0 0;overflow-wrap:anywhere}
 .route-status-table thead th,.route-status-table td{padding-inline:8px}
 #routes-ipv4-panel .route-status-table{min-width:860px}
-#routes-ipv4-panel .route-status-table th:is(:nth-child(2),:nth-child(3),:nth-child(6)){width:140px}
-/* Fit short fields to their contents, sharing spare width between target and gateway. */
-#routes-ipv6-panel .route-status-table{min-width:0;table-layout:auto}
+/* Long addresses keep a useful table-level minimum inside the local scroller. */
+#routes-ipv6-panel .route-status-table{min-width:1220px;table-layout:fixed}
 #routes-ipv6-panel .route-status-table :is(th,td){padding-inline:6px;white-space:nowrap;max-width:none}
-#routes-ipv6-panel .route-status-table th:not(:nth-child(2),:nth-child(6)){width:1%}
-#routes-ipv6-panel .route-status-table :is(th,td):is(:first-child,:last-child):not([colspan]){min-width:64px;text-align:center}
-.route-status-table td:nth-child(2),.route-status-table td:nth-child(6){white-space:nowrap;overflow-wrap:normal;max-width:none}
-.route-status-table td:first-child,.route-status-table td:last-child{white-space:normal;overflow-wrap:anywhere}
+#routes-ipv6-panel .route-status-table :is(th,td):is(:first-child,:last-child):not([colspan]){min-width:0;text-align:center}
+.route-status-table td:is(.col-target,.col-gateway){white-space:nowrap;overflow-wrap:normal;max-width:none}
+.route-status-table td:is(.col-protocol,.col-interface){white-space:normal;overflow-wrap:anywhere}
 .dns-rule-table{min-width:620px}
 .dns-override-table{min-width:760px}
 .route-editor-scroll{overflow-x:auto}
@@ -131,23 +116,13 @@
 .arp-row-actions,.nat-row-actions{display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
 .ddns-row-actions{gap:7px}
 .blacklist-section .lease-table>thead>tr>th,.blacklist-section .lease-table>tbody>tr>td{min-width:0}
-.blacklist-section .lease-table>thead>tr>th:nth-child(2),.blacklist-section .lease-table>tbody>tr>td:nth-child(2){width:220px;min-width:0}
-.blacklist-section .lease-table>thead>tr>th:nth-child(3),.blacklist-section .lease-table>tbody>tr>td:nth-child(3){width:auto;min-width:0}
 
 /* DDNS keeps unsupported controls visible but disabled, never simulated. */
 .ddns-capabilities{padding:12px 17px;border-bottom:1px solid var(--line);background:#fafbfc;color:#687580;font-size:11px;line-height:1.7}
 .ddns-capabilities strong{font-weight:600;color:#596671}
 .ddns-capabilities ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 24px;margin:6px 0 0;padding-left:18px;color:#7d8790}
 .ddns-table{min-width:1020px}
-.ddns-table th:first-child{width:50px}
-.ddns-table th:nth-child(2){width:126px}
-.ddns-table th:nth-child(3){width:108px}
-.ddns-table th:nth-child(5){width:112px}
-.ddns-table th:nth-child(6){width:110px}
-.ddns-table th:nth-child(7){width:154px}
-.ddns-table th:nth-child(8){width:90px}
-.ddns-table th:nth-child(9){width:136px}
-.ddns-table td:is(:nth-child(2),:nth-child(3),:nth-child(4),:nth-child(8)){white-space:normal;overflow-wrap:anywhere}
+.ddns-table td:is(.col-name,.col-provider,.col-domain,.col-status){white-space:normal;overflow-wrap:anywhere}
 .ddns-row-actions{display:flex;align-items:center;justify-content:center;gap:4px}
 .ddns-provider-note{display:block;font-size:10px;line-height:1.6;color:var(--muted)}
 .ddns-capabilities{display:block;line-height:1.8;white-space:normal}
@@ -162,9 +137,15 @@
 /* Traffic views separate IPv4, IPv6 and interface sampling into scrollable tabs. */
 .traffic-tabs{overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;white-space:nowrap}
 .traffic-tabs .tab{flex:0 0 auto;min-width:150px;text-align:center}
-/* These tab strips scroll horizontally when their tabs do not fit. */
-:is(.traffic-tabs,.wifi-band-tabs,#dhcp-server-tabs){overflow-y:hidden}
-:is(.traffic-tabs,.wifi-band-tabs,#dhcp-server-tabs)>.tab{margin-bottom:0}
+/* Every page tab strip scrolls on the inline axis only. Negative tab margins
+ * overrun the flex cross size by 1px; keep borders inside the auto-sized strip.
+ * Inset focus rings remain visible without adding clipped scrollable overflow. */
+.tabs{
+  align-items:stretch;flex-wrap:nowrap;min-width:0;max-width:100%;height:auto;min-height:0;
+  padding-block:0;overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain;scrollbar-width:thin
+}
+.tabs>.tab{margin-block:0;flex-shrink:0;line-height:1.5;white-space:nowrap}
+.tabs>.tab:focus-visible{outline:2px solid var(--focus-color);outline-offset:-3px}
 .traffic-tabpanel{min-width:0}
 .traffic-summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:10px 14px;background:#f1f7fc;border-bottom:1px solid #c6d9e4}
 .traffic-summary .traffic-devices-notice{flex:1 1 28em;margin:0;border:0;padding:0;background:transparent}
@@ -173,16 +154,8 @@
 .traffic-family-table{width:100%;min-width:1120px;table-layout:fixed}
 .traffic-family-table th,.traffic-family-table td{vertical-align:middle;text-align:center!important}
 .traffic-family-table thead th,.traffic-family-table td{padding-inline:8px}
-.traffic-family-table td:first-child{white-space:normal;overflow-wrap:anywhere}
+.traffic-family-table td.col-name{white-space:normal;overflow-wrap:anywhere}
 .traffic-source-note{display:block;white-space:normal}
-.traffic-family-table th:nth-child(1),.traffic-family-table td:nth-child(1){width:15%}
-.traffic-family-table th:nth-child(2),.traffic-family-table td:nth-child(2){width:14%;white-space:nowrap}
-.traffic-family-table th:nth-child(3),.traffic-family-table td:nth-child(3){width:16%}
-.traffic-family-table th:nth-child(4),.traffic-family-table td:nth-child(4),
-.traffic-family-table th:nth-child(5),.traffic-family-table td:nth-child(5){width:10%}
-.traffic-family-table th:nth-child(6),.traffic-family-table td:nth-child(6){width:13%}
-.traffic-family-table th:nth-child(7),.traffic-family-table td:nth-child(7){width:9%}
-.traffic-family-table th:nth-child(8),.traffic-family-table td:nth-child(8){width:13%;white-space:normal;overflow-wrap:anywhere;line-height:1.6}
 .traffic-family-table td{max-width:none}
 .traffic-family-table .table-empty{white-space:normal}
 @media(max-width:700px){
@@ -196,11 +169,6 @@
 .ntp-interface-row select{margin-top:10px}
 .wol-devices-table{min-width:760px}
 .wol-devices-table th,.wol-devices-table td{vertical-align:middle;text-align:center!important}
-.wol-devices-table th:nth-child(1),.wol-devices-table td:nth-child(1){width:25%}
-.wol-devices-table th:nth-child(2),.wol-devices-table td:nth-child(2){width:24%}
-.wol-devices-table th:nth-child(3),.wol-devices-table td:nth-child(3){width:17%}
-.wol-devices-table th:nth-child(4),.wol-devices-table td:nth-child(4){width:16%}
-.wol-devices-table th:nth-child(5),.wol-devices-table td:nth-child(5){width:18%}
 .wol-online-state{display:inline-block;min-width:48px;padding:2px 7px;border:1px solid #dfe4e8;border-radius:3px;background:#f4f6f8;color:#7e8892;font-size:10px;line-height:1.5}
 .wol-online-state.is-online{background:#f0f7f2;border-color:#d5e5da;color:#47775a}
 .wol-online-state.is-offline{background:#fbf0f0;border-color:#ecd2d4;color:#aa5156}
@@ -227,12 +195,7 @@
 @media(forced-colors:active){.line-switch>input[type=checkbox]{position:static;width:20px;height:20px;opacity:1}.line-switch>span{display:none}}
 .arp-table{min-width:1040px;table-layout:fixed}
 .arp-table th,.arp-table td{vertical-align:middle;text-align:center!important;padding-inline:8px}
-.arp-table th:nth-child(2),.arp-table td:nth-child(2){width:148px}
-.arp-table th:nth-child(3),.arp-table td:nth-child(3){width:168px}
-.arp-table th:nth-child(4),.arp-table td:nth-child(4){width:172px}
-.arp-table th:nth-child(5),.arp-table td:nth-child(5){width:104px}
-.arp-table th:nth-child(6),.arp-table td:nth-child(6){width:254px;padding-inline:8px}
-.arp-row-actions{display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;min-width:230px}
+.arp-row-actions{display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;min-width:0;max-width:100%}
 .arp-table :is(#arp-entry-editor,.inline-entry-editor) .arp-row-actions{min-width:0}
 #arp-delete-confirmation{margin-top:0}
 @media(max-width:700px){
@@ -241,22 +204,6 @@
 
 /* Keep long IPv6 literals readable; narrow screens scroll rather than clipping the address. */
 .device-traffic-table[data-device-traffic-table="ipv6"]{min-width:1220px;table-layout:fixed}
-.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(1),
-.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(1){width:11%}
-.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(2),
-.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(2){width:28%;white-space:nowrap;overflow-wrap:normal;word-break:normal}
-.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(3),
-.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(3){width:12%}
-.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(4),
-.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(4),
-.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(5),
-.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(5){width:9%}
-.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(6),
-.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(6){width:12%}
-.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(7),
-.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(7){width:9%}
-.device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(8),
-.device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(8){width:10%}
 .table-scroll{min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain}
 .table-scroll:focus-visible{outline:2px solid var(--focus-color);outline-offset:-2px}
 .nat-policy-table,.nat-policy-groups-table{table-layout:fixed}
@@ -265,12 +212,6 @@
 .time-group-weekdays .check-line{display:flex;align-items:center;gap:4px}
 .nat-policy-groups-table{min-width:380px}
 #nat-policy-form .data-table tbody td{max-width:none;white-space:normal;overflow-wrap:anywhere}
-.nat-policy-table th:nth-child(2){width:96px}
-.nat-policy-table th:is(:nth-child(3),:nth-child(4)){width:106px}
-.nat-policy-table th:nth-child(7){width:128px}
-.nat-policy-table .action-column{width:156px}
-.nat-policy-groups-table th:first-child{width:25%}
-.nat-policy-groups-table .action-column{width:116px}
 #nat-policy-form .nat-policy-row-actions .table-action-button:not(.table-status-toggle){width:43px;min-width:43px;padding-inline:4px}
 .nat-policy-editor{padding:16px clamp(12px,2vw,22px);border-top:1px solid var(--line);background:#f8fafc}
 .nat-policy-editor-heading,.nat-policy-editor-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -303,27 +244,13 @@
 .upnp-line-status{display:flex;flex-wrap:wrap;gap:8px 20px;margin:0;padding:12px 14px;color:#596571;font-size:12px}
 .upnp-line-status>div{display:flex;align-items:center;gap:8px}
 .upnp-line-status dd{margin:0}
-.nat-upnp-table th:nth-child(1){width:68px}
-.nat-upnp-table th:is(:nth-child(2),:nth-child(4)){width:86px}
-.nat-upnp-table th:nth-child(3){width:138px}
-.nat-upnp-table th:nth-child(5){width:166px}
-.nat-upnp-table th:nth-child(7){width:65px}
-.nat-upnp-table .action-column{width:78px}
-.nat-upnp-table td:nth-child(6),.upnp-policy-table tbody td,.nat-policy-groups-table tbody td{max-width:none;white-space:normal;overflow-wrap:anywhere}
+.nat-upnp-table td.col-description,.upnp-policy-table tbody td,.nat-policy-groups-table tbody td{max-width:none;white-space:normal;overflow-wrap:anywhere}
 .upnp-settings-fields{border:0;margin:0;padding:0;min-width:0}
 .upnp-policy-table{min-width:950px;table-layout:fixed}
-.upnp-policy-table th:is(:first-child,:nth-child(6)){width:88px}
-.upnp-policy-table th:is(:nth-child(3),:nth-child(4),:nth-child(5)){width:120px}
-.upnp-policy-table .action-column{width:128px}
 .upnp-address-item{display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}
 .nat-rule-table{min-width:940px;table-layout:fixed}
 .nat-rule-table thead th,.nat-rule-table td{padding-inline:8px}
-.nat-rule-table td:first-child{white-space:normal;overflow-wrap:anywhere}
-.nat-rule-table th:nth-child(2){width:120px}
-.nat-rule-table th:nth-child(3),.nat-rule-table th:nth-child(5){width:146px}
-.nat-rule-table th:nth-child(4){width:162px}
-.nat-rule-table th:nth-child(6){width:68px}
-.nat-rule-table th:nth-child(7),.nat-rule-table td:nth-child(7){width:160px;padding-inline:8px}
+.nat-rule-table td.col-name{white-space:normal;overflow-wrap:anywhere}
 .nat-rule-table input:not([type=checkbox]),.nat-rule-table select{display:block;min-width:0;width:100%}
 .nat-rule-table input[type=checkbox]{display:inline-block;width:15px;min-width:15px;height:15px;min-height:15px;margin:0;padding:0}
 .nat-rule-table td{vertical-align:middle}
@@ -342,9 +269,6 @@
   text-align:center;text-decoration:none;vertical-align:middle;
   flex-shrink:0;box-shadow:0 1px 1px #1c273008;box-sizing:border-box
 }
-.route-editor-table>thead>tr>th:nth-child(8),.route-editor-table>tbody>tr>td:nth-child(8){width:92px}
-.blacklist-section .lease-table>thead>tr>th:nth-child(4),
-.blacklist-section .lease-table>tbody>tr>td:nth-child(4){width:92px}
 .table-status-toggle.is-disabled{color:var(--blue)}
 .table-delete-toggle{color:var(--red)}
 .table-action-button:hover:not(:disabled),.table-status-toggle:hover:not(:disabled),
@@ -355,8 +279,8 @@
 .table-action-button:disabled,.table-status-toggle:disabled,.table-delete-toggle:disabled{
   border-color:#d8dde2;background:#f8f9fa;cursor:not-allowed;opacity:.58;text-decoration:none
 }
-.client-quick-actions{display:grid;grid-template-columns:84px 74px 88px;
-  align-items:center;justify-content:center;gap:7px;white-space:nowrap}
+.client-quick-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+  width:100%;min-width:0;max-width:100%;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
 .client-quick-actions .table-action-button{
   width:100%;min-width:0!important;height:34px;min-height:34px;
   padding:7px 3px;font-size:10.5px;line-height:1.3;white-space:nowrap
@@ -387,47 +311,29 @@
   .wifi-combined-panel .panel-heading h2{width:100%}
   .wifi-combined-panel .panel-heading .button{max-width:100%;white-space:normal}
 }
-/* Allow 15-character IPv4 addresses with input and cell padding; interface and priority fill the remainder. */
-.route-editor-table{min-width:920px;--route-address-width:140px}
-.route-editor-table:has(.route-editor-table-row[data-family="ipv6"]){min-width:1290px;--route-address-width:324px}
-.route-editor-table>thead>tr>th:nth-child(1),.route-editor-table>tbody>tr>td:nth-child(1){width:90px}
-.route-editor-table>thead>tr>th:is(:nth-child(2),:nth-child(4)){width:var(--route-address-width)}
-.route-editor-table>thead>tr>th:nth-child(3){width:140px}
-.route-editor-table td:is(:nth-child(2),:nth-child(3),:nth-child(4))>input{font-family:Consolas,"Courier New",monospace;font-size:12px;padding-inline:3px}
-.route-editor-table>thead>tr>th:nth-child(7),.route-editor-table>tbody>tr>td:nth-child(7){width:170px}
+/* Only the table has a readability minimum; its address columns scale proportionally. */
+.route-editor-table{min-width:920px}
+.route-editor-table:has(.route-editor-table-row[data-family="ipv6"]){min-width:1320px}
+.route-editor-table td:is(.col-target,.col-mask,.col-gateway)>input{font-family:Consolas,"Courier New",monospace;font-size:12px;padding-inline:3px}
 .config-row-actions{display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
-.route-row-actions{min-width:154px}
+.route-row-actions{min-width:0;max-width:100%}
 .route-row-actions .remove-route{width:72px;min-width:72px}
 .route-row-actions .table-status-toggle{width:72px;min-width:72px}
-.blacklist-row-actions{min-width:154px}
+.blacklist-row-actions{min-width:0;max-width:100%}
 /* Reserve space for one IPv4 address per DNS column; let device names fill the remainder. */
 #view-dhcp-static .table-scroll{container-type:inline-size}
 #view-dhcp-static .dhcp-static-lease-table{min-width:900px}
 #view-dhcp-static .dhcp-static-lease-table :is(th,td){min-width:0;padding:8px 5px;vertical-align:middle}
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(2){width:140px}
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(3),
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(4){width:124px}
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(5),
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(6){width:136px;width:clamp(136px,13cqw,148px)}
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(7){width:124px}
-#view-dhcp-static .dhcp-static-lease-table td:first-child{white-space:normal;overflow-wrap:anywhere}
+#view-dhcp-static .dhcp-static-lease-table td:is(.col-name,.col-hostname){white-space:normal;overflow-wrap:anywhere}
 #view-dhcp-static .dhcp-static-lease-table td>input{display:block;width:100%;min-width:0;box-sizing:border-box;padding-inline:4px}
-#view-dhcp-static .dhcp-static-lease-table td:nth-child(n+2)>input{font-family:Consolas,"Courier New",monospace;font-size:11px}
+#view-dhcp-static .dhcp-static-lease-table td:is(.col-mac,.col-address,.col-mask,.col-dns-primary,.col-dns-alternate)>input{font-family:Consolas,"Courier New",monospace;font-size:11px}
 .lease-legacy-note{display:block;color:#916528;font:11px sans-serif}
 .dhcp-blacklist-table{min-width:560px;table-layout:fixed}
 .dhcp-blacklist-table th,.dhcp-blacklist-table td{padding:8px 7px;vertical-align:middle;text-align:center}
-.dhcp-blacklist-table th:nth-child(1),.dhcp-blacklist-table td:nth-child(1){width:220px}
-.dhcp-blacklist-table th:nth-child(2),.dhcp-blacklist-table td:nth-child(2){width:170px}
-.dhcp-blacklist-table th:nth-child(3),.dhcp-blacklist-table td:nth-child(3){width:170px}
 .dhcp-blacklist-table td>input{display:block;width:100%;min-width:0;box-sizing:border-box}
 .dhcp-blacklist-table .blacklist-row-actions{justify-content:center}
-.arp-table th:nth-child(1),.arp-table td:nth-child(1){width:160px;max-width:160px;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+.arp-table :is(th,td){max-width:none}
 .arp-device-name{white-space:normal!important;overflow-wrap:anywhere;text-overflow:clip}
-.arp-table th:nth-child(2),.arp-table td:nth-child(2){width:130px}
-.arp-table th:nth-child(3),.arp-table td:nth-child(3){width:160px}
-.arp-table th:nth-child(4),.arp-table td:nth-child(4){width:150px}
-.arp-table th:nth-child(5),.arp-table td:nth-child(5){width:100px}
-.arp-table th:nth-child(6),.arp-table td:nth-child(6){width:254px}
 .wifi-ap-remove{min-width:72px}
 .wifi-ap-remove:disabled{color:#7b838c;border-color:#d8dde2}
 .wifi-combined-slot[aria-label*="独立频段设置已隐藏"] .wifi-combined-entry{min-width:0}
@@ -438,11 +344,7 @@
 /* The editor rows share the body table's columns and its horizontal scroll area. */
 .dns-subscription-table{min-width:860px}
 .dns-subscription-table th,.dns-subscription-table td{padding:8px;vertical-align:middle}
-.dns-subscription-table th:first-child{width:124px}
-.dns-subscription-table th:nth-child(3){width:68px}
-.dns-subscription-table th:nth-child(4){width:136px}
-.dns-subscription-table th:nth-child(5){width:332px}
-.dns-subscription-table tbody td:first-child:not([colspan]),
+.dns-subscription-table tbody td.col-name,
 .dns-subscription-url,
 .dns-subscription-table :is(.dns-subscription-editor,.inline-entry-editor) td[colspan="2"]{white-space:normal;overflow-wrap:anywhere}
 .dns-subscription-table .read-only{display:inline-block;margin-inline-start:4px}
@@ -457,7 +359,7 @@
   display:block;width:100%;min-width:0;max-width:100%;padding-inline:7px;font-size:12px
 }
 #arp-entry-ip,#arp-entry-mac,.dns-subscription-url,
-.dns-subscription-table :is(.dns-subscription-editor,.inline-entry-editor) td:nth-child(2)>input{
+.dns-subscription-table :is(.dns-subscription-editor,.inline-entry-editor) td.col-url>input{
   font-family:Consolas,"Courier New",monospace
 }
 .arp-table :is(#arp-entry-editor,.inline-entry-editor) td>:is(input,select):focus-visible,
@@ -481,21 +383,11 @@
 .data-table :is(.arp-row-actions,.route-row-actions,.lease-row-actions,.blacklist-row-actions,.dns-subscription-actions,.ddns-row-actions){min-width:0;gap:4px}
 .data-table :is(.inline-entry-editor,.dns-subscription-editor,.arp-entry-editor) :is(.config-row-actions,.arp-row-actions,.dns-subscription-actions){gap:12px}
 .data-table .inline-entry-editor td{background:#fafbfc}
-.arp-table th:nth-child(6),.arp-table td:nth-child(6){width:164px}
-.dns-subscription-table th:nth-child(5){width:174px}
-.dns-subscription-table th:nth-child(4){width:168px}
 .dns-subscription-table{min-width:760px}
 .route-editor-table>tbody>tr>td.mono,#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td.mono{font-size:12px;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
-/* Keep MAC addresses on one line and allow long time group names to wrap. */
-.blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(1),
-.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(1){width:auto;min-width:0;white-space:normal;overflow-wrap:anywhere}
-.blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(2),
-.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(2){width:32%;min-width:0;white-space:nowrap}
-.blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(3),
-.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(3){width:auto;min-width:0;white-space:normal;overflow-wrap:anywhere}
-.blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(4),
-.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(4){width:132px;min-width:0}
-.blacklist-section .dhcp-blacklist-table td>input{font-family:Consolas,"Courier New",monospace;font-size:var(--table-font-size,13px);margin-inline:auto}
+/* Semantic name/address classes remain valid when the sequence column is inserted. */
+.blacklist-section .dhcp-blacklist-table :is(th,td){min-width:0}
+.blacklist-section .dhcp-blacklist-table td.col-mac>input{font-family:Consolas,"Courier New",monospace;font-size:var(--table-font-size,13px);margin-inline:auto}
 
 /* Keep document scrolling for settings while the header and navigation stay in view. */
 :root{--topbar-height:83px;--sidebar-width:162px;--banner-color:#4794EB;--accent:#2566aa;--accent-dark:#1b5087;--accent-soft:#eaf3fd;--focus-color:var(--banner-color);scroll-padding-top:var(--topbar-height)}
@@ -554,9 +446,10 @@
 }
 :is(.data-table,.detail-table) :is(tbody th,tbody td){height:var(--table-row-height)}
 :is(.data-table,.detail-table) .mono{font-size:inherit}
-.detail-table th{width:clamp(105px,26%,150px)}
+.detail-table{table-layout:fixed}
+.detail-table th{width:30%;white-space:normal;overflow-wrap:anywhere}
+.detail-table td{width:70%;min-width:0;max-width:none}
 .detail-table .memory-line{font-size:inherit}
-@media(max-width:700px){.detail-table th{width:110px!important}}
 .data-table :is(td.table-empty,tr:is(.lease-empty,.blacklist-empty,.route-empty) td){
   height:56px;padding-block:12px;white-space:normal
 }
@@ -567,82 +460,34 @@
 .data-table :is(.config-row-actions,.arp-row-actions,.nat-row-actions,.ddns-row-actions,.dns-subscription-actions){gap:4px}
 .data-table :is(.inline-entry-editor,.dns-subscription-editor,.arp-entry-editor) :is(.config-row-actions,.arp-row-actions,.dns-subscription-actions){gap:10px}
 #view-dhcp-static .dhcp-static-lease-table :is(th,td){padding:3px var(--table-cell-padding)}
-#view-dhcp-static .dhcp-static-lease-table td:nth-child(n+2)>input,
-.route-editor-table td:is(:nth-child(2),:nth-child(3),:nth-child(4))>input{font-size:var(--table-font-size)}
+#view-dhcp-static .dhcp-static-lease-table td>input,
+.route-editor-table td:is(.col-target,.col-mask,.col-gateway)>input{font-size:var(--table-font-size)}
 .route-editor-table>tbody>tr>td.mono,#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td.mono{font-size:inherit}
 
-/* Give the remaining space to device names, domains and URLs. */
-.overview-clients-table thead th:nth-child(2){width:148px}
-.overview-clients-table thead th:nth-child(3){width:162px}
-.overview-clients-table thead th:nth-child(4){width:150px}
-:is(.overview-clients-table,.interfaces-table) tbody td:first-child:not([colspan]){white-space:normal;overflow-wrap:anywhere}
+/* Device names, domains and URLs can wrap without imposing an intrinsic column width. */
+:is(.overview-clients-table,.interfaces-table) tbody td:is(.col-name,.col-interface){white-space:normal;overflow-wrap:anywhere}
 .device-traffic-table[data-device-traffic-table="ipv6"],
 :is(.traffic-family-table,.route-status-table,.dhcp-clients-table,.arp-table,.nat-rule-table) :is(thead th,tbody td){padding-inline:var(--table-cell-padding)}
-.traffic-family-table :is(th,td):nth-child(8){line-height:1.45}
+.traffic-family-table :is(th,td).col-duration{line-height:1.45}
 
-.dhcp-clients-table th:nth-child(3){width:140px}
-.dhcp-clients-table th:nth-child(4){width:174px}
-.dhcp-clients-table th:nth-child(5){width:116px}
-.dhcp-clients-table th:nth-child(6){width:76px}
 .dhcp-clients-table .client-device{min-width:0;max-width:none}
 .dhcp-clients-table :is(.client-actions-column,.client-actions){padding-inline:var(--table-cell-padding)}
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(2){width:178px}
-#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td:nth-child(2).mono{white-space:nowrap;overflow-wrap:normal}
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(7){width:136px}
+#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td.col-mac{white-space:nowrap;overflow-wrap:normal}
 #view-dhcp-static .dhcp-static-lease-table td>input{padding-inline:2px}
-.arp-table :is(th,td):first-child{width:auto;max-width:none}
-.arp-table :is(th,td):nth-child(5){width:148px}
-.arp-table :is(th,td):nth-child(6){width:136px}
 .arp-table :is(#arp-entry-editor,.inline-entry-editor) td>:is(input,select){font-size:inherit;padding-inline:2px}
-.wol-devices-table :is(th,td):first-child{width:auto}
-.wol-devices-table :is(th,td):nth-child(2){width:174px}
-.wol-devices-table :is(th,td):nth-child(5){width:116px}
-.wol-devices-table td:is(:first-child,:nth-child(3)){white-space:normal;overflow-wrap:anywhere}
+.wol-devices-table td:is(.col-name,.col-interface){white-space:normal;overflow-wrap:anywhere}
 
-.dns-subscription-table th:nth-child(3){width:64px}
 .dns-subscription-table td.dns-subscription-url{max-width:none;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
 .dns-subscription-table :is(.dns-subscription-editor,.inline-entry-editor) td[colspan="2"]{font-size:inherit}
 .dns-override-table{min-width:700px}
-.dns-override-table :is(th,td):nth-child(2){width:390px}
-.dns-override-table :is(th,td):nth-child(3){width:108px}
 .dns-rule-table{min-width:650px}
-.dns-rule-table :is(th,td):first-child:not([colspan]){width:auto}
-.dns-rule-table :is(th,td):nth-child(2){width:142px}
-.dns-rule-table :is(th,td):nth-child(3){width:230px}
-.dns-rule-table :is(th,td):nth-child(4){width:108px;padding-inline:var(--table-cell-padding)}
-.route-editor-table{--route-address-width:156px}
-.route-editor-table:has(.route-editor-table-row[data-family="ipv6"]){min-width:1320px;--route-address-width:344px}
-.route-editor-table > thead > tr > th:nth-child(3){width:146px}
-.route-editor-table > thead > tr > th:nth-child(5){width:94px}
-.route-editor-table > thead > tr > th:nth-child(7),.route-editor-table > tbody > tr > td:nth-child(7){width:132px}
 .nat-rule-table{min-width:874px}
-.nat-rule-table th:nth-child(2){width:104px}
-.nat-rule-table th:is(:nth-child(3),:nth-child(5)){width:128px}
-.nat-rule-table th:nth-child(4){width:auto}
-.nat-rule-table th:nth-child(6){width:68px}
-.nat-rule-table :is(th,td):nth-child(7){width:132px;padding-inline:var(--table-cell-padding)}
 .nat-rule-table:has(.nat-inlet-column){min-width:970px}
-.nat-rule-table:has(.nat-inlet-column) th:nth-child(3){width:96px}
-.nat-rule-table:has(.nat-inlet-column) th:is(:nth-child(4),:nth-child(6)){width:128px}
-.nat-rule-table:has(.nat-inlet-column) th:nth-child(5){width:auto}
-.nat-rule-table:has(.nat-inlet-column) :is(th,td):nth-child(7){width:68px}
-.nat-rule-table:has(.nat-inlet-column) :is(th,td):nth-child(8){width:132px;padding-inline:var(--table-cell-padding)}
 
-/* Keep device-name columns compact without changing the saved names. */
-:root{--device-name-column:156px}
-.nat-rule-table th:first-child{width:var(--device-name-column)}
-:is(.overview-clients-table,.traffic-family-table,.wol-devices-table) :is(th,td):first-child:not([colspan]),
-.arp-table :is(th,td):first-child:not([colspan]),
-.blacklist-section .dhcp-blacklist-table>thead>tr>th:first-child,
-.blacklist-section .dhcp-blacklist-table>tbody>tr>td:first-child:not([colspan]),
-.dhcp-clients-table th:nth-child(2),#view-dhcp-static .dhcp-static-lease-table th:first-child{width:var(--device-name-column)}
-.overview-clients-table thead th:nth-child(4),.traffic-family-table th:nth-child(8),
-.traffic-family-table td:nth-child(8),.wol-devices-table :is(th,td):nth-child(4),
-.arp-table :is(th,td):nth-child(5),.dhcp-clients-table th:nth-child(5){width:auto}
+/* Keep user names intact, wrapping long values rather than silently truncating them. */
 .table-device-name,.blacklist-device-name{white-space:normal;overflow-wrap:anywhere;line-break:anywhere}
 .blacklist-section .dhcp-blacklist-table{width:100%;min-width:660px}
-.blacklist-section .dhcp-blacklist-table td>:is(input,select){max-width:260px;margin-inline:auto}
-#view-dhcp-static .dhcp-static-lease-table th:nth-child(4){width:auto}
+.blacklist-section .dhcp-blacklist-table td>:is(input,select){max-width:100%;margin-inline:auto}
 
 .dns-address-list{display:grid;gap:6px}
 .dns-address-row{display:grid;grid-template-columns:minmax(0,1fr) 34px 34px;gap:4px;align-items:center}
@@ -814,39 +659,34 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,.data-table b
   .vpn-tabs~[role=tabpanel] .save-bar .button{min-width:86px}
 }
 
-/* UPnP settings: layout and type are scoped to this form. */
-#upnp-settings-form{--upnp-gutter:clamp(14px,2vw,24px);--upnp-text:#293640;--upnp-help:#526171;color:var(--upnp-text);font-size:14px;line-height:1.5}
+/* UPnP settings: scoped layout with the shared settings typography. */
+#upnp-settings-form{--upnp-gutter:clamp(14px,2vw,24px)}
 #upnp-settings-form :is(.panel-heading,.upnp-policy-intro){padding-inline:var(--upnp-gutter)}
-#upnp-settings-form .panel-heading h2{font-size:16px;line-height:1.4}
-#upnp-settings-form .read-only,#upnp-settings-form .notice{font-size:13px;line-height:1.5}
 #nat-upnp-settings-notice{margin:14px var(--upnp-gutter) 0;overflow-wrap:anywhere}
 .upnp-settings-tabs{margin-top:14px}
-.upnp-settings-tabs>.tab{min-width:0;min-height:42px;font-size:13px;text-align:center}
+.upnp-settings-tabs>.tab{min-width:0;min-height:42px;text-align:center}
 #upnp-settings-form [role=tabpanel]:focus-visible{outline:2px solid var(--focus-color);outline-offset:-2px}
-#upnp-settings-form .field-help,#upnp-settings-form .save-bar p{margin:0;color:var(--upnp-help);font-size:13px;line-height:1.55}
+#upnp-settings-form .field-help,#upnp-settings-form .save-bar p{margin:0}
 #upnp-settings-form .upnp-policy-intro{padding-block:12px}
 .upnp-settings-fields{display:block;min-width:0;margin:0;padding:0;border:0}
 .upnp-setting{display:grid;grid-template-columns:160px minmax(180px,310px) minmax(0,1fr);align-items:center;gap:12px;min-width:0;padding:11px var(--upnp-gutter)}
 .upnp-setting+.upnp-setting{border-top:1px solid var(--line)}
-.upnp-setting-title{display:block;font-weight:600;line-height:1.4}
-.upnp-setting .check-line{justify-self:start;min-height:32px;color:inherit;font-size:14px}
+.upnp-setting-title{display:block;color:#65717d;font-size:12px}
+.upnp-setting .check-line{justify-self:start;min-height:32px}
 #upnp-settings-form .check-line input{width:16px;height:16px;flex:0 0 16px}
-#upnp-settings-form :is(input:not([type=checkbox]),select,textarea){display:block;width:100%;min-width:0;max-width:none;min-height:38px;padding:7px 10px;font:inherit;color:var(--upnp-text)}
+#upnp-settings-form :is(input:not([type=checkbox]),select,textarea){display:block;width:100%;min-width:0;max-width:none;min-height:38px;padding:7px 10px;font:inherit;color:var(--ink)}
 #upnp-settings-form #upnp-restart-time{height:38px;border:1px solid #ccd2d8;border-radius:3px;background:#fff;box-shadow:inset 0 1px 2px #26344205;line-height:normal}
 #upnp-settings-form #upnp-restart-time[aria-invalid=true]{border-color:#b84c52}
-#upnp-settings-form :is(input,textarea)::placeholder{color:#606f7e;opacity:1}
 #upnp-settings-form :is(input:not([type=checkbox]),select,textarea):disabled,
 #upnp-settings-form .upnp-settings-fields:disabled :is(input:not([type=checkbox]),select){background:#edf1f5;color:#596674;opacity:1}
-#upnp-settings-form .button{min-height:36px;font-size:13px}
-#upnp-settings-form .upnp-policy-table td{font-size:13px;color:var(--upnp-text)}
-#upnp-settings-form .table-empty{color:var(--upnp-help);white-space:normal}
+#upnp-settings-form .button{min-height:36px}
 #upnp-policy-editor td{padding:8px 5px;vertical-align:top;background:#f2f8fd}
 #upnp-settings-form #upnp-policy-editor :is(input,select,textarea,.button){min-height:34px;padding:5px 6px}
 .upnp-ip-range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:5px}
 .upnp-week{display:flex;align-items:center;justify-content:space-between;max-width:268px;gap:4px}
 .upnp-week label{position:relative;display:grid;place-items:center;min-width:0;min-height:38px}
 #upnp-settings-form .upnp-week input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
-.upnp-week span{display:grid;place-items:center;width:clamp(28px,8.8vw,32px);aspect-ratio:1;border-radius:50%;background:#fff;color:#45627a;border:1px solid #c5d3df;line-height:1;font-weight:600}
+.upnp-week span{display:grid;place-items:center;width:clamp(28px,8.8vw,32px);aspect-ratio:1;border-radius:50%;background:#fff;color:#45627a;border:1px solid #c5d3df;line-height:1}
 .upnp-week input:checked+span{background:#357fcd;color:#fff;border-color:#357fcd}
 .upnp-week input:enabled:hover+span,.upnp-week input:focus-visible+span{outline:2px solid #2864a0;outline-offset:2px}
 .upnp-week input:disabled+span{opacity:.58}
@@ -864,12 +704,13 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,.data-table b
 }
 @media(max-width:700px){
   .upnp-setting{grid-template-columns:minmax(0,1fr)}
+  .upnp-setting-title{font-size:11px}
   .upnp-setting .field-help{grid-column:auto}
   #upnp-settings-form .save-bar{flex-direction:column;align-items:stretch;gap:10px}
 }
 @media(max-width:430px){
-  #upnp-settings-form input:not([type=checkbox]),#upnp-settings-form select,#upnp-settings-form textarea{font-size:16px;padding-inline:7px}
-  #upnp-settings-form .upnp-ip-range input{font-size:clamp(12px,3.8vw,15px);padding-inline:4px}
+  #upnp-settings-form input:not([type=checkbox]),#upnp-settings-form select,#upnp-settings-form textarea{padding-inline:7px}
+  #upnp-settings-form .upnp-ip-range input{padding-inline:4px}
   .upnp-setting{padding-inline:10px}
 }
 
@@ -878,26 +719,151 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,.data-table b
 .security-rules .data-table{min-width:740px}
 #connection-limits-form .data-table{min-width:900px}
 .security-rules .data-table tbody td{max-width:none;white-space:normal;overflow-wrap:anywhere}
-.security-rules .action-column{width:152px}
-#connection-limits-form th:nth-child(2){width:22%}
-#connection-limits-form th:is(:nth-child(4),:nth-child(5)){width:102px}
-#connection-limits-body input[type=number]{min-width:0}
+#connection-limits-body input[inputmode=numeric]{min-width:0}
 #connection-limits-body input[aria-invalid=true]{border-color:#b84c52}
 #connection-limits-body .inline-entry-editor td{background:#eaf3fc}
-#mac-access-form th:nth-child(3){width:180px}
 .security-rules .nat-policy-editor{font-size:13px;color:#354352}
 .security-rules :is(.security-addresses,fieldset){margin-top:14px}
 .security-rules .nat-policy-editor :is(input:not([type=checkbox]),textarea,select){
   width:100%;min-width:0;max-width:100%;min-height:36px;padding:6px 9px;
   font:inherit;border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:inherit
 }
-.security-rules .nat-policy-editor textarea{min-height:80px;line-height:1.5}
+.security-rules .nat-policy-editor textarea{min-height:80px;resize:none;line-height:1.5}
 .security-rules .nat-policy-editor :is(input,textarea,select)[aria-invalid=true]{border-color:#b84c52}
 .security-rules .nat-policy-editor .field-help{font-size:12px;line-height:1.6;color:#526171}
 .security-rules .security-days{display:flex;flex-wrap:wrap;gap:8px 18px}
 .security-rules .nat-policy-editor-grid .check-line{align-self:end;min-height:36px}
 .security-rules .nat-policy-editor [hidden]{display:none!important}
+.security-rules .security-row-editor td{vertical-align:top;padding-block:8px}
+.security-rules .security-row-editor label:not(.check-line){display:grid;gap:4px;min-width:0;color:#65717d;font-size:12px}
+.security-rules .security-row-editor :is(input:not([type=checkbox]),textarea,select){
+  display:block;width:100%;min-width:0;max-width:100%;min-height:34px;padding:5px 6px;
+  font:inherit;font-size:var(--table-font-size);border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:var(--ink)
+}
+.security-rules .security-row-editor textarea{resize:none;line-height:1.5}
+.security-rules .security-row-editor textarea:disabled{cursor:not-allowed;opacity:.58}
+.security-rules .security-row-editor :is(input,textarea,select):focus-visible,
+#connection-limits-body input[inputmode=numeric]:focus-visible{outline:2px solid var(--focus-color);outline-offset:-2px}
+.security-rules .security-row-editor :is(input,textarea,select)[aria-invalid=true]{border-color:#b84c52;background:#fff9f9}
+.security-rules .security-row-editor .config-row-actions{flex-wrap:wrap;gap:4px;margin-top:6px}
 @media(max-width:700px){
   .security-rules .nat-policy-editor-grid{grid-template-columns:minmax(0,1fr)}
-  .security-rules .nat-policy-editor :is(input:not([type=checkbox]),textarea,select),#connection-limits-body input[type=number]{font-size:16px}
+  .security-rules .nat-policy-editor :is(input:not([type=checkbox]),textarea,select),#connection-limits-body input[inputmode=numeric]{font-size:16px}
 }
+
+/* Native maintenance/account controls use the existing form dimensions. */
+input[type=datetime-local],.field-control>input[type=file]{
+  display:block;width:100%;min-width:0;max-width:100%;min-height:35px;padding:7px 10px;
+  border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:var(--ink)
+}
+.field-control>input[type=file]{padding:4px 6px;overflow:hidden;text-overflow:ellipsis}
+:is(input[type=datetime-local],.field-control>input[type=file]):focus{border-color:var(--focus-color)}
+:is(input[type=datetime-local],.field-control>input[type=file])[aria-invalid=true]{border-color:#b84c52;background:#fff9f9}
+.field-control>input[type=file]::file-selector-button{
+  min-height:27px;margin-inline-end:8px;padding:3px 8px;border:1px solid #cdd2d7;
+  border-radius:3px;background:#f6f7f8;color:inherit;font:inherit;cursor:pointer
+}
+.field-control>input[type=file]:disabled::file-selector-button{cursor:not-allowed}
+#view-vpn-accounts .panel-heading{flex-wrap:wrap}
+#vpn-accounts-body td{white-space:normal;overflow-wrap:anywhere}
+#vpn-accounts-body td>input{margin-block:3px;max-width:100%}
+#vpn-accounts-body input:focus-visible{outline:2px solid var(--focus-color);outline-offset:-2px}
+#vpn-accounts-body .config-row-actions{flex-wrap:wrap;margin-top:4px}
+
+/* Record columns are percentages, keyed by syncRecordTable's semantic .col-*
+ * classes on both headers and cells. Never infer a field from its position:
+ * sequence/name insertion and the optional WAN2 ingress column change indices.
+ * Each complete table profile below totals 100%; table-level minima alone keep
+ * long addresses and editable controls readable in the local horizontal scroller. */
+.data-table .col-sequence{width:var(--col-sequence,5%);padding-inline:4px;white-space:nowrap}
+.data-table .col-name{width:var(--col-name,15%)}
+.data-table .col-hostname{width:var(--col-hostname,12%)}
+.data-table .col-terminal{width:var(--col-terminal,13%)}
+.data-table .col-username{width:var(--col-username,14%)}
+.data-table .col-password{width:var(--col-password,20%)}
+.data-table .col-start{width:var(--col-start,20%)}
+.data-table .col-expires{width:var(--col-expires,20%)}
+.data-table .col-actions{width:var(--col-actions,15%)}
+.data-table .col-protocol{width:var(--col-protocol,8%)}
+.data-table .col-family{width:var(--col-family,7%)}
+.data-table .col-address{width:var(--col-address,20%)}
+.data-table .col-target{width:var(--col-target,20%)}
+.data-table .col-source{width:var(--col-source,24%)}
+.data-table .col-destination{width:var(--col-destination,16%)}
+.data-table .col-translation{width:var(--col-translation,13%)}
+.data-table .col-addresses{width:var(--col-addresses,50%)}
+.data-table .col-mac{width:var(--col-mac,20%)}
+.data-table .col-interface{width:var(--col-interface,10%)}
+.data-table .col-ingress{width:var(--col-ingress,8%)}
+.data-table .col-egress{width:var(--col-egress,8%)}
+.data-table .col-outlet{width:var(--col-outlet,8%)}
+.data-table .col-inlet{width:var(--col-inlet,8%)}
+.data-table .col-mask{width:var(--col-mask,12%)}
+.data-table .col-gateway{width:var(--col-gateway,20%)}
+.data-table .col-metric{width:var(--col-metric,7%)}
+.data-table .col-distance{width:var(--col-distance,7%)}
+.data-table .col-dns-primary{width:var(--col-dns-primary,12%)}
+.data-table .col-dns-alternate{width:var(--col-dns-alternate,12%)}
+.data-table .col-group{width:var(--col-group,12%)}
+.data-table .col-time-group{width:var(--col-time-group,12%)}
+.data-table .col-schedule{width:var(--col-schedule,12%)}
+.data-table .col-tcp-limit{width:var(--col-tcp-limit,8%)}
+.data-table .col-udp-limit{width:var(--col-udp-limit,8%)}
+.data-table .col-domain{width:var(--col-domain,26%)}
+.data-table .col-mode{width:var(--col-mode,14%)}
+.data-table .col-target-group{width:var(--col-target-group,24%)}
+.data-table .col-url{width:var(--col-url,33%)}
+.data-table .col-count{width:var(--col-count,8%)}
+.data-table .col-updated{width:var(--col-updated,21%)}
+.data-table .col-type{width:var(--col-type,8%)}
+.data-table .col-status{width:var(--col-status,12%)}
+.data-table .col-action{width:var(--col-action,8%)}
+.data-table .col-remark{width:var(--col-remark,11%)}
+.data-table .col-external-port{width:var(--col-external-port,12%)}
+.data-table .col-internal-port{width:var(--col-internal-port,12%)}
+.data-table .col-reflection{width:var(--col-reflection,6%)}
+.data-table .col-created{width:var(--col-created,18%)}
+.data-table .col-description{width:var(--col-description,15%)}
+.data-table .col-provider{width:var(--col-provider,10%)}
+.data-table .col-rx-total{width:var(--col-rx-total,20%)}
+.data-table .col-tx-total{width:var(--col-tx-total,20%)}
+.data-table .col-rx-rate{width:var(--col-rx-rate,10%)}
+.data-table .col-tx-rate{width:var(--col-tx-rate,10%)}
+.data-table .col-connections{width:var(--col-connections,11%)}
+.data-table .col-daily{width:var(--col-daily,9%)}
+.data-table .col-duration{width:var(--col-duration,10%)}
+
+.overview-clients-table{--col-sequence:6%;--col-name:24%;--col-address:22%;--col-mac:26%;--col-expires:22%;min-width:680px}
+.traffic-family-table,.device-traffic-table{--col-sequence:4%;--col-name:14%;--col-address:15%;--col-mac:17%;--col-tx-rate:10%;--col-rx-rate:10%;--col-connections:11%;--col-daily:9%;--col-duration:10%;min-width:1120px}
+.traffic-family-table[data-traffic-table="ipv6"],.device-traffic-table[data-device-traffic-table="ipv6"]{--col-sequence:4%;--col-name:11%;--col-address:28%;--col-mac:13%;--col-tx-rate:8%;--col-rx-rate:8%;--col-connections:11%;--col-daily:8%;--col-duration:9%;min-width:1450px}
+.interfaces-table{--col-sequence:6%;--col-interface:14%;--col-rx-total:20%;--col-tx-total:20%;--col-rx-rate:20%;--col-tx-rate:20%}
+#routes-ipv4-panel .route-status-table{--col-sequence:5%;--col-protocol:9%;--col-target:19%;--col-mask:17%;--col-distance:7%;--col-metric:7%;--col-gateway:22%;--col-interface:14%}
+#routes-ipv6-panel .route-status-table{--col-sequence:4%;--col-protocol:7%;--col-target:30%;--col-mask:6%;--col-distance:5%;--col-metric:6%;--col-gateway:30%;--col-interface:12%;min-width:1320px}
+.route-editor-table{--col-sequence:5%;--col-name:10%;--col-family:8%;--col-target:16%;--col-mask:15%;--col-gateway:16%;--col-metric:7%;--col-interface:10%;--col-actions:13%;min-width:1100px}
+.route-editor-table:has(.route-editor-table-row[data-family="ipv6"]){--col-sequence:4%;--col-name:9%;--col-family:6%;--col-target:25%;--col-mask:8%;--col-gateway:25%;--col-metric:5%;--col-interface:8%;--col-actions:10%;min-width:1450px}
+#view-dhcp-static .dhcp-static-lease-table{--col-sequence:4%;--col-name:10%;--col-hostname:10%;--col-mac:16%;--col-address:13%;--col-mask:12%;--col-dns-primary:12%;--col-dns-alternate:12%;--col-actions:11%;min-width:1280px}
+.blacklist-section .dhcp-blacklist-table{--col-sequence:6%;--col-name:22%;--col-mac:32%;--col-time-group:18%;--col-actions:22%}
+.dhcp-clients-table{--col-sequence:4%;--col-type:8%;--col-name:13%;--col-address:15%;--col-mac:17%;--col-expires:10%;--col-interface:9%;--col-actions:24%;min-width:1120px}
+.arp-table{--col-sequence:5%;--col-name:18%;--col-address:17%;--col-mac:21%;--col-interface:10%;--col-type:13%;--col-actions:16%}
+.wol-devices-table{--col-sequence:6%;--col-name:22%;--col-mac:26%;--col-interface:14%;--col-status:14%;--col-actions:18%}
+.dns-override-table{--col-sequence:5%;--col-name:14%;--col-domain:25%;--col-address:44%;--col-actions:12%;min-width:900px}
+.dns-rule-table{--col-sequence:5%;--col-name:15%;--col-domain:27%;--col-mode:15%;--col-target-group:23%;--col-actions:15%;min-width:760px}
+.dns-subscription-table{--col-sequence:5%;--col-name:16%;--col-url:33%;--col-count:8%;--col-updated:21%;--col-actions:17%;min-width:860px}
+.ddns-table{--col-sequence:4%;--col-name:11%;--col-provider:10%;--col-domain:21%;--col-type:7%;--col-interface:9%;--col-mac:17%;--col-status:8%;--col-actions:13%;min-width:1120px}
+#connection-limits-form .data-table{--col-sequence:4%;--col-name:11%;--col-source:24%;--col-group:13%;--col-tcp-limit:8%;--col-udp-limit:8%;--col-outlet:7%;--col-schedule:11%;--col-actions:14%;min-width:1280px}
+#mac-access-form .data-table{--col-sequence:5%;--col-name:13%;--col-terminal:13%;--col-mac:23%;--col-group:12%;--col-outlet:8%;--col-schedule:11%;--col-actions:15%;min-width:1050px}
+.nat-policy-table{--col-sequence:4%;--col-name:10%;--col-action:8%;--col-ingress:8%;--col-egress:8%;--col-source:15%;--col-destination:15%;--col-translation:12%;--col-time-group:8%;--col-actions:12%;min-width:1320px}
+.nat-rule-table{--col-sequence:5%;--col-name:14%;--col-protocol:10%;--col-external-port:14%;--col-address:22%;--col-internal-port:14%;--col-reflection:6%;--col-actions:15%;min-width:1000px}
+.nat-rule-table:has(.nat-inlet-column){--col-sequence:4%;--col-name:12%;--col-protocol:10%;--col-ingress:8%;--col-external-port:13%;--col-address:21%;--col-internal-port:13%;--col-reflection:6%;--col-actions:13%;min-width:1100px}
+.nat-upnp-table{--col-sequence:4%;--col-protocol:8%;--col-external-port:10%;--col-address:19%;--col-internal-port:10%;--col-created:18%;--col-description:15%;--col-inlet:6%;--col-actions:10%;min-width:1040px}
+.upnp-policy-table{--col-sequence:4%;--col-name:11%;--col-addresses:27%;--col-group:12%;--col-inlet:8%;--col-time-group:12%;--col-remark:11%;--col-actions:15%;min-width:1000px}
+.address-groups-table{--col-sequence:6%;--col-name:22%;--col-addresses:52%;--col-schedule:52%;--col-actions:20%;min-width:660px}
+#ip-groups-panel-ipv6 .address-groups-table{--col-name:16%;--col-addresses:60%;--col-actions:18%;min-width:700px}
+.vpn-accounts-table,#view-vpn-accounts .route-editor-table{--col-sequence:4%;--col-name:12%;--col-username:14%;--col-password:20%;--col-start:19%;--col-expires:19%;--col-actions:12%;min-width:1300px}
+
+.data-table :is(th,td){min-width:0;max-width:none}
+.data-table :is(.col-name,.col-hostname,.col-terminal,.col-username,.col-domain,.col-url,.col-description,.col-duration){white-space:normal;overflow-wrap:anywhere}
+.data-table :is(.col-address,.col-mac,.col-target,.col-gateway){white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.data-table td :is(input:not([type=checkbox]):not([type=radio]),select,textarea){width:100%;min-width:0;max-width:100%}
+.data-table :is(.config-row-actions,.arp-row-actions,.nat-row-actions,.ddns-row-actions,.dns-subscription-actions){min-width:0;max-width:100%;flex-wrap:wrap}
+.security-rules .security-row-editor textarea{resize:none}
