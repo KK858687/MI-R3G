@@ -1,0 +1,368 @@
+The pinned rc.common calls procd_close_service even when start_service
+fails, and ignores stop_service's return code. Use its completion hooks
+to report the apply result. Preserve cleanup state after a failed stop.
+
+--- a/files/etc/init.d/mwan3
++++ b/files/etc/init.d/mwan3
+@@ -17,6 +17,27 @@
+ 	[ -f "$MWAN3_STATUS_DIR/active" ]
+ }
+ 
++restart() {
++	trap '' TERM
++	stop || return 1
++	trap - TERM
++	mwan3_enabled || return 0
++	start
++}
++
++service_stopped() {
++	[ ! -f "$MWAN3_STATUS_DIR/stopping" ] && ! service_running
++}
++
++service_started() {
++	if [ "$MWAN3_START_OK" = 1 ]; then
++		return 0
++	fi
++	LOG err "mwan3 startup failed; tearing down partial rules"
++	stop
++	return 1
++}
++
+ start_tracker() {
+ 	local enabled interface track_gateway
+ 	interface=$1
+@@ -54,11 +75,17 @@
+ start_service() {
+-	local enabled hotplug_pids
++	local enabled hotplug_pids pid
++	MWAN3_START_OK=0
++	MWAN3_APPLY_FAILED=0
+ 	if ! mwan3_should_start; then
+ 		stop_service
++		mwan3_enabled && return 1
++		service_stopped || return 1
++		MWAN3_START_OK=1
+ 		return 0
+ 	fi
++	[ ! -f "$MWAN3_STATUS_DIR/stopping" ] || return 1
+ 	mwan3_init
+ 
+ 	# Load the standalone mwan3 nftables table skeleton. This creates
+ 	# (or atomically re-creates) `table inet mwan3` with its base chains
+ 	# and sets. Must succeed before any `nft add ... inet mwan3 ...`
+@@ -73,10 +100,9 @@
+ 		return 1
+ 	fi
+ 
+-	mwan3_ensure_nft_framework
++	mwan3_ensure_nft_framework || return 1
+ 	mwan3_render_config_ipsets
+ 	mwan3_write_dnsmasq_fragments
+-	config_foreach start_tracker interface
+ 
+ 	mwan3_update_iface_to_table
+ 	mwan3_set_dynamic_sets
+@@ -84,11 +110,21 @@
+ 	mwan3_set_custom_sets
+ 	mwan3_set_general_rules
+ 	mwan3_set_member_backstops
++	[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1
+ 	config_foreach mwan3_ifup interface "init"
+-	wait $hotplug_pids
++	for pid in $hotplug_pids; do
++		wait "$pid" || MWAN3_APPLY_FAILED=1
++	done
++	[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1
++
++	# Render all final policy and classification rules in one transaction.
++	mwan3_nft_batch_start
+ 	mwan3_set_general_nft
+ 	mwan3_set_policies_nft
+ 	mwan3_set_user_rules
++	mwan3_nft_batch_commit || return 1
++	[ "$MWAN3_APPLY_FAILED" = 0 ] && mwan3_active || return 1
++	config_foreach start_tracker interface
+ 	mwan3_flush_stale_conntrack
+ 	mwan3_dnsmasq_hup
+ 
+@@ -111,11 +147,17 @@
+ 		procd_set_param command /usr/sbin/mwan3rtmon ipv6
+ 		procd_set_param respawn
+ 		procd_close_instance
+ 	fi
++	MWAN3_START_OK=1
+ }
+ 
+ stop_service() {
+-	service_running || return 0
++	if service_running; then
++		mv "$MWAN3_STATUS_DIR/active" "$MWAN3_STATUS_DIR/stopping" || return 1
++	fi
++	[ -f "$MWAN3_STATUS_DIR/stopping" ] || return 0
++	procd_kill mwan3 rtmon_ipv4
++	[ "$NO_IPV6" -ne 0 ] || procd_kill mwan3 rtmon_ipv6
+ 
+ 	# Stop mwan3track instances before tearing down routing
+ 	# infrastructure. procd sends TERM only after stop_service returns,
+@@ -145,11 +187,14 @@
+ 			IP="$IP6"
+ 		fi
+ 
+ 		# Flush only tables allocated by this instance, even after a UCI edit.
++		local routes
++		routes=$($IP route list table all) || return 1
+ 		for _f in "$MWAN3_STATUS_DIR/table.$family."*; do
+ 			[ -f "$_f" ] || continue
+ 			tid=${_f##*.}
+-			$IP route flush table "$tid" &> /dev/null
++			printf '%s\n' "$routes" | grep -Eq " table $tid( |$)" || continue
++			$IP route flush table "$tid" || return 1
+ 		done
+ 
+ 		# Delete ip rules created by this mwan3 instance. A rule must pass
+@@ -182,7 +227,9 @@
+ 		src_max=$((MWAN3_UNREACHABLE_RULE_BASE + 2 * MWAN3_INTERFACE_MAX + 1))
+ 		# ip rule list prints fwmark masks lowercase; normalise for matching
+ 		mask=$(echo "$MMX_MASK" | tr 'A-Z' 'a-z')
+-		$IP rule list | while read -r line; do
++		local rules mark
++		rules=$($IP rule list) || return 1
++		while read -r line; do
+ 			pref="${line%%:*}"
+ 			case "$pref" in
+ 				''|*[!0-9]*) continue ;;
+@@ -197,7 +244,8 @@
+ 			# Content gate (a): carries an fwmark masked by mwan3's MMX_MASK
+ 			case "$line" in
+ 				*" fwmark "*"/${mask} "*|*" fwmark "*"/${mask}")
+-					$IP rule del pref "$pref" &> /dev/null
++					mark=${line#* fwmark }
++					$IP rule del pref "$pref" fwmark "${mark%% *}" || return 1
+ 					continue ;;
+ 			esac
+ 			# Content gate (b): looks up a mwan3-owned table id
+@@ -208,17 +256,19 @@
+ 					case "$tbl" in
+ 						''|*[!0-9]*) continue ;;
+ 					esac
+-					[ -f "$MWAN3_STATUS_DIR/table.$family.$tbl" ] && \
+-						$IP rule del pref "$pref" lookup "$tbl" &> /dev/null
++					[ -f "$MWAN3_STATUS_DIR/table.$family.$tbl" ] || continue
++					$IP rule del pref "$pref" lookup "$tbl" || return 1
+ 					;;
+ 			esac
+-		done
++		done <<EOF
++$rules
++EOF
+ 	done
+ 
+ 	# Remove the table entirely. The single atomic delete drops every
+ 	# chain, set and map mwan3 created in one kernel transaction, so a
+ 	# stopped mwan3 leaves no nft residue.
+-	$NFT delete table inet mwan3 >/dev/null 2>&1
++	printf '%s\n' 'table inet mwan3' 'delete table inet mwan3' | $NFT -f - || return 1
+ 
+ 	rm -rf $MWAN3_STATUS_DIR $MWAN3TRACK_STATUS_DIR
+ 
+@@ -233,6 +283,7 @@
+ 		start
+ 		return
+ 	fi
++	local MWAN3_APPLY_FAILED=0
+ 	mwan3_init
+ 
+ 	# The nft table is created only by the skeleton load in start_service,
+@@ -247,7 +298,7 @@
+ 
+ 	if ! $NFT list table inet mwan3 >/dev/null 2>&1; then
+ 		LOG notice "reload escalated to restart as table inet mwan3 not initialised"
+-		stop
++		stop || return 1
+ 		start
+ 		return
+ 	fi
+@@ -276,7 +327,9 @@
+ 	mwan3_update_iface_to_table
+ 	mwan3_set_general_rules
+ 	mwan3_set_member_backstops
++	[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1
+ 	config_foreach mwan3_rebuild_iface_rules interface
++	[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1
+ 
+ 	# Signal mwan3rtmon to reload UCI config and re-sync the custom sets.
+ 	# This is needed when rt_table_lookup changes: the running mwan3rtmon
+@@ -326,7 +379,7 @@
+ 	config_foreach _count_running_tracker interface
+ 	if [ "$_running_trackers" -ne "$_expected_trackers" ]; then
+ 		LOG notice "reload: tracker mismatch (need $_expected_trackers, have $_running_trackers) -- restarting"
+-		stop
++		stop || return 1
+ 		start
+ 	fi
+ }
+--- a/files/lib/mwan3/common.sh
++++ b/files/lib/mwan3/common.sh
+@@ -62,6 +62,7 @@
+ 	fi
+ 	local error
+ 	error=$($NFT "$@" 2>&1) || {
++		MWAN3_APPLY_FAILED=1
+ 		LOG error "nft $*: $error"
+ 		return 1
+ 	}
+@@ -89,7 +90,7 @@
+ 
+ mwan3_nft_push()
+ {
+-	echo "$*" >> "$MWAN3_NFT_BATCH"
++	echo "$*" >> "$MWAN3_NFT_BATCH" || MWAN3_APPLY_FAILED=1
+ }
+ 
+ # Commit the nft batch. Decrements depth; only commits to the kernel when
+@@ -102,6 +103,7 @@
+ 	[ "$MWAN3_BATCH_DEPTH" -gt 0 ] && return 0
+ 	local error
+ 	error=$($NFT -f "$MWAN3_NFT_BATCH" 2>&1) || {
++		MWAN3_APPLY_FAILED=1
+ 		LOG error "nft batch: $error"
+ 		rm -f "$MWAN3_NFT_BATCH"
+ 		return 1
+@@ -460,6 +462,9 @@
+ 	bitcnt=$(mwan3_count_one_bits MMX_MASK)
+ 	mmdefault=$(((1<<bitcnt)-1))
++	# Recalculate from the saved mask even if rewriting the globals
++	# section also discarded the volatile UCI iface_max value.
++	MWAN3_INTERFACE_MAX=$((mmdefault-3))
+ 	MM_BLACKHOLE=$((mmdefault-2))
+ 	MM_UNREACHABLE=$((mmdefault-1))
+ 
+ 	# MMX_DEFAULT should equal MMX_MASK
+--- a/files/lib/mwan3/mwan3.sh
++++ b/files/lib/mwan3/mwan3.sh
+@@ -480,12 +480,12 @@
+ 	${MWAN3_MANAGE_RULES} add-general \
+ 		4 "$((MM_BLACKHOLE+MWAN3_FWMARK_RULE_BASE))" "$MMX_BLACKHOLE" \
+ 		  "$((MM_UNREACHABLE+MWAN3_FWMARK_RULE_BASE))" "$MMX_UNREACHABLE" \
+-		  "$MMX_MASK"
++		  "$MMX_MASK" || MWAN3_APPLY_FAILED=1
+ 	[ $NO_IPV6 -eq 0 ] || return
+ 	${MWAN3_MANAGE_RULES} add-general \
+ 		6 "$((MM_BLACKHOLE+MWAN3_FWMARK_RULE_BASE))" "$MMX_BLACKHOLE" \
+ 		  "$((MM_UNREACHABLE+MWAN3_FWMARK_RULE_BASE))" "$MMX_UNREACHABLE" \
+-		  "$MMX_MASK"
++		  "$MMX_MASK" || MWAN3_APPLY_FAILED=1
+ }
+ 
+ # Install a static unreachable ip rule for every configured interface mark, in
+@@ -517,11 +517,11 @@
+ 
+ 		local enabled
+ 		config_get_bool enabled "$1" enabled 0
+-		[ "$enabled" -eq 0 ] || touch "$MWAN3_STATUS_DIR/table.$family.$id"
++		[ "$enabled" -eq 0 ] || touch "$MWAN3_STATUS_DIR/table.$family.$id" || MWAN3_APPLY_FAILED=1
+ 
+ 		${MWAN3_MANAGE_RULES} add-backstop "$fam" \
+ 			"$((id+MWAN3_UNREACHABLE_RULE_BASE))" \
+-			"$(mwan3_id2mask id MMX_MASK)" "$MMX_MASK"
++			"$(mwan3_id2mask id MMX_MASK)" "$MMX_MASK" || MWAN3_APPLY_FAILED=1
+ 	}
+ 
+ 	config_foreach mwan3_add_backstop interface
+@@ -1019,7 +1019,7 @@
+ 	config_get_bool source_routing globals source_routing 0
+ 	_fam_num=4
+ 	[ "$family" = "ipv6" ] && _fam_num=6
+-	${MWAN3_CREATE_IFACE_ROUTE} "$_fam_num" "$id" "$source_routing"
++	${MWAN3_CREATE_IFACE_ROUTE} "$_fam_num" "$id" "$source_routing" || MWAN3_APPLY_FAILED=1
+ }
+ 
+ mwan3_delete_iface_route()
+@@ -1059,10 +1059,12 @@
+ 
+ 	mwan3_delete_iface_rules "$1"
+ 
+-	$IP rule add pref $((id+MWAN3_IIF_RULE_BASE)) iif "$2" lookup "$id" 2>/dev/null
+-	$IP rule add pref $((id+MWAN3_FWMARK_RULE_BASE)) fwmark "$(mwan3_id2mask id MMX_MASK)/$MMX_MASK" lookup "$id" 2>/dev/null
+-	[ "$family" = "ipv4" ] && ${MWAN3_MANAGE_RULES} add-src "$2" "$id" \
+-		"$((id + MWAN3_UNREACHABLE_RULE_BASE + MWAN3_INTERFACE_MAX + 1))"
++	$IP rule add pref $((id+MWAN3_IIF_RULE_BASE)) iif "$2" lookup "$id" || MWAN3_APPLY_FAILED=1
++	$IP rule add pref $((id+MWAN3_FWMARK_RULE_BASE)) fwmark "$(mwan3_id2mask id MMX_MASK)/$MMX_MASK" lookup "$id" || MWAN3_APPLY_FAILED=1
++	if [ "$family" = "ipv4" ]; then
++		${MWAN3_MANAGE_RULES} add-src "$2" "$id" \
++			"$((id + MWAN3_UNREACHABLE_RULE_BASE + MWAN3_INTERFACE_MAX + 1))" || MWAN3_APPLY_FAILED=1
++	fi
+ }
+ 
+ mwan3_delete_iface_rules()
+--- a/files/etc/hotplug.d/iface/25-mwan3
++++ b/files/etc/hotplug.d/iface/25-mwan3
+@@ -27,7 +27,10 @@
+ # mwan3_init to avoid recreating /var/run/mwan3 as a side effect, which
+ # would corrupt the stopped-service indicator. start_service handles all
+ # interface setup itself via its own mwan3_ifup calls.
+-$NFT list chain inet mwan3 mwan3_prerouting &>/dev/null || exit 0
++$NFT list chain inet mwan3 mwan3_prerouting &>/dev/null || {
++	[ "$MWAN3_STARTUP" = init ] && exit 1
++	exit 0
++}
+ 
+ mwan3_init
+ 
+@@ -133,4 +136,4 @@
+ 
+ mwan3_flush_conntrack "$INTERFACE" "$ACTION"
+ 
+-exit 0
++exit "${MWAN3_APPLY_FAILED:-0}"
+--- a/files/lib/mwan3/mwan3-manage-rules.uc
++++ b/files/lib/mwan3/mwan3-manage-rules.uc
+@@ -141,6 +141,7 @@
+ 		let err = rtnl.error();
+ 		if (err)
+ 			log_msg("err", sprintf("add blackhole rule failed: %s", err));
++		if (err) exit(1);
+ 	}
+ 
+ 	if (!existing[ur_prio]) {
+@@ -154,6 +155,7 @@
+ 		let err = rtnl.error();
+ 		if (err)
+ 			log_msg("err", sprintf("add unreachable rule failed: %s", err));
++		if (err) exit(1);
+ 	}
+ 
+ } else if (mode == "add-backstop") {
+@@ -178,6 +180,7 @@
+ 		let err = rtnl.error();
+ 		if (err)
+ 			log_msg("err", sprintf("add backstop rule failed: %s", err));
++		if (err) exit(1);
+ 	}
+ 
+ } else if (mode == "add-src") {
+@@ -203,5 +206,6 @@
+ 		let err = rtnl.error();
+ 		if (err)
+ 			log_msg("err", sprintf("add src rule failed: %s", err));
++		if (err) exit(1);
+ 	}
+ }
+--- a/files/lib/mwan3/mwan3-create-iface-route.uc
++++ b/files/lib/mwan3/mwan3-create-iface-route.uc
+@@ -103,6 +103,7 @@
+ 	existing_keys[key] = true;
+ }
+ 
++let failed = false;
+ for (let route in source_routes) {
+ 	let dev = route.oif;
+ 	let target_tid = (dev != null) ? dev_table_map[dev] : null;
+@@ -121,4 +122,6 @@
+ 	let err = rtnl.error();
+ 	if (err)
+ 		log_msg("err", sprintf("table %d: %s", table_id, err));
++	if (err) failed = true;
+ }
++if (failed) exit(1);

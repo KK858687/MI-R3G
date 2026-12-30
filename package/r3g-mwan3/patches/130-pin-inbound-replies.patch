@@ -1,0 +1,46 @@
+Remember the incoming interface for connections to a WAN address before
+looking at source-prefix bypass sets. Preserve its restored routing mark
+on forwarded DNAT replies and router-local replies (including VPN traffic).
+Leave the upper conntrack mark bits used by the VenCI DNAT guard intact.
+
+--- a/files/lib/mwan3/mwan3.sh
++++ b/files/lib/mwan3/mwan3.sh
+@@ -612,6 +612,7 @@
+ 	# restore, which is what removes mwan3's prior priority dependency on pbr.
+ 
+ 	mwan3_nft_push "add rule inet mwan3 mwan3_prerouting meta mark & $MMX_MASK == 0 ct mark & $MMX_MASK vmap { $restore_vmap }"
++	mwan3_nft_push "add rule inet mwan3 mwan3_prerouting ct direction reply ct status dnat meta mark & $MMX_MASK != 0 return"
+ 
+ 	# Jump to interface classification
+ 
+@@ -674,6 +675,7 @@
+ 	# Restore mark from conntrack (see prerouting comment above)
+ 
+ 	mwan3_nft_push "add rule inet mwan3 mwan3_output meta mark & $MMX_MASK == 0 ct mark & $MMX_MASK vmap { $restore_vmap }"
++	mwan3_nft_push "add rule inet mwan3 mwan3_output ct direction reply meta mark & $MMX_MASK != 0 return"
+ 
+ 	# Jump to interface classification
+ 
+@@ -774,6 +776,11 @@
+ 
+ 	mwan3_nft_batch_start
+ 
++	# Before dstnat, the local WAN address still identifies the connection.
++	# Record its ingress even for a peer on the WAN's own connected subnet.
++	# The normal masked save runs in mwan3_prerouting after this chain.
++	mwan3_nft_push "add rule inet mwan3 mwan3_iface_in_$1 iifname \"$device\" meta nfproto $family ct direction original fib daddr type local meta mark & $MMX_MASK == 0 $(mwan3_nft_mark_expr $iface_mark $MMX_MASK)"
++
+ 	# For packets from connected/custom/dynamic sources, mark as default
+ 	if [ "$family" = "ipv4" ]; then
+ 		mwan3_nft_push "add rule inet mwan3 mwan3_iface_in_$1 iifname \"$device\" meta nfproto ipv4 ip saddr @mwan3_connected_v4 meta mark & $MMX_MASK == 0 $(mwan3_nft_mark_expr $MMX_DEFAULT $MMX_MASK)"
+@@ -829,8 +836,8 @@
+ 	json_get_vars up l3_device
+ 	[ "$up" = "1" ] && [ -n "$l3_device" ] || return
+ 
+-	[ "$(mwan3_get_iface_hotplug_state "$interface")" = "online" ] || return
+-
++	# Keep ingress classification while a live link is still being probed.
++	# The outbound policy separately requires an online tracker.
+ 	mwan3_create_iface_nft "$interface" "$l3_device"
+ }
+ 

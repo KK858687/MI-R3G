@@ -1,0 +1,919 @@
+Reconcile address and route changes and tracker restarts. Publish policy
+state after nft commits, retain failed link work, and limit interface cleanup
+to its owned routing table and address family.
+
+--- a/files/etc/hotplug.d/iface/25-mwan3
++++ b/files/etc/hotplug.d/iface/25-mwan3
+@@ -1,4 +1,7 @@
+ #!/bin/sh
++
++# The tracker emits this notification only after this handler has returned.
++[ "$MWAN3_POLICY_APPLIED" != 1 ] || exit 0
+ 
+ . /lib/functions.sh
+ . /lib/functions/network.sh
+@@ -9,11 +12,17 @@
+ 
+ 
+ SCRIPTNAME="mwan3-hotplug"
+-[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifdown" ] || [ "$ACTION" = "connected" ] || [ "$ACTION" = "disconnected" ] || exit 1
++case "$ACTION" in
++	ifupdate)
++		[ "$IFUPDATE_ADDRESSES" = 1 ] || [ "$IFUPDATE_ROUTES" = 1 ] || [ "$MWAN3_RETRY" = 1 ] || exit 0
++		;;
++	ifup|ifdown|connected|disconnected) ;;
++	*) exit 0 ;;
++esac
+ [ -n "$INTERFACE" ] || exit 2
+ [ "$FIRSTCONNECT" = "1" ] || [ "$MWAN3_SHUTDOWN" = "1" ] && exit 0
+ 
+-if { [ "$ACTION" = "ifup" ] || [ "$ACTION" = "connected" ] ; } && [ -z "$DEVICE" ]; then
++if [ "$ACTION" = ifup ] && [ "$MWAN3_STARTUP" = init ] && [ -z "$DEVICE" ]; then
+ 	LOG notice "$ACTION called on $INTERFACE with no device set"
+ 	exit 3
+ fi
+@@ -21,119 +30,135 @@
+ [ "$MWAN3_STARTUP" = "init" ] || procd_lock
+ mwan3_active || exit 0
+ 
+-# Exit silently if the nft table is not yet set up. This covers the boot
+-# race where an external ifup hotplug fires before start_service completes,
+-# and the case where mwan3 has been manually stopped. Checked before
+-# mwan3_init to avoid recreating /var/run/mwan3 as a side effect, which
+-# would corrupt the stopped-service indicator. start_service handles all
+-# interface setup itself via its own mwan3_ifup calls.
+-$NFT list chain inet mwan3 mwan3_prerouting &>/dev/null || {
+-	[ "$MWAN3_STARTUP" = init ] && exit 1
+-	exit 0
+-}
+-
+ mwan3_init
+-
+-if [ "$MWAN3_STARTUP" != "init" ] && [ "$ACTION" = "ifup" ]; then
+-	mwan3_set_user_iface_rules $INTERFACE $DEVICE
+-fi
+ 
+-config_get_bool enabled $INTERFACE 'enabled' '0'
++config_get_bool enabled "$INTERFACE" enabled 0
+ [ "${enabled}" -eq 1 ] || {
+-	LOG notice "mwan3 hotplug on $INTERFACE not called because interface disabled"
++	# A rule source such as LAN may appear after the initial render.
++	# Resolve it just as the renderer does, without starting member work.
++	[ "$MWAN3_STARTUP" != init ] && [ "$MWAN3_RETRY" != 1 ] || exit 0
++	[ "$ACTION" = ifup ] || [ "$ACTION" = ifupdate ] || exit 0
++	network_flush_cache
++	network_get_device DEVICE "$INTERFACE" && [ -n "$DEVICE" ] || exit 0
++	$NFT list chain inet mwan3 mwan3_prerouting >/dev/null 2>&1 || exit 0
++	mwan3_set_user_iface_rules "$INTERFACE" "$DEVICE"
++	# No matching source rule is a normal no-op; only apply errors matter.
++	[ "${MWAN3_APPLY_FAILED:-0}" = 0 ] || exit 1
+ 	exit 0
+ }
+ 
+-config_get initial_state $INTERFACE initial_state "online"
+-if [ "$initial_state" = "offline" ]; then
+-	readfile status $MWAN3TRACK_STATUS_DIR/$INTERFACE/STATUS 2>/dev/null || status="unknown"
+-	[ "$status" = "online" ] || status=offline
+-else
+-	status=online
++# Pending link work is retried by the tracker at most once per round. A
++# newer real link event replaces it under the same lock. Tracker policy
++# events never overwrite pending link work.
++pending="$MWAN3_STATUS_DIR/event.$INTERFACE"
++policy_pending="$MWAN3_STATUS_DIR/iface_state/$INTERFACE.pending"
++generation="$MWAN3_STATUS_DIR/generation.$INTERFACE"
++if [ "$MWAN3_RETRY" = 1 ]; then
++	[ -f "$pending" ] && read -r queued < "$pending" && [ "$queued" = "$MWAN3_QUEUED" ] || exit 0
++fi
++if { [ "$ACTION" = connected ] || [ "$ACTION" = disconnected ]; } && [ "$MWAN3_FROM_TRACKER" = 1 ]; then
++	current_generation=""
++	[ ! -f "$generation" ] || read -r current_generation < "$generation"
++	[ "$MWAN3_GENERATION" = "$current_generation" ] || exit 1
+ fi
+ 
++refresh_iface() {
++	network_flush_cache
++	mwan3_get_true_iface true_iface "$INTERFACE"
++	network_is_up "$true_iface" && network_get_device DEVICE "$true_iface" && [ -n "$DEVICE" ]
++}
++
++setup_iface() {
++	mwan3_create_iface_route "$INTERFACE" &&
++		mwan3_create_iface_rules "$INTERFACE" "$DEVICE" &&
++		mwan3_create_iface_nft "$INTERFACE" "$DEVICE"
++}
++
++withdraw_iface() {
++	if [ -f "$policy_pending" ] || [ "$(mwan3_get_iface_hotplug_state "$INTERFACE")" != offline ]; then
++		mwan3_apply_iface_policy "$INTERFACE" offline || return 1
++		case "$ACTION" in
++			disconnected|ifupdate) mwan3_flush_conntrack "$INTERFACE" "$ACTION" ;;
++		esac
++	fi
++	return 0
++}
++
++publish_online() {
++	config_get family "$INTERFACE" family ipv4
++	mwan3_get_iface_id tid "$INTERFACE"
++	${MWAN3_MANAGE_RULES} check-route "${family#ipv}" "$tid" "$DEVICE" || return 1
++	mwan3_apply_iface_policy "$INTERFACE" online || return 1
++	mwan3_flush_worse_metric_sticky "$INTERFACE"
++	mwan3_flush_unreplied_conntrack
++	return 0
++}
++
++apply_event() {
++	$NFT list chain inet mwan3 mwan3_prerouting >/dev/null 2>&1 || return 1
++	case "$ACTION" in
++		ifup|ifupdate)
++			[ "$MWAN3_STARTUP" = init ] || refresh_iface || return 1
++			mwan3_update_peer_track_ip "$INTERFACE"
++			config_get initial_state "$INTERFACE" initial_state online
++			if [ "$MWAN3_STARTUP" = init ]; then
++				setup_iface && mwan3_set_iface_hotplug_state "$INTERFACE" "$initial_state"
++				return
++			fi
++			withdraw_iface && mwan3_delete_iface_route "$INTERFACE" && setup_iface || return 1
++			mwan3_set_general_rules
++			mwan3_set_user_iface_rules "$INTERFACE" "$DEVICE"
++			[ "${MWAN3_APPLY_FAILED:-0}" = 0 ] || return 1
++			[ "$initial_state" = offline ] || publish_online || return 1
++			[ "$ACTION" != ifup ] || mwan3_flush_conntrack "$INTERFACE" ifup
++			return 0
++			;;
++		connected)
++			[ ! -f "$pending" ] || return 1
++			[ -f "$policy_pending" ] || [ "$(mwan3_get_iface_hotplug_state "$INTERFACE")" != online ] || return 0
++			refresh_iface && setup_iface || return 1
++			publish_online || return 1
++			mwan3_flush_conntrack "$INTERFACE" connected
++			return 0
++			;;
++		disconnected) withdraw_iface ;;
++		ifdown)
++			withdraw_iface || return 1
++			mwan3_flush_conntrack "$INTERFACE" ifdown
++			mwan3_delete_iface_rules "$INTERFACE" &&
++				mwan3_delete_iface_route "$INTERFACE" && mwan3_delete_iface_nft "$INTERFACE"
++			;;
++	esac
++}
++
+ LOG notice "Execute $ACTION event on interface $INTERFACE (${DEVICE:-unknown})"
+-
++link_event=0
+ case "$ACTION" in
+-	connected)
+-		# A tracker recovery must restore the member's routing before the policy
+-		# re-selects it, so the member is routable the instant it is marked, then
+-		# snap new flows off the worse-metric backups back toward it. The policy
+-		# rebuild commits as one nft transaction so no packet classifies against a
+-		# half-rebuilt policy chain. The snap-back stays outside that batch on
+-		# purpose: a recovery's worse-metric pins point at backups that are still
+-		# up, so a source re-pinned in the window before the snap reaches a live
+-		# member, not a dead one, unlike a teardown whose pins must be flushed in
+-		# the same transaction because they point at the departing member.
+-
+-		mwan3_set_iface_hotplug_state $INTERFACE "online"
+-		mwan3_create_iface_nft $INTERFACE $DEVICE
+-		mwan3_create_iface_rules $INTERFACE $DEVICE
+-		mwan3_create_iface_route $INTERFACE $DEVICE
+-		mwan3_nft_batch_start
+-		mwan3_set_policies_nft
+-		mwan3_nft_batch_commit
+-		mwan3_flush_worse_metric_sticky $INTERFACE
+-		mwan3_flush_unreplied_conntrack
++	ifup|ifupdate|ifdown)
++		if [ "$MWAN3_STARTUP" != init ]; then
++			link_event=1
++			if [ "$MWAN3_RETRY" != 1 ]; then
++				sequence=0
++				[ ! -f "$generation" ] || read -r sequence < "$generation"
++				printf '%s\n' "$((sequence + 1))" > "$generation.$$" && mv -f "$generation.$$" "$generation" || exit 1
++			fi
++			printf '%s\n' "$ACTION" > "$pending.$$" && mv -f "$pending.$$" "$pending" || exit 1
++		fi
+ 		;;
+-	ifup)
+-		mwan3_update_peer_track_ip $INTERFACE
+-		mwan3_create_iface_nft $INTERFACE $DEVICE
+-		mwan3_create_iface_rules $INTERFACE $DEVICE
+-		mwan3_create_iface_route $INTERFACE $DEVICE
+-		mwan3_set_iface_hotplug_state $INTERFACE "$status"
+-		if [ "$MWAN3_STARTUP" != "init" ]; then
+-			mwan3_set_general_rules
+-			if [ "$status" = "online" ]; then
+-
+-				# Same atomic policy rebuild and out-of-batch snap-back as the
+-				# connected arm above; see that comment for why the snap-back is
+-				# not folded into the batch. The batch sits inside the online
+-				# guard so the init path never opens one.
+-
+-				mwan3_nft_batch_start
+-				mwan3_set_policies_nft
+-				mwan3_nft_batch_commit
+-				mwan3_flush_worse_metric_sticky $INTERFACE
+-				mwan3_flush_unreplied_conntrack
+-			fi
+-		fi
+-		[ "$ACTION" = ifup ] && procd_running mwan3 "track_$INTERFACE" && procd_send_signal mwan3 "track_$INTERFACE" USR2
+-		;;
+-	disconnected)
+-		# A soft tracker failure drops the member from the policy; flush its
+-		# sticky pins after the rebuild so a pinned source re-evaluates to the
+-		# survivor, the same treatment a hard ifdown gets. The policy rebuild
+-		# and the sticky flush commit as one nft transaction so no packet
+-		# classifies against a half-rebuilt policy. The member's marked flows
+-		# are cleared by the conntrack flush at the handler tail, which is
+-		# kernel state outside nftables and stays a separate operation.
+-
+-		mwan3_set_iface_hotplug_state $INTERFACE "offline"
+-		mwan3_nft_batch_start
+-		mwan3_set_policies_nft
+-		mwan3_delete_iface_map_entries $INTERFACE
+-		mwan3_nft_batch_commit
+-		;;
+-	ifdown)
+-		# Drop the member from the policy before tearing down its routing, so the
+-		# policy never marks for a member whose rules are already gone; flush its
+-		# sticky sets after the rebuild so the rebuild cannot re-seed them. The
+-		# policy rebuild and the sticky flush commit as one nft transaction; the
+-		# routing teardown and the conntrack flush follow as separate steps.
+-
+-		mwan3_set_iface_hotplug_state $INTERFACE "offline"
+-		mwan3_nft_batch_start
+-		mwan3_set_policies_nft
+-		mwan3_delete_iface_map_entries $INTERFACE
+-		mwan3_nft_batch_commit
+-		mwan3_delete_iface_rules $INTERFACE
+-		mwan3_delete_iface_route $INTERFACE
+-		mwan3_delete_iface_nft $INTERFACE
+-		procd_running mwan3 "track_$INTERFACE" && procd_send_signal mwan3 "track_$INTERFACE" USR1
+-	;;
+ esac
+ 
+-mwan3_flush_conntrack "$INTERFACE" "$ACTION"
+-
+-exit "${MWAN3_APPLY_FAILED:-0}"
++rc=0
++apply_event || rc=1
++if [ "$link_event" = 1 ]; then
++	[ "$rc" != 0 ] || rm -f "$pending" || rc=1
++	if { [ "$MWAN3_RETRY" != 1 ] || [ "$rc" = 0 ]; } && procd_running mwan3 "track_$INTERFACE"; then
++		signal=USR2
++		[ "$ACTION" != ifdown ] || signal=USR1
++		if ! procd_send_signal mwan3 "track_$INTERFACE" "$signal"; then
++			printf '%s\n' "$ACTION" > "$pending.$$" && mv -f "$pending.$$" "$pending"
++			rc=1
++		fi
++	fi
++fi
++[ "$rc" = 0 ] || LOG err "Failed to apply $ACTION on $INTERFACE; see routing and nft logs"
++exit "$rc"
+--- a/files/lib/mwan3/common.sh
++++ b/files/lib/mwan3/common.sh
+@@ -79,7 +79,7 @@
+ 		local old_umask
+ 		old_umask=$(umask)
+ 		umask 077
+-		: > "$MWAN3_NFT_BATCH"
++		: > "$MWAN3_NFT_BATCH" || MWAN3_APPLY_FAILED=1
+ 		umask "$old_umask"
+ 	fi
+ 	MWAN3_BATCH_DEPTH=$((MWAN3_BATCH_DEPTH + 1))
+@@ -101,6 +101,10 @@
+ {
+ 	MWAN3_BATCH_DEPTH=$((MWAN3_BATCH_DEPTH - 1))
+ 	[ "$MWAN3_BATCH_DEPTH" -gt 0 ] && return 0
++	if [ "${MWAN3_APPLY_FAILED:-0}" != 0 ]; then
++		rm -f "$MWAN3_NFT_BATCH"
++		return 1
++	fi
+ 	local error
+ 	error=$($NFT -f "$MWAN3_NFT_BATCH" 2>&1) || {
+ 		MWAN3_APPLY_FAILED=1
+--- a/files/lib/mwan3/mwan3-create-iface-route.uc
++++ b/files/lib/mwan3/mwan3-create-iface-route.uc
+@@ -67,28 +67,34 @@
+ 
+ let dev_table_map = {};
+ let uconn = ubus.connect();
+-if (uconn) {
+-	let dump = uconn.call("network.interface", "dump");
+-	if (dump && dump.interface) {
+-		for (let intf in dump.interface) {
+-			let name = intf.interface;
+-			let t = name_tid[name];
+-			if (t == null) {
+-				let m = match(name, /^(.+)_([46])$/);
+-				if (m) {
+-					let suffix_fam = (m[2] == "4") ? "ipv4" : "ipv6";
+-					if (suffix_fam == family_name)
+-						t = name_tid[m[1]];
+-				}
+-			}
+-			if (t != null && intf.l3_device)
+-				dev_table_map[intf.l3_device] = t;
++let dump = uconn ? uconn.call("network.interface", "dump") : null;
++if (uconn) uconn.disconnect();
++if (!dump || type(dump.interface) != "array") {
++	log_msg("err", "unable to read netifd interface devices");
++	exit(1);
++}
++for (let intf in dump.interface) {
++	let name = intf.interface;
++	let t = name_tid[name];
++	if (t == null) {
++		let m = match(name, /^(.+)_([46])$/);
++		if (m) {
++			let suffix_fam = (m[2] == "4") ? "ipv4" : "ipv6";
++			if (suffix_fam == family_name)
++				t = name_tid[m[1]];
+ 		}
+ 	}
+-	uconn.disconnect();
++	if (t != null && intf.l3_device)
++		dev_table_map[intf.l3_device] = t;
+ }
+ 
+-let all_routes = rtnl.request(RTM_GETROUTE, NLM_F_DUMP, { family: family_num }) ?? [];
++let all_routes = rtnl.request(RTM_GETROUTE, NLM_F_DUMP, { family: family_num });
++let dump_error = rtnl.error();
++if (dump_error) {
++	log_msg("err", sprintf("route dump: %s", dump_error));
++	exit(1);
++}
++all_routes ??= [];
+ 
+ let source_routes = [];
+ for (let r in all_routes) {
+--- a/files/lib/mwan3/mwan3-manage-rules.uc
++++ b/files/lib/mwan3/mwan3-manage-rules.uc
+@@ -59,24 +59,38 @@
+ 	}
+ 	exit(1);
+ 
++} else if (mode == "has-table") {
++	let family = (ARGV[1] == "6") ? AF_INET6 : AF_INET;
++	let routes = rtnl.request(RTM_GETROUTE, NLM_F_DUMP, { family });
++	if (rtnl.error()) exit(2);
++	if (routes == null) exit(1);
++	for (let r in routes)
++		if (r.table == +ARGV[2]) exit(0);
++	exit(1);
++
+ } else if (mode == "delete-iface") {
++	if (ARGV[6] != "4" && ARGV[6] != "6") exit(1);
+ 	let id = +ARGV[1];
+ 	let iif_base = +ARGV[2];
+ 	let fwmark_base = +ARGV[3];
+ 	let mmx_mask = +ARGV[4];
+ 	let src_prio = +ARGV[5];
++	let family = (ARGV[6] == "6") ? AF_INET6 : AF_INET;
++	let member_mark = +ARGV[7];
++	let failed = false;
+ 
+ 	let iif_prio = iif_base + id;
+ 	let fwmark_prio = fwmark_base + id;
+ 
+-	for (let family in [AF_INET, AF_INET6]) {
+-		let rules = rtnl.request(RTM_GETRULE, NLM_F_DUMP, { family: family }) ?? [];
+-
+-		for (let rule in rules) {
++	{
++		let rules = rtnl.request(RTM_GETRULE, NLM_F_DUMP, { family });
++		if (rtnl.error()) exit(1);
++
++		for (let rule in (rules ?? [])) {
+ 			if (rule.table != id) continue;
+ 			if (rule.action != FR_ACT_TO_TBL) continue;
+ 
+-			if (rule.src != null && rule.priority == src_prio) {
++			if (family == AF_INET && rule.src != null && rule.priority == src_prio) {
+ 				rtnl.request(RTM_DELRULE, 0, {
+ 					family: family,
+ 					priority: rule.priority,
+@@ -87,11 +101,14 @@
+ 				let err = rtnl.error();
+ 				if (err)
+ 					log_msg("err", sprintf("delete src rule failed: %s", err));
++				failed = failed || !!err;
+ 				continue;
+ 			}
+ 
+ 			if (rule.src != null || rule.dst != null) continue;
+ 
++			// The pinned rtnl binding doesn't decode FRA_IFNAME as a string.
++			// Match the assigned ingress preference within the owned table.
+ 			if (rule.fwmark == null && rule.priority == iif_prio) {
+ 				rtnl.request(RTM_DELRULE, 0, {
+ 					family: family,
+@@ -102,7 +119,8 @@
+ 				let err = rtnl.error();
+ 				if (err)
+ 					log_msg("err", sprintf("delete iif rule failed: %s", err));
+-			} else if (rule.fwmark != null && rule.priority == fwmark_prio && rule.fwmask == mmx_mask) {
++				failed = failed || !!err;
++			} else if (rule.fwmark == member_mark && rule.priority == fwmark_prio && rule.fwmask == mmx_mask) {
+ 				rtnl.request(RTM_DELRULE, 0, {
+ 					family: family,
+ 					priority: rule.priority,
+@@ -114,9 +132,11 @@
+ 				let err = rtnl.error();
+ 				if (err)
+ 					log_msg("err", sprintf("delete fwmark rule failed: %s", err));
++				failed = failed || !!err;
+ 			}
+ 		}
+ 	}
++	if (failed) exit(1);
+ 
+ } else if (mode == "add-general") {
+ 	let family_num = (ARGV[1] == "6") ? AF_INET6 : AF_INET;
+@@ -191,6 +211,11 @@
+ 	let prio = +ARGV[3];
+ 
+ 	let addrs = rtnl.request(RTM_GETADDR, NLM_F_DUMP, { family: AF_INET }) ?? [];
++	let dump_error = rtnl.error();
++	if (dump_error) {
++		log_msg("err", sprintf("address dump: %s", dump_error));
++		exit(1);
++	}
+ 	for (let a in addrs) {
+ 		if (a.dev != device) continue;
+ 		if (a.scope != 0) continue;
+--- a/files/lib/mwan3/mwan3.sh
++++ b/files/lib/mwan3/mwan3.sh
+@@ -740,7 +740,7 @@
+ 		while handle=$($NFT -a list chain inet mwan3 mwan3_postrouting 2>/dev/null | \
+ 				sed -n "s/.*comment \"mwan3_snat_$1\".*# handle \([0-9]*\)/\1/p" | head -n1); \
+ 		      [ -n "$handle" ]; do
+-			mwan3_nft_exec delete rule inet mwan3 mwan3_postrouting handle "$handle"
++			mwan3_nft_exec delete rule inet mwan3 mwan3_postrouting handle "$handle" || return 1
+ 		done
+ 	fi
+ 
+@@ -771,10 +771,9 @@
+ 	# queued a delete for this chain, but add+flush is safe: the kernel sees the
+ 	# delete only when the batch commits, so add chain here recreates it fresh.
+ 
+-	mwan3_nft_exec add chain inet mwan3 "mwan3_iface_in_$1"
+-	mwan3_nft_exec flush chain inet mwan3 "mwan3_iface_in_$1"
+-
+ 	mwan3_nft_batch_start
++	mwan3_nft_push "add chain inet mwan3 mwan3_iface_in_$1"
++	mwan3_nft_push "flush chain inet mwan3 mwan3_iface_in_$1"
+ 
+ 	# Before dstnat, the local WAN address still identifies the connection.
+ 	# Record its ingress even for a peer on the WAN's own connected subnet.
+@@ -802,19 +801,18 @@
+ 		mwan3_nft_push "add rule inet mwan3 mwan3_iface_in_$1 iifname \"$device\" meta nfproto ipv6 meta mark & $MMX_MASK == 0 $(mwan3_nft_mark_expr $iface_mark $MMX_MASK)"
+ 	fi
+ 
+-	mwan3_nft_batch_commit
+-
+ 	# Add jump rule from mwan3_ifaces_in if not already present.
+ 	# Inside a batch the preamble flushed mwan3_ifaces_in but the kernel still
+ 	# shows old rules — skip the grep check and always push the jump.
+ 
+-	if [ "$MWAN3_BATCH_DEPTH" -gt 0 ] || \
++	if [ "$MWAN3_BATCH_DEPTH" -gt 1 ] || \
+ 	   ! $NFT list chain inet mwan3 mwan3_ifaces_in 2>/dev/null | grep -qw "mwan3_iface_in_$1"; then
+ 		mwan3_nft_exec add rule inet mwan3 mwan3_ifaces_in meta mark \& "$MMX_MASK" == 0 jump "mwan3_iface_in_$1"
+ 		LOG debug "create_iface_nft: mwan3_iface_in_$1 added to mwan3_ifaces_in"
+ 	else
+ 		LOG debug "create_iface_nft: mwan3_iface_in_$1 already in mwan3_ifaces_in, skip"
+ 	fi
++	mwan3_nft_batch_commit
+ }
+ 
+ mwan3_rebuild_iface_nft()
+@@ -860,9 +858,8 @@
+ 	json_get_vars up l3_device
+ 	[ "$up" = "1" ] && [ -n "$l3_device" ] || return
+ 
+-	mwan3_create_iface_rules "$interface" "$l3_device"
+-	mwan3_delete_iface_route "$interface"
+-	mwan3_create_iface_route "$interface"
++	mwan3_delete_iface_route "$interface" && mwan3_create_iface_route "$interface" &&
++		mwan3_create_iface_rules "$interface" "$l3_device" || MWAN3_APPLY_FAILED=1
+ }
+ 
+ mwan3_delete_iface_nft()
+@@ -881,7 +878,7 @@
+ 	while handle=$($NFT -a list chain inet mwan3 mwan3_ifaces_in 2>/dev/null | \
+ 			grep -w "mwan3_iface_in_$1" | sed -n 's/.*# handle \([0-9]*\)/\1/p' | head -n1); \
+ 	      [ -n "$handle" ]; do
+-		mwan3_nft_exec delete rule inet mwan3 mwan3_ifaces_in handle "$handle"
++		mwan3_nft_exec delete rule inet mwan3 mwan3_ifaces_in handle "$handle" || return 1
+ 	done
+ 
+ 	# Remove the per-iface postrouting SNAT rule (loop in case both v4/v6
+@@ -890,20 +887,20 @@
+ 	while handle=$($NFT -a list chain inet mwan3 mwan3_postrouting 2>/dev/null | \
+ 			sed -n "s/.*comment \"mwan3_snat_$1\".*# handle \([0-9]*\)/\1/p" | head -n1); \
+ 	      [ -n "$handle" ]; do
+-		mwan3_nft_exec delete rule inet mwan3 mwan3_postrouting handle "$handle"
++		mwan3_nft_exec delete rule inet mwan3 mwan3_postrouting handle "$handle" || return 1
+ 	done
+ 
+ 	# Delete the interface chain
+ 
+-	$NFT list chain inet mwan3 "mwan3_iface_in_$1" &>/dev/null && {
+-		mwan3_nft_exec flush chain inet mwan3 "mwan3_iface_in_$1"
+-		mwan3_nft_exec delete chain inet mwan3 "mwan3_iface_in_$1"
+-	}
++	if $NFT list chain inet mwan3 "mwan3_iface_in_$1" &>/dev/null; then
++		mwan3_nft_exec flush chain inet mwan3 "mwan3_iface_in_$1" || return 1
++		mwan3_nft_exec delete chain inet mwan3 "mwan3_iface_in_$1" || return 1
++	fi
+ }
+ 
+ mwan3_delete_iface_map_entries()
+ {
+-	local id setname
++	local id setname sets
+ 
+ 	mwan3_get_iface_id id "$1"
+ 	[ -n "$id" ] || return 0
+@@ -916,8 +913,8 @@
+ 	# as the policy rebuild; the set enumeration reads committed kernel state
+ 	# and so stays outside the batch. Call only within an open nft batch.
+ 
+-	for setname in $($NFT list sets inet 2>/dev/null | \
+-			 awk '$1=="set" && $2 ~ /^mwan3_sticky_v[46]_/ { print $2 }'); do
++	sets=$($NFT list sets inet) || { MWAN3_APPLY_FAILED=1; return 1; }
++	for setname in $(printf '%s\n' "$sets" | awk '$1=="set" && $2 ~ /^mwan3_sticky_v[46]_/ { print $2 }'); do
+ 		case "$setname" in
+ 			*_"$id") mwan3_nft_push "flush set inet mwan3 $setname" ;;
+ 		esac
+@@ -1026,25 +1023,30 @@
+ 	config_get_bool source_routing globals source_routing 0
+ 	_fam_num=4
+ 	[ "$family" = "ipv6" ] && _fam_num=6
+-	${MWAN3_CREATE_IFACE_ROUTE} "$_fam_num" "$id" "$source_routing" || MWAN3_APPLY_FAILED=1
++	${MWAN3_CREATE_IFACE_ROUTE} "$_fam_num" "$id" "$source_routing" || { MWAN3_APPLY_FAILED=1; return 1; }
+ }
+ 
+ mwan3_delete_iface_route()
+ {
+-	local id
++	local id family fam rc IP
+ 
+ 	mwan3_get_iface_id id "$1"
+-
+-	if [ -z "$id" ]; then
+-		LOG warn "delete_iface_route: could not find table id for interface $1"
+-		return 0
+-	fi
+-
+-	# Flush both families so that a family change does not leave stale
+-	# routes from the old family in the routing table.
+-
+-	$IP4 route flush table "$id" 2>/dev/null
+-	[ $NO_IPV6 -eq 0 ] && $IP6 route flush table "$id" 2>/dev/null
++	config_get family "$1" family ipv4
++	[ -n "$id" ] && [ -f "$MWAN3_STATUS_DIR/table.$family.$id" ] || return 0
++	case "$family" in
++		ipv4) fam=4; IP="$IP4" ;;
++		ipv6) [ "$NO_IPV6" -eq 0 ] || return 0; fam=6; IP="$IP6" ;;
++		*) return 1 ;;
++	esac
++
++	# ip route flush can fail for a table that has never existed.
++	${MWAN3_MANAGE_RULES} has-table "$fam" "$id"
++	rc=$?
++	case "$rc" in
++		0) $IP route flush table "$id" ;;
++		1) return 0 ;;
++		*) return 1 ;;
++	esac
+ }
+ 
+ mwan3_create_iface_rules()
+@@ -1064,26 +1066,33 @@
+ 		return
+ 	fi
+ 
+-	mwan3_delete_iface_rules "$1"
+-
+-	$IP rule add pref $((id+MWAN3_IIF_RULE_BASE)) iif "$2" lookup "$id" || MWAN3_APPLY_FAILED=1
+-	$IP rule add pref $((id+MWAN3_FWMARK_RULE_BASE)) fwmark "$(mwan3_id2mask id MMX_MASK)/$MMX_MASK" lookup "$id" || MWAN3_APPLY_FAILED=1
++	mwan3_delete_iface_rules "$1" || { MWAN3_APPLY_FAILED=1; return 1; }
++
++	$IP rule add pref $((id+MWAN3_IIF_RULE_BASE)) iif "$2" lookup "$id" || { MWAN3_APPLY_FAILED=1; return 1; }
++	$IP rule add pref $((id+MWAN3_FWMARK_RULE_BASE)) fwmark "$(mwan3_id2mask id MMX_MASK)/$MMX_MASK" lookup "$id" || { MWAN3_APPLY_FAILED=1; return 1; }
+ 	if [ "$family" = "ipv4" ]; then
+ 		${MWAN3_MANAGE_RULES} add-src "$2" "$id" \
+-			"$((id + MWAN3_UNREACHABLE_RULE_BASE + MWAN3_INTERFACE_MAX + 1))" || MWAN3_APPLY_FAILED=1
++			"$((id + MWAN3_UNREACHABLE_RULE_BASE + MWAN3_INTERFACE_MAX + 1))" || { MWAN3_APPLY_FAILED=1; return 1; }
+ 	fi
+ }
+ 
+ mwan3_delete_iface_rules()
+ {
+-	local id
++	local id family fam
+ 
+ 	mwan3_get_iface_id id "$1"
+-	[ -n "$id" ] || return 0
++	config_get family "$1" family ipv4
++	[ -n "$id" ] && [ -f "$MWAN3_STATUS_DIR/table.$family.$id" ] || return 0
++	case "$family" in
++		ipv4) fam=4 ;;
++		ipv6) [ "$NO_IPV6" -eq 0 ] || return 0; fam=6 ;;
++		*) return 1 ;;
++	esac
+ 
+ 	${MWAN3_MANAGE_RULES} delete-iface "$id" \
+ 		"$MWAN3_IIF_RULE_BASE" "$MWAN3_FWMARK_RULE_BASE" "$MMX_MASK" \
+-		"$((id + MWAN3_UNREACHABLE_RULE_BASE + MWAN3_INTERFACE_MAX + 1))"
++		"$((id + MWAN3_UNREACHABLE_RULE_BASE + MWAN3_INTERFACE_MAX + 1))" \
++		"$fam" "$(mwan3_id2mask id MMX_MASK)"
+ }
+ 
+ mwan3_set_policy()
+@@ -2027,8 +2036,32 @@
+ mwan3_get_iface_hotplug_state() {
+ 	local iface=$1
+ 	local state=offline
++	if [ "$iface" = "$MWAN3_POLICY_IFACE" ]; then
++		printf '%s\n' "$MWAN3_POLICY_STATE"
++		return
++	fi
+ 	readfile state "$MWAN3_STATUS_DIR/iface_state/$iface"
+ 	echo "$state"
++}
++
++# Render using a temporary override. Readers see the previous state until
++# the policy (and removal of any sticky pins) has committed successfully.
++mwan3_apply_iface_policy() {
++	local MWAN3_POLICY_IFACE="$1" MWAN3_POLICY_STATE="$2"
++	local statefile="$MWAN3_STATUS_DIR/iface_state/$1"
++	local MWAN3_APPLY_FAILED=0
++
++	# Keep the staged file on failure: an nft commit followed by a failed
++	# rename also needs reconciliation, even if the old state still matches.
++	printf '%s\n' "$2" > "$statefile.pending" || return 1
++	mwan3_nft_batch_start
++	mwan3_set_policies_nft
++	[ "$2" != "offline" ] || mwan3_delete_iface_map_entries "$1"
++	if mwan3_nft_batch_commit && [ "$MWAN3_APPLY_FAILED" = 0 ] &&
++		mv -f "$statefile.pending" "$statefile"; then
++		return 0
++	fi
++	return 1
+ }
+ 
+ mwan3_report_iface_status()
+@@ -2237,7 +2270,7 @@
+ 	# the new policy rather than waiting for a TCP retransmit timeout. More
+ 	# targeted than the UCI flush_conntrack mechanism which flushes everything.
+ 
+-	if { [ "$action" = "ifdown" ] || [ "$action" = "disconnected" ]; } && [ -e "$CONNTRACK_FILE" ]; then
++	if { [ "$action" = "ifdown" ] || [ "$action" = "disconnected" ] || [ "$action" = "ifupdate" ]; } && [ -e "$CONNTRACK_FILE" ]; then
+ 		local iface_id iface_mark
+ 		mwan3_get_iface_id iface_id "$interface"
+ 		if [ -n "$iface_id" ]; then
+--- a/files/usr/sbin/mwan3rtmon
++++ b/files/usr/sbin/mwan3rtmon
+@@ -442,6 +442,7 @@
+ 		return;
+ 
+ 	let routes = rtnl.request(RTM_GETROUTE, NLM_F_DUMP, { family: family_num }) ?? [];
++	if (rtnl.error()) return;
+ 
+ 	for (let iface in ifaces)
+ 		write_route_state(iface.name,
+@@ -534,7 +535,6 @@
+ 	let fingerprint = join(",", elements);
+ 	if (fingerprint == last_connected_fingerprint)
+ 		return;
+-	last_connected_fingerprint = fingerprint;
+ 
+ 	let cmds = [ "flush set inet mwan3 " + setname ];
+ 
+@@ -542,7 +542,8 @@
+ 		push(cmds, "add element inet mwan3 " + setname +
+ 			" { " + join(", ", elements) + " }");
+ 
+-	nft_batch(cmds);
++	if (nft_batch(cmds))
++		last_connected_fingerprint = fingerprint;
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -840,6 +841,7 @@
+ 	function schedule_periodic_route_sweep() {
+ 		uloop.timer(20000, () => {
+ 			refresh_route_states();
++			populate_connected_set();
+ 			schedule_periodic_route_sweep();
+ 		});
+ 	}
+--- a/files/usr/sbin/mwan3track
++++ b/files/usr/sbin/mwan3track
+@@ -10,6 +10,7 @@
+ IFDOWN_EVENT=0
+ IFUP_EVENT=0
+ RELOAD_EVENT=0
++LINK_GENERATION=""
+ WRAP_LIB=/lib/mwan3/libwrap_mwan3_sockopt.so.1.0
+ 
+ stop_subprocs() {
+@@ -30,6 +31,7 @@
+ 
+ if_down() {
+ 	LOG info "Detect ifdown event on interface ${INTERFACE} (${DEVICE})"
++	IFUP_EVENT=0
+ 	IFDOWN_EVENT=1
+ 	stop_subprocs
+ }
+@@ -118,23 +120,11 @@
+ }
+ 
+ disconnected() {
+-	local status
+-	readfile status ${MWAN3TRACK_STATUS_DIR}/${INTERFACE}/STATUS
+-
+ 	STATUS='offline'
+ 	echo "offline" > $MWAN3TRACK_STATUS_DIR/$INTERFACE/STATUS
+ 	get_uptime > $MWAN3TRACK_STATUS_DIR/$INTERFACE/OFFLINE
+ 	echo "0" > $MWAN3TRACK_STATUS_DIR/$INTERFACE/ONLINE
+ 	score=0
+-	[ "$1" = 1 ] && return
+-
+-	# Only execute disconnectd action if status was online or disconnecting
+-	if [ "$status" = "online" ] || [ "$status" = "disconnecting" ]; then
+-		LOG notice "Interface $INTERFACE ($DEVICE) is offline"
+-		env -i ACTION="disconnected" INTERFACE="$INTERFACE" DEVICE="$DEVICE" /sbin/hotplug-call iface
+-	else
+-		LOG debug "Skip disconnected event for $INTERFACE ($DEVICE)"
+-	fi
+ }
+ 
+ connected() {
+@@ -148,7 +138,6 @@
+ 	turn=0
+ 	loss=0
+ 	LOG notice "Interface $INTERFACE ($DEVICE) is online"
+-	env -i FIRSTCONNECT=$1 ACTION="connected" INTERFACE="$INTERFACE" DEVICE="$DEVICE" /sbin/hotplug-call iface
+ }
+ 
+ disconnecting() {
+@@ -177,14 +166,14 @@
+ 
+ firstconnect() {
+ 	local true_iface
++	LINK_GENERATION=$(link_generation)
+ 	network_flush_cache
++	: > "$MWAN3TRACK_STATUS_DIR/$INTERFACE/TIME"
+ 
+ 	mwan3_get_true_iface true_iface $INTERFACE
+ 	network_get_device DEVICE $true_iface
+ 
+-	if [ "$STATUS" != "online" ]; then
+-		config_get STATUS $INTERFACE initial_state "online"
+-	fi
++	config_get STATUS "$INTERFACE" initial_state online
+ 
+ 	if ! network_is_up $true_iface || [ -z "$DEVICE" ]; then
+ 		disabled
+@@ -197,10 +186,46 @@
+ 
+ 	started
+ 	if [ "$STATUS" = "offline" ]; then
+-		disconnected 1
++		disconnected
+ 	else
+-		connected 1
++		connected
+ 	fi
++}
++
++link_generation() {
++	local value
++	[ -f "$MWAN3_STATUS_DIR/generation.$INTERFACE" ] &&
++		read -r value < "$MWAN3_STATUS_DIR/generation.$INTERFACE" && printf '%s\n' "$value"
++}
++
++# hotplug-call returns the final hook's status. Call our handler directly
++# so we can detect failures, and reconcile against committed iface_state.
++reconcile_iface() {
++	local pending applied desired event queued retry=0
++	pending="$MWAN3_STATUS_DIR/event.$INTERFACE"
++	queued=""
++	[ ! -f "$pending" ] || read -r queued < "$pending"
++	case "$queued" in
++		ifup|ifupdate|ifdown) event=$queued; retry=1 ;;
++		*)
++			applied=offline
++			if [ -f "$MWAN3_STATUS_DIR/iface_state/$INTERFACE" ]; then
++				read -r applied < "$MWAN3_STATUS_DIR/iface_state/$INTERFACE" || applied=offline
++			fi
++			case "$STATUS" in
++				online) desired=online; event=connected ;;
++				offline|connecting|disabled) desired=offline; event=disconnected ;;
++				*) return 0 ;;
++			esac
++			[ -f "$MWAN3_STATUS_DIR/iface_state/$INTERFACE.pending" ] || [ "$applied" != "$desired" ] || return 0
++			;;
++	esac
++	env -i ACTION="$event" INTERFACE="$INTERFACE" DEVICE="$DEVICE" \
++		MWAN3_RETRY="$retry" MWAN3_QUEUED="$queued" \
++		MWAN3_FROM_TRACKER=1 MWAN3_GENERATION="$LINK_GENERATION" \
++		sh /etc/hotplug.d/iface/25-mwan3 || return 1
++	[ "$retry" != 0 ] || env -i ACTION="$event" INTERFACE="$INTERFACE" DEVICE="$DEVICE" \
++		MWAN3_POLICY_APPLIED=1 /sbin/hotplug-call iface
+ }
+ 
+ stopped() {
+@@ -356,9 +381,12 @@
+ 	route_state_prev=""
+ 
+ 	firstconnect
++	reconcile_iface
+ 	while true; do
+-		[ $STARTED -eq 0 ] && {
+-			sleep $MAX_SLEEP &
++		[ "$STARTED" -eq 0 ] && [ "$IFUP_EVENT" = 0 ] && [ "$IFDOWN_EVENT" = 0 ] && [ "$RELOAD_EVENT" = 0 ] && {
++			# Keep a bounded check while paused, so failed ifdown cleanup
++			# can be retried even though there are no probe rounds.
++			sleep "$interval" &
+ 			wait $!
+ 		}
+ 		# Process any pending interface events before starting a ping round.
+@@ -367,17 +395,20 @@
+ 		# refreshed until firstconnect() runs below.
+ 		if [ "${IFDOWN_EVENT}" -eq 1 ]; then
+ 			LOG debug "Register ifdown event on interface ${INTERFACE} (${DEVICE})"
++			LINK_GENERATION=$(link_generation)
+ 			disconnected
+ 			disabled
+ 			IFDOWN_EVENT=0
++			reconcile_iface
+ 			continue
+ 		fi
+-		if [ "${IFUP_EVENT}" -eq 1 ]; then
++		if [ "${IFUP_EVENT}" -eq 1 ] || [ "$LINK_GENERATION" != "$(link_generation)" ]; then
+ 			LOG debug "Register ifup event on interface ${INTERFACE} (${DEVICE})"
++			IFUP_EVENT=0
+ 			config_load mwan3
+ 			mwan3_load_track_ips
+ 			firstconnect
+-			IFUP_EVENT=0
++			reconcile_iface
+ 			continue
+ 		fi
+ 		if [ "${RELOAD_EVENT}" -eq 1 ]; then
+@@ -390,6 +421,10 @@
+ 			fi
+ 			warn_threshold=$((up + (down + 2) / 3))
+ 			RELOAD_EVENT=0
++			continue
++		fi
++		if [ "$STARTED" -eq 0 ]; then
++			reconcile_iface
+ 			continue
+ 		fi
+ 		sleep_time=$interval
+@@ -575,6 +610,7 @@
+ 		echo "${score}" > $MWAN3TRACK_STATUS_DIR/$INTERFACE/SCORE
+ 		echo "${turn}" > $MWAN3TRACK_STATUS_DIR/$INTERFACE/TURN
+ 		get_uptime > $MWAN3TRACK_STATUS_DIR/$INTERFACE/TIME
++		reconcile_iface
+ 
+ 		host_up_count=0
+ 		failed_hosts=""
+@@ -583,30 +619,6 @@
+ 			wait $!
+ 		fi
+ 
+-		if [ "${IFDOWN_EVENT}" -eq 1 ]; then
+-			LOG debug "Register ifdown event on interface ${INTERFACE} (${DEVICE})"
+-			disconnected
+-			disabled
+-			IFDOWN_EVENT=0
+-		fi
+-		if [ "${IFUP_EVENT}" -eq 1 ]; then
+-			LOG debug "Register ifup event on interface ${INTERFACE} (${DEVICE})"
+-			config_load mwan3
+-			mwan3_load_track_ips
+-			firstconnect
+-			IFUP_EVENT=0
+-		fi
+-		if [ "${RELOAD_EVENT}" -eq 1 ]; then
+-			LOG debug "Processing configuration reload for interface ${INTERFACE}"
+-			config_load mwan3
+-			load_tracking_config
+-			mwan3_load_track_ips
+-			if [ $score -gt $((down + up)) ]; then
+-				score=$((down + up))
+-			fi
+-			warn_threshold=$((up + (down + 2) / 3))
+-			RELOAD_EVENT=0
+-		fi
+ 	done
+ }
+ 

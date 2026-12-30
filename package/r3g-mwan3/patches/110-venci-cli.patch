@@ -1,0 +1,117 @@
+Use the local policy chains for CLI status. Leave boot registration to
+rc.common and avoid initializing the shared state in a stopped service.
+
+--- a/files/lib/mwan3/mwan3.sh
++++ b/files/lib/mwan3/mwan3.sh
+@@ -2130,44 +2130,9 @@
+ 	echo "$target"
+ }
+ 
+-_mwan3_report_policies_for_family()
++mwan3_report_policy()
+ {
+-	local family="$1"
+-	local json pkeys pname mkeys midx iface percent status
+-
+-	json=$(ubus call mwan3 status '{"section":"policies"}' 2>/dev/null)
+-	if [ -z "$json" ]; then
+-		echo " (ubus unavailable)"
+-		return
+-	fi
+-
+-	json_load "$json"
+-	json_select "policies" || return
+-	json_select "$family" || return
+-	json_get_keys pkeys
+-	for pname in $pkeys; do
+-		echo "$pname:"
+-		json_select "$pname"
+-		json_get_keys mkeys
+-		for midx in $mkeys; do
+-			json_select "$midx"
+-			json_get_var iface interface
+-			json_get_var percent percent
+-			echo " $iface (${percent:-0}%)"
+-			json_select ".."
+-		done
+-		json_select ".."
+-	done
+-}
+-
+-mwan3_report_policies_v4()
+-{
+-	_mwan3_report_policies_for_family "ipv4"
+-}
+-
+-mwan3_report_policies_v6()
+-{
+-	_mwan3_report_policies_for_family "ipv6"
++	$NFT list chain inet mwan3 "mwan3_policy_$1"
+ }
+ 
+ _mwan3_report_connected_set()
+--- a/files/usr/sbin/mwan3
++++ b/files/usr/sbin/mwan3
+@@ -75,7 +75,7 @@
+ policies()
+ {
+ 	echo "Current policies:"
+-	mwan3_report_policies_v4
++	config_foreach mwan3_report_policy policy
+ 	echo
+ }
+ 
+@@ -126,7 +126,7 @@
+ 	echo "$dash"
+ 
+ 	local mwan3_ver
+-	mwan3_ver=$(apk list -I 2>/dev/null | grep '^mwan3-' | head -1 | sed 's/^mwan3-//; s/ .*//')
++	mwan3_ver=$(opkg status r3g-mwan3 2>/dev/null | sed -n 's/^Version: //p')
+ 	[ -z "$mwan3_ver" ] && mwan3_ver="unknown"
+ 	echo "mwan3 - $mwan3_ver"
+ 
+@@ -188,22 +188,6 @@
+ 	fi
+ }
+ 
+-start() {
+-	/etc/init.d/mwan3 enable
+-	/etc/init.d/mwan3 start
+-}
+-
+-stop() {
+-	/etc/init.d/mwan3 disable
+-	/etc/init.d/mwan3 stop
+-}
+-
+-restart() {
+-	/etc/init.d/mwan3 enable
+-	/etc/init.d/mwan3 stop
+-	/etc/init.d/mwan3 start
+-}
+-
+ use() {
+ 	# Run a command with the device, src_ip and fwmark set to avoid processing by mwan3
+ 	# firewall rules
+@@ -230,14 +214,16 @@
+ }
+ 
+ case "$1" in
+-	ifup|ifdown|interfaces|policies|connected|rules|status|start|stop|restart|internal)
+-		mwan3_init
+-		"$@"
++	start|stop|restart)
++		exec /etc/init.d/mwan3 "$1"
+ 	;;
+-	use)
++	ifup|ifdown|interfaces|policies|connected|rules|status|internal|use)
++		mwan3_active || {
++			echo 'mwan3 is stopped or disabled' >&2
++			exit 1
++		}
+ 		mwan3_init
+ 		"$@"
+-		# Propagate mwan3 use command exit code
+ 		exit "$?"
+ 	;;
+ 	*)
