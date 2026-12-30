@@ -42,7 +42,7 @@
     <header class="topbar">
       <div class="brand"><span class="brand-mark" aria-hidden="true">V</span><div class="brand-line"><span class="brand-name">VenCI<span class="brand-annotation">（闻西）</span></span><span class="header-device"><span id="header-hostname">—</span></span></div></div>
       <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar" aria-label="切换导航">☰</button>
-      <div class="header-tools"><span class="header-status"><span id="header-dot" class="small-dot"></span><span id="header-state">正在连接</span></span><span id="session-timeout" class="session-timeout">本地会话</span><button id="logout-button" type="button">退出</button></div>
+      <div class="header-tools"><span class="header-status"><span id="header-dot" class="small-dot"></span><span id="header-state">正在连接</span></span><span id="session-timeout" class="session-timeout">本地会话</span><button id="header-reboot" type="button" data-go="reboot">重启</button><button id="logout-button" type="button">退出</button></div>
     </header>
 
     <aside id="sidebar" class="sidebar">
@@ -66,6 +66,7 @@
           </button>
           <div id="network-nav-items" class="nav-group-items" hidden>
             <button class="nav-item" type="button" data-view="network"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4m-6 4v-4h12v4"/></svg><span>上网设置</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="multiwan"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 21v-7M4 4v5l8 5 8-5V4M1 7l3-3 3 3m10 0 3-3 3 3"/></svg><span>多WAN 策略</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="ipv6"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M14.5 8.5h-1.8A2.7 2.7 0 0 0 10 11.2v2.3a2 2 0 1 0 2-2h-2"/></svg><span>IPv6设置</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="vlan"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14M6 10h3v4H6zm9 0h3v4h-3z"/></svg><span>端口VLAN</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="static-routes"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="18" r="2"/><path d="M7 18h4a2 2 0 0 0 2-2V9a2 2 0 0 1 2-2h6m-3-3l3 3-3 3"/></svg><span>静态路由</span><span class="nav-chevron">›</span></button>
@@ -93,7 +94,16 @@
             <button id="nat-nav-rules" class="nav-item" type="button" data-view="nat" data-nat-subview="rules"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16l-6 7v6l-4 2v-8zM7 8h10"/></svg><span>NAT规则</span><span class="nav-chevron">›</span></button>
             <button id="nat-nav-port-mapping" class="nav-item" type="button" data-view="nat" data-nat-subview="ports"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/><path d="M6 10v4a3 3 0 0 0 3 3h6m-4-3l3 3-3 3"/></svg><span>端口映射</span><span class="nav-chevron">›</span></button>
             <button id="nat-nav-dmz" class="nav-item" type="button" data-view="nat" data-nat-subview="dmz"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5m-8 0H3v-4"/><rect x="7" y="8" width="10" height="7" rx="1"/><path d="M12 15v2m-2 0h4"/></svg><span>DMZ主机</span><span class="nav-chevron">›</span></button>
-            <button id="nat-nav-upnp" class="nav-item" type="button" data-view="nat" data-nat-subview="upnp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 9h10v3a5 5 0 0 1-10 0V9zm3-5v5m4-5v5m-2 8v4M4 9H3m18 0h-1"/></svg><span>UPnP</span><span class="nav-chevron">›</span></button>
+            <button id="nat-nav-upnp-settings" class="nav-item" type="button" data-view="nat" data-nat-subview="upnp-settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/></svg><span>UPNP设置</span><span class="nav-chevron">›</span></button>
+            <button id="nat-nav-upnp" class="nav-item" type="button" data-view="nat" data-nat-subview="upnp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 9h10v3a5 5 0 0 1-10 0V9zm3-5v5m4-5v5m-2 8v4M4 9H3m18 0h-1"/></svg><span>UPNP状态</span><span class="nav-chevron">›</span></button>
+          </div>
+        </div>
+        <div class="nav-group nav-group-collapsible" role="group" aria-labelledby="groups-nav-label">
+          <button id="groups-nav-toggle" class="nav-group-toggle" type="button" aria-expanded="false" aria-controls="groups-nav-items"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="5" rx="1"/><rect x="4" y="10" width="16" height="5" rx="1"/><rect x="4" y="16" width="16" height="5" rx="1"/></svg><span id="groups-nav-label">分组管理</span><span class="nav-group-chevron" aria-hidden="true">›</span></button>
+          <div id="groups-nav-items" class="nav-group-items" hidden>
+            <button id="groups-nav-ip" class="nav-item" type="button" data-view="ip-groups"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16M7 6v12m10-12v12"/></svg><span>IP分组</span><span class="nav-chevron">›</span></button>
+            <button id="groups-nav-mac" class="nav-item" type="button" data-view="mac-groups"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8m-8 3h8m-8 3h5"/></svg><span>MAC分组</span><span class="nav-chevron">›</span></button>
+            <button id="groups-nav-time" class="nav-item" type="button" data-view="time-groups"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg><span>时间分组</span><span class="nav-chevron">›</span></button>
           </div>
         </div>
         <div class="nav-group nav-group-collapsible" role="group" aria-labelledby="security-nav-label">
@@ -104,6 +114,22 @@
           <div id="security-nav-items" class="nav-group-items" hidden>
             <button class="nav-item" type="button" data-view="firewall"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l8 3v5c0 4.5-3 8-8 10-5-2-8-5.5-8-10V6zM8 9h8m-8 4h8m-4-4v4m-2 0v2m4-2v2"/></svg><span>防火墙与加速</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="arp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 8l3-3a4.2 4.2 0 0 1 6 6l-3 3m-2 2l-3 3a4.2 4.2 0 0 1-6-6l3-3m1 5l6-6"/></svg><span>ARP绑定</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="connection-limits"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 19h18M6 16v-5m6 5V5m6 11V9M3 7h5m8 0h5"/></svg><span>连接数限制</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="mac-access"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4M8 10h8"/></svg><span>MAC访问限制</span><span class="nav-chevron">›</span></button>
+          </div>
+        </div>
+        <div class="nav-group nav-group-collapsible" role="group" aria-labelledby="vpn-nav-label">
+          <button id="vpn-nav-toggle" class="nav-group-toggle" type="button" aria-expanded="false" aria-controls="vpn-nav-items">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 4v3"/></svg>
+            <span id="vpn-nav-label">虚拟专网</span><span class="nav-group-chevron" aria-hidden="true">›</span>
+          </button>
+          <div id="vpn-nav-items" class="nav-group-items" hidden>
+            <button class="nav-item" type="button" data-view="vpn-frp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h10v12H3zM8 12h13m-4-4 4 4-4 4"/></svg><span>FRP</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="vpn-pptp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="12" r="3"/><path d="M8 12h8M5 6h14M5 18h14"/></svg><span>PPTP</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="vpn-l2tp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>L2TP</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="vpn-ikev2"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="7" cy="12" r="4"/><path d="M11 12h10v4m-4-4v3"/></svg><span>IKEv2/IPsec</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="vpn-wireguard"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5l8-3 8 3v7c0 5-5 8-8 10-3-2-8-5-8-10zM8 9l2 6 2-5 2 5 2-6"/></svg><span>WireGuard</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="vpn-ipsec"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4m-5-10h10m-3-3 3 3-3 3"/></svg><span>IPsec VPN</span><span class="nav-chevron">›</span></button>
           </div>
         </div>
         <div class="nav-group nav-group-collapsible" role="group" aria-labelledby="apps-nav-label">
@@ -155,6 +181,17 @@
           <article class="panel"><div class="panel-heading"><h2>系统信息</h2><span class="panel-kicker">SYSTEM</span></div><table class="detail-table"><tbody><tr><th scope="row">主机名</th><td id="status-hostname">—</td></tr><tr><th scope="row">设备型号</th><td id="status-model">—</td></tr><tr><th scope="row">硬件平台</th><td id="status-board">—</td></tr><tr><th scope="row">固件版本</th><td id="status-firmware">—</td></tr><tr><th scope="row">内核版本</th><td id="status-kernel" class="mono">—</td></tr><tr><th scope="row">系统负载</th><td><span id="status-load" class="mono">—</span><small class="inline-help">1 / 5 / 15 分钟</small></td></tr><tr><th scope="row">内存使用</th><td><div class="memory-line"><meter id="memory-meter" min="0" max="100" value="0" aria-label="内存使用率" hidden></meter><span id="status-memory">—</span></div></td></tr><tr><th scope="row">设备时间</th><td id="status-localtime">—</td></tr></tbody></table></article>
           <article class="panel"><div class="panel-heading"><h2>网络状态</h2><button type="button" class="text-button" data-go="network">网络设置 →</button></div><table class="detail-table"><tbody><tr><th scope="row">WAN 状态</th><td><span id="status-wan-state" class="status-tag">—</span></td></tr><tr><th scope="row">接入方式 / 接口</th><td id="status-wan-proto">—</td></tr><tr><th scope="row">WAN IPv4</th><td id="status-wan-ipv4" class="mono">—</td></tr><tr><th scope="row">WAN IPv6</th><td id="status-wan-ipv6" class="mono break-anywhere">—</td></tr><tr><th scope="row">连接时长</th><td id="status-wan-uptime">—</td></tr><tr><th scope="row">LAN IPv4 / 接口</th><td id="status-lan" class="mono">—</td></tr><tr><th scope="row">客户端租约</th><td id="status-client-count">—</td></tr><tr><th scope="row">安全配置</th><td><button type="button" class="text-button" data-go="firewall">查看防火墙与转发加速 →</button></td></tr></tbody></table></article>
         </div>
+        <article class="panel" id="status-wan2" hidden>
+          <div class="panel-heading"><div class="panel-title-with-note"><h2>WAN2 接口状态</h2><span id="status-wan2-state" class="status-tag">—</span></div><button type="button" class="text-button" data-go="multiwan">多WAN 设置 →</button></div>
+          <dl class="wan2-details">
+            <div><dt>接入方式 / 链路设备</dt><dd id="status-wan2-proto">—</dd></div>
+            <div><dt>流量接口</dt><dd id="status-wan2-device" class="mono">—</dd></div>
+            <div><dt>WAN2 IPv4</dt><dd id="status-wan2-ipv4" class="mono">—</dd></div>
+            <div id="status-wan2-v6-row" hidden><dt>WAN2 IPv6</dt><dd id="status-wan2-ipv6" class="mono">—</dd></div>
+            <div><dt>连接时长</dt><dd id="status-wan2-uptime">—</dd></div>
+          </dl>
+          <div class="panel-foot">仅显示 netifd 接口状态，未检测互联网可达性。</div>
+        </article>
         <article class="panel traffic-panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>实时流量</h2><span class="panel-note">WAN · 近 5 分钟</span></div><div class="traffic-legend"><span><i class="legend-dot rx-dot"></i>下载 <b data-rate="rx">—</b></span><span><i class="legend-dot tx-dot"></i>上传 <b data-rate="tx">—</b></span></div></div><div class="traffic-chart" data-traffic-chart></div><div class="panel-foot"><span data-chart-note>正在等待两次有效采样。</span><button type="button" class="text-button" data-go="traffic">所有接口统计 →</button></div></article>
           <article class="panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>DHCP 租约记录</h2><span id="clients-count" class="count-badge">—</span></div><button type="button" class="text-button" data-go="dhcp-static">管理静态分配 →</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 租约表格滚动区域"><table class="data-table overview-clients-table"><thead><tr><th scope="col">设备名称</th><th scope="col">IPv4 地址</th><th scope="col">MAC 地址</th><th scope="col">剩余租期</th></tr></thead><tbody id="clients-body"><tr><td colspan="4" class="table-empty">尚未读取客户端数据</td></tr></tbody></table></div><div class="panel-foot">未到期的租约也可能属于已离线设备。</div></article>
       </section>
@@ -184,15 +221,30 @@
         <section id="traffic-interfaces-panel" class="traffic-tabpanel" role="tabpanel" aria-labelledby="traffic-tab-interfaces" data-traffic-tabpanel="interfaces" hidden>
           <div class="notice notice-info">速率根据两次接口计数的差值计算。页面隐藏或离线时暂停采样；曲线空白表示缺少有效采样。</div>
           <article class="panel traffic-panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>WAN 实时速率</h2><span class="panel-note">约每 3 秒读取一次</span></div><div class="traffic-legend"><span><i class="legend-dot rx-dot"></i>下载 <b data-rate="rx">—</b></span><span><i class="legend-dot tx-dot"></i>上传 <b data-rate="tx">—</b></span></div></div><div class="traffic-chart" data-traffic-chart></div><div class="panel-foot"><span data-chart-note>正在等待两次有效采样。</span><span>计量单位：bit/s</span></div></article>
+          <article class="panel traffic-panel" id="traffic-wan2" hidden>
+            <div class="panel-heading"><div class="panel-title-with-note"><h2>WAN2 实时速率</h2><span id="traffic-wan2-device" class="panel-note">—</span></div><div class="traffic-legend"><span><i class="legend-dot rx-dot"></i>下载 <b data-rate="rx" data-line="wan2">—</b></span><span><i class="legend-dot tx-dot"></i>上传 <b data-rate="tx" data-line="wan2">—</b></span></div></div>
+            <div class="traffic-chart" data-traffic-chart="wan2"></div>
+            <div class="panel-foot"><span data-chart-note data-line="wan2">正在等待两次有效采样。</span><span>计量单位：bit/s</span></div>
+          </article>
           <article class="panel"><div class="panel-heading"><h2>接口计数</h2><span class="panel-note">同一批数据可能经过多个接口，请勿将各行相加当作总流量。</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="接口流量表格滚动区域"><table class="data-table interfaces-table"><thead><tr><th scope="col">接口</th><th scope="col">接收总量</th><th scope="col">发送总量</th><th scope="col">接收速率</th><th scope="col">发送速率</th></tr></thead><tbody id="interfaces-body"><tr><td colspan="5" class="table-empty">等待设备数据</td></tr></tbody></table></div></article>
         </section>
       </section>
 
       <section id="view-network" class="view" aria-label="网络设置" hidden>
         <div class="notice notice-warning" data-demo-text="本地演示：仅在本页内存中模拟网络变更，不会中断真实连接、变更管理地址或写入设备。">网络配置可能中断当前连接。保存后请重新读取并核对设备结果；修改 LAN 地址不会自动跳转或自动确认。</div>
-        <form id="network-form" data-config="network">
-          <article class="panel"><div class="tabs" role="tablist" aria-label="网络配置类别"><button id="tab-wan" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="network-wan" data-network-tab="wan">WAN 上网设置</button><button id="tab-lan" class="tab" type="button" role="tab" aria-selected="false" aria-controls="network-lan" data-network-tab="lan" tabindex="-1">LAN 局域网</button></div>
-            <section id="network-wan" role="tabpanel" aria-labelledby="tab-wan">
+        <article class="panel" aria-labelledby="network-multiwan-heading">
+              <div class="panel-heading"><h2 id="network-multiwan-heading">多WAN</h2><button type="button" id="network-multiwan-reload" class="text-button" disabled>重新读取 WAN2</button></div>
+              <p id="network-multiwan-state" class="panel-foot" role="status" hidden></p>
+              <p id="network-multiwan-unavailable" class="notice notice-warning network-multiwan-notice" role="status" hidden></p>
+               <div class="form-row"><label for="multiwan-enabled">启用多wan</label><div class="field-control"><label class="line-switch"><input id="multiwan-enabled" type="checkbox" role="switch" form="network-form" aria-controls="network-wan2" disabled><span aria-hidden="true"></span></label></div><p class="field-help">选择物理端口后保存（默认 DHCP）。需要拨号或静态 IPv4 时，先在 WAN2 标签填写设置。</p></div>
+               <div id="network-multiwan-port-row" class="form-row" hidden><label for="multiwan-port">WAN2 物理端口</label><div class="field-control"><select id="multiwan-port" form="network-form" disabled><option value="">请选择 LAN 口</option><option value="lan1">LAN 1</option><option value="lan2">LAN 2</option></select></div><p class="field-help">使用未选中的 LAN 口或管理 Wi-Fi 保持管理连接。更换端口前须先停用多WAN。</p></div>
+              <p id="network-multiwan-draft" class="notice notice-warning network-multiwan-notice" role="status" hidden>当前编辑与设备已保存的多WAN 设置不同。应用后请核对设备回读结果。</p>
+               <p id="network-multiwan-off-actions" class="inset-note" hidden>保存停用前须先拔掉 WAN2 外网线，清空 WAN2 DMZ 主机地址并移除其他 WAN2 引用。保存后，两口恢复共用一个 VLAN。</p>
+        </article>
+        <article class="panel">
+          <div class="tabs network-tabs" role="tablist" aria-label="网络配置类别"><button id="tab-wan" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="network-wan" data-network-tab="wan">WAN 上网设置</button><button id="tab-wan2" class="tab" type="button" role="tab" aria-selected="false" aria-controls="network-wan2" data-network-tab="wan2" tabindex="-1" hidden>WAN2 上网设置</button><button id="tab-lan" class="tab" type="button" role="tab" aria-selected="false" aria-controls="network-lan" data-network-tab="lan" tabindex="-1">LAN 局域网</button></div>
+            <form id="network-form" data-config="network" novalidate>
+              <section id="network-wan" role="tabpanel" aria-labelledby="tab-wan">
               <div class="form-row"><label for="wan-proto">连接方式</label><div class="field-control"><select id="wan-proto"><option value="dhcp">自动获取 IP（DHCP）</option><option value="pppoe">宽带拨号（PPPoE）</option><option value="static">固定 IP（静态 IPv4）</option></select></div><p class="field-help">上级自动分配地址选 DHCP；有拨号账号选 PPPoE；已分配固定地址、掩码和网关时选固定 IP。</p></div>
               <div class="form-row wan-pppoe" hidden><label for="wan-username">宽带账户</label><div class="field-control"><input id="wan-username" type="text" maxlength="128" autocomplete="off"></div><p class="field-help">填写运营商提供的拨号账号，不能为空。</p></div>
               <div class="form-row wan-pppoe" hidden><label for="wan-password">宽带密码</label><div class="field-control"><input id="wan-password" type="password" autocomplete="new-password" maxlength="128" data-secret placeholder="留空保留原密码"><label class="check-line"><input id="wan-password-clear" type="checkbox">清除已保存的宽带密码</label></div><p id="wan-password-state" class="field-help">已保存的密码不会显示。留空且不勾选清除可保留原密码。</p></div>
@@ -218,10 +270,75 @@
               <div class="form-row"><label for="wan-mtu">MTU 设置</label><div class="field-control"><input id="wan-mtu" type="text" inputmode="numeric" maxlength="4" autocomplete="off" aria-describedby="wan-mtu-help"></div><p id="wan-mtu-help" class="field-help">单位：字节。默认值随上网方式变化：PPPoE 为 1492，DHCP 和静态 IPv4 为 1500。清空后保存可恢复默认。</p></div>
               <div class="form-row"><label for="wan-macaddr">WAN MAC 地址</label><div class="field-control mac-control"><input id="wan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC"><button class="button button-small" type="button" data-clone-mac="wan">克隆当前客户端 MAC</button></div><p class="field-help">克隆只填入当前客户端的 MAC，保存后才应用。清空并保存会改用系统选定的 MAC。</p></div>
               <div class="form-row"><label for="wan-peerdns">DNS 获取方式</label><div class="field-control"><label class="check-line"><input id="wan-peerdns" type="checkbox">自动获取上游 DNS</label></div><p class="field-help">默认开启。使用 DHCP 或 PPPoE 时接收上游下发的 DNS；取消勾选后至少填写一个自定义 DNS。</p></div>
-              <div class="form-row"><label for="wan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="wan-dns" type="text" maxlength="45" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="wan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加自定义 DNS 地址" title="添加自定义 DNS 地址">+</button></div></div><p id="wan-dns-help" class="field-help">每行一个 IPv4 或 IPv6 地址，最多 4 个。启用自动获取后，已有地址可能与上游 DNS 同时使用。SmartDNS 使用独立上游。</p></div>
-            </section>
-            <section id="network-lan" role="tabpanel" aria-labelledby="tab-lan" hidden><div class="form-row"><label for="lan-ipaddr">路由器 IPv4 地址</label><div class="field-control"><input id="lan-ipaddr" type="text" inputmode="decimal" autocomplete="off" required></div><p class="field-help" data-demo-text="本地演示中的 LAN 地址，不会改变此页面的管理地址。">这是 LAN 1 的 IPv4 地址，也是 HTTPS 管理地址。</p></div><div class="form-row"><label for="lan-netmask">子网掩码</label><div class="field-control"><input id="lan-netmask" type="text" inputmode="decimal" autocomplete="off" required></div><p class="field-help" data-demo-text="仅更改本页内存中的演示网段，不影响真实客户端。">填写 /1–/30 的连续掩码。更改网段前请核对 DHCP 地址池和静态分配；客户端可能需要重新获取地址。</p></div><div class="form-row"><label for="lan-macaddr">LAN MAC 地址</label><div class="field-control mac-control"><input id="lan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC"><button class="button button-small" type="button" data-clone-mac="lan">克隆当前客户端 MAC</button></div><p class="field-help">克隆只填入当前客户端的 MAC，保存后才应用。清空并保存会改用系统选定的 MAC。</p></div><div id="network-mac-conflict" class="notice notice-warning mac-conflict" role="alert" hidden>WAN 与 LAN 的自定义 MAC 不能相同。请修改其中一项，或清空一栏以取消自定义。</div><div class="inset-note" data-demo-text="本地演示无需打开新地址或重新登录；保存只更新本页内存，不代表真实网络连通。">LAN 地址改变后，请打开新的 HTTPS 管理地址，核验设备证书并重新登录。页面不会自动跳转，设置不会自动恢复。</div></section>
-          </article><div class="save-bar"><p data-demo-text="本地演示：WAN / LAN 仅保存到本页内存，不会写入设备。">WAN 与 LAN 设置一起保存并立即应用，可能短暂断开上网或管理连接。</p><button class="button button-primary" type="submit">保存</button></div>
+               <div class="form-row"><label for="wan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="wan-dns" type="text" maxlength="45" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="wan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加自定义 DNS 地址" title="添加自定义 DNS 地址">+</button></div></div><p id="wan-dns-help" class="field-help">每行一个 IPv4 或 IPv6 地址，最多 4 个。启用自动获取后，已有地址可能与上游 DNS 同时使用。SmartDNS 使用独立上游。</p></div>
+               <div class="form-row"><label for="wan-default-route">默认网关</label><div class="field-control"><label class="line-switch"><input id="wan-default-route" type="checkbox" role="switch" checked disabled aria-label="设 WAN 为默认网关"><span aria-hidden="true"></span></label></div><p class="field-help">设此条线路为默认网关。有多条 ISP 线路时请选择其中一条。</p></div>
+               <div class="form-row"><label for="wan-failover">自动切换</label><div class="field-control"><label class="line-switch"><input id="wan-failover" type="checkbox" role="switch" disabled aria-label="WAN 掉线自动切换"><span aria-hidden="true"></span></label></div><p class="field-help">默认线路掉线时，新建 IPv4 连接自动使用备用线路。单线无需开启。</p></div>
+              </section>
+              <section id="network-lan" role="tabpanel" aria-labelledby="tab-lan" hidden>
+                <div class="form-row"><label for="lan-ipaddr">路由器 IPv4 地址</label><div class="field-control"><input id="lan-ipaddr" type="text" inputmode="decimal" autocomplete="off" required></div><p class="field-help" data-demo-text="本地演示中的主 LAN（lan）地址，不会改变此页面的管理地址。">这是主 LAN（lan）的 IPv4 地址，也是 HTTPS 管理地址。</p></div>
+                <div class="form-row"><label for="lan-netmask">子网掩码</label><div class="field-control"><input id="lan-netmask" type="text" inputmode="decimal" autocomplete="off" required></div><p class="field-help" data-demo-text="仅更改本页内存中的演示网段，不影响真实客户端。">填写 /1–/30 的连续掩码。更改网段前请核对 DHCP 地址池和静态分配；客户端可能需要重新获取地址。</p></div>
+                <div class="form-row"><label for="lan-macaddr">LAN MAC 地址</label><div class="field-control mac-control"><input id="lan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC"><button class="button button-small" type="button" data-clone-mac="lan">克隆当前客户端 MAC</button></div><p class="field-help">克隆只填入当前客户端的 MAC，保存后才应用。清空并保存会改用系统选定的 MAC。</p></div>
+                <div class="inset-note" data-demo-text="本地演示无需打开新地址或重新登录；保存只更新本页内存，不代表真实网络连通。">LAN 地址改变后，请打开新的 HTTPS 管理地址，核验设备证书并重新登录。页面不会自动跳转，设置不会自动恢复。</div>
+              </section>
+              <div id="network-mac-conflict" class="notice notice-warning mac-conflict" role="alert" hidden>WAN 与 LAN 的自定义 MAC 不能相同。请修改其中一项，或清空一栏以取消自定义。</div>
+               <section id="network-wan2" role="tabpanel" aria-labelledby="tab-wan2" hidden>
+                 <div id="network-multiwan-fields">
+                  <div class="form-row"><label for="multiwan-proto">连接方式</label><div class="field-control"><select id="multiwan-proto" disabled><option value="dhcp">自动获取 IP（DHCP）</option><option value="pppoe">宽带拨号（PPPoE）</option><option value="static">固定 IP（静态 IPv4）</option></select></div><p class="field-help">此处配置 WAN2 的 IPv4 连接。IPv6 出口请在 IPv6 设置中选择。请确保 WAN、WAN2 与 LAN 的 IPv4 网段互不重叠。</p></div>
+                  <div class="form-row" data-multiwan-proto="pppoe" hidden><label for="multiwan-username">宽带账户</label><div class="field-control"><input id="multiwan-username" type="text" autocomplete="off" maxlength="128" spellcheck="false" disabled></div><p class="field-help">填写运营商提供的拨号账号，不能为空。</p></div>
+                  <div class="form-row" data-multiwan-proto="pppoe" hidden><label for="multiwan-password">宽带密码</label><div class="field-control"><input id="multiwan-password" type="password" autocomplete="new-password" maxlength="128" data-secret aria-describedby="multiwan-password-help" disabled></div><p class="field-help" id="multiwan-password-help">首次拨号须填写密码。</p></div>
+               <div id="network-wan2-redial" hidden>
+               <div id="wan2-redial-row" class="form-row" hidden><label for="wan2-redial-enabled">定时重拨</label><div class="field-control"><label class="check-line"><input id="wan2-redial-enabled" type="checkbox" form="network-form" disabled>每天重新拨号</label></div><p class="field-help">默认关闭。仅重拨 WAN2，使用该线路的连接会短暂中断。停用多WAN或将 WAN2 改为其他协议会清除计划。</p></div>
+              <div id="wan2-redial-schedule" class="form-row" hidden>
+                 <label for="wan2-redial-time">每日重拨时间</label>
+                <div class="field-control redial-clock">
+                  <div class="redial-clock-field">
+                    <input id="wan2-redial-time" type="text" form="network-form" value="05:00" maxlength="5" placeholder="HH:MM" autocomplete="off" spellcheck="false" aria-describedby="wan2-redial-help" disabled>
+                    <button id="wan2-redial-picker" class="redial-clock-button" type="button" aria-label="选择 WAN2 重拨时间" title="选择 WAN2 重拨时间" aria-expanded="false" aria-controls="wan2-redial-options" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 1.8"/></svg></button>
+                  </div>
+                  <div id="wan2-redial-options" class="redial-clock-options" hidden>
+                    <label for="wan2-redial-hour">小时<select id="wan2-redial-hour" disabled></select></label>
+                    <label for="wan2-redial-minute">分钟<select id="wan2-redial-minute" disabled></select></label>
+                    <button id="wan2-redial-apply" class="button button-primary" type="button" disabled>确定</button>
+                  </div>
+                </div>
+                <p id="wan2-redial-help" class="field-help">按路由器本地时间执行，默认 05:00。两条线路须错开重拨；都启用时，若另一条线路未连接，本次跳过。</p>
+              </div>
+               </div>
+                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-ipaddr">WAN2 IPv4 地址</label><div class="field-control"><input id="multiwan-ipaddr" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p class="field-help">填写上级分配的固定 IPv4 地址；WAN、WAN2 与 LAN 网段不能重叠。</p></div>
+                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-netmask">子网掩码</label><div class="field-control"><input id="multiwan-netmask" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p class="field-help">填写 /1–/30 的连续掩码，例如 255.255.255.0。</p></div>
+                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-gateway">默认网关</label><div class="field-control"><input id="multiwan-gateway" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p class="field-help">填写与 WAN2 地址同一网段的上级网关。两条外线的网关须不同。</p></div>
+                  <div class="form-row" data-multiwan-optional="mtu" hidden><label for="multiwan-mtu">MTU 设置</label><div class="field-control"><input id="multiwan-mtu" type="text" inputmode="numeric" maxlength="4" autocomplete="off" aria-describedby="multiwan-mtu-help" disabled></div><p id="multiwan-mtu-help" class="field-help">单位：字节。默认值随上网方式变化：PPPoE 为 1492，DHCP 和静态 IPv4 为 1500。清空后应用可恢复默认。</p></div>
+                  <div class="form-row" data-multiwan-optional="macaddr" hidden><label for="multiwan-macaddr">WAN2 MAC 地址</label><div class="field-control mac-control"><input id="multiwan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC" disabled><button class="button button-small" type="button" data-clone-mac="wan2" disabled>克隆当前客户端 MAC</button></div><p class="field-help">克隆只填入当前客户端的 MAC，应用后才生效。清空并应用会改用系统选定的 MAC。</p></div>
+                  <div class="form-row" data-multiwan-optional="dns" hidden><label for="multiwan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="multiwan-dns" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="multiwan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加 WAN2 DNS 地址" title="添加 WAN2 DNS 地址">+</button></div></div><p class="field-help" id="multiwan-dns-help">每行一个 IPv4 地址，最多 4 个。清空后保存可删除全部地址。目前仅保存 WAN2 的地址，专用解析尚未启用。</p></div>
+                  <div class="form-row"><label for="wan2-default-route">默认网关</label><div class="field-control"><label class="line-switch"><input id="wan2-default-route" type="checkbox" role="switch" disabled aria-label="设 WAN2 为默认网关"><span aria-hidden="true"></span></label></div><p class="field-help">设此条线路为默认网关。有多条 ISP 线路时请选择其中一条。</p></div>
+                  <div class="form-row"><label for="wan2-failover">自动切换</label><div class="field-control"><label class="line-switch"><input id="wan2-failover" type="checkbox" role="switch" disabled aria-label="WAN2 掉线自动切换"><span aria-hidden="true"></span></label></div><p class="field-help">默认线路掉线时，新建 IPv4 连接自动使用备用线路。负载均衡时由在线成员接管。</p></div>
+                 </div>
+                </section>
+               <div class="save-bar"><p data-demo-text="本地演示：仅保存到本页内存。">保存上网设置可能短暂断开网络或管理连接。启用 WAN2 时，核对端口切换成功后再接入外网线。</p><button id="network-save" class="button button-primary" type="submit">保存</button></div>
+             </form>
+        </article>
+      </section>
+
+      <section id="view-multiwan" class="view" aria-label="多WAN 策略" hidden>
+        <div class="notice notice-info">多WAN 开关、物理端口和 WAN2 上网方式位于 <button type="button" class="text-button" data-go="network">上网设置 →</button></div>
+        <article class="panel">
+          <div class="panel-heading"><h2>线路状态</h2><button type="button" id="multiwan-reload" class="text-button" disabled>重新读取</button></div>
+          <div class="multiwan-status" role="status"><strong id="multiwan-state">尚未读取</strong><span>WAN：<b id="multiwan-wan">未知</b></span><span>WAN2：<b id="multiwan-wan2">未知</b></span></div>
+          <div class="panel-foot" data-demo-text="本地演示不检测真实线路，状态显示为未知。">线路状态来自 mwan3-nft，未取得检测结果时显示为未知。</div>
+        </article>
+        <div id="multiwan-unavailable" class="notice notice-warning" role="status" hidden></div>
+        <form id="multiwan-form" hidden novalidate>
+          <article class="panel">
+            <div class="panel-heading"><h2>IPv4 出站策略</h2></div>
+            <div class="form-row"><label for="multiwan-mode">工作模式</label><div class="field-control"><select id="multiwan-mode" disabled><option value="failover">故障切换</option><option value="balance">负载均衡</option></select></div><p class="field-help">故障切换优先使用指定线路；负载均衡按权重分配新连接。</p></div>
+            <div class="form-row" data-multiwan-mode="failover"><label for="multiwan-primary">默认线路</label><div class="field-control"><select id="multiwan-primary" disabled><option value="wan">WAN</option><option value="wan2">WAN2</option></select></div><p class="field-help">是否在掉线时切换，由上网设置中默认线路的「自动切换」决定。</p></div>
+            <div class="form-row" data-multiwan-mode="balance" hidden><label for="multiwan-weight1">WAN 权重</label><div class="field-control"><input id="multiwan-weight1" type="number" min="1" max="100" step="1" disabled></div><p class="field-help">取值 1–100。两条线路权重相同时均分新连接。</p></div>
+            <div class="form-row" data-multiwan-mode="balance" hidden><label for="multiwan-weight2">WAN2 权重</label><div class="field-control"><input id="multiwan-weight2" type="number" min="1" max="100" step="1" disabled></div><p class="field-help">取值 1–100。单个连接只使用一条线路。</p></div>
+            <div class="inset-note">仅调度新建 IPv4 连接。换线可能中断旧连接。端口映射、NAT 规则、部分 VPN 服务端及 IPv4 DDNS 可按线路设置。固件支持时，可单独设置 WAN2 DMZ。IPsec 固定 WAN；IPv6 出口在 IPv6 设置中单独选择。多WAN 启用时暂停软硬件转发加速。</div>
+            <div class="inset-note">两条外线需接入相互隔离的上游网络。原 WAN、WAN2 和管理 LAN 的 IPv4 网段须互不重叠，两条外线的网关地址也须不同。</div>
+            <div class="inset-note">WAN2 不接收运营商下发的 DNS。使用双线时，建议在 DNS 加速页配置两条线路均可访问的 IPv4 上游。</div>
+          </article>
+          <div class="save-bar"><p>更改出站策略可能中断网络。请通过剩余的 LAN 口保持管理连接。</p><button id="multiwan-save" class="button button-primary" type="submit" disabled>保存出站策略</button></div>
         </form>
       </section>
 
@@ -241,7 +358,7 @@
                  <td><div class="arp-row-actions"><button id="arp-entry-save" class="button button-small table-action-button" type="button" data-arp-action="stage" disabled>加入列表</button><button id="arp-entry-cancel" class="button button-small table-action-button" type="button" data-arp-action="cancel" disabled>取消</button></div></td>
                </tr></tbody>
                <tbody id="arp-bindings-body" data-arp-bindings data-empty-colspan="6"><tr><td colspan="6" class="table-empty">尚未读取 ARP 绑定条目</td></tr></tbody></table></div>
-             <div id="arp-table-help" class="panel-foot"><span id="arp-interface-help">选择 LAN 1 或独立 LAN 2；两口共用 VLAN 时选 LAN 1。须填该接口网段内的可用 IPv4 地址。</span> <span id="arp-type-help">全表使用同一种绑定方式。默认普通，可让同一 MAC 对应多个 IPv4 地址；唯一绑定要求一对一。</span> 新增或编辑后请保存。</div>
+             <div id="arp-table-help" class="panel-foot"><span id="arp-interface-help">两口共用 VLAN 或已启用 WAN2 时，选择主 LAN（lan）。仅当 LAN 2 有独立网段时，才可选择独立 LAN 2。请填写所选网段内的可用 IPv4 地址。</span> <span id="arp-type-help">全表使用同一种绑定方式。默认普通，可让同一 MAC 对应多个 IPv4 地址；唯一绑定要求一对一。</span> 新增或编辑后请保存。</div>
            </article>
            <div id="arp-delete-confirmation" class="inset-note">启用或停用已保存绑定会立即提交，删除须确认。停用会移除固定映射并保留条目。</div>
           <div class="save-bar"><p id="arp-save-help">读取完成后才可保存。</p><button id="arp-save" class="button button-primary" type="submit" data-arp-action="save" disabled>保存 ARP 绑定</button></div>
@@ -252,10 +369,10 @@
         <div id="wol-capability-notice" class="notice notice-warning" data-wol-unavailable role="status" aria-live="polite" data-capability-state="unavailable">正在读取唤醒目标，暂不可发送。</div>
         <article id="wol-known-devices-panel" class="panel">
           <div class="panel-heading"><div class="panel-title-with-note"><h2>可唤醒的静态分配设备</h2><span id="wol-known-devices-state" class="read-only" data-state="unavailable">未读取</span></div><span id="wol-known-devices-count" class="count-badge">—</span></div>
-          <div id="wol-static-empty-notice" class="notice notice-info wol-empty-notice" role="status" aria-live="polite">正在读取 LAN 1 中已启用的静态分配。</div>
+          <div id="wol-static-empty-notice" class="notice notice-info wol-empty-notice" role="status" aria-live="polite">正在读取主 LAN（lan）中已启用的静态分配。</div>
           <div class="table-scroll" tabindex="0" role="region" aria-label="网络唤醒表格滚动区域"><table id="wol-devices-table" class="data-table wol-devices-table" data-wol-source="dhcp-static" data-row-template="wol-static-device-row-template" aria-label="DHCP静态分配网络唤醒设备" aria-describedby="wol-capability-notice wol-static-empty-notice"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">接口</th><th scope="col">在线状态</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="wol-devices-body" data-wol-devices data-wol-static-targets data-empty-colspan="5"><tr><td colspan="5" class="table-empty">尚未读取 DHCP 静态分配设备</td></tr></tbody></table></div>
           <template id="wol-static-device-row-template"><tr data-wol-static-device><td data-wol-field="name">—</td><td data-wol-field="mac" class="mono">—</td><td data-wol-field="interface">—</td><td data-wol-field="online-status" data-wol-online="unknown" data-wol-status="unknown"><span class="wol-online-state is-unknown">未知</span></td><td data-wol-field="action"><button class="button button-small wol-row-wake" type="button" data-wol-action="wake" aria-label="立即唤醒此静态分配设备">立即唤醒</button></td></tr></template>
-          <div id="wol-devices-empty-help" class="panel-foot">仅列出 LAN 1 已启用的静态分配。缺少可靠在线记录时显示“未知”。逐行唤醒无需保存，也不会改动手动输入。</div>
+          <div id="wol-devices-empty-help" class="panel-foot">仅列出主 LAN（lan）已启用的静态分配。缺少可靠在线记录时显示“未知”。逐行唤醒无需保存，也不会改动手动输入。</div>
         </article>
         <form id="wol-form" data-action="wol" aria-describedby="wol-capability-notice wol-mac-help wol-result">
           <article class="panel">
@@ -265,6 +382,66 @@
           </article>
           <div class="save-bar"><p id="wol-send-help">读取目标后才可发送。</p><button id="wol-send" class="button button-primary" type="submit" data-action="send-wol" disabled>发送唤醒包</button></div>
         </form>
+      </section>
+
+      <section id="view-vpn-frp" class="view" aria-label="FRP" hidden>
+        <div class="notice notice-warning">FRP 仅转发一个 TCP 端口。TLS 加密隧道流量，但客户端不验证服务端身份。请使用可信服务端，并为映射的内网服务单独配置身份验证和加密。</div>
+        <div class="tabs vpn-tabs" role="tablist" aria-label="FRP 角色" aria-orientation="horizontal">
+          <button id="vpn-frp-tab-server" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="vpn-frp-server" data-vpn-tab="server">服务端</button>
+          <button id="vpn-frp-tab-client" class="tab" type="button" role="tab" aria-selected="false" aria-controls="vpn-frp-client" data-vpn-tab="client" tabindex="-1">客户端</button>
+        </div>
+        <section id="vpn-frp-server" role="tabpanel" aria-labelledby="vpn-frp-tab-server"></section>
+        <section id="vpn-frp-client" role="tabpanel" aria-labelledby="vpn-frp-tab-client" hidden></section>
+      </section>
+
+      <section id="view-vpn-pptp" class="view" aria-label="PPTP" hidden>
+        <div class="notice notice-warning">PPTP 已过时，存在安全风险，请勿用于敏感数据。仅支持一个 PPP 对端的点对点通信，不设置默认路由，也不开放局域网访问。</div>
+        <div class="tabs vpn-tabs" role="tablist" aria-label="PPTP 角色" aria-orientation="horizontal">
+          <button id="vpn-pptp-tab-server" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="vpn-pptp-server" data-vpn-tab="server">服务端</button>
+          <button id="vpn-pptp-tab-client" class="tab" type="button" role="tab" aria-selected="false" aria-controls="vpn-pptp-client" data-vpn-tab="client" tabindex="-1">客户端</button>
+        </div>
+        <section id="vpn-pptp-server" role="tabpanel" aria-labelledby="vpn-pptp-tab-server"></section>
+        <section id="vpn-pptp-client" role="tabpanel" aria-labelledby="vpn-pptp-tab-client" hidden></section>
+      </section>
+
+      <section id="view-vpn-l2tp" class="view" aria-label="L2TP" hidden>
+        <div class="notice notice-warning">此处使用明文 L2TP，不加密流量，请仅在可信网络中使用。仅支持一个 PPP 对端的点对点通信，不设置默认路由，也不开放局域网访问。</div>
+        <div class="tabs vpn-tabs" role="tablist" aria-label="L2TP 角色" aria-orientation="horizontal">
+          <button id="vpn-l2tp-tab-server" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="vpn-l2tp-server" data-vpn-tab="server">服务端</button>
+          <button id="vpn-l2tp-tab-client" class="tab" type="button" role="tab" aria-selected="false" aria-controls="vpn-l2tp-client" data-vpn-tab="client" tabindex="-1">客户端</button>
+        </div>
+        <section id="vpn-l2tp-server" role="tabpanel" aria-labelledby="vpn-l2tp-tab-server"></section>
+        <section id="vpn-l2tp-client" role="tabpanel" aria-labelledby="vpn-l2tp-tab-client" hidden></section>
+      </section>
+
+      <section id="view-vpn-ikev2" class="view" aria-label="IKEv2/IPsec" hidden>
+        <div class="notice notice-info">使用预共享密钥（PSK）建立站点到站点的 IPsec 隧道。服务端仅支持从原 WAN 口入站。两端的标识、网段应互相对应，密钥必须一致。启用前请先停用 IPsec VPN（远程接入），两种模式不能同时启用。</div>
+        <div class="tabs vpn-tabs" role="tablist" aria-label="IKEv2/IPsec 角色" aria-orientation="horizontal">
+          <button id="vpn-ikev2-tab-server" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="vpn-ikev2-server" data-vpn-tab="server">服务端</button>
+          <button id="vpn-ikev2-tab-client" class="tab" type="button" role="tab" aria-selected="false" aria-controls="vpn-ikev2-client" data-vpn-tab="client" tabindex="-1">客户端</button>
+        </div>
+        <section id="vpn-ikev2-server" role="tabpanel" aria-labelledby="vpn-ikev2-tab-server"></section>
+        <section id="vpn-ikev2-client" role="tabpanel" aria-labelledby="vpn-ikev2-tab-client" hidden></section>
+      </section>
+
+      <section id="view-vpn-wireguard" class="view" aria-label="WireGuard" hidden>
+        <div class="notice notice-info">仅支持一个对端，不设置默认路由，也不开放局域网访问。请在两端分别用 <code>wg genkey</code> 生成私钥，用 <code>wg pubkey</code> 导出公钥，再手动填写本端私钥和对端公钥。只交换公钥，切勿共享私钥。</div>
+        <div class="tabs vpn-tabs" role="tablist" aria-label="WireGuard 角色" aria-orientation="horizontal">
+          <button id="vpn-wireguard-tab-server" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="vpn-wireguard-server" data-vpn-tab="server">服务端</button>
+          <button id="vpn-wireguard-tab-client" class="tab" type="button" role="tab" aria-selected="false" aria-controls="vpn-wireguard-client" data-vpn-tab="client" tabindex="-1">客户端</button>
+        </div>
+        <section id="vpn-wireguard-server" role="tabpanel" aria-labelledby="vpn-wireguard-tab-server"></section>
+        <section id="vpn-wireguard-client" role="tabpanel" aria-labelledby="vpn-wireguard-tab-client" hidden></section>
+      </section>
+
+      <section id="view-vpn-ipsec" class="view" aria-label="IPsec VPN" hidden>
+        <div class="notice notice-info">使用 IKEv2 和预共享密钥（PSK）远程接入指定网段。服务端仅支持从原 WAN 口入站，为客户端分配固定虚拟地址。启用前请先停用 IKEv2/IPsec（站点到站点），两种模式不能同时启用。</div>
+        <div class="tabs vpn-tabs" role="tablist" aria-label="IPsec VPN 角色" aria-orientation="horizontal">
+          <button id="vpn-ipsec-tab-server" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="vpn-ipsec-server" data-vpn-tab="server">服务端</button>
+          <button id="vpn-ipsec-tab-client" class="tab" type="button" role="tab" aria-selected="false" aria-controls="vpn-ipsec-client" data-vpn-tab="client" tabindex="-1">客户端</button>
+        </div>
+        <section id="vpn-ipsec-server" role="tabpanel" aria-labelledby="vpn-ipsec-tab-server"></section>
+        <section id="vpn-ipsec-client" role="tabpanel" aria-labelledby="vpn-ipsec-tab-client" hidden></section>
       </section>
 
       <section id="view-dns" class="view" aria-label="DNS 加速" hidden>
@@ -277,14 +454,16 @@
           <section id="dns-panel-settings" role="tabpanel" aria-labelledby="dns-tab-settings" data-dns-panel="settings">
           <article class="panel">
             <div class="panel-heading"><h2>DNS 服务</h2><span class="panel-kicker">DNS ACCELERATION</span></div>
-            <div class="form-row"><label for="dns-enabled">DNS 加速</label><div class="field-control"><label class="check-line"><input id="dns-enabled" type="checkbox">启用自定义上游 DNS</label></div><p class="field-help">关闭后使用路由器内置 DNS。更改后请点击“保存 DNS 设置”。</p></div>
+            <div class="inset-note" role="status"><p><strong>查询出口：</strong><span id="dns-routing">尚未读取线路策略。</span></p><p id="dns-routing-help"></p></div>
+            <div id="dns-routing-warning" class="notice notice-warning" role="status" hidden></div>
+            <div class="form-row"><label for="dns-enabled">DNS 加速</label><div class="field-control"><label class="check-line"><input id="dns-enabled" type="checkbox">启用自定义上游 DNS</label></div><p class="field-help">关闭后，内置 DNS 使用网络接口提供的上游。更改后请点击“保存 DNS 设置”。</p></div>
             <div id="dns-primary-row" class="form-row"><label id="dns-primary-label" for="dns-primary">首选DNS</label><div class="field-control"><input id="dns-primary" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5"></div><p id="dns-primary-help" class="field-help">UDP / 多上游 / 代理模式填写 IPv4 或 IPv6；DoH 模式填写 HTTPS 地址。</p></div>
             <div id="dns-secondary-row" class="form-row"><label id="dns-secondary-label" for="dns-secondary">备用DNS</label><div class="field-control"><input id="dns-secondary" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-secondary-help" class="field-help">可留空；必须与首选DNS不同。</p></div>
             <div id="dns-upstream-3-row" class="form-row" hidden><label id="dns-upstream-3-label" for="dns-upstream-3">上游DNS3</label><div class="field-control"><input id="dns-upstream-3" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-upstream-3-help" class="field-help">仅多上游 / DoH 模式；留空不提交。</p></div>
             <div id="dns-upstream-4-row" class="form-row" hidden><label id="dns-upstream-4-label" for="dns-upstream-4">上游DNS4</label><div class="field-control"><input id="dns-upstream-4" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-upstream-4-help" class="field-help">仅多上游 / DoH 模式；留空不提交。</p></div>
             <div class="form-row"><label for="dns-block-aaaa">AAAA 过滤</label><div class="field-control"><label class="check-line"><input id="dns-block-aaaa" type="checkbox" aria-describedby="dns-block-aaaa-help">过滤 IPv6 地址结果</label></div><p id="dns-block-aaaa-help" class="field-help">开启后，DNS 查询不再返回 IPv6 地址，IPv6 网络仍可使用。</p></div>
             <div class="form-row"><label for="dns-dualstack">IPv4/IPv6 双栈优选</label><div class="field-control"><label class="check-line"><input id="dns-dualstack" type="checkbox" aria-describedby="dns-dualstack-help">比较 IPv4 和 IPv6 地址的连通速度</label></div><p id="dns-dualstack-help" class="field-help">仅适用于 SmartDNS。开启 AAAA 过滤后暂停优选，保留原设置。</p></div>
-            <div class="form-row"><label for="dns-intercept">局域网强制 DNS</label><div class="field-control"><label class="check-line"><input id="dns-intercept" type="checkbox" aria-describedby="dns-intercept-help">按当前 SmartDNS 模式统一解析</label></div><p id="dns-intercept-help" class="field-help">仅在 SmartDNS 模式下，接管从 LAN 1 或独立 LAN 2 经路由器发往其他 DNS 服务器的普通查询（TCP/UDP 53）。同网段直连、其他端口和 DoH、DoT 不受影响。关闭后，设备可使用自行指定的 DNS。</p></div>
+            <div class="form-row"><label for="dns-intercept">局域网强制 DNS</label><div class="field-control"><label class="check-line"><input id="dns-intercept" type="checkbox" aria-describedby="dns-intercept-help">按当前 SmartDNS 模式统一解析</label></div><p id="dns-intercept-help" class="field-help">仅在 SmartDNS 模式下，接管从局域网经路由器发往其他 DNS 服务器的普通查询（TCP/UDP 53）。改作 WAN2 的端口、同网段直连、其他端口和 DoH、DoT 不受影响。关闭后，设备可使用自行指定的 DNS。</p></div>
             <div class="form-row"><label for="dns-mode">解析模式</label><div class="field-control"><select id="dns-mode"><option value="udp">内置 DNS（dnsmasq / UDP）</option><option value="multi">SmartDNS · 多上游</option><option value="doh">SmartDNS · HTTPS 加密查询（DoH）</option><option value="proxy">SmartDNS · 经代理查询</option></select></div><p class="field-help">选择路由器向上游 DNS 发出查询的方式。</p></div>
             <div id="dns-mode-help" class="inset-note">尚未读取解析模式。</div>
             <div id="dns-force-proxy-row" class="form-row"><label for="dns-force-proxy">上游经代理查询</label><div class="field-control"><label class="check-line"><input id="dns-force-proxy" type="checkbox">让 SmartDNS 通过已有代理连接上游</label></div><p class="field-help">需预先配置 SmartDNS 上游代理。DoH 模式可选，代理模式必须开启。</p></div>
@@ -343,18 +522,17 @@
         <div id="ddns-unavailable" class="notice notice-warning" hidden>尚未读取动态 DNS 设置。</div>
         <form id="ddns-form" data-config="ddns">
           <article class="panel">
-            <div class="panel-heading"><h2>动态 DNS</h2><div class="ddns-toolbar"><button id="ddns-add" class="button button-small" type="button" disabled>添加</button><button id="ddns-import" class="button button-small" type="button" disabled>导入</button><button id="ddns-export" class="button button-small" type="button" disabled>导出</button><input id="ddns-import-file" type="file" accept="application/json,.json" hidden></div></div>
+            <div class="panel-heading"><h2>动态 DNS</h2><button id="ddns-add" class="button button-small" type="button" disabled>+添加DDNS</button></div>
             <div class="ddns-capabilities"><strong>设备服务商能力</strong><ul id="ddns-providers"><li>Cloudflare：尚未读取设备能力</li><li>3322：尚未读取设备能力</li><li>花生壳：尚未读取设备能力</li><li>DNSPod：尚未读取设备能力</li><li>阿里云：尚未读取设备能力</li><li>自定义：尚未读取设备能力</li></ul></div>
-              <div class="table-scroll" tabindex="0" role="region" aria-label="动态 DNS 表格滚动区域"><table class="data-table ddns-table" aria-label="动态 DNS 条目"><thead><tr><th scope="col">选择</th><th scope="col">序号</th><th scope="col">名称</th><th scope="col">服务商</th><th scope="col">域名</th><th scope="col">记录类型</th><th scope="col">地址来源接口</th><th scope="col">MAC 地址</th><th scope="col">更新结果</th><th scope="col">操作</th></tr></thead><tbody id="ddns-body"><tr><td colspan="10" class="table-empty">尚未读取动态 DNS 条目</td></tr></tbody></table></div>
-              <div id="ddns-selection-help" class="panel-foot">未勾选时导出当前列表，勾选后只导出所选条目。文件不含设备 ID、账户、密码、Token 或自定义更新网址。导入的条目默认停用，需补齐信息后保存。</div>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="动态 DNS 表格滚动区域"><table class="data-table ddns-table" aria-label="动态 DNS 条目"><thead><tr><th scope="col">序号</th><th scope="col">名称</th><th scope="col">服务商</th><th scope="col">域名</th><th scope="col">记录类型</th><th scope="col">地址来源接口</th><th scope="col">MAC 地址</th><th scope="col">更新结果</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="ddns-body"><tr><td colspan="9" class="table-empty">尚未读取动态 DNS 条目</td></tr></tbody></table></div>
           </article>
           <article id="ddns-editor" class="panel ddns-editor" hidden></article>
-          <div class="save-bar"><p data-demo-text="本地演示：更改仅保存在本页内存，不会更新域名。">新增或编辑后请点击“保存”。对已保存的条目，表格中的启用、停用和确认删除会立即提交。保存成功后，请到服务商处核对域名记录。</p><button id="ddns-save" class="button button-primary" type="submit" disabled>保存</button></div>
+          <div class="save-bar"><p data-demo-text="本地演示：更改仅保存在本页内存，不会更新域名。">新增或编辑后请保存，并到服务商处核对域名记录。已保存条目的启停和确认删除会立即提交。停用多 WAN 前，请改绑或删除所有选用 WAN2 的条目，包括已停用的条目。</p><button id="ddns-save" class="button button-primary" type="submit" disabled>保存</button></div>
         </form>
       </section>
 
       <section id="view-vlan" class="view" aria-label="端口VLAN" hidden>
-        <div class="notice notice-warning">更改端口 VLAN 可能中断上网或管理连接。LAN 1 必须保持启用；如要合并、停用或更改独立 LAN 2 的网段，请先停用其 DHCP 服务。</div>
+        <div id="vlan-notice" class="notice notice-warning">更改端口 VLAN 可能中断上网或管理连接。LAN 1 必须保持启用；如要合并、停用或更改独立 LAN 2 的网段，请先停用其 DHCP 服务。</div>
         <form id="vlan-form" data-config="vlan">
           <div id="vlan-port-tabs" class="tabs" role="tablist" aria-label="物理端口"></div>
           <div id="vlan-ports" role="group" aria-label="端口 VLAN 设置"></div>
@@ -363,17 +541,17 @@
       </section>
 
       <section id="view-ipv6" class="view" aria-label="IPv6设置" hidden>
-        <div class="notice notice-info">WAN 和 LAN 的 IPv6 可分别启停。能否获取 IPv6 地址和前缀取决于上游网络；此页保留防火墙默认策略。</div>
+        <div class="notice notice-info">启用多 WAN 后，两条线路可同时建立 IPv6 上联。LAN 只使用所选线路的委派前缀；IPv6 不自动切换或均衡。</div>
         <form id="ipv6-form" data-config="ipv6">
           <div id="ipv6-config-tabs" class="tabs" role="tablist" aria-label="IPv6 配置区域" aria-orientation="horizontal">
             <button id="ipv6-tab-wan" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="ipv6-wan-panel" data-ipv6-tab="wan">WAN IPv6</button>
+            <button id="ipv6-tab-wan2" class="tab" type="button" role="tab" aria-selected="false" aria-controls="ipv6-wan2-panel" data-ipv6-tab="wan2" tabindex="-1" hidden>WAN2 IPv6</button>
             <button id="ipv6-tab-lan" class="tab" type="button" role="tab" aria-selected="false" aria-controls="ipv6-lan-panel" data-ipv6-tab="lan" tabindex="-1">LAN IPv6/RA</button>
           </div>
           <section id="ipv6-wan-panel" class="panel" role="tabpanel" aria-labelledby="ipv6-tab-wan">
             <div class="panel-heading"><h2>WAN IPv6</h2><span class="panel-kicker">WAN6</span></div>
             <div class="form-row"><label for="ipv6-wan-enabled">WAN IPv6</label><div class="field-control"><label class="check-line"><input id="ipv6-wan-enabled" type="checkbox">启用 WAN IPv6</label></div><p class="field-help">关闭上游 IPv6 后，LAN 的设置仍由另一栏控制。</p></div>
-            <div class="inset-note">保存时一并提交 WAN 与 LAN 设置。</div>
-            <div class="form-row"><label for="ipv6-wan-interface">逻辑接口</label><div class="field-control"><input id="ipv6-wan-interface" type="text" maxlength="15" autocomplete="off" spellcheck="false"></div><p class="field-help">本机只支持已有的 wan6，请保留此值。</p></div>
+            <div class="form-row"><label for="ipv6-wan-interface">逻辑接口</label><div class="field-control"><input id="ipv6-wan-interface" type="text" readonly maxlength="15" autocomplete="off" spellcheck="false"></div><p class="field-help">WAN1 的 IPv6 接口固定为 wan6。</p></div>
             <div class="form-row"><label for="ipv6-wan-mode">获取方式</label><div class="field-control"><select id="ipv6-wan-mode"><option value="dhcpv6">自动获取（DHCPv6）</option><option value="relay">IPv6 中继</option><option value="static">固定 IPv6</option></select></div><p class="field-help">通常使用 DHCPv6；上游提供固定参数时选固定 IPv6。两侧都启用时，中继需在 WAN 和 LAN 同时选择。</p></div>
             <div class="form-row"><label for="ipv6-wan-prefix">委派前缀长度</label><div class="field-control"><select id="ipv6-wan-prefix"><option value="auto">自动</option><option value="60">/60</option><option value="62">/62</option><option value="64">/64</option></select></div><p class="field-help">默认自动；仅在上游明确要求时指定长度。实际分配由上游决定。</p></div>
             <div class="form-row"><label for="ipv6-wan-duid">DHCPv6 标识</label><div class="field-control"><select id="ipv6-wan-duid"><option value="default">系统默认</option><option value="random">随机生成</option></select></div><p class="field-help">系统默认不设置自定义标识。选择随机后，保存时会重新生成，可能使上游重新分配地址或前缀。</p></div>
@@ -382,15 +560,28 @@
             <div class="form-row ipv6-wan-static"><label for="ipv6-wan-gateway">网关</label><div class="field-control"><input id="ipv6-wan-gateway" type="text" maxlength="39" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p class="field-help">可填写全局或链路本地 IPv6 网关；清空会取消固定网关。</p></div>
             <div class="form-row"><label for="ipv6-wan-dns">WAN DNS 服务器</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="ipv6-wan-dns" type="text" maxlength="45" autocomplete="off" spellcheck="false" placeholder="例如 2001:4860:4860::8888" aria-describedby="ipv6-wan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加 WAN DNS 地址" title="添加 WAN DNS 地址">+</button></div></div><p id="ipv6-wan-dns-help" class="field-help">每行一个 IPv6 地址，最多 4 个。仅用于 WAN 接口，SmartDNS 上游请在“DNS 加速”中设置。</p></div>
           </section>
+          <section id="ipv6-wan2-panel" class="panel" role="tabpanel" aria-labelledby="ipv6-tab-wan2" hidden>
+            <div class="panel-heading"><h2>WAN2 IPv6</h2><span class="panel-kicker">WAN2V6</span></div>
+            <div class="form-row"><label for="ipv6-wan2-enabled">WAN2 IPv6</label><div class="field-control"><label class="check-line"><input id="ipv6-wan2-enabled" type="checkbox">启用 WAN2 IPv6</label></div><p class="field-help">可与 WAN IPv6 同时启用。LAN 绑定在 LAN IPv6/RA 标签内设置。</p></div>
+            <div class="form-row"><label for="ipv6-wan2-interface">逻辑接口</label><div class="field-control"><input id="ipv6-wan2-interface" type="text" value="wan2v6" readonly></div><p class="field-help">WAN2 的固定逻辑接口为 wan2v6。</p></div>
+            <div class="form-row"><label for="ipv6-wan2-mode">获取方式</label><div class="field-control"><select id="ipv6-wan2-mode"><option value="dhcpv6">自动获取（DHCPv6）</option><option value="relay">IPv6 中继</option><option value="static">固定 IPv6</option></select></div><p class="field-help">一条线路可以作为 LAN 中继上游。选择中继时，LAN 须绑定该线路并选择中继。</p></div>
+            <div class="form-row"><label for="ipv6-wan2-prefix">委派前缀长度</label><div class="field-control"><select id="ipv6-wan2-prefix"><option value="auto">自动</option><option value="60">/60</option><option value="62">/62</option><option value="64">/64</option></select></div><p class="field-help">默认自动；实际分配由 WAN2 上游决定。</p></div>
+            <div class="form-row"><label for="ipv6-wan2-duid">DHCPv6 标识</label><div class="field-control"><select id="ipv6-wan2-duid"><option value="default">系统默认</option><option value="random">随机生成</option></select></div><p class="field-help">选择随机后，保存时可能使上游重新分配地址或前缀。</p></div>
+            <div class="form-row ipv6-wan2-static" hidden><label for="ipv6-wan2-ipaddr">静态 IPv6 地址</label><div class="field-control"><input id="ipv6-wan2-ipaddr" type="text" maxlength="39" autocomplete="off" spellcheck="false" placeholder="例如 2001:db8:1234:5678:9abc:def0:1234:5678"></div><p class="field-help">必填，输入单播 IPv6 地址；前缀长度单独填写。</p></div>
+            <div class="form-row ipv6-wan2-static" hidden><label for="ipv6-wan2-prefixlen">前缀长度</label><div class="field-control"><input id="ipv6-wan2-prefixlen" type="number" min="1" max="128" step="1"></div><p class="field-help">必填，输入 1–128 的整数。</p></div>
+            <div class="form-row ipv6-wan2-static" hidden><label for="ipv6-wan2-gateway">网关</label><div class="field-control"><input id="ipv6-wan2-gateway" type="text" maxlength="39" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p class="field-help">可填写全局或链路本地 IPv6 网关。</p></div>
+            <div class="form-row"><label for="ipv6-wan2-dns">WAN2 DNS 服务器</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="ipv6-wan2-dns" type="text" maxlength="45" autocomplete="off" spellcheck="false" placeholder="例如 2001:4860:4860::8844" aria-describedby="ipv6-wan2-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加 WAN2 DNS 地址" title="添加 WAN2 DNS 地址">+</button></div></div><p id="ipv6-wan2-dns-help" class="field-help">每行一个 IPv6 地址，最多 4 个。目前仅保存地址；WAN2 专用 DNS 尚未启用。</p></div>
+          </section>
           <section id="ipv6-lan-panel" class="panel" role="tabpanel" aria-labelledby="ipv6-tab-lan" hidden>
             <div class="panel-heading"><h2>LAN IPv6/RA</h2><span class="panel-kicker">LAN</span></div>
             <div id="ipv6-static-pd-unavailable" class="notice notice-info">当前不支持为单个客户端固定分配 DHCPv6 委派前缀。</div>
             <div class="form-row"><label for="ipv6-lan-enabled">LAN IPv6</label><div class="field-control"><label class="check-line"><input id="ipv6-lan-enabled" type="checkbox">启用 LAN IPv6</label></div><p class="field-help">关闭后停止本接口的 IPv6 地址分配、RA 通告和 NDP 中继。</p></div>
             <div class="inset-note">停用后，客户端可能暂时保留已获取的地址。WAN IPv6 设置不受影响。</div>
+            <div id="ipv6-lan-uplink-row" class="form-row" hidden><label for="ipv6-lan-uplink">绑定线路</label><div class="field-control"><select id="ipv6-lan-uplink" disabled><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></div><p class="field-help">选择 LAN 使用哪条 IPv6 线路。换线后客户端地址可能变化。</p></div>
             <div class="form-row"><label for="ipv6-lan-mode">地址分配模式</label><div class="field-control"><select id="ipv6-lan-mode"><option value="stateful">DHCPv6 分配</option><option value="stateless">SLAAC 自动配置</option><option value="both">DHCPv6 + SLAAC</option></select></div><p class="field-help">DHCPv6 由路由器分配地址；SLAAC 由客户端根据 RA 通告生成地址。中继模式转发上游请求。</p></div>
             <div class="form-row"><label for="ipv6-lan-type">前缀来源</label><div class="field-control"><select id="ipv6-lan-type"><option value="auto">使用委派前缀</option><option value="static">固定 LAN 前缀</option><option value="relay">IPv6 中继</option></select></div><p class="field-help">固定前缀需填写地址和长度；中继需启用 WAN 中继，并绑定 RA 通告接口。</p></div>
-            <div class="form-row"><label for="ipv6-lan-interface">逻辑接口</label><div class="field-control"><input id="ipv6-lan-interface" type="text" maxlength="15" autocomplete="off" spellcheck="false"></div><p class="field-help">本机只支持已有的 lan（LAN 1），请保留此值。</p></div>
-            <div class="form-row ipv6-lan-static"><label for="ipv6-lan-ipaddr">静态 LAN IPv6 地址</label><div class="field-control"><input id="ipv6-lan-ipaddr" type="text" maxlength="39" autocomplete="off" spellcheck="false" placeholder="例如 2001:db8:8::1"></div><p class="field-help">仅固定 LAN 前缀时必填。输入单播 IPv6 地址，不附加前缀长度。</p></div>
+            <div class="form-row"><label for="ipv6-lan-interface">逻辑接口</label><div class="field-control"><input id="ipv6-lan-interface" type="text" readonly maxlength="15" autocomplete="off" spellcheck="false"></div><p class="field-help">本机仅支持主 LAN（lan）。</p></div>
+            <div class="form-row ipv6-lan-static"><label for="ipv6-lan-ipaddr">静态 LAN IPv6 地址</label><div class="field-control"><input id="ipv6-lan-ipaddr" type="text" maxlength="39" autocomplete="off" spellcheck="false" placeholder="例如 2001:db8:8::1"></div><p class="field-help">固定前缀时填写单播地址，不附加长度。ULA 仅供内网使用；公网转发需所选线路可路由的全球单播前缀。</p></div>
             <div class="form-row"><label for="ipv6-lan-prefix">前缀长度</label><div class="field-control"><select id="ipv6-lan-prefix"><option value="auto">自动</option><option value="60">/60</option><option value="62">/62</option><option value="64">/64</option></select></div><p class="field-help">自动沿用现有分配长度，未设置时用 /64。固定前缀须选 /60、/62 或 /64；中继不使用此值。</p></div>
             <div class="form-row"><label for="ipv6-lan-ra-bind">RA 绑定接口</label><div class="field-control"><input id="ipv6-lan-ra-bind" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p class="field-help">填写 lan 启用路由器通告；留空关闭通告。使用中继时必须填写 lan。</p></div>
             <div class="form-row"><label for="ipv6-lan-dns">LAN 通告 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="ipv6-lan-dns" type="text" maxlength="45" autocomplete="off" spellcheck="false" placeholder="例如 2001:4860:4860::8888" aria-describedby="ipv6-lan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加 LAN 通告 DNS 地址" title="添加 LAN 通告 DNS 地址">+</button></div></div><p id="ipv6-lan-dns-help" class="field-help">每行一个 IPv6 地址，最多 4 个。中继模式只能替换上级通告中已有的 DNS 地址，数量受上级限制。</p></div>
@@ -418,7 +609,7 @@
 
       <section id="view-static-routes" class="view" aria-label="静态路由" hidden>
         <form id="routes-form" data-config="routes">
-          <article class="panel"><div class="panel-heading"><h2>静态路由</h2><button id="add-route" class="button button-small" type="button">＋ 添加路由</button></div><div id="routes-editor" aria-describedby="routes-editor-help"></div><div id="routes-editor-help" class="panel-foot">最多 32 条。目标地址填网段起始地址。IPv4 掩码如 255.255.255.0，IPv6 前缀长度填 0–128。必须选择接口，直连网段可留空网关。优先级留空按 0 处理，同一网段通常优先使用数值较小的路由。</div></article>
+          <article class="panel"><div class="panel-heading"><h2>静态路由</h2><button id="add-route" class="button button-small" type="button">＋ 添加路由</button></div><div id="routes-editor" aria-describedby="routes-editor-help"></div><div id="routes-editor-help" class="panel-foot">最多 32 条。目标地址填网段起始地址。IPv4 掩码如 255.255.255.0，IPv6 前缀长度填 0–128。必须选择接口，直连网段可留空网关。优先级留空按 0 处理，同一网段通常优先使用数值较小的路由。双 WAN 启用后，WAN 2 仅支持 IPv4，IPv4 默认路由由双 WAN 管理。关闭双 WAN 前，请删除所有使用 WAN 2 的路由或改用其他接口，包括已停用的条目。</div></article>
           <div class="save-bar"><p data-demo-text="本地演示：静态路由只保存在本页内存，不会改变设备。">更改路由可能中断连接。新增或编辑后请保存。启停或确认删除已保存的路由会立即提交，请先保存其他修改。</p><button class="button button-primary" type="submit">保存</button></div>
         </form>
       </section>
@@ -434,15 +625,15 @@
             <div class="panel-heading"><div class="panel-title-with-note"><h2>DHCP服务器</h2><span class="panel-note">LAN</span></div><button id="add-dhcp-server" class="button button-small" type="button">＋ 添加服务</button></div>
             <div id="dhcp-server-tabs" class="tabs" role="tablist" aria-label="DHCP 服务实例"></div>
             <div id="dhcp-servers"></div>
-            <div class="panel-foot">每个接口只能设置一个地址池。LAN 1 服务必须保留，可停用。新建服务默认停用、起始偏移 1、地址数 1、租期 12 小时。</div>
+            <div class="panel-foot">每个接口只能设置一个地址池。主 LAN（lan）的服务必须保留，可停用。新建服务默认停用、起始偏移 1、地址数 1、租期 12 小时。</div>
           </article>
-          <div class="save-bar"><p data-demo-text="本地演示：仅保存到本页内存，不会改变设备 DHCP 配置。">保存后立即应用。接口地址或掩码改变后，客户端可能需要重新获取地址；改动 LAN 1 地址后请使用新的 HTTPS 管理地址。</p><button class="button button-primary" type="submit">保存</button></div>
+          <div class="save-bar"><p data-demo-text="本地演示：仅保存到本页内存，不会改变设备 DHCP 配置。">保存后立即应用。接口地址或掩码改变后，客户端可能需要重新获取地址；改动主 LAN 地址后请使用新的 HTTPS 管理地址。</p><button class="button button-primary" type="submit">保存</button></div>
         </form>
       </section>
 
       <section id="view-dhcp-static" class="view" aria-label="DHCP静态分配" hidden>
         <form id="dhcp-static-form" data-config="dhcp">
-           <article class="panel"><div class="panel-heading"><h2>静态租约</h2><button id="add-lease" class="button button-small" type="button">＋ 添加租约</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 静态租约表格滚动区域"><table class="data-table lease-table dhcp-static-lease-table"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">IPv4 地址</th><th scope="col">子网掩码</th><th scope="col">首选 DNS</th><th scope="col">备选 DNS</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="leases-body"><tr class="lease-empty"><td colspan="7" class="table-empty">尚无静态租约。点击“添加租约”为设备固定地址。</td></tr></tbody></table></div><div class="panel-foot">LAN 1 最多可设 64 条。掩码留空沿用 LAN 1；自定义掩码不能扩大网段，并须包含固定地址、接口地址和网关。首选和备选 DNS 各填一个 IPv4，先填首选；两栏留空使用路由器 DNS。</div></article>
+           <article class="panel"><div class="panel-heading"><h2>静态租约</h2><button id="add-lease" class="button button-small" type="button">＋ 添加租约</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 静态租约表格滚动区域"><table class="data-table lease-table dhcp-static-lease-table"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">IPv4 地址</th><th scope="col">子网掩码</th><th scope="col">首选 DNS</th><th scope="col">备选 DNS</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="leases-body"><tr class="lease-empty"><td colspan="7" class="table-empty">尚无静态租约。点击“添加租约”为设备固定地址。</td></tr></tbody></table></div><div class="panel-foot">主 LAN（lan）最多可设 64 条。掩码留空沿用主 LAN 的掩码；自定义掩码不能扩大网段，并须包含固定地址、接口地址和网关。首选和备选 DNS 各填一个 IPv4，先填首选；两栏留空使用路由器 DNS。</div></article>
           <div class="save-bar"><p data-demo-text="本地演示：静态租约只保存在本页内存，不会改变设备客户端租约。">新增和编辑点击“保存”后应用。启用或停用已保存条目立即提交；删除须确认。客户端可能需要续租。</p><button class="button button-primary" type="submit">保存</button></div>
         </form>
       </section>
@@ -459,11 +650,11 @@
             </div>
             <section id="dhcp-blacklist-ipv4-panel" class="blacklist-section" role="tabpanel" aria-labelledby="dhcp-blacklist-tab-ipv4" aria-describedby="dhcp-blacklist-scope">
               <div class="blacklist-heading"><strong>IPv4 DHCP</strong><button id="add-blacklist-ipv4" class="button button-small" type="button" aria-label="添加 IPv4 DHCP黑名单 MAC 地址">＋ 添加 MAC</button></div>
-                <div class="table-scroll" tabindex="0" role="region" aria-label="IPv4 DHCP 黑名单表格滚动区域"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv4 DHCP黑名单"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv4-body"><tr class="blacklist-empty"><td colspan="3" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
+                <div class="table-scroll" tabindex="0" role="region" aria-label="IPv4 DHCP 黑名单表格滚动区域"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv4 DHCP黑名单"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">时间分组</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv4-body"><tr class="blacklist-empty"><td colspan="4" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
             </section>
             <section id="dhcp-blacklist-ipv6-panel" class="blacklist-section" role="tabpanel" aria-labelledby="dhcp-blacklist-tab-ipv6" aria-describedby="dhcp-blacklist-scope" hidden>
               <div class="blacklist-heading"><strong>IPv6 DHCPv6</strong><button id="add-blacklist-ipv6" class="button button-small" type="button" aria-label="添加 IPv6 DHCPv6 黑名单 MAC 地址">＋ 添加 MAC</button></div>
-                <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 DHCPv6 黑名单表格滚动区域"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv6 DHCPv6 黑名单"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv6-body"><tr class="blacklist-empty"><td colspan="3" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
+                <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 DHCPv6 黑名单表格滚动区域"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv6 DHCPv6 黑名单"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">时间分组</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv6-body"><tr class="blacklist-empty"><td colspan="4" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
             </section>
           </article>
           <div class="save-bar"><p id="dhcp-blacklist-save-help" data-demo-text="本地演示：仅保存本页内存中的两组 MAC 黑名单，不会改变真实设备或客户端；本地保存结果核对也仅在本页模拟。">两组各最多 64 条。新增和编辑随“保存”提交；启用或停用已保存规则立即提交，删除须确认。</p><button id="dhcp-blacklist-save" class="button button-primary" type="submit">保存</button></div>
@@ -477,41 +668,312 @@
           <article class="panel">
             <div class="panel-heading"><div class="panel-title-with-note"><h2>DHCP客户端</h2><span id="dhcp-clients-count" class="count-badge">—</span></div><span class="panel-note" data-demo-text="本页内存样例 · 非设备状态">加入立即提交 · 移除需确认</span></div>
             <div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 客户端表格滚动区域"><table class="data-table dhcp-clients-table" aria-label="DHCP客户端"><thead><tr><th scope="col">分配类型</th><th scope="col">设备名称</th><th scope="col">IPv4 地址</th><th scope="col">MAC 地址</th><th scope="col">剩余租期</th><th scope="col">接口</th><th scope="col" class="client-actions-column">操作</th></tr></thead><tbody id="dhcp-clients-body"><tr><td colspan="7" class="table-empty">尚未读取 DHCP 客户端数据</td></tr></tbody></table></div>
-            <div class="panel-foot">最多显示 256 条记录。静态分配仅适用于 LAN 1 的可用地址；快捷操作只更改所选条目。</div>
+            <div class="panel-foot">最多显示 256 条记录。静态分配仅适用于主 LAN（lan）的可用地址；快捷操作只更改所选条目。</div>
           </article>
         </form>
       </section>
 
       <section id="view-firewall" class="view" aria-label="防火墙与加速" hidden>
+        <div id="flow-multiwan" class="notice notice-warning" hidden>受管多WAN 已启用，防火墙会暂停软硬件转发加速。下面的开关保留为以后可加速时使用的设置。</div>
+        <p class="inset-note">主 LAN 的 IPv6 出口保护、启用中的 MAC 访问规则或 IPsec 保护也可暂停加速。此页显示已保存的加速开关，无法核实当前加速状态。</p>
         <article class="panel"><div class="panel-heading"><h2>基本安全策略</h2><span class="read-only">只读</span></div><table class="detail-table"><tbody><tr><th scope="row">防火墙开机启用</th><td id="firewall-enabled">—</td></tr><tr><th scope="row">WAN 入站策略</th><td id="firewall-input" class="mono">—</td></tr><tr><th scope="row">WAN 转发策略</th><td id="firewall-forward" class="mono">—</td></tr></tbody></table><div class="panel-foot">开机设置不反映当前运行状态。入站指发给路由器的流量，转发指经路由器发往其他网络的流量。</div></article>
-        <div id="connection-limit-unavailable" class="notice notice-info">可在运行概览查看连接数上限，本页无法调整。</div>
         <form id="firewall-form" data-config="firewall"><article class="panel"><div class="panel-heading"><h2>转发加速</h2><span class="panel-note">转发性能</span></div><div class="form-row"><label for="flow-software">软件转发加速</label><div class="field-control"><label class="check-line"><input id="flow-software" type="checkbox">启用软件加速</label></div><p class="field-help">可减轻转发时的处理负担，可能影响流量统计或 QoS。</p></div><div class="form-row"><label for="flow-hardware">硬件转发加速</label><div class="field-control"><label class="check-line"><input id="flow-hardware" type="checkbox">启用硬件加速</label></div><p class="field-help">需设备驱动支持。关闭软件加速时会同时关闭硬件加速选项。</p></div><div class="inset-note">开启加速后，接口统计可能漏计部分流量。本页无法确认硬件加速是否正在运行。</div></article><div class="save-bar"><p>点击“保存”只更改加速设置，防火墙开机设置和 WAN 策略保持不变。</p><button class="button button-primary" type="submit">保存</button></div></form>
+      </section>
+
+      <section id="view-connection-limits" class="view" aria-label="连接数限制" hidden>
+        <form id="connection-limits-form" class="security-rules" data-config="connection.limits" aria-describedby="connection-limits-notice" novalidate>
+          <article class="panel">
+             <div class="panel-heading"><h2>连接数限制</h2><button id="connection-limits-add" class="button button-small" type="button" disabled>＋ 添加规则</button></div>
+             <div class="tabs" role="tablist" aria-label="连接数限制类型">
+               <button id="limit-tab-ipv4" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="connection-limits-panel" data-limit-tab="ipv4">IPv4 限制</button>
+               <button id="limit-tab-ipv6" class="tab" type="button" role="tab" aria-selected="false" aria-controls="connection-limits-panel" data-limit-tab="ipv6" tabindex="-1">IPv6 限制</button>
+               <button id="limit-tab-mac" class="tab" type="button" role="tab" aria-selected="false" aria-controls="connection-limits-panel" data-limit-tab="mac" tabindex="-1">MAC 限制</button>
+             </div>
+             <div id="connection-limits-panel" role="tabpanel" aria-labelledby="limit-tab-ipv4">
+            <div id="connection-limits-notice" class="notice notice-info" role="status">尚未读取连接数限制。</div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="连接数限制表格滚动区域">
+              <table class="data-table" aria-label="连接数限制"><thead><tr><th scope="col">名称</th><th scope="col">源地址</th><th scope="col">分组</th><th scope="col">TCP上限</th><th scope="col">UDP上限</th><th scope="col">出口</th><th scope="col">生效时间</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="connection-limits-body"><tr><td colspan="8" class="table-empty">尚未读取规则</td></tr></tbody></table>
+            </div>
+            <div class="panel-foot" id="connection-limits-hint">可直接在表格中修改 TCP 和 UDP 上限。请输入 0–4096 的整数，0 表示该协议不限。</div>
+            <div id="connection-limits-editor" class="nat-policy-editor" role="group" aria-labelledby="connection-limits-heading" hidden>
+              <div class="nat-policy-editor-heading"><h3 id="connection-limits-heading">添加连接数限制</h3><label class="check-line"><input id="connection-limits-enabled" type="checkbox" role="switch">启用规则</label></div>
+              <div class="nat-policy-editor-grid">
+                <label>名称<input id="connection-limits-name" type="text" maxlength="48" autocomplete="off"></label>
+                <label><span id="connection-limits-group-label">IP 分组</span><select id="connection-limits-group"></select></label>
+                <label>出口<select id="connection-limits-outlet" aria-describedby="connection-limits-outlet-help"><option value="all">全部</option><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></label>
+              </div>
+               <div class="nat-policy-editor-grid security-addresses"><label>源地址<textarea id="connection-limits-addresses" rows="1" spellcheck="false" aria-describedby="connection-limits-help"></textarea></label><p class="field-help" id="connection-limits-help"></p></div>
+              <fieldset id="connection-limits-schedule"><legend>生效时间</legend></fieldset>
+              <div class="nat-policy-editor-actions"><button id="connection-limits-stage" class="button button-small" type="button">加入列表</button><button id="connection-limits-cancel" class="button button-small" type="button">取消</button></div>
+            </div>
+            <div class="panel-foot">最多 8 条规则。可同时填写源地址和选择分组。每个源地址的 TCP 和 UDP 连接分别计数。只检查经路由器访问外网的新连接，防火墙重载后重新计数。</div>
+             <div class="panel-foot" id="connection-limits-outlet-help">三个标签合计最多 8 条规则。选“全部”时，同一规则内两条线路共用计数。IP 规则按实际源地址计数，MAC 规则按入口可见的 MAC 计数。指定 WAN2 的规则在对应出口不可用时保留，暂不生效。</div>
+             </div>
+          </article>
+          <div class="save-bar"><p data-demo-text="本地演示：规则只保存在本页内存。">新增或编辑后请保存。已保存的规则可直接启停，删除需确认。</p><button id="connection-limits-save" class="button button-primary" type="submit" disabled>保存</button></div>
+        </form>
+      </section>
+
+      <section id="view-mac-access" class="view" aria-label="MAC访问限制" hidden>
+        <form id="mac-access-form" class="security-rules" data-config="mac.access" aria-describedby="mac-access-notice" novalidate>
+          <article class="panel">
+            <div class="panel-heading"><h2>MAC访问限制</h2><button id="mac-access-add" class="button button-small" type="button" disabled>＋ 添加规则</button></div>
+            <div id="mac-access-notice" class="notice notice-info" role="status">尚未读取 MAC 访问限制。</div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="MAC 访问限制表格滚动区域">
+              <table class="data-table" aria-label="MAC访问限制"><thead><tr><th scope="col">名称</th><th scope="col">终端名称</th><th scope="col">MAC 地址</th><th scope="col">出口</th><th scope="col">生效时间</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="mac-access-body"><tr><td colspan="6" class="table-empty">尚未读取规则</td></tr></tbody></table>
+            </div>
+            <div id="mac-access-editor" class="nat-policy-editor" role="group" aria-labelledby="mac-access-heading" hidden>
+              <div class="nat-policy-editor-heading"><h3 id="mac-access-heading">添加 MAC 访问限制</h3><label class="check-line"><input id="mac-access-enabled" type="checkbox" role="switch">启用规则</label></div>
+              <div class="nat-policy-editor-grid">
+                <label>名称<input id="mac-access-name" type="text" maxlength="48" autocomplete="off"></label>
+                <label>终端名称<input id="mac-access-terminal" type="text" maxlength="64" placeholder="选填" autocomplete="off"></label>
+                <label>MAC 地址<textarea id="mac-access-mac" rows="3" spellcheck="false" placeholder="02:11:22:33:44:55" aria-describedby="mac-access-help"></textarea></label>
+                <label>出口<select id="mac-access-outlet" aria-describedby="mac-access-outlet-help"><option value="all">全部</option><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></label>
+              </div>
+              <p id="mac-access-help" class="field-help"></p>
+              <fieldset id="mac-access-schedule"><legend>生效时间</legend></fieldset>
+              <div class="nat-policy-editor-actions"><button id="mac-access-stage" class="button button-small" type="button">加入列表</button><button id="mac-access-cancel" class="button button-small" type="button">取消</button></div>
+            </div>
+            <div class="panel-foot">最多 32 条规则。限制指定终端经路由器访问外网，不影响同一局域网内的直接通信。更换 MAC 地址可能绕过限制。</div>
+            <div class="panel-foot" id="mac-access-outlet-help">“全部”涵盖 WAN1 和 WAN2。两条线路均按已核实的 IPv4 和 IPv6 出口执行。停用 WAN2 时，指定 WAN2 的规则保留，但暂不生效。</div>
+          </article>
+          <div class="save-bar"><p data-demo-text="本地演示：规则只保存在本页内存。">新增或编辑后请保存。已保存的规则可直接启停，删除需确认。</p><button id="mac-access-save" class="button button-primary" type="submit" disabled>保存</button></div>
+        </form>
       </section>
 
       <section id="view-nat" class="view" aria-label="NAT设置" hidden>
         <div id="nat-capability-notice" class="notice notice-info" role="status" aria-live="polite">NAT 配置能力尚未读取。</div>
-        <form id="nat-form" data-config="nat">
+        <form id="nat-policy-form" data-config="nat.policies" aria-describedby="nat-policy-notice" novalidate>
           <article id="nat-rules-panel" class="panel" data-nat-panel="rules">
-            <div class="panel-heading"><h2>NAT规则</h2><span class="read-only">当前不可用</span></div>
-            <div id="nat-policy-notice" class="notice notice-info">截图对应的通用策略目前不能由已核验 API 完整表达，当前不提供配置操作：fw4 的 NAT source zone 表示转换出口区而非入接口，且当前不支持截图所需的任意进/出接口、IP 列表/地址组/反向匹配及其组合；原生 redirect/DNAT 还要求明确转换目标。此处不提供假添加行或不完整编辑器。“过滤”属于 NAT 豁免语义，不等同于 DROP，也不能据此声称跳过 DNAT。</div>
+            <div class="panel-heading"><h2>NAT规则</h2><button id="nat-policy-add-rule" class="button button-small" type="button" disabled>＋ 添加规则</button></div>
+            <div id="nat-policy-notice" class="notice notice-info" role="status" aria-live="polite">NAT 规则配置尚未读取。</div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="NAT 规则表格滚动区域">
+              <table class="data-table nat-policy-table" aria-label="NAT 规则">
+                <thead><tr><th scope="col">名称</th><th scope="col">动作</th><th scope="col">进接口</th><th scope="col">出接口</th><th scope="col">源 IP</th><th scope="col">目的 IP</th><th scope="col">转换地址</th><th scope="col">时间分组</th><th scope="col" class="action-column">操作</th></tr></thead>
+                <tbody id="nat-policy-rules-body"><tr><td colspan="9" class="table-empty">尚未读取 NAT 规则</td></tr></tbody>
+              </table>
+            </div>
+            <div id="nat-policy-rule-editor" class="nat-policy-editor" role="group" aria-labelledby="nat-policy-rule-heading" hidden>
+              <div class="nat-policy-editor-heading"><h3 id="nat-policy-rule-heading">添加 NAT 规则</h3><label class="check-line"><input id="nat-policy-rule-enabled" type="checkbox">启用规则</label></div>
+              <div class="nat-policy-editor-grid">
+                <label>名称<input id="nat-policy-rule-name" type="text" maxlength="48" autocomplete="off"></label>
+                <label>动作<select id="nat-policy-rule-action"><option value="filter">过滤</option><option value="snat">源地址 NAT</option><option value="dnat">目的地址 NAT</option></select></label>
+                <label>进接口<select id="nat-policy-rule-ingress"></select></label>
+                <label id="nat-policy-rule-egress-field">出接口<select id="nat-policy-rule-egress"></select></label>
+                <label id="nat-policy-rule-translation-field"><span id="nat-policy-rule-translation-label">转换地址</span><input id="nat-policy-rule-translation" type="text" inputmode="decimal" maxlength="15" autocomplete="off"></label>
+                <label>时间分组<select id="nat-policy-rule-time-group"><option value="">全天</option></select></label>
+              </div>
+              <div class="nat-policy-editor-grid nat-policy-matches">
+                <fieldset><legend>源 IP</legend><label>IPv4 地址列表<textarea id="nat-policy-rule-source" rows="3" aria-describedby="nat-policy-list-help" placeholder="例如 192.168.8.0/24"></textarea></label><label>IP 分组<select id="nat-policy-rule-source-group"></select></label><label class="check-line"><input id="nat-policy-rule-source-invert" type="checkbox">反向匹配</label></fieldset>
+                <fieldset><legend>目的 IP</legend><label>IPv4 地址列表<textarea id="nat-policy-rule-destination" rows="3" aria-describedby="nat-policy-list-help" placeholder="例如 203.0.113.10"></textarea></label><label>IP 分组<select id="nat-policy-rule-destination-group"></select></label><label class="check-line"><input id="nat-policy-rule-destination-invert" type="checkbox">反向匹配</label></fieldset>
+              </div>
+              <p id="nat-policy-list-help" class="field-help">每个列表最多 16 个 IPv4 地址或 CIDR，可用换行、空格、逗号或分号分隔。列表与所选分组合并匹配；反向匹配至少需要一个地址。</p>
+              <p class="field-help">启用多 WAN 后可选择 WAN2。指定接口离线时，相关规则暂停匹配。出接口用于匹配实际转发路径，不会改变路由。</p>
+              <p id="nat-policy-rule-help" class="field-help"></p>
+              <div class="nat-policy-editor-actions"><button id="nat-policy-rule-stage" class="button button-small" type="button">加入列表</button><button id="nat-policy-rule-cancel" class="button button-small" type="button">取消</button></div>
+            </div>
+            <div class="panel-foot">最多 16 条 IPv4 规则。“过滤”豁免源地址转换。启停、编辑和删除需点击“保存”才会生效。<button class="table-edit-toggle" type="button" data-go="ip-groups">管理 IP 分组</button></div>
           </article>
+          <div id="nat-policy-save-bar" class="save-bar"><p data-demo-text="本地演示：NAT 规则仅保存在本页内存。">只保存 NAT 规则。引用的 IP 分组由分组管理维护。</p><button id="nat-policy-save" class="button button-primary" type="submit" disabled>保存</button></div>
+        </form>
+        <form id="nat-form" data-config="nat" hidden>
           <article id="nat-port-mapping-panel" class="panel" data-nat-panel="ports" hidden>
             <div class="panel-heading"><h2 id="nat-rules-heading">端口映射</h2><button id="nat-add-rule" class="button button-small" type="button">＋ 添加映射</button></div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="端口映射表格滚动区域"><table class="data-table nat-rule-table" aria-label="端口映射"><thead><tr><th scope="col">名称</th><th scope="col">协议</th><th scope="col">WAN 端口</th><th scope="col">LAN IPv4 地址</th><th scope="col">LAN 端口</th><th scope="col">回环</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="nat-rules-body"><tr><td colspan="7" class="table-empty">尚未读取端口映射</td></tr></tbody></table></div>
-            <div id="nat-rules-help" class="panel-foot">最多 32 条，将 WAN 的 IPv4 TCP/UDP 端口转发到内网主机。端口可填单个值或范围，如 8000-8010。开启回环后，内网设备可通过 WAN 地址访问映射。启停或确认删除已保存的映射会立即提交，请先保存其他修改。</div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="端口映射表格滚动区域"><table class="data-table nat-rule-table" aria-label="端口映射"><thead><tr id="nat-rule-head"><th scope="col">名称</th><th scope="col">协议</th><th scope="col">WAN 端口</th><th scope="col">LAN IPv4 地址</th><th scope="col">LAN 端口</th><th scope="col">回环</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="nat-rules-body"><tr><td colspan="7" class="table-empty">尚未读取端口映射</td></tr></tbody></table></div>
+            <div id="nat-rules-help" class="panel-foot">最多 32 条 IPv4 TCP/UDP 映射。默认从 WAN1（原 WAN）转发。启用多WAN 后，在单条映射的“进接口”中可选 WAN1 或 WAN2。端口可填单个值或范围，如 8000-8010。开启回环后，内网设备可通过所选外线的地址访问映射。启停或确认删除已保存的映射会立即提交，请先保存其他修改。</div>
           </article>
           <article id="nat-dmz-panel" class="panel" data-nat-panel="dmz" hidden>
-            <div class="panel-heading"><h2>DMZ主机</h2><span class="panel-note">WAN → LAN IPv4</span></div>
-            <div class="form-row"><label for="nat-dmz-enabled">DMZ状态</label><div class="field-control"><label class="check-line"><input id="nat-dmz-enabled" type="checkbox">启用 DMZ 转发</label></div><p class="field-help">将 WAN IPv4 TCP 与 UDP 端口转发到同一 LAN 主机；这是高风险暴露设置。</p></div>
-            <div class="form-row"><label for="nat-dmz-host">DMZ主机地址</label><div class="field-control"><input id="nat-dmz-host" type="text" inputmode="decimal" maxlength="15" autocomplete="off" placeholder="例如 192.168.8.20"></div><p class="field-help">必须是当前 LAN 子网内可用的 IPv4 主机地址，后端会再次校验。</p></div>
-            <div class="notice notice-warning">启用 DMZ 会将全部匹配的 WAN IPv4 TCP / UDP 端口暴露给指定主机；仅在了解风险并完成主机防护后使用。</div>
+            <div class="panel-heading"><h2>DMZ主机</h2><span class="panel-note">入站线路 → 主 LAN IPv4</span></div>
+            <div class="form-row"><label for="nat-dmz-enabled">WAN1 DMZ 状态</label><div class="field-control"><label class="check-line"><input id="nat-dmz-enabled" type="checkbox" disabled>启用 WAN1 DMZ 转发</label></div><p class="field-help">适用于 WAN1（原 WAN）上尚未被其他转发规则匹配的入站 IPv4 TCP/UDP 流量。</p></div>
+            <div class="form-row"><label for="nat-dmz-host">WAN1 DMZ 主机地址</label><div class="field-control"><input id="nat-dmz-host" type="text" inputmode="decimal" maxlength="15" autocomplete="off" placeholder="例如 192.168.8.20" disabled></div><p class="field-help">填写当前主 LAN 子网内可用的 IPv4 主机地址。设备保存时会核对该地址。</p></div>
+            <div id="nat-dmz-wan2-fields" role="group" aria-label="WAN2 DMZ 设置" hidden>
+              <div class="form-row"><label for="nat-dmz-wan2-enabled">WAN2 DMZ 状态</label><div class="field-control"><label class="check-line"><input id="nat-dmz-wan2-enabled" type="checkbox" disabled>启用 WAN2 DMZ 转发</label></div><p class="field-help">只影响 WAN2，已匹配的端口映射优先。两条线路的 DMZ 不随故障切换迁移。</p></div>
+              <div class="form-row"><label for="nat-dmz-wan2-host">WAN2 DMZ 主机地址</label><div class="field-control"><input id="nat-dmz-wan2-host" type="text" inputmode="decimal" maxlength="15" autocomplete="off" placeholder="例如 192.168.8.30" disabled></div><p class="field-help">可以与 WAN1 使用同一台主 LAN 主机。停用多WAN 前，须停用此 DMZ、清空主机地址并保存。</p></div>
+            </div>
+            <p id="nat-dmz-wan2-unavailable" class="panel-foot" role="status" hidden></p>
+            <div class="notice notice-warning">DMZ 会将该线路上匹配的入站 IPv4 TCP/UDP 端口暴露给指定主机。请先做好主机防护；只需开放少数端口时，可配置端口映射。同一线路上的 DMZ 与 VPN 服务端外网访问互斥。</div>
           </article>
-          <article id="nat-upnp-panel" class="panel" data-nat-panel="upnp" hidden>
-            <div class="panel-heading"><h2>UPnP</h2><span id="nat-upnp-state" class="read-only">不可用</span></div>
-            <div id="nat-upnp-settings-notice" class="notice notice-warning">设备明确报告 miniupnpd-nftables 未安装；UPnP 设置与映射列表不可用，未提供启用或运行状态控件。</div>
-            <div id="nat-upnp-status-notice" class="notice notice-info">运行状态未知 / 不可用；设备未提供 UPnP 服务运行证据。</div>
+            <div id="nat-save-bar" class="save-bar" hidden><p data-demo-text="本地演示：端口映射与 DMZ 仅保存在本页内存，不会写入设备。">新增或编辑后请点击“保存”。端口映射和 DMZ 会一并保存。</p><button id="nat-save" class="button button-primary" type="submit">保存</button></div>
+        </form>
+        <article id="nat-upnp-panel" class="panel" data-nat-panel="upnp" hidden>
+          <div class="panel-heading"><h2>UPNP状态</h2><button id="nat-upnp-cleanup" class="button button-small" type="button" aria-describedby="nat-upnp-cleanup-help" disabled>清理离线</button></div>
+          <dl class="upnp-line-status" aria-label="各线路 UPnP 状态">
+            <div><dt>WAN1（原 WAN）</dt><dd id="nat-upnp-state" class="read-only">尚未读取</dd></div>
+            <div><dt>WAN2</dt><dd id="nat-upnp-wan2-state" class="read-only">不支持 UPnP</dd></div>
+          </dl>
+          <div id="nat-upnp-status-notice" class="notice notice-info">尚未读取 UPnP 运行状态。</div>
+          <p id="nat-upnp-cleanup-help" class="panel-foot" data-demo-text="演示只移除已标为离线的映射。状态未知的映射会保留。样例没有创建时间时显示「未知」。">清理只移除主 LAN 内核邻居记录明确标为 FAILED 的设备映射。近期确认可达的设备保留，其余状态未知，也会保留。设备未提供创建时间时显示「未知」。</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="UPnP 映射表格滚动区域"><table class="data-table nat-upnp-table" aria-label="UPnP 端口映射" aria-describedby="nat-upnp-cleanup-help"><thead><tr><th scope="col">协议</th><th scope="col">外部端口</th><th scope="col">内部 IPv4 地址</th><th scope="col">内部端口</th><th scope="col">创建时间</th><th scope="col">应用描述</th><th scope="col">线路</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="nat-upnp-mappings-body"><tr><td colspan="8" class="table-empty">尚未读取 UPnP 映射。</td></tr></tbody></table></div>
+        </article>
+        <form id="upnp-settings-form" data-config="upnp" data-nat-panel="upnp-settings" aria-describedby="nat-upnp-settings-notice" novalidate hidden>
+          <article class="panel">
+            <div class="panel-heading"><h2>UPNP设置</h2><span id="upnp-settings-state" class="read-only" data-demo-text="本地演示">尚未读取</span></div>
+            <div id="nat-upnp-settings-notice" class="notice notice-warning" role="status" data-demo-text="本地演示：所有更改仅保存在此页面内存。演示不会开通端口、检测线路或执行定时重启。">尚未读取 UPnP 设置。</div>
+            <div class="tabs upnp-settings-tabs" role="tablist" aria-label="UPnP 设置类别" aria-orientation="horizontal">
+              <button id="upnp-settings-tab-basic" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="upnp-settings-panel-basic" data-upnp-settings-tab="basic">基本设置</button>
+              <button id="upnp-settings-tab-policy" class="tab" type="button" role="tab" aria-selected="false" aria-controls="upnp-settings-panel-policy" data-upnp-settings-tab="policy" tabindex="-1">映射策略</button>
+            </div>
+            <section id="upnp-settings-panel-basic" role="tabpanel" aria-labelledby="upnp-settings-tab-basic" tabindex="0">
+            <fieldset id="upnp-settings-fields" class="upnp-settings-fields" aria-label="常规设置" disabled>
+              <div class="upnp-setting">
+                <span class="upnp-setting-title">UPnP 开关</span>
+                <label class="check-line"><input id="upnp-enabled" type="checkbox" aria-describedby="upnp-enabled-help">启用 UPnP</label>
+                <p class="field-help" id="upnp-enabled-help">允许主 LAN 内符合策略的客户端申请 IPv4 端口映射。</p>
+              </div>
+              <div class="upnp-setting">
+                <label class="upnp-setting-title" for="upnp-default-line">映射线路</label>
+                <select id="upnp-default-line" aria-describedby="upnp-line-help" disabled><option value="wan">WAN（wan）</option></select>
+                <p class="field-help" id="upnp-line-help">UPnP 仅使用原 WAN 口。启用多 WAN 后，负载均衡或故障切换都不会将映射转移到 WAN2。</p>
+              </div>
+              <div class="upnp-setting">
+                <span class="upnp-setting-title" id="upnp-allowed-label">允许内网IP映射</span>
+                <div class="upnp-ip-range" role="group" aria-labelledby="upnp-allowed-label" aria-describedby="upnp-allowed-help">
+                  <input id="upnp-allowed-start" aria-label="起始 IPv4 地址" type="text" inputmode="decimal" maxlength="15" autocomplete="off" value="0.0.0.0">
+                  <span aria-hidden="true">-</span>
+                  <input id="upnp-allowed-end" aria-label="结束 IPv4 地址" type="text" inputmode="decimal" maxlength="15" autocomplete="off" value="255.255.255.255">
+                </div>
+                <p class="field-help" id="upnp-allowed-help">默认允许主 LAN 内除路由器外的可用主机。自定义范围须在主 LAN 内，包含两端且避开路由器地址。</p>
+              </div>
+              <div class="upnp-setting">
+                <label class="upnp-setting-title" for="upnp-excluded-ports">排除端口范围</label>
+                <input id="upnp-excluded-ports" type="text" maxlength="240" autocomplete="off" placeholder="例如 3074, 8000-8010" aria-describedby="upnp-excluded-ports-help">
+                <p class="field-help" id="upnp-excluded-ports-help">外部映射端口限 1024–65535，排除规则优先。可填写 1–65535 内的单个端口或范围，多项用逗号分隔。</p>
+              </div>
+               <div class="upnp-setting">
+                 <span class="upnp-setting-title">线路断线检测</span>
+                 <label class="check-line"><input id="upnp-line-detection" type="checkbox" aria-describedby="upnp-detection-help">启用检测</label>
+                 <p class="field-help" id="upnp-detection-help">每 5 分钟检查一次原 WAN 接口状态，不测试互联网连通性。检测到断线时尝试停止 UPnP，恢复后尝试重启。</p>
+               </div>
+               <div class="upnp-setting">
+                 <span class="upnp-setting-title">定时重启 UPnP</span>
+                 <label class="check-line"><input id="upnp-scheduled-restart" type="checkbox">启用定时重启</label>
+               </div>
+               <div class="upnp-setting">
+                 <span class="upnp-setting-title" id="upnp-cycle-label">重启周期</span>
+                 <div class="upnp-week" id="upnp-restart-days" role="group" aria-labelledby="upnp-cycle-label">
+                   <label><input type="checkbox" aria-label="星期一" value="1" disabled><span>一</span></label>
+                   <label><input type="checkbox" aria-label="星期二" value="2" disabled><span>二</span></label>
+                   <label><input type="checkbox" aria-label="星期三" value="3" disabled><span>三</span></label>
+                   <label><input type="checkbox" aria-label="星期四" value="4" disabled><span>四</span></label>
+                   <label><input type="checkbox" aria-label="星期五" value="5" disabled><span>五</span></label>
+                   <label><input type="checkbox" aria-label="星期六" value="6" disabled><span>六</span></label>
+                   <label><input type="checkbox" aria-label="星期日" value="0" disabled><span>日</span></label>
+                 </div>
+               </div>
+               <div class="upnp-setting">
+                 <label class="upnp-setting-title" for="upnp-restart-time">重启时间</label>
+                 <div class="upnp-clock">
+                   <input id="upnp-restart-time" type="time" step="60" value="00:00" aria-describedby="upnp-time-help" disabled>
+                   <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+                 </div>
+                <p class="field-help" id="upnp-time-help">按路由器本地时间执行。若原 WAN 接口未连接或错过指定分钟，本次跳过，不补跑。</p>
+              </div>
+            </fieldset>
+            </section>
+            <section id="upnp-settings-panel-policy" role="tabpanel" aria-labelledby="upnp-settings-tab-policy" tabindex="0" hidden>
+            <div class="panel-heading"><h2>UPnP 映射策略</h2><button id="upnp-policy-add" class="button button-small" type="button" disabled>＋ 添加策略</button></div>
+             <p class="upnp-policy-intro field-help">所有策略仅使用原 WAN 口，不支持 WAN2。每条策略可填一个 IPv4 地址、CIDR 或起止范围，也可选择 IP 分组。未添加策略时，允许范围内的主机均可申请映射。</p>
+             <div class="table-scroll" tabindex="0" role="region" aria-label="UPnP 映射策略表格滚动区域">
+               <table class="data-table upnp-policy-table" aria-label="UPnP 映射策略">
+                 <thead><tr><th scope="col">名称</th><th scope="col">IP 列表</th><th scope="col">IP 分组</th><th scope="col">线路</th><th scope="col">时间分组</th><th scope="col">备注</th><th scope="col" class="action-column">操作</th></tr></thead>
+                 <tbody id="upnp-policy-body"><tr><td colspan="7" class="table-empty">当前固件不支持 UPnP 映射策略。</td></tr></tbody>
+                 <tbody id="upnp-policy-editor-storage" hidden>
+                   <tr id="upnp-policy-editor" hidden>
+                     <td><input id="upnp-policy-name" aria-label="策略名称" type="text" maxlength="48" autocomplete="off"></td>
+                     <td>
+                       <input id="upnp-address-single" aria-label="一个 IPv4 地址或 IP 段" type="text" autocomplete="off" spellcheck="false" placeholder="例如 192.168.8.10-192.168.8.30">
+                     </td>
+                     <td><select id="upnp-policy-group" aria-label="IPv4 分组"><option value="">不使用分组</option></select></td>
+                     <td><select id="upnp-policy-line" aria-label="WAN 线路" disabled><option value="wan">WAN（wan）</option></select></td>
+                     <td><select id="upnp-policy-time-group" aria-label="时间分组"><option value="">全天</option></select></td>
+                     <td><input id="upnp-policy-remark" aria-label="备注" type="text" maxlength="64" autocomplete="off"></td>
+                     <td><div class="config-row-actions nat-policy-row-actions"><button id="upnp-policy-stage" class="table-action-button" type="button">加入策略</button><button id="upnp-policy-cancel" class="table-action-button" type="button">取消</button></div></td>
+                   </tr>
+                 </tbody>
+               </table>
+             </div>
+            </section>
           </article>
-           <div id="nat-save-bar" class="save-bar" hidden><p data-demo-text="本地演示：端口映射与 DMZ 仅保存在本页内存，不会写入设备。">新增或编辑后请点击“保存”。端口映射和 DMZ 会一并保存。</p><button id="nat-save" class="button button-primary" type="submit">保存</button></div>
+          <div class="save-bar"><p id="upnp-save-help" data-demo-text="保存只更新本页内存并清空演示映射。重置会撤销当前未保存的修改。">保存会清空现有 UPnP 映射，可能中断应用连接。重置会撤销当前未保存的修改。</p><div class="upnp-save-actions"><button id="upnp-settings-reset" class="button" type="button" disabled>重置</button><button id="upnp-settings-save" class="button button-primary" type="submit" aria-describedby="upnp-save-help" disabled>保存</button></div></div>
+        </form>
+      </section>
+
+      <section id="view-ip-groups" class="view" aria-label="IP分组" hidden>
+        <div class="panel tabs" role="tablist" aria-label="IP 分组地址类型">
+          <button id="ip-groups-tab-ipv4" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="ip-groups-panel-ipv4" data-ip-groups-tab="ipv4">IPV4分组</button>
+          <button id="ip-groups-tab-ipv6" class="tab" type="button" role="tab" aria-selected="false" aria-controls="ip-groups-panel-ipv6" data-ip-groups-tab="ipv6" tabindex="-1">IPV6分组</button>
+        </div>
+        <section id="ip-groups-panel-ipv4" role="tabpanel" aria-labelledby="ip-groups-tab-ipv4">
+        <form id="ip-groups-form" data-config="ip.groups" aria-describedby="ip-groups-notice" novalidate>
+          <article class="panel">
+            <div class="panel-heading"><h2>IPv4 分组</h2><button id="ip-groups-add" class="button button-small" type="button" disabled>＋ 添加分组</button></div>
+            <div id="ip-groups-notice" class="notice notice-info" role="status">尚未读取 IP 分组。</div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="IP 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="IP 分组"><thead><tr><th scope="col">名称</th><th scope="col">IPv4 地址列表</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="ip-groups-body"><tr><td colspan="3" class="table-empty">尚未读取 IP 分组</td></tr></tbody></table></div>
+            <div id="ip-groups-editor" class="nat-policy-editor address-groups-editor" role="group" aria-labelledby="ip-groups-heading" hidden>
+              <div class="nat-policy-editor-heading"><h3 id="ip-groups-heading">添加 IP 分组</h3></div>
+              <div class="nat-policy-editor-grid"><label>名称<input id="ip-groups-name" type="text" maxlength="48" autocomplete="off"></label><label>IPv4 地址列表<textarea id="ip-groups-addresses" rows="4" maxlength="512" spellcheck="false" aria-describedby="ip-groups-help" placeholder="例如 192.168.8.0/24"></textarea></label></div>
+              <p id="ip-groups-help" class="field-help">支持单个IP地址或IP段，每条数据转行进行区分，格式:<br>192.168.1.1<br>192.168.1.0/24<br>192.168.1.1-192.168.1.111</p>
+              <div class="nat-policy-editor-actions"><button id="ip-groups-stage" class="button button-small" type="button">加入列表</button><button id="ip-groups-cancel" class="button button-small" type="button">取消</button></div>
+            </div>
+            <div class="panel-foot">最多 8 个分组，每组最多 16 项。改名或删除前请先解除现有引用；修改 UPnP 策略引用的分组地址前，请先停用 UPnP。</div>
+          </article>
+          <div class="save-bar"><p data-demo-text="本地演示：IP 分组仅保存在本页内存。">保存后可在 NAT 规则和 UPNP设置中选择。</p><button class="button button-primary" id="ip-groups-save" type="submit" disabled>保存</button></div>
+        </form>
+        </section>
+        <section id="ip-groups-panel-ipv6" role="tabpanel" aria-labelledby="ip-groups-tab-ipv6" hidden>
+          <form id="ipv6-groups-form" data-config="ipv6.groups" aria-describedby="ipv6-groups-notice" novalidate>
+            <article class="panel">
+              <div class="panel-heading"><h2>IPv6 分组</h2><button id="ipv6-groups-add" class="button button-small" type="button" disabled>＋ 添加分组</button></div>
+              <div id="ipv6-groups-notice" class="notice notice-info" role="status">尚未读取 IPv6 分组。</div>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="IPv6 分组"><thead><tr><th scope="col">名称</th><th scope="col">IPv6 地址列表</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="ipv6-groups-body"><tr><td colspan="3" class="table-empty">尚未读取 IPv6 分组</td></tr></tbody></table></div>
+              <div id="ipv6-groups-editor" class="nat-policy-editor address-groups-editor" role="group" aria-labelledby="ipv6-groups-heading" hidden>
+                <div class="nat-policy-editor-heading"><h3 id="ipv6-groups-heading">添加 IPv6 分组</h3></div>
+                <div class="nat-policy-editor-grid"><label>名称<input id="ipv6-groups-name" type="text" maxlength="48" autocomplete="off"></label><label>IPv6 地址列表<textarea id="ipv6-groups-addresses" rows="4" spellcheck="false" aria-describedby="ipv6-groups-help" placeholder="例如 2001:db8::/64"></textarea></label></div>
+                <p id="ipv6-groups-help" class="field-help">每行填写一个 IPv6 地址、CIDR 或起止地址范围，请勿填写区域标识（例如 %lan）。格式示例：<br>2001:db8::1<br>2001:db8:1::/64<br>2001:db8:2::10-2001:db8:2::20</p>
+                <div class="nat-policy-editor-actions"><button id="ipv6-groups-stage" class="button button-small" type="button">加入列表</button><button id="ipv6-groups-cancel" class="button button-small" type="button">取消</button></div>
+              </div>
+              <div class="panel-foot">最多 8 个分组，每组最多 16 项。每个组内的地址不能重复。</div>
+            </article>
+            <div class="save-bar"><p data-demo-text="本地演示：IPv6 分组仅保存在本页内存。">保存后更新设备上的 IPv6 分组。</p><button class="button button-primary" id="ipv6-groups-save" type="submit" disabled>保存</button></div>
+          </form>
+        </section>
+      </section>
+
+      <section id="view-mac-groups" class="view" aria-label="MAC分组" hidden>
+        <form id="mac-groups-form" data-config="mac.groups" aria-describedby="mac-groups-notice" novalidate>
+          <article class="panel">
+            <div class="panel-heading"><h2>MAC分组</h2><button id="mac-groups-add" class="button button-small" type="button" disabled>＋ 添加分组</button></div>
+            <div id="mac-groups-notice" class="notice notice-info" role="status">尚未读取 MAC 分组。</div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="MAC 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="MAC 分组"><thead><tr><th scope="col">名称</th><th scope="col">MAC 地址列表</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="mac-groups-body"><tr><td colspan="3" class="table-empty">尚未读取 MAC 分组</td></tr></tbody></table></div>
+            <div id="mac-groups-editor" class="nat-policy-editor address-groups-editor" role="group" aria-labelledby="mac-groups-heading" hidden>
+              <div class="nat-policy-editor-heading"><h3 id="mac-groups-heading">添加 MAC 分组</h3></div>
+              <div class="nat-policy-editor-grid"><label>名称<input id="mac-groups-name" type="text" maxlength="48" autocomplete="off"></label><label>MAC 地址列表<textarea id="mac-groups-addresses" rows="4" maxlength="512" spellcheck="false" aria-describedby="mac-groups-help" placeholder="例如 02:00:00:00:00:01"></textarea></label></div>
+              <p id="mac-groups-help" class="field-help">请填写MAC，每行一个，格式如下：AA:BB:CC:DD:EE:FF</p>
+              <div class="nat-policy-editor-actions"><button id="mac-groups-stage" class="button button-small" type="button">加入列表</button><button id="mac-groups-cancel" class="button button-small" type="button">取消</button></div>
+            </div>
+            <div class="panel-foot">最多 8 个分组，每组最多 16 项。每个组内的地址不能重复。</div>
+          </article>
+          <div class="save-bar"><p data-demo-text="本地演示：MAC 分组仅保存在本页内存。">保存后更新设备上的 MAC 分组。</p><button class="button button-primary" id="mac-groups-save" type="submit" disabled>保存</button></div>
+        </form>
+      </section>
+
+      <section id="view-time-groups" class="view" aria-label="时间分组" hidden>
+        <form id="time-groups-form" data-config="time.groups" aria-describedby="time-groups-notice" novalidate>
+          <article class="panel">
+            <div class="panel-heading"><h2>时间分组</h2><button id="time-groups-add" class="button button-small" type="button" disabled>＋ 添加分组</button></div>
+            <div id="time-groups-notice" class="notice notice-info" role="status">尚未读取时间分组。</div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="时间分组表格滚动区域"><table class="data-table address-groups-table" aria-label="时间分组"><thead><tr><th scope="col">名称</th><th scope="col">每周时段</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="time-groups-body"><tr><td colspan="3" class="table-empty">尚未读取时间分组</td></tr></tbody></table></div>
+            <div id="time-groups-editor" class="nat-policy-editor address-groups-editor" role="group" aria-labelledby="time-groups-heading" hidden>
+              <div class="nat-policy-editor-heading"><h3 id="time-groups-heading">添加时间分组</h3></div>
+              <div class="nat-policy-editor-grid"><label>名称<input id="time-groups-name" type="text" maxlength="48" autocomplete="off"></label><label>开始时间<input id="time-groups-start" type="time" step="60"></label><label>结束时间<input id="time-groups-end" type="time" step="60"></label><label class="check-line"><input id="time-groups-end-midnight" type="checkbox">结束于当天 24:00</label></div>
+              <fieldset id="time-groups-days"><legend>开始日期</legend><div class="time-group-weekdays">
+                <label class="check-line"><input id="time-groups-day-1" type="checkbox" value="1">周一</label><label class="check-line"><input id="time-groups-day-2" type="checkbox" value="2">周二</label><label class="check-line"><input id="time-groups-day-3" type="checkbox" value="3">周三</label><label class="check-line"><input id="time-groups-day-4" type="checkbox" value="4">周四</label><label class="check-line"><input id="time-groups-day-5" type="checkbox" value="5">周五</label><label class="check-line"><input id="time-groups-day-6" type="checkbox" value="6">周六</label><label class="check-line"><input id="time-groups-day-0" type="checkbox" value="0">周日</label>
+              </div></fieldset>
+              <p class="field-help">按路由器本地时间计算，结束时刻不包含在内。结束早于开始时顺延到次日，例如周一 22:00 至 06:00 会持续到周二早晨。</p>
+              <div class="nat-policy-editor-actions"><button id="time-groups-stage" class="button button-small" type="button">加入列表</button><button id="time-groups-cancel" class="button button-small" type="button">取消</button></div>
+            </div>
+          </article>
+          <div class="save-bar"><p data-demo-text="本地演示：时间分组仅保存在本页内存。">NAT 规则、UPnP 映射策略和 DHCP 黑名单可以引用已保存的时间分组。</p><button class="button button-primary" id="time-groups-save" type="submit" disabled>保存</button></div>
         </form>
       </section>
 
@@ -534,7 +996,7 @@
             <div class="form-row"><label for="ntp-enabled">自动对时</label><div class="field-control"><label class="check-line"><input id="ntp-enabled" type="checkbox" data-ntp-field="enabled" disabled>启用 NTP 对时</label></div><p class="field-help">启用后，设备会定期向 NTP 服务器校准系统时间。</p></div>
              <div class="form-row"><label for="ntp-sync-now">立即对时</label><div class="field-control ntp-sync-control"><button id="ntp-sync-now" class="button button-small" type="button" data-ntp-sync data-ntp-sync-action="ntp.sync" disabled>立即对时</button><span id="ntp-sync-now-state" class="read-only" data-state="unavailable">结果见操作提示</span></div><p class="field-help">使用已保存的服务器对时。修改服务器地址后，请先保存 NTP 设置。</p></div>
             <div class="form-row"><label for="ntp-local-server-enabled">NTP服务器开关</label><div class="field-control"><label class="check-line"><input id="ntp-local-server-enabled" type="checkbox" data-ntp-field="local-server" disabled>启用本机 NTP 服务器</label></div><p class="field-help">让 LAN 内的设备用本机校时。只需本机对时时，请保持关闭。</p></div>
-            <div class="form-row ntp-interface-row"><label for="ntp-interface">服务接口</label><div class="field-control"><label class="check-line"><input id="ntp-server-lan-only" type="checkbox" data-ntp-field="lan-only" disabled>仅在 LAN 接口提供服务</label><select id="ntp-interface" name="interface" data-ntp-field="interface" disabled><option value="">尚未读取可用 LAN 接口</option></select></div><p id="ntp-interface-help" class="field-help" data-ntp-bind>启用本机授时时仅绑定管理 LAN；实际监听状态需单独核实。</p></div>
+            <div class="form-row ntp-interface-row"><label for="ntp-interface">服务接口</label><div class="field-control"><label class="check-line"><input id="ntp-server-lan-only" type="checkbox" data-ntp-field="lan-only" disabled>仅在管理 LAN 提供服务</label><select id="ntp-interface" name="interface" data-ntp-field="interface" disabled><option value="">尚未读取管理 LAN 接口</option></select></div><p id="ntp-interface-help" class="field-help" data-ntp-bind>启用本机授时时仅绑定管理 LAN（lan）；实际监听状态需单独核实。</p></div>
             <div id="ntp-scheduling-help" class="inset-note" data-ntp-schedule>自动对时由设备内置服务调度，页面暂不能设置对时间隔。</div>
           </article>
           <div class="save-bar"><p id="ntp-save-help">设备确认支持后才可保存。配置保存成功后，可用“立即对时”检查。</p><button id="ntp-save" class="button button-primary" type="submit" data-action="save-ntp" disabled>保存 NTP 设置</button></div>
@@ -551,13 +1013,17 @@
       </section>
 
       <section id="view-reboot" class="view" aria-label="重启设备" hidden>
-        <article class="panel reboot-panel"><div class="panel-heading"><h2>重启设备</h2><span class="read-only">维护操作</span></div><div class="reboot-content"><div class="reboot-symbol" aria-hidden="true">↻</div><h2 data-demo-text="本地演示 · 模拟重启">重启前请先保存设置</h2><p data-demo-text="仅在本页内存中模拟重启和退出演示会话，不会重启设备，也不会中断真实网络。">有线、无线和互联网连接将暂时断开。<br>请选择方便中断的时段操作，启动期间请勿断电。</p><form id="reboot-form"><label class="check-line"><input id="reboot-ack" type="checkbox" required><span data-demo-text="我了解此操作仅为本地演示，不会控制设备">我已保存所需配置，并了解连接将中断</span></label><button id="reboot-submit" class="button button-danger" type="submit" data-demo-text="模拟重启">重启设备</button></form><div id="reboot-result" class="notice notice-info" role="status" hidden></div><button id="reconnect-button" class="button" type="button" data-demo-text="重新打开本地演示" hidden>重新连接管理界面</button></div></article>
+        <article class="panel reboot-panel"><div class="panel-heading"><h2>重启设备</h2><span class="read-only">维护操作</span></div><div class="reboot-content"><div class="reboot-symbol" aria-hidden="true">↻</div><h2 data-demo-text="本地演示 · 模拟重启">重启前请先保存设置</h2><p data-demo-text="仅在本页内存中模拟重启和退出演示会话，不会重启设备，也不会中断真实网络。">有线、无线和互联网连接将暂时断开。<br>请选择方便中断的时段操作，启动期间请勿断电。</p><form id="reboot-form"><label class="check-line"><input id="reboot-ack" type="checkbox" required><span data-demo-text="我了解此操作仅为本地演示，不会控制设备">我已保存所需配置，并了解连接将中断</span></label><button id="reboot-submit" class="button button-danger" type="submit" data-demo-text="模拟重启">重启设备</button></form><div id="reboot-result" class="notice notice-info" role="status" hidden></div><button id="reconnect-button" class="button button-primary" type="button" data-demo-text="重新打开本地演示" hidden>重新连接管理界面</button></div></article>
       </section>
 
       <footer class="main-footer"><span><strong>R3G Lite</strong> · 轻量、清晰、本地优先</span><span id="footer-mode">实时设备数据 · 流量 3 秒采样</span></footer>
     </main>
   </div>
 
+  <dialog id="group-dialog" class="action-dialog" aria-describedby="group-dialog-note">
+    <p id="group-dialog-note" data-demo-text="分组仅保存到本页演示内存，当前规则仍需单独保存。">分组将立即保存，当前规则仍需单独保存。</p>
+    <div id="group-dialog-error" class="notice notice-error" role="alert" hidden></div>
+  </dialog>
   <dialog id="action-dialog" class="action-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description"><div class="dialog-heading"><span class="eyebrow">PLEASE CONFIRM</span><h2 id="dialog-title">确认操作？</h2></div><div class="dialog-body"><p id="dialog-description">请核对以下操作。</p><ul id="dialog-summary"></ul><div id="dialog-warning" class="notice notice-warning" hidden></div></div><div class="dialog-actions"><button id="dialog-cancel" class="button" type="button">返回检查</button><button id="dialog-confirm" class="button button-primary" type="button">确认</button></div></dialog>
 </body>
 </html>
