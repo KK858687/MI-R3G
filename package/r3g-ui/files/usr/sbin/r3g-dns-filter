@@ -77,6 +77,13 @@ trap 'exit 1' HUP INT TERM
 section='/etc/config/smartdns.@smartdns[0]'
 source_bytes=1048576
 config_bytes=4194304
+max_subscriptions=15
+max_cache_domains=20000
+# Only the download phase shares this budget. Publication/restart retains its
+# rollback trap and separate 20-second service timeout. A UI refresh still
+# downloads one source (at most two 5s DNS + 12s HTTPS attempts and a 1s delay),
+# so it does not become a 30-source operation inside the 75s CGI helper limit.
+download_budget=600
 
 # No shell evaluation of UCI output. Only project-owned options are consumed.
 domain_awk='
@@ -92,7 +99,7 @@ function dnsname(s,    a,n,i) {
 settings() {
     # An absolute package path bypasses libuci's confdir overlays and deltas.
     uci -q show "$section" > "$work/uci" || return 1
-    awk "$domain_awk"'
+    awk -v max_subscriptions="$max_subscriptions" "$domain_awk"'
     function source_url(url,    host,path,tmp,parts) {
         if (length(url) > 512 || url !~ /^https:\/\// || index(url, sprintf("%c", 92))) return 0
         tmp = substr(url, 9)
@@ -131,7 +138,7 @@ settings() {
         }
         category = substr(keys[key], 1, 1)
         url = substr(keys[key], 2) != "D"
-        if (!count || (url ? (url_count[category] += count) > 4 : count > 64)) exit 1
+        if (!count || (url ? (url_count[category] += count) > max_subscriptions : count > 64)) exit 1
         for (i = 1; i <= count; i++) {
             if (url ? !source_url(values[i]) : !dnsname(values[i])) exit 1
             print keys[key] "\t" (url ? values[i] : tolower(values[i]))
@@ -141,9 +148,26 @@ settings() {
     ' "$work/uci" > "$1"
 }
 
+download_clock() {
+    # Monotonic time: an NTP correction must not extend a scheduled download.
+    read -r uptime unused < /proc/uptime || return 1
+    seconds=${uptime%%.*}
+    case "$seconds" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$seconds"
+}
+
+download_remaining() {
+    now=$(download_clock) || return 1
+    [ "$now" -lt "$download_deadline" ] || return 1
+    remaining=$((download_deadline - now))
+}
+
 resolve_public() {
     host=$1
-    if timeout -k 1 5 nslookup -type=A "$host." > "$work/lookup" 2>/dev/null; then
+    download_remaining || return 1
+    lookup_seconds=5
+    [ "$remaining" -ge "$lookup_seconds" ] || lookup_seconds=$remaining
+    if timeout -k 1 "$lookup_seconds" nslookup -type=A "$host." > "$work/lookup" 2>/dev/null; then
         :
     else
         status=$?
@@ -202,10 +226,13 @@ fetch_once() {
     # The URL parser above excludes addresses, credentials and explicit ports.
     address=$(resolve_public "$host") || return "$?"
     internet_route "$address" || return 1
+    download_remaining || return 1
+    fetch_seconds=12
+    [ "$remaining" -ge "$fetch_seconds" ] || fetch_seconds=$remaining
     # curl >= 8.4 enforces --max-filesize even without Content-Length.
     code=$(curl -q --silent --fail --globoff --ipv4 --proto '=https' \
         --noproxy '*' --proxy '' --no-location --max-redirs 0 --cacert "$ca_bundle" \
-        --connect-timeout 4 --max-time 12 --max-filesize "$source_bytes" \
+        --connect-timeout 4 --max-time "$fetch_seconds" --max-filesize "$source_bytes" \
         --resolve "$host:443:$address" --output "$work/body" \
         --write-out '%{http_code}' --url "$1") || return "$?"
     [ "$code" = 200 ] || return 1
@@ -216,6 +243,7 @@ fetch_source() {
     if fetch_once "$1"; then return 0; else status=$?; fi
     # Only retry a read-only timeout, once, with a cancellable delay.
     [ "$status" -eq 28 ] || return 1
+    download_remaining && [ "$remaining" -gt 1 ] || return 1
     sleep 1
     rm -f "$work/body" && fetch_once "$1"
 }
@@ -283,15 +311,15 @@ read_cache() {
     # A concurrent atomic rename cannot split the metadata and domain records.
     head -c "$((config_bytes + 1))" "$configuration" > "$work/previous" &&
         within "$work/previous" "$config_bytes" || return 1
-    awk "$domain_awk"'
+    awk -v max_sources="$((2 * max_subscriptions))" -v max_domains="$max_cache_domains" "$domain_awk"'
     function hash(id) { return length(id) == 64 && id !~ /[^0-9a-f]/ }
     /^# r3g-cache / {
-        if (NF != 4 || !hash($3) || !dnsname($4) || ++total > 20000 ||
+        if (NF != 4 || !hash($3) || !dnsname($4) || ++total > max_domains ||
             ++domains[$3] > 8192 || seen[$3, $4]++) { bad = 1; exit }
         print $3 "\tD\t" $4
     }
     /^# r3g-meta / {
-        if (NF != 5 || !hash($3) || $3 in counts || ++rows > 8 ||
+        if (NF != 5 || !hash($3) || $3 in counts || ++rows > max_sources ||
             $4 !~ /^(0|[1-9][0-9]*)$/ || $4 > 8192 ||
             $5 !~ /^[1-9][0-9]*$/ || length($5) > 12) { bad = 1; exit }
         counts[$3] = $4
@@ -338,7 +366,7 @@ merge_cache() {
 render() {
     # Cache entries are comments in the same file as the rules. A single atomic
     # rename commits both. Store URL hashes, never URL credentials/query strings.
-    awk -F '\t' -v cache="$1" -v exception="$exception" '
+    awk -F '\t' -v cache="$1" -v exception="$exception" -v max_domains="$max_cache_domains" '
     function ancestor(d, map, inclusive,    p) {
         if (inclusive && (d in map)) return 1
         while (p = index(d, ".")) {
@@ -361,7 +389,7 @@ render() {
                 continue
             }
             d = field[3]
-            if (++total > 20000) exit 1
+            if (++total > max_domains) exit 1
             if (id in bu) black[d] = 1
             if (id in wu) white[d] = 1
             print "# r3g-cache " id " " d
@@ -405,10 +433,18 @@ if [ "$updating" -eq 1 ]; then
         [ -s "$work/sources" ] || fail 'source is not enabled in the requested list' 4
     fi
     [ -s "$work/rules" ] || exit 0
+    started=$(download_clock) || fail 'cannot start bounded download timer'
+    download_deadline=$((started + download_budget))
+    fresh_domains=0
     while IFS="$tab" read -r source_id url; do
+        download_remaining || fail 'download deadline exceeded; previous rules retained' 5
         fetch_source "$url" 8>&- || fail 'source download failed; previous rules retained' 5
-        source_records "$source_id" >> "$work/fresh" || fail 'invalid source or timestamp; previous rules retained' 5
+        source_records "$source_id" > "$work/records" || fail 'invalid source or timestamp; previous rules retained' 5
+        fresh_domains=$((fresh_domains + count))
+        [ "$fresh_domains" -le "$max_cache_domains" ] || fail 'combined source domain limit exceeded; previous rules retained' 5
+        cat "$work/records" >> "$work/fresh" || fail 'cannot stage source records; previous rules retained'
     done < "$work/sources"
+    download_remaining || fail 'download deadline exceeded; previous rules retained' 5
     prepare_lock "$lock_dir/r3g-ui.lock" || fail 'unsafe lock path'
     exec 9< "$lock_dir/r3g-ui.lock"
     flock -n -x 9 || fail 'configuration is busy; previous rules retained' 3
@@ -427,6 +463,9 @@ fi
 if [ "$updating" -eq 0 ]; then : > "$work/sources"; fi
 read_cache || fail 'cannot read valid SmartDNS cache'
 merge_cache && render "$work/cache" || fail 'cannot render bounded SmartDNS rules'
+if [ "$updating" -eq 1 ]; then
+    download_remaining || fail 'download deadline exceeded; previous rules retained' 5
+fi
 
 safe_include || fail 'unsafe SmartDNS include path'
 if [ ! -f "$configuration" ] || ! cmp -s "$work/candidate" "$configuration"; then
