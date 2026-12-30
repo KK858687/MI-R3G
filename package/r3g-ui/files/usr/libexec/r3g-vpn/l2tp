@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+protocol=l2tp
+. /usr/libexec/r3g-vpn/ppp-common
+
+check_transport() {
+	[ -x /usr/sbin/xl2tpd ]
+	[ -r "$plugins/pppol2tp.so" ]
+	[ -d "$modules/l2tp_ppp" ]
+	# The feed init script binds UDP 1701 even without an LNS section.
+	# xl2tpd enables SO_REUSEADDR, so binding would not catch this conflict.
+	if [ "$role" = server ]; then [ ! -e /var/run/xl2tpd.pid ]; fi
+}
+
+render_transport() {
+	# Plain L2TP, no IPsec. xl2tpd starts pppd with the PPPoL2TP socket.
+	printf '%s\n' noccp >> "$work/options"
+	if [ "$role" = server ]; then
+		cat > "$work/conf" <<EOF
+[global]
+port = 1701
+auth file = $work/empty
+[lns default]
+exclusive = yes
+local ip = $local_ip
+ip range = $peer_ip
+require authentication = yes
+pppoptfile = $work/options
+EOF
+	else
+		cat > "$work/conf" <<EOF
+[global]
+port = 0
+auth file = $work/empty
+access control = yes
+[lac r3g]
+lns = $host
+autodial = yes
+redial = no
+defaultroute = no
+pppoptfile = $work/options
+EOF
+	fi
+}
+
+start_transport() {
+	supervise /usr/sbin/xl2tpd -D -c "$work/conf" -p "$work/pid" -C "$work/control"
+}
+
+ppp_main "$@"

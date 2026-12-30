@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Remote access. Sourcing preserves this entry point's $0 and procd PID.
+. /usr/libexec/r3g-vpn/ikev2

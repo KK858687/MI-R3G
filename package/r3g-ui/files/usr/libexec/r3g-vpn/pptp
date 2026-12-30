@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+protocol=pptp
+. /usr/libexec/r3g-vpn/ppp-common
+
+check_transport() {
+	[ -d "$modules/ppp_mppe" ]
+	if [ "$role" = server ]; then
+		[ -x /usr/sbin/pptpd ]
+		[ -x /usr/sbin/pptpctrl ]
+		[ -c /dev/ptmx ]
+		[ -d "$modules/ppp_async" ]
+	else
+		[ -r "$plugins/pptp.so" ]
+		[ -d "$modules/pptp" ]
+	fi
+}
+
+render_transport() {
+	printf '%s\n' nomppe-40 nomppe-stateful require-mppe-128 >> "$work/options"
+	if [ "$role" = server ]; then
+		cat > "$work/conf" <<EOF
+connections 1
+localip $local_ip
+remoteip $peer_ip
+option $work/options
+EOF
+	else
+		printf '%s\n' 'plugin pptp.so' "pptp_server $host" >> "$work/options"
+	fi
+}
+
+start_transport() {
+	if [ "$role" = server ]; then
+		supervise /usr/sbin/pptpd -f -i -c "$work/conf" -p "$work/pid" -e "$pppd"
+	else
+		supervise "$pppd" file "$work/options"
+	fi
+}
+
+ppp_main "$@"

@@ -1,0 +1,313 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Shared by the site-to-site (ikev2) and remote-access (ipsec) entry points.
+# Firewall and NAT policy belong to fw4, including any explicit WAN access.
+set +x
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+umask 077
+exec >/dev/null 2>&1
+ulimit -c 0
+
+[ "$#" -eq 3 ] || exit 2
+case "$1" in server|client) role=$1 ;; *) exit 2 ;; esac
+case "$2" in check|run) action=$2 ;; *) exit 2 ;; esac
+case "${0##*/}" in
+	ikev2) reqid=73 child=site ;;
+	ipsec) reqid=74 child=access ;;
+	*) exit 2 ;;
+esac
+if [ "$action" = run ]; then trap 'exit 0' HUP INT TERM; fi
+[ "$(id -u)" = 0 ] && [ -f "$3" ] && [ ! -L "$3" ] || exit 1
+
+charon=/usr/lib/ipsec/charon
+swanctl=/usr/sbin/swanctl
+libs=/usr/lib/ipsec
+modules=/sys/module
+udp=/proc/net/udp
+[ -x "$charon" ] && [ -x "$swanctl" ] || exit 1
+for tool in jsonfilter hexdump flock timeout awk grep sleep mktemp cat rm rmdir sha256sum; do
+	command -v "$tool" || exit 1
+done
+for lib in strongswan charon vici; do
+	for file in "$libs/lib$lib.so."*; do [ -s "$file" ] || exit 1; done
+done
+for plugin in random nonce openssl kdf kernel-netlink socket-default vici; do
+	[ -s "$libs/plugins/libstrongswan-$plugin.so" ] || exit 1
+done
+for module in xfrm_user esp4 seqiv; do
+	[ -d "$modules/$module" ] || exit 1
+done
+# The image replaces the stock swanctl init with a blocker. Check its exact
+# contents (scripts/verify-artifacts.py:vpn_init_blocker) before ignoring UCI.
+# An unmodified feed init still needs an explicit off flag. The run path
+# checks for occupied UDP ports before starting charon in either case.
+[ ! -e /etc/init.d/ipsec ] && [ ! -L /etc/init.d/ipsec ] || exit 1
+stock_init=/etc/init.d/swanctl
+[ ! -L "$stock_init" ] || exit 1
+if [ -e "$stock_init" ]; then
+	[ -f "$stock_init" ] || exit 1
+	checksum=$(sha256sum < "$stock_init") || exit 1
+	if [ "${checksum%% *}" != 8ee5c886c8fe42890e6457cb1a59139f43a34368dd043fbae4f4f54491945a54 ]; then
+		case "$(uci -q get ipsec.globals.enabled)" in
+			0|off|false|no|disabled) ;;
+			*) exit 1 ;;
+		esac
+	fi
+fi
+
+pid= loader= work=
+cleanup() {
+	trap '' HUP INT TERM
+	if [ -n "$loader" ]; then
+		kill -TERM "$loader" 2>/dev/null || :
+		wait "$loader" || :
+	fi
+	if [ -n "$pid" ]; then
+		kill -TERM "$pid" 2>/dev/null || :
+		wait "$pid" || :
+	fi
+	[ -n "$work" ] || return 0
+	rm -f "$work/input" "$work/strongswan.conf" "$work/swanctl.conf" \
+		"$work/ack" "$work/vici"
+	rmdir "$work"
+}
+trap cleanup EXIT
+if [ "$action" = check ]; then trap 'exit 1' HUP INT TERM; fi
+work=$(mktemp -d /tmp/r3g-ikev2.XXXXXX)
+
+# Read the profile once. Validate types and line boundaries separately so
+# even a trailing newline in a field is rejected before interpolation.
+profile=$3
+set -- -t @.enabled -e @.enabled -t @.local_id -e @.local_id \
+	-t @.remote_id -e @.remote_id -t @.secret -e @.secret
+if [ "$child:$role" != access:client ]; then
+	set -- "$@" -t @.local_subnet -e @.local_subnet
+fi
+if [ "$child:$role" = access:server ]; then
+	set -- "$@" -t @.peer_ip -e @.peer_ip
+else
+	set -- "$@" -t @.remote_subnet -e @.remote_subnet
+fi
+if [ "$role" = client ]; then set -- "$@" -t @.host -e @.host; fi
+jsonfilter -i "$profile" "$@" > "$work/input"
+expect() {
+	IFS= read -r token
+	[ "$token" = "$1" ]
+}
+peer=%any4
+start=none
+loss=clear
+local_ts=
+vip_setting=
+{
+	expect boolean
+	expect true
+	expect string
+	IFS= read -r local_id
+	expect string
+	IFS= read -r remote_id
+	expect string
+	IFS= read -r secret
+	if [ "$child:$role" != access:client ]; then
+		expect string
+		IFS= read -r local_ts
+		[ -n "$local_ts" ] || exit 1
+	fi
+	expect string
+	IFS= read -r remote_ts
+	if [ "$child:$role" = access:server ]; then
+		# Pin the traffic selector even if a peer skips its VIP request.
+		vip=$remote_ts
+		remote_ts=$vip/32
+		vip_setting='pools = r3g-vip
+        unique = replace'
+	fi
+	if [ "$role" = client ]; then
+		expect string
+		IFS= read -r peer
+		start='trap|start'
+		loss=restart
+		if [ "$child" = access ]; then
+			# A trap policy cannot know the virtual source before IKE_AUTH.
+			start=start
+			vip_setting='vips = 0.0.0.0'
+		fi
+	fi
+	if IFS= read -r extra; then exit 1; fi
+} < "$work/input"
+rm -f "$work/input"
+
+# Only literal DNS labels, IPv4 addresses and disjoint, canonical IPv4
+# networks may enter the settings grammar. Never expand a selector to /0.
+case "$local_id$remote_id" in *[!A-Za-z0-9.-]*) exit 1 ;; esac
+if [ "$role" = client ]; then
+	case "$peer" in ''|*[!A-Za-z0-9.-]*) exit 1 ;; esac
+fi
+case "$local_ts$remote_ts" in *[!0-9./]*) exit 1 ;; esac
+awk -v a="$local_ts" -v b="$remote_ts" -v peer="$peer" -v lid="$local_id" -v rid="$remote_id" '
+	function fqdn(s,   n,i,p) {
+		n=split(s,p,"[.]")
+		if (length(s)>253 || n<2 || p[n] !~ /[a-zA-Z]/) exit 1
+		for (i=1;i<=n;i++) if (!length(p[i]) || length(p[i])>63 || p[i] ~ /^-|-$/) exit 1
+	}
+	function ip(s,   p,i,n) {
+		if (split(s,p,"[.]") != 4) exit 1
+		for (i=1;i<=4;i++) {
+			if (p[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || p[i]+0 > 255) exit 1
+			n=n*256+p[i]
+		}
+		if (p[1]+0==0 || p[1]+0==127 || p[1]+0>=224) exit 1
+		return n
+	}
+	function network(s,   p,n,i) {
+		if (split(s,p,"/") != 2 || p[2] !~ /^[1-9][0-9]?$/ || p[2]+0 > 32) exit 1
+		n=ip(p[1]); size=1
+		for (i=p[2]+0;i<32;i++) size*=2
+		if (n % size || !((s ~ /^10[.]/ && p[2]+0>=8) ||
+			(s ~ /^172[.](1[6-9]|2[0-9]|3[01])[.]/ && p[2]+0>=12) ||
+			(s ~ /^192[.]168[.]/ && p[2]+0>=16))) exit 1
+		return n
+	}
+	BEGIN {
+		fqdn(lid); fqdn(rid)
+		if (peer ~ /^[0-9.]+$/) ip(peer)
+		else if (peer != "%any4") fqdn(peer)
+		lo=network(b); hi=lo+size
+		if (a != "") {
+			other=network(a)
+			if (other<hi && other+size>lo) exit 1
+		}
+	}'
+if [ "$child:$role" = access:client ]; then local_ts=dynamic; fi
+
+case "$secret" in *[!A-Za-z0-9._~-]*) exit 1 ;; esac
+[ "${#secret}" -ge 16 ] && [ "${#secret}" -le 96 ] || exit 1
+# swanctl reserves 0x and 0s prefixes even for quoted strings. Encode all
+# PSKs identically, passing the bytes only on stdin (ash builtin printf).
+hex=$(printf '%s' "$secret" | hexdump -v -e '1/1 "%02x"')
+[ "${#hex}" -eq "$((2 * ${#secret}))" ] || exit 1
+unset secret
+export STRONGSWAN_CONF="$work/strongswan.conf" SWANCTL_DIR="$work"
+uri="unix://$work/vici"
+cat > "$STRONGSWAN_CONF" <<EOF
+charon {
+    load = random! nonce! openssl! kdf! kernel-netlink! socket-default! vici!
+    plugins {
+        socket-default {
+            use_ipv6 = no
+        }
+        vici {
+            socket = $uri
+        }
+    }
+}
+swanctl {
+    load = random openssl
+}
+EOF
+cat > "$work/swanctl.conf" <<EOF
+connections {
+    r3g {
+        version = 2
+        local_addrs = %any4
+        remote_addrs = $peer
+        proposals = aes256gcm16-prfsha256-ecp256
+        mobike = no
+        dpd_delay = 30s
+        $vip_setting
+        local {
+            auth = psk
+            id = @$local_id
+        }
+        remote {
+            auth = psk
+            id = @$remote_id
+        }
+        children {
+            $child {
+                mode = tunnel
+                reqid = $reqid
+                local_ts = $local_ts
+                remote_ts = $remote_ts
+                esp_proposals = aes256gcm16-ecp256
+                start_action = $start
+                dpd_action = $loss
+                close_action = $loss
+            }
+        }
+    }
+}
+secrets {
+    ike-r3g {
+        id-local = @$local_id
+        id-remote = @$remote_id
+        secret = 0x$hex
+    }
+}
+EOF
+unset hex
+if [ "$child:$role" = access:server ]; then
+	# The VICI pool backend owns this one /32 and leases it only to the
+	# authenticated remote identity of the sole configured connection.
+	cat >> "$work/swanctl.conf" <<EOF
+pools {
+    r3g-vip {
+        addrs = $vip/32
+    }
+}
+EOF
+fi
+[ "$action" = run ] || exit 0
+
+# Serialize both roles on a fixed, read-only inode. Port 4500 is optional
+# to charon itself, so require both IPv4 sockets here before loading a PSK.
+exec 9< "$charon"
+flock -n -x 9
+ports() {
+	awk -v want="$1" '
+		$2 ~ /:01F4$/ { ike++ }
+		$2 ~ /:1194$/ { natt++ }
+		END { exit (ike+0 != want || natt+0 != want) }' "$udp"
+}
+ports 0
+stopping=0
+trap 'stopping=1' HUP INT TERM
+"$charon" &
+pid=$!
+trap 'exit 0' HUP INT TERM
+[ "$stopping" = 0 ] || exit 0
+remaining=10
+while [ ! -S "$work/vici" ]; do
+	kill -0 "$pid" && [ "$remaining" -gt 0 ] || exit 1
+	remaining=$((remaining - 1))
+	sleep 1
+done
+ports 1
+# In 6.0.7 load-creds can exit zero after rejecting an individual PSK.
+# Check both acknowledgements and never repeat a load on uncertain results.
+load() {
+	trap 'stopping=1' HUP INT TERM
+	timeout -s KILL 10 "$swanctl" "$@" --file "$work/swanctl.conf" --uri "$uri" > "$work/ack" &
+	loader=$!
+	trap 'exit 0' HUP INT TERM
+	[ "$stopping" = 0 ] || exit 0
+	rc=0
+	wait "$loader" || rc=$?
+	loader=
+	return "$rc"
+}
+load --load-creds --noprompt
+grep -Fxq "loaded ike secret 'ike-r3g'" "$work/ack"
+if [ "$child:$role" = access:server ]; then
+	load --load-pools
+	grep -Fxq "loaded pool 'r3g-vip'" "$work/ack"
+fi
+load --load-conns
+grep -Fxq "loaded connection 'r3g'" "$work/ack"
+rm -f "$work/swanctl.conf" "$work/ack"
+wait "$pid" || :
+pid=
+# An unsolicited daemon exit, even a clean one, is a service failure.
+exit 1

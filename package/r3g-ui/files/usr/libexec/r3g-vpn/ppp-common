@@ -1,0 +1,217 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Sourced by pptp and l2tp. The caller supplies one validated, enabled role.
+set +x
+set -efu
+umask 077
+unset secret extra field
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+
+pppd=/usr/sbin/pppd
+plugins=/usr/lib/pppd/2.5.3
+modules=/sys/module
+jsonfilter=/usr/bin/jsonfilter
+resolveip=/usr/bin/resolveip
+ip=/usr/libexec/ip-full
+
+ipv4() {
+	case "$1" in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+	local IFS=.
+	set -- $1
+	[ "$#" = 4 ] || return 1
+	for octet do
+		case "$octet" in 0?*|????*) return 1 ;; esac
+		[ "$octet" -le 255 ] || return 1
+	done
+	[ "$1" -gt 0 ] && [ "$1" -ne 127 ] && [ "$1" -lt 224 ]
+}
+
+private_ip() {
+	ipv4 "$1" || return 1
+	case "$1" in 10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|192.168.*) ;; *) return 1 ;; esac
+}
+
+hostname_ok() {
+	case "$1" in ''|*[!a-zA-Z0-9.-]*|.*|*.|*..*|-*|*-|*.-*|*-.*) return 1 ;; esac
+	[ "${#1}" -le 253 ] || return 1
+	case "${1##*.}" in *[a-zA-Z-]*) ;; *) return 1 ;; esac
+	local IFS=.
+	set -- $1
+	[ "$#" -ge 2 ] || return 1
+	for label do [ "${#label}" -le 63 ] || return 1; done
+}
+
+read_profile() {
+	# One read avoids mixing revisions. Check types independently of values;
+	# consume exactly one line per field and reject embedded line breaks.
+	if [ "$role" = server ]; then
+		set -- -t @.local_ip -t @.peer_ip -e @.local_ip -e @.peer_ip
+	else
+		set -- -t @.host -e @.host
+	fi
+	"$jsonfilter" -i "$profile" -t @.enabled -e @.enabled \
+		-t @.username -t @.secret -e @.username -e @.secret "$@" > "$work/fields" 2>/dev/null
+	{
+		read_field boolean
+		read_field true
+		read_field string
+		read_field string
+		IFS= read -r username
+		IFS= read -r secret
+		read_field string
+		if [ "$role" = server ]; then
+			read_field string
+			IFS= read -r local_ip
+			IFS= read -r peer_ip
+			private_ip "$local_ip"
+			private_ip "$peer_ip"
+			[ "$local_ip" != "$peer_ip" ]
+		else
+			IFS= read -r host
+		fi
+		if IFS= read -r extra; then exit 1; fi
+	} < "$work/fields"
+	rm -f "$work/fields"
+	case "$username" in ''|*[!a-zA-Z0-9_-]*) exit 1 ;; esac
+	[ "${#username}" -le 32 ]
+	case "$secret" in *[!a-zA-Z0-9._~-]*) exit 1 ;; esac
+	[ "${#secret}" -ge 16 ]
+	[ "${#secret}" -le 96 ]
+	if [ "$role" = client ] && ! ipv4 "$host"; then
+		hostname_ok "$host"
+		[ -x "$resolveip" ]
+		# xl2tpd has a 100-byte host buffer. Pass only a numeric address
+		# at runtime. Validation and rendering must work offline, too.
+		if [ "$action" = run ]; then
+			# Only exit 1 is resolveip's alarm timeout. No PPP retries.
+			for delay in 1 2 0; do
+				if "$resolveip" -4 -t 3 "$host" > "$work/addresses"; then break; else rc=$?; fi
+				[ "$rc" = 1 ] && [ "$delay" != 0 ] || exit 1
+				sleep "$delay"
+			done
+			IFS= read -r host < "$work/addresses"
+			ipv4 "$host"
+		fi
+	fi
+}
+
+read_field() {
+	IFS= read -r field
+	[ "$field" = "$1" ]
+}
+
+server_routes_clear() {
+	local addr first second rest
+	# Match covering routes in every table, including local and policy routes.
+	# Only /0 routes are harmless here, including policy fallback routes.
+	for addr in "$local_ip" "$peer_ip"; do
+		"$ip" -o -4 route show table all match "$addr/32" > "$work/routes" 2> "$work/route-errors" || return 1
+		# ip-full warns on stderr when the kernel interrupts a dump and can exit zero.
+		[ ! -s "$work/route-errors" ] || return 1
+		while read -r first second rest; do
+			case "$first" in
+				default|0.0.0.0/0) continue ;;
+				unicast|unreachable|blackhole|prohibit|throw)
+					case "$second" in default|0.0.0.0/0) continue ;; esac ;;
+			esac
+			return 1
+		done < "$work/routes"
+	done
+}
+
+render_ppp() {
+	# pppd 2.5.3 has privileged per-process secrets file options. Never
+	# invoke the feed init scripts or touch the system-wide PPP credentials.
+	: > "$work/empty"
+	cat > "$work/options" <<EOF
+nodetach
+nopersist
+ifname $device
+noipdefault
+netmask 255.255.255.255
+nodefaultroute
+noproxyarp
+noipv6
+mtu 1400
+mru 1400
+novj
+nobsdcomp
+nodeflate
+lcp-echo-interval 20
+lcp-echo-failure 5
+refuse-eap
+refuse-pap
+refuse-chap
+refuse-mschap
+pap-secrets $work/empty
+chap-secrets $work/chap
+EOF
+	# pppd skips absent optional hooks. Keep other PPP users' hooks out
+	# of this session, including any route or DNS updates they perform.
+	for hook in net-init net-pre-up net-down auth-up auth-down ip-pre-up ip-up ip-down; do
+		printf '%s-script %s/disabled\n' "$hook" "$work" >> "$work/options"
+	done
+	if [ "$role" = server ]; then
+		printf '%s\n' auth require-mschap-v2 refuse-mschap-v2 "name $device" >> "$work/options"
+		printf '%s %s %s %s\n' "$username" "$device" "$secret" "$peer_ip" > "$work/chap"
+	else
+		printf '%s\n' noauth "user $username" >> "$work/options"
+		printf '%s * %s\n' "$username" "$secret" > "$work/chap"
+	fi
+	unset secret
+}
+
+cleanup() {
+	trap - EXIT HUP INT TERM
+	if [ -n "$child" ]; then
+		# pptpd's manager does not terminate active pptpctrl children.
+		# Signal only our private session, also when the leader has exited.
+		if ! kill -TERM "-$child" 2>/dev/null && [ "$finished" = 0 ]; then
+			kill -TERM "$child" 2>/dev/null || :
+		fi
+		if [ "$finished" = 0 ]; then wait "$child" 2>/dev/null || :; fi
+	fi
+	rm -f "$work/fields" "$work/addresses" "$work/empty" "$work/chap" \
+		"$work/options" "$work/conf" "$work/control" "$work/pid" "$work/routes" "$work/route-errors"
+	rmdir "$work"
+}
+
+supervise() {
+	# Keep the adapter in the foreground for procd and forward termination.
+	setsid "$@" 9>&- </dev/null &
+	child=$!
+	status=0
+	wait "$child" || status=$?
+	finished=1
+	return "$status"
+}
+
+ppp_main() {
+	[ "$#" = 3 ]
+	role=$1 action=$2 profile=$3
+	case "$role" in
+		server) device=r3g-$protocol-s ;;
+		client) device=r3g-$protocol-c ;;
+		*) exit 1 ;;
+	esac
+	case "$action" in check|run) ;; *) exit 1 ;; esac
+	[ -f "$profile" ] && [ ! -L "$profile" ] || exit 1
+	[ -x "$pppd" ] && [ -x "$jsonfilter" ] && [ -c /dev/ppp ] || exit 1
+	for tool in setsid flock mktemp cat rm rmdir sleep; do command -v "$tool" >/dev/null; done
+	check_transport
+	if [ "$action" = run ]; then
+		exec 9>"/var/lock/$device.lock"
+		flock -n 9
+	fi
+	child= finished=0
+	work=$(mktemp -d "/tmp/$device.XXXXXX")
+	trap cleanup EXIT
+	trap 'exit 1' HUP INT TERM
+	read_profile
+	render_ppp
+	render_transport
+	if [ "$action" = run ]; then
+		if [ "$role" = server ]; then server_routes_clear; fi
+		start_transport
+	fi
+}
