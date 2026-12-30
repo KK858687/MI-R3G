@@ -1,0 +1,98 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# One validated, enabled role per invocation. Never pass the token in argv.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+umask 077
+exec >/dev/null 2>&1
+
+[ "$#" -eq 3 ] || exit 2
+role=$1 action=$2 input=$3
+case "$action" in check|run) ;; *) exit 2 ;; esac
+case "$role" in
+	server) prog=/usr/bin/frps ;;
+	client) prog=/usr/bin/frpc ;;
+	*) exit 2 ;;
+esac
+[ -x "$prog" ] && [ -x /usr/bin/jsonfilter ] || exit 1
+[ -f "$input" ] && [ ! -L "$input" ] || exit 1
+
+work=$(mktemp -d /tmp/r3g-frp.XXXXXX)
+cleanup() {
+	rm -f "$work/fields" "$work/config.json"
+	rmdir "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+ls -ldn "$work" | awk 'NR == 1 && $1 == "drwx------" && $3 == 0 { ok = 1 } END { exit !ok }'
+
+# Extract all fields from one snapshot. Keep types and line boundaries, including
+# trailing newlines in values, and check jsonfilter's exit status independently.
+set -- -t '@.enabled' -e '@.enabled' -t '@.port' -e '@.port' \
+	-t '@.remote_port' -e '@.remote_port' -t '@.secret' -e '@.secret'
+if [ "$role" = client ]; then
+	set -- "$@" -t '@.host' -e '@.host' -t '@.local_ip' -e '@.local_ip' \
+		-t '@.local_port' -e '@.local_port'
+fi
+/usr/bin/jsonfilter -i "$input" "$@" > "$work/fields"
+
+awk -v role="$role" '
+function field(kind, t, v) {
+	if ((getline t) != 1 || t != kind || (getline v) != 1) exit 1
+	return v
+}
+function port(minimum, v) {
+	v = field("int")
+	if (v !~ /^[1-9][0-9]*$/ || length(v) > 5 || v + 0 < minimum || v + 0 > 65535) exit 1
+	return v
+}
+function ipv4(s, private, a, i) {
+	if (split(s, a, /[.]/) != 4) return 0
+	for (i = 1; i <= 4; i++)
+		if (a[i] !~ /^(0|[1-9][0-9]*)$/ || a[i] + 0 > 255) return 0
+	if (private) return (a[1] == 10 || (a[1] == 172 && a[2] >= 16 && a[2] <= 31) ||
+	                     (a[1] == 192 && a[2] == 168))
+	return a[1] != 0 && a[1] != 127 && a[1] < 224
+}
+function hostname(s, a, i, n) {
+	if (s ~ /^[0-9.]+$/) return ipv4(s, 0)
+	if (length(s) > 253) return 0
+	n = split(s, a, /[.]/)
+	for (i = 1; i <= n; i++)
+		if (length(a[i]) > 63 || a[i] !~ /^[A-Za-z0-9-]+$/ || a[i] ~ /^-|-$/) return 0
+	return n >= 2 && a[n] !~ /^[0-9]+$/
+}
+BEGIN {
+	if (field("boolean") != "true") exit 1
+	control = port(1024)
+	remote = port(1024)
+	token = field("string")
+	if (length(token) < 16 || length(token) > 96 || token !~ /^[A-Za-z0-9._~-]+$/) exit 1
+	if (role == "client") {
+		host = field("string")
+		ip = field("string")
+		backend = port(1)
+		if (!hostname(host) || !ipv4(ip, 1)) exit 1
+	}
+	if ((getline extra) != 0 || control == remote) exit 1
+	printf "{\"auth\":{\"method\":\"token\",\"token\":\"%s\"},\n", token
+	if (role == "server") {
+		printf "\"bindPort\":%s,\"transport\":{\"tls\":{\"force\":true}},\n", control
+		printf "\"allowPorts\":[{\"single\":%s}],\"maxPortsPerClient\":1}\n", remote
+	} else {
+		printf "\"serverAddr\":\"%s\",\"serverPort\":%s,\"transport\":{\"tls\":{\"enable\":true}},\n", host, control
+		printf "\"proxies\":[{\"name\":\"r3g-tcp\",\"type\":\"tcp\",\"localIP\":\"%s\",", ip
+		printf "\"localPort\":%s,\"remotePort\":%s}]}\n", backend, remote
+	}
+}' < "$work/fields" > "$work/config.json"
+
+# FRP 0.70.1 detects JSON by content and reopens the file for parsing. Linux
+# procfs lets both processes reopen the same unlinked regular file from offset 0.
+exec 3< "$work/config.json"
+cleanup
+trap - EXIT
+[ -s /proc/self/fd/3 ] || exit 1
+"$prog" verify -c /proc/self/fd/3
+[ "$action" = run ] || exit 0
+exec "$prog" -c /proc/self/fd/3
