@@ -4,7 +4,7 @@
 
 > **当前为开发版本，不能当作已经实机验证的可刷固件。** 本仓库包含界面、C 后端、OpenWrt 包、固定源码配置及 GitHub Actions。完整固件需要在 Linux/Actions 构建，并按测试清单通过真机验收。**不支持 R3G v2**。
 
-**配置采用直接保存：**提交后执行受限的 UCI 写入和有时限的服务应用或重载。没有设备侧待确认状态、90 秒确认窗口或自动回滚。主机、固定隔离环境与目标设备的验证范围分别见 [验证记录](docs/VALIDATION.md)。
+**上网设置共用「保存」。** 多 WAN 改口和策略先提交，回读匹配后再写 WAN1、LAN 或重拨计划。只有 `multiwan` 这一步带四包恢复记录，后续失败可能只保存了第一步。没有设备侧确认倒计时。结果不明确时先重读，保持 WAN2 外线拔除。见[功能与取舍](docs/MULTIWAN-AUDIT.zh-CN.md)、[121 个显式选包及首启状态](docs/PACKAGES.zh-CN.md)、[验证记录](docs/VALIDATION.md)。
 
 ## 设置界面截图
 
@@ -41,7 +41,7 @@
 | 管理后端 | C99 + libuci + json-c，单一 CGI；不运行 Node/Python/PHP |
 | HTTP 服务 | uhttpd，HTTPS-only，仅绑定管理 LAN IPv4 地址，CGI 并发上限 2 |
 | 路由与防火墙 | netifd、dnsmasq、fw4/nftables、IPv6、PPPoE |
-| 配置安全 | root 认证、私有会话、CSRF/同源检查、全局配置锁；直接 UCI/service apply，无设备侧确认回滚 |
+| 配置安全 | root 认证、私有会话、CSRF/同源检查、全局配置锁；多 WAN 独立恢复记录 |
 
 界面参考 FreshTomato 的经典顶栏、左侧分组导航、紧凑状态表和表单，**不是 FreshTomato 固件移植或官方关联项目**；未复制其带额外限制的 GUI 文件、Logo 或图片。见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
@@ -60,18 +60,20 @@
 - 首次设密、登录/退出、管理员改密。
 - 系统/WAN/LAN/内存/连接数、DHCP 租约、浏览器端即时带宽图。
 - WAN DHCP / 静态 IPv4 / PPPoE，按接入方式采用默认 MTU；PPPoE 可设每日定时重拨。WAN、IPv6 WAN 和 LAN 通告 DNS 均可逐行填写，最多四项。
+- WAN2 可占用一个 LAN 口，默认关闭。IPv4 支持主备或按新连接加权均衡；主 LAN 另选一条 IPv6 上联。WAN2 三种 IPv4 协议均提供自定义 DNS，默认两行、最多四行；**WAN2 手填 IPv4/IPv6 DNS 仅保存地址，尚未用于解析**。详见 [DNS 现状与后续方案](docs/WAN2-DNS.zh-CN.md)。
+- 连接数限制按 IPv4、IPv6、MAC 分页，共用 8 条规则；支持地址和同类型分组、时段、出口及独立 TCP/UDP 上限。VPN 与 FRP 默认关闭。
 - 双频无线：SSID、国家码、频道、启停、WPA2 / WPA2-WPA3 混合。
 - 多 DHCP 地址池、每池最多四个 IPv4 DNS、静态租约、两族 DHCP 黑名单；基本防火墙策略状态及 flow-offload 开关。
 - 主机名、时区、系统日志、受控重启。
-- `network`、`wifi`、`dhcp`、`vlan`、`ipv6`、`routes`、`dns`、`nat` 及其它可写配置 action 均按直接保存合同维护；watchdog 心跳不代表这些保存具有自动恢复保护。
+- `network`、`wifi`、`dhcp`、`vlan`、`ipv6`、`routes`、`dns`、`nat` 采用直接保存；watchdog 心跳不代表这些保存具有自动恢复保护。
 
-不提供任意命令终端、Web 刷写、配置导入、VPN、QoS/SQM、USB/NAS 或插件商店。这些没有伪装为可用菜单。带宽历史仅保存在浏览器内存，不持续写 NAND。
+不提供任意命令终端、Web 刷写、配置导入、QoS/SQM、USB/NAS 或插件商店。带宽历史仅保存在浏览器内存，不持续写 NAND。
 
 路由表和静态路由分开显示；演示的 IPv6 路由表包含一条学习到的示例路由。DHCP 服务分为服务器、静态分配、黑名单和客户端。客户端使用租约及静态配置显示 IP、MAC、剩余租期、可核实接口及静态/动态类别；类别不表示在线状态。静态分配、IPv4 DHCP 黑名单和 ARP 绑定的快捷加入即时保存，移除经确认后即时保存。窄屏在各表格内部横向滚动。
 
-路由接口按 WAN → LAN 1 → 独立 LAN 2 排列；共享 VID 时不产生独立 `r3g_lan2` 端点。静态租约的首选、备选 DNS 各填一个 IPv4 地址，两栏留空时通告对应接口的路由器地址。黑名单两族均按 `{mac,disabled}` 表示并保留停用项；设备名只用于显示。IPv6 条目按 DHCPv6 UDP 源 MAC 过滤，DUID 和其他流量不在此功能范围内。
+共享 VID 或启用 WAN2 时不产生独立 `r3g_lan2` 端点。静态租约的首选、备选 DNS 各填一个 IPv4 地址，两栏留空时通告对应接口的路由器地址。两族 DHCP 黑名单保留停用项和时间分组；设备名只用于显示。IPv6 条目按 DHCPv6 UDP 源 MAC 过滤，DUID 和其他流量不在此功能范围内。
 
-默认使用 dnsmasq；启用 SmartDNS 模式后由 dnsmasq 转发。可设置 AAAA 过滤、局域网普通 DNS 强制接管、HTTPS 订阅和手填黑白名单。订阅增删改和启停即时提交；设备上启用 SmartDNS 后，可立即刷新已保存且启用的单条订阅，也会在路由器本地时间 04:00 定时更新。更新失败时保留既有有效规则。启用强制接管后，受管 LAN 经路由器发往其他服务器的 TCP/UDP 53 查询也会交由 SmartDNS，静态租约没有例外。端口映射和 DMZ 可配置；通用 NAT 规则与 UPnP 保持不可用，UPnP 写入返回 409。
+默认使用 dnsmasq；启用 SmartDNS 模式后由 dnsmasq 转发。可设置 AAAA 过滤、局域网普通 DNS 强制接管、HTTPS 订阅和手填黑白名单。订阅增删改和启停即时提交；设备上启用 SmartDNS 后，可立即刷新已保存且启用的单条订阅，也会在路由器本地时间 04:00 定时更新。更新失败时保留既有有效规则。启用强制接管后，受管 LAN 经路由器发往其他服务器的 TCP/UDP 53 查询也会交由 SmartDNS，静态租约没有例外。端口映射、DMZ 和自定义 NAT 可按线路配置；UPnP 限主 LAN 与 WAN1 的 IPv4。
 
 **动态域名（DDNS）**使用独立页面及 `ddns` action 合同，显示 Cloudflare、3322、花生壳、DNSPod、阿里云、自定义六类服务商；显示选项不等于设备支持。固定 packages feed 的 ddns-scripts 2.8.2-58 提供 Cloudflare / 经典 DNSPod 扩展；3322 / 花生壳虽有定义，但使用旧 HTTP 端点，未核实安全传输前保持不可用。**阿里云没有固定包/服务证据，保持 unavailable，写入返回 409。** 所有服务商均须按实际安装的固定文件/服务 fail-closed 核验；凭据只写不读，保存不冒充更新成功。
 
