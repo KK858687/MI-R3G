@@ -104,7 +104,12 @@ node scripts/preview.mjs
 1. 将本目录内容上传为仓库根目录，包括 `.github/`、`package/`、`config/`、`scripts/`、`tests/`。
 2. 在 Actions 手动运行 **Tests**，检查 Node/Python 回归、完整原生 C 链接、核心 sanitizer 及固定 chroot 集成结果；也检查固件工作流的静态 checks job。
 3. 在 Actions 中手动运行 **R3G v1 checks and manual firmware build** 工作流；push/PR 的静态检查不会编译固件。
-4. 下载通过检查的固件和构建元数据；先阅读 [`docs/FLASHING.md`](docs/FLASHING.md)，**不要仅凭文件名就刷写**。
+4. 构建及产物校验成功后，工作流自动发布到 **Releases**，标签为 `r3g-v1-dev-运行编号-尝试次数`，标记 **Pre-release**，不替换 Latest 或旧版附件。只发布白名单固件、构建元数据、`verification.json` 和 `SHA256SUMS`；诊断日志仍在 Actions Artifacts，校验后的固件也保留一份 Artifact。
+5. 从 Releases 下载固件及对应校验信息；先阅读 [`docs/FLASHING.md`](docs/FLASHING.md)，**结构校验成功不等于实机验收，不要仅凭文件名就刷写**。
+
+发布使用 Actions 自带的 `GITHUB_TOKEN`，无需额外 PAT；仅独立发布 job 请求 `contents: write`，构建与静态检查仍只读。建议先将更新合入默认分支再手动运行；组织策略、标签规则或 GitHub 对非默认分支工作流提交的权限限制都可能阻止发布，失败时不会自动换用更高权限令牌。
+
+每次重新运行使用新标签，同名标签已存在则停止；不会自动覆盖、删除或重试发布。仅重跑发布任务会按 artifact ID 使用先前验证通过的构建结果（Artifact 保留 30 天），不重新编译。上传中断时可能留下不完整的 Release，须人工核对后处理。这里只修改工作流，不代表已在 GitHub 完成发布。
 
 本源码包未提交或推送。此前的 GitHub 构建只覆盖当时的源码；请用本次源码重新构建并验证。
 
