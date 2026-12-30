@@ -1,0 +1,314 @@
+diff --git a/r3g_outlet.h b/r3g_outlet.h
+new file mode 100644
+--- /dev/null
++++ b/r3g_outlet.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++#ifndef R3G_OUTLET_H
++#define R3G_OUTLET_H
++
++#include <netinet/in.h>
++#include <stdint.h>
++
++/* Written only by the managed IPv4 original-direction postrouting rules
++ * after source NAT. Set the bit for the actual output interface, preserving
++ * all other bits and any earlier observation on that flow. */
++#define R3G_OUTLET_WAN1_SEEN UINT32_C(0x01000000)
++#define R3G_OUTLET_WAN2_SEEN UINT32_C(0x02000000)
++
++enum r3g_outlet {
++	R3G_OUTLET_UNAVAILABLE = -1,
++	R3G_OUTLET_NO_FLOW = 0,
++	R3G_OUTLET_WAN1,
++	R3G_OUTLET_WAN2,
++	R3G_OUTLET_AMBIGUOUS,
++	R3G_OUTLET_UNPROVEN
++};
++
++/* Call only in the verified managed dual-WAN IPv4 profile. The caller
++ * authorizes the LAN client and validates the selected WAN's current device
++ * and address. Client is in network order; port is in host order. SOAP
++ * RemoteHost restricts incoming peers and does not scope this lookup.
++ *
++ * A complete read-only snapshot needs actual WAN observations for every
++ * eligible flow. A mapping alone cannot keep later connections on that WAN. */
++enum r3g_outlet r3g_outlet_select(struct in_addr client, uint16_t port,
++                                  int proto);
++
++#endif
+diff --git a/r3g_outlet.c b/r3g_outlet.c
+new file mode 100644
+--- /dev/null
++++ b/r3g_outlet.c
+@@ -0,0 +1,271 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++#include "r3g_outlet.h"
++
++#include <errno.h>
++#include <stdbool.h>
++#include <string.h>
++#include <time.h>
++
++#include <linux/netlink.h>
++#include <libmnl/libmnl.h>
++#include <libnetfilter_conntrack/libnetfilter_conntrack.h>
++#include <libnetfilter_conntrack/libnetfilter_conntrack_tcp.h>
++#include <poll.h>
++#include <sys/socket.h>
++
++/* Older SDK headers omit the flag used by the target kernel's
++ * netlink_dump_done(). Keep the wire value from Linux UAPI. */
++#ifndef NLM_F_DUMP_FILTERED
++#define NLM_F_DUMP_FILTERED 0x20
++#endif
++
++/* Managed mwan3 v3.6.12 assigns IDs 1 and 2 to wan and wan2. Their
++ * 0x100/0x200 marks under 0x3f00 express routing policy only; only the
++ * independent postrouting observations are accepted as outlet evidence. */
++#define R3G_OUTLET_MASK (R3G_OUTLET_WAN1_SEEN | R3G_OUTLET_WAN2_SEEN)
++#define R3G_DUMP_MS 100
++#define R3G_DUMP_RECORDS 4096U
++#define R3G_DUMP_BYTES (4U * 1024U * 1024U)
++
++struct outlet_scan {
++	struct in_addr client;
++	uint16_t port;
++	int proto;
++	bool unproven;
++	uint32_t observed;
++	unsigned records;
++};
++
++static bool query_valid(struct in_addr client, uint16_t port, int proto)
++{
++	return client.s_addr && port && (proto == IPPROTO_TCP || proto == IPPROTO_UDP);
++}
++
++static enum r3g_outlet scan_result(const struct outlet_scan *scan, bool done)
++{
++	if (!done)
++		return R3G_OUTLET_UNAVAILABLE;
++	if (scan->observed == R3G_OUTLET_MASK)
++		return R3G_OUTLET_AMBIGUOUS;
++	if (scan->unproven)
++		return R3G_OUTLET_UNPROVEN;
++	switch (scan->observed) {
++	case 0: return R3G_OUTLET_NO_FLOW;
++	case R3G_OUTLET_WAN1_SEEN: return R3G_OUTLET_WAN1;
++	case R3G_OUTLET_WAN2_SEEN: return R3G_OUTLET_WAN2;
++	default: return R3G_OUTLET_UNAVAILABLE;
++	}
++}
++
++static bool scan_flow(struct outlet_scan *scan, const struct nf_conntrack *ct)
++{
++	uint32_t status, observed;
++	uint8_t state;
++
++	/* The kernel also filters on this original tuple. Independently check
++	 * it here and never use reply-tuple endpoints to identify a client. */
++	if (++scan->records > R3G_DUMP_RECORDS ||
++	    !nfct_attr_is_set(ct, ATTR_ORIG_L3PROTO) ||
++	    !nfct_attr_is_set(ct, ATTR_ORIG_L4PROTO))
++		return false;
++	if (nfct_get_attr_u8(ct, ATTR_ORIG_L3PROTO) != AF_INET ||
++	    nfct_get_attr_u8(ct, ATTR_ORIG_L4PROTO) != scan->proto)
++		return true;
++	if (!nfct_attr_is_set(ct, ATTR_ORIG_IPV4_SRC) ||
++	    !nfct_attr_is_set(ct, ATTR_ORIG_PORT_SRC) ||
++	    !nfct_attr_is_set(ct, ATTR_ORIG_IPV4_DST) ||
++	    !nfct_attr_is_set(ct, ATTR_ORIG_PORT_DST))
++		return false;
++	if (nfct_get_attr_u32(ct, ATTR_ORIG_IPV4_SRC) != scan->client.s_addr ||
++	    nfct_get_attr_u16(ct, ATTR_ORIG_PORT_SRC) != htons(scan->port))
++		return true;
++	if (nfct_get_attr_u16(ct, ATTR_ZONE) || nfct_get_attr_u16(ct, ATTR_ORIG_ZONE) ||
++	    nfct_get_attr_u16(ct, ATTR_REPL_ZONE))
++		return true;
++	/* The pinned kernel includes CTA_MARK even when its value is zero. */
++	if (!nfct_attr_is_set(ct, ATTR_MARK) || !nfct_attr_is_set(ct, ATTR_STATUS))
++		return false;
++	status = nfct_get_attr_u32(ct, ATTR_STATUS);
++	/* Exclude inbound/hairpin DNAT and dying entries. Confirmed outbound
++	 * SYN or one-way UDP can already have been seen in postrouting. */
++	if (!(status & IPS_CONFIRMED) || (status & (IPS_DYING | IPS_DST_NAT)))
++		return true;
++	/* Linux can omit timeout and protocol state for offloaded flows. */
++	if (!(status & (IPS_OFFLOAD | IPS_HW_OFFLOAD))) {
++		if (!nfct_attr_is_set(ct, ATTR_TIMEOUT))
++			return false;
++		/* The kernel already skips expired entries. A reported timeout of
++		 * zero can be a live flow with less than one second remaining. */
++		if (scan->proto == IPPROTO_TCP) {
++			if (!nfct_attr_is_set(ct, ATTR_TCP_STATE))
++				return false;
++			state = nfct_get_attr_u8(ct, ATTR_TCP_STATE);
++			if (state < TCP_CONNTRACK_SYN_SENT || state >= TCP_CONNTRACK_MAX)
++				return false;
++			if (state == TCP_CONNTRACK_TIME_WAIT || state == TCP_CONNTRACK_CLOSE)
++				return true;
++		}
++	}
++	observed = nfct_get_attr_u32(ct, ATTR_MARK) & R3G_OUTLET_MASK;
++	if ((status & (IPS_SRC_NAT | IPS_SRC_NAT_DONE)) != (IPS_SRC_NAT | IPS_SRC_NAT_DONE))
++		observed = 0;
++	/* A flow outside the observation hook's scope remains unproven. */
++
++	scan->unproven |= observed == 0;
++	scan->observed |= observed;
++	return true;
++}
++
++static int64_t monotonic_ms(void)
++{
++	struct timespec now;
++
++	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
++		return -1;
++	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++static ssize_t receive_kernel(int fd, void *buffer, size_t size)
++{
++	struct sockaddr_nl sender;
++	struct iovec iov = { .iov_base = buffer, .iov_len = size };
++	struct msghdr msg = { .msg_name = &sender, .msg_namelen = sizeof(sender),
++	                      .msg_iov = &iov, .msg_iovlen = 1 };
++	ssize_t n = recvmsg(fd, &msg, MSG_DONTWAIT);
++
++	if (n <= 0 || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
++	    msg.msg_namelen != sizeof(sender) || sender.nl_family != AF_NETLINK ||
++	    sender.nl_pid || sender.nl_groups)
++		return -1;
++	return n;
++}
++
++static bool valid_attributes(const struct nlmsghdr *h)
++{
++	const struct nlattr *attr = mnl_nlmsg_get_payload_offset(h, sizeof(struct nfgenmsg));
++	int remaining = (int)mnl_nlmsg_get_payload_len(h) - (int)sizeof(struct nfgenmsg);
++	unsigned span;
++
++	while (mnl_attr_ok(attr, remaining)) {
++		span = NLA_ALIGN(attr->nla_len);
++		if (span > (unsigned)remaining)
++			return false;
++		remaining -= (int)span;
++		attr = mnl_attr_next(attr);
++	}
++	return remaining == 0;
++}
++
++/* n is the full, non-truncated length of one netlink datagram. */
++static int scan_datagram(struct outlet_scan *scan, struct nlmsghdr *h, int n,
++                         unsigned portid, unsigned seq)
++{
++	struct nfgenmsg *gen;
++	struct nf_conntrack *ct;
++	int error;
++	bool good;
++
++	for (; mnl_nlmsg_ok(h, n); h = mnl_nlmsg_next(h, &n)) {
++		if (h->nlmsg_seq != seq || h->nlmsg_pid != portid ||
++		    !(h->nlmsg_flags & NLM_F_MULTI) || (h->nlmsg_flags & NLM_F_DUMP_INTR) ||
++		    NLMSG_ALIGN(h->nlmsg_len) > (unsigned)n)
++			return -1;
++		if (h->nlmsg_type == NLMSG_DONE) {
++			if (NLMSG_ALIGN(h->nlmsg_len) != (unsigned)n ||
++			    !(h->nlmsg_flags & NLM_F_DUMP_FILTERED) ||
++			    mnl_nlmsg_get_payload_len(h) != sizeof(error))
++				return -1;
++			memcpy(&error, mnl_nlmsg_get_payload(h), sizeof(error));
++			return error ? -1 : 1;
++		}
++		if (h->nlmsg_type != ((NFNL_SUBSYS_CTNETLINK << 8) | IPCTNL_MSG_CT_NEW) ||
++		    mnl_nlmsg_get_payload_len(h) < sizeof(*gen))
++			return -1;
++		gen = mnl_nlmsg_get_payload(h);
++		if (gen->nfgen_family != AF_INET || gen->version != NFNETLINK_V0 ||
++		    !valid_attributes(h))
++			return -1;
++		ct = nfct_new();
++		if (!ct)
++			return -1;
++		good = nfct_nlmsg_parse(h, ct) == 0 && scan_flow(scan, ct);
++		nfct_destroy(ct);
++		if (!good)
++			return -1;
++	}
++	return n ? -1 : 0;
++}
++
++enum r3g_outlet r3g_outlet_select(struct in_addr client, uint16_t port,
++                                  int proto)
++{
++	/* A fresh, unsubscribed socket makes the sequence local to this call. */
++	const unsigned seq = 1;
++	struct outlet_scan scan = { .client = client, .port = port, .proto = proto };
++	struct nfct_filter_dump *filter = NULL;
++	struct nf_conntrack *tuple = NULL;
++	struct mnl_socket *sock = NULL;
++	union {
++		struct nlmsghdr align;
++		unsigned char data[32768];
++	} buffer;
++	struct nlmsghdr *h;
++	struct nfgenmsg *gen;
++	struct pollfd pfd;
++	int64_t now = monotonic_ms(), deadline = now + R3G_DUMP_MS;
++	unsigned portid, bytes = 0;
++	int ret = -1;
++	ssize_t n;
++
++	if (now < 0 || !query_valid(client, port, proto))
++		return R3G_OUTLET_UNAVAILABLE;
++	tuple = nfct_new();
++	filter = nfct_filter_dump_create();
++	if (!tuple || !filter)
++		goto out;
++	nfct_set_attr_u8(tuple, ATTR_ORIG_L3PROTO, AF_INET);
++	nfct_set_attr_u8(tuple, ATTR_ORIG_L4PROTO, (uint8_t)proto);
++	nfct_set_attr_u32(tuple, ATTR_ORIG_IPV4_SRC, client.s_addr);
++	nfct_set_attr_u16(tuple, ATTR_ORIG_PORT_SRC, htons(port));
++	nfct_filter_dump_set_attr(filter, NFCT_FILTER_DUMP_TUPLE, tuple);
++	sock = mnl_socket_open2(NETLINK_NETFILTER, SOCK_NONBLOCK | SOCK_CLOEXEC);
++	if (!sock || mnl_socket_bind(sock, 0, MNL_SOCKET_AUTOPID) < 0)
++		goto out;
++	portid = mnl_socket_get_portid(sock);
++	h = mnl_nlmsg_put_header(buffer.data);
++	h->nlmsg_type = (NFNL_SUBSYS_CTNETLINK << 8) | IPCTNL_MSG_CT_GET;
++	h->nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
++	h->nlmsg_seq = seq;
++	gen = mnl_nlmsg_put_extra_header(h, sizeof(*gen));
++	gen->nfgen_family = AF_INET;
++	gen->version = NFNETLINK_V0;
++	if (nfct_nlmsg_build_filter(h, filter) < 0 ||
++	    mnl_socket_sendto(sock, h, h->nlmsg_len) != (ssize_t)h->nlmsg_len)
++		goto out;
++	pfd.fd = mnl_socket_get_fd(sock);
++	pfd.events = POLLIN;
++	while ((now = monotonic_ms()) >= 0 && now < deadline) {
++		int ready = poll(&pfd, 1, (int)(deadline - now));
++
++		if (ready < 0 && errno == EINTR)
++			continue;
++		if (ready != 1 || pfd.revents != POLLIN)
++			break;
++		n = receive_kernel(pfd.fd, buffer.data, sizeof(buffer.data));
++		if (n < 0 || (unsigned)n > R3G_DUMP_BYTES - bytes)
++			break;
++		bytes += (unsigned)n;
++		ret = scan_datagram(&scan, (struct nlmsghdr *)buffer.data, (int)n, portid, seq);
++		if (ret != 0)
++			break;
++	}
++out:
++	if (sock)
++		mnl_socket_close(sock);
++	if (filter)
++		nfct_filter_dump_destroy(filter);
++	if (tuple)
++		nfct_destroy(tuple);
++	now = monotonic_ms();
++	return scan_result(&scan, ret == 1 && now >= 0 && now < deadline);
++}

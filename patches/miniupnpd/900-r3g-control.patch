@@ -1,0 +1,3476 @@
+diff --git a/Makefile.linux_nft b/Makefile.linux_nft
+index a358a39..08df811 100644
+--- a/Makefile.linux_nft
++++ b/Makefile.linux_nft
+@@ -65,7 +65,7 @@ include $(SRCDIR)/gitrev.mk
+ include $(SRCDIR)/objects.mk
+ 
+ # sources in the netfilter_nft/ directory
+-NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o
++NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o r3g_control.o r3g_acl.o
+ 
+ ALLOBJS = $(BASEOBJS) $(LNXOBJS) $(NETFILTEROBJS) $(OTHEROBJS)
+ 
+diff --git a/miniupnpd.c b/miniupnpd.c
+index abe52f3..d66b380 100644
+--- a/miniupnpd.c
++++ b/miniupnpd.c
+@@ -80,6 +80,9 @@
+ #include "options.h"
+ #include "minissdp.h"
+ #include "upnpredirect.h"
++#ifdef USE_NFTABLES
++#include "r3g_mapping.h"
++#endif
+ #include "upnppinhole.h"
+ #include "upnpstun.h"
+ #include "miniupnpdtypes.h"
+@@ -2219,6 +2222,10 @@ init(int argc, char * * argv, struct runtime_vars * v)
+ 		syslog(LOG_ERR, "Failed to init redirection engine. EXITING");
+ 		return 1;
+ 	}
++#ifdef USE_NFTABLES
++	if (r3g_acl_init() < 0)
++		return 1;
++#endif
+ #ifdef ENABLE_UPNPPINHOLE
+ #ifdef USE_NETFILTER
+ 	init_iptpinhole();
+@@ -2304,6 +2311,9 @@ main(int argc, char * * argv)
+ 	struct timeval timeout, timeofday, lasttimeofday = {0, 0};
+ 	int current_notify_interval;	/* with random variation */
+ 	int max_fd = -1;
++#ifdef USE_NFTABLES
++	int s_r3g = -1;
++#endif
+ #ifdef USE_MINIUPNPDCTL
+ 	int sctl = -1;
+ 	LIST_HEAD(ctlstructhead, ctlelem) ctllisthead;
+@@ -2758,6 +2768,11 @@ main(int argc, char * * argv)
+ #endif
+ 
+ 	/* main loop */
++#ifdef USE_NFTABLES
++	s_r3g = r3g_control_open();
++	if (s_r3g < 0)
++		syslog(LOG_WARNING, "local mapping socket unavailable: %m");
++#endif
+ 	while(!quitting)
+ 	{
+ #ifdef USE_TIME_AS_BOOTID
+@@ -2898,6 +2913,12 @@ main(int argc, char * * argv)
+ 		/* select open sockets (SSDP, HTTP listen, and all HTTP soap sockets) */
+ 		FD_ZERO(&readset);
+ 		FD_ZERO(&writeset);
++#ifdef USE_NFTABLES
++		if (s_r3g >= 0) {
++			FD_SET(s_r3g, &readset);
++			max_fd = MAX(max_fd, s_r3g);
++		}
++#endif
+ 
+ 		if (sudp >= 0)
+ 		{
+@@ -3040,6 +3061,9 @@ main(int argc, char * * argv)
+ 			}
+ 		}
+ 
++#ifdef USE_NFTABLES
++		r3g_acl_tick(&timeout);
++#endif
+ 		if(select(max_fd+1, &readset, &writeset, 0, &timeout) < 0)
+ 		{
+ 			if(quitting) goto shutdown;
+@@ -3057,6 +3081,11 @@ main(int argc, char * * argv)
+ 			return 1;	/* very serious cause of error */
+ 		}
+ 		i = try_sendto(&writeset);
++#ifdef USE_NFTABLES
++		r3g_acl_tick(NULL);
++		if (s_r3g >= 0 && !quitting && FD_ISSET(s_r3g, &readset))
++			r3g_control_read(s_r3g);
++#endif
+ 		if(i < 0) {
+ 			syslog(LOG_ERR, "try_sendto failed to send %d packets", -i);
+ 		}
+@@ -3326,6 +3355,10 @@ main(int argc, char * * argv)
+ 	}	/* end of main loop */
+ 
+ shutdown:
++#ifdef USE_NFTABLES
++	r3g_control_close(s_r3g);
++	r3g_acl_shutdown();
++#endif
+ 
+ 	syslog(LOG_NOTICE, "shutting down MiniUPnPd");
+ #ifdef USE_SYSTEMD
+diff --git a/netfilter_nft/nftnlrdr.c b/netfilter_nft/nftnlrdr.c
+index 06396e8..c164440 100644
+--- a/netfilter_nft/nftnlrdr.c
++++ b/netfilter_nft/nftnlrdr.c
+@@ -14,6 +14,7 @@
+ #include <stddef.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ #include <syslog.h>
+ #include <errno.h>
+ #include <sys/socket.h>
+@@ -41,6 +42,10 @@
+ #include "tiny_nf_nat.h"
+ 
+ #include "config.h"
++#include "../r3g_mapping.h"
++#include "../upnppermissions.h"
++#include "../upnpevents.h"
++#include "../upnpglobalvars.h"
+ #include "../macros.h"
+ #include "../commonrdr.h"
+ #include "nftnlrdr.h"
+@@ -53,16 +58,6 @@
+ #define d_printf(x)
+ #endif
+ 
+-/* list to keep timestamps for port mappings having a lease duration */
+-struct timestamp_entry {
+-	struct timestamp_entry * next;
+-	unsigned int timestamp;
+-	unsigned short eport;
+-	short protocol;
+-};
+-
+-static struct timestamp_entry * timestamp_list = NULL;
+-
+ #define NAT_CHAIN_TYPE		"nat"
+ #define FILTER_CHAIN_TYPE	"filter"
+ 
+@@ -128,86 +123,42 @@ set_rdr_name(rdr_name_type param, const char *string)
+ 	return 0;
+ }
+ 
+-static unsigned int
+-get_timestamp(unsigned short eport, int proto)
+-{
+-	struct timestamp_entry * e;
+-	e = timestamp_list;
+-	while(e) {
+-		if(e->eport == eport && e->protocol == (short)proto) {
+-			syslog(LOG_DEBUG, "timestamp entry found (%hu, %d, %u)", eport, proto, e->timestamp);
+-			return e->timestamp;
+-		}
+-		e = e->next;
+-	}
+-	syslog(LOG_WARNING, "get_timestamp(%hu, %d) no entry found", eport, proto);
+-	return 0;
+-}
+-
+-static void
+-remove_timestamp_entry(unsigned short eport, int proto)
+-{
+-	struct timestamp_entry * e;
+-	struct timestamp_entry * * p;
+-	p = &timestamp_list;
+-	e = *p;
+-	while(e) {
+-		if(e->eport == eport && e->protocol == (short)proto) {
+-			syslog(LOG_DEBUG, "timestamp entry removed (%hu, %d, %u)", eport, proto, e->timestamp);
+-			/* remove the entry */
+-			*p = e->next;
+-			free(e);
+-			return;
+-		}
+-		p = &(e->next);
+-		e = *p;
+-	}
+-	syslog(LOG_WARNING, "remove_timestamp_entry(%hu, %d) no entry found", eport, proto);
+-}
+-
+-static void
+-add_timestamp_entry(unsigned short eport, int proto, unsigned timestamp)
+-{
+-	struct timestamp_entry * tmp;
+-	tmp = malloc(sizeof(struct timestamp_entry));
+-	if(tmp)
+-	{
+-		tmp->next = timestamp_list;
+-		tmp->timestamp = timestamp;
+-		tmp->eport = eport;
+-		tmp->protocol = (short)proto;
+-		timestamp_list = tmp;
+-		syslog(LOG_DEBUG, "timestamp entry added (%hu, %d, %u)", eport, proto, timestamp);
+-	}
+-	else
+-	{
+-		syslog(LOG_ERR, "add_timestamp_entry() malloc(%lu) error",
+-		       sizeof(struct timestamp_entry));
+-	}
+-}
+-
+ int
+ add_redirect_rule2(const char * ifname,
+ 		   const char * rhost, unsigned short eport,
+ 		   const char * iaddr, unsigned short iport, int proto,
+ 		   const char * desc, unsigned int timestamp)
+ {
+-	int ret;
++	time_t now = time(NULL);
++	return r3g_add_mapping(ifname, rhost, eport, iaddr, iport, proto, desc,
++	                       timestamp, now > 0 ? (uint64_t)now : 0);
++}
++
++int
++r3g_add_mapping(const char *ifname, const char *rhost, unsigned short eport,
++                const char *iaddr, unsigned short iport, int proto,
++                const char *desc, unsigned int timestamp, uint64_t created)
++{
+ 	struct nftnl_rule *r;
+-	UNUSED(rhost);
++	struct in_addr remote = { 0 }, internal;
+ 
+ 	d_printf(("add redirect rule2(%s, %s, %u, %s, %u, %d, %s)!\n",
+ 	          ifname, rhost, eport, iaddr, iport, proto, desc));
+ 
+-	r = rule_set_dnat(nft_nat_family, ifname, proto,
+-	                  0, eport,
+-	                  inet_addr(iaddr), iport,  desc, NULL);
+-
+-	ret = nft_send_rule(r, NFT_MSG_NEWRULE, RULE_CHAIN_REDIRECT);
+-	if (ret >= 0) {
+-		add_timestamp_entry(eport, proto, timestamp);
++	if (inet_pton(AF_INET, iaddr, &internal) != 1 ||
++	    (rhost && *rhost && strcmp(rhost, "*") &&
++	     (inet_pton(AF_INET, rhost, &remote) != 1 || !remote.s_addr)))
++		return -1;
++	r = rule_set_dnat(nft_nat_family, ifname, proto, remote.s_addr, eport,
++	                  internal.s_addr, iport, NULL, NULL);
++	if (!r)
++		return -1;
++	if (r3g_nft_set_userdata(r, desc, created, eport, timestamp) < 0) {
++		nftnl_rule_free(r);
++		return -1;
+ 	}
+-	return ret;
++
++	return nft_send_rule(r, NFT_MSG_NEWRULE, RULE_CHAIN_REDIRECT);
+ }
+ 
+ /*
+@@ -243,10 +194,9 @@ add_peer_redirect_rule2(const char * ifname,
+  *
+  */
+ int
+-add_filter_rule2(const char * ifname,
+-		 const char * rhost, const char * iaddr,
+-		 unsigned short eport, unsigned short iport,
+-		 int proto, const char * desc)
++r3g_add_mapping_filter(const char *ifname, const char *rhost, unsigned short eport,
++                       const char *iaddr, unsigned short iport, int proto,
++                       const char *desc, uint64_t created)
+ {
+ 	struct nftnl_rule *r = NULL;
+ 	in_addr_t rhost_addr = 0;
+@@ -257,14 +207,266 @@ add_filter_rule2(const char * ifname,
+ 	if (rhost != NULL && strcmp(rhost, "") != 0 && strcmp(rhost, "*") != 0) {
+ 		rhost_addr = inet_addr(rhost);
+ 	}
+-	r = rule_set_filter(nft_nat_family, ifname, proto,
++	r = rule_set_filter(nft_ipv4_family, ifname, proto,
+ 	                    rhost_addr, inet_addr(iaddr),
+ 	                    eport, iport, 0,
+-	                    desc, 0);
++	                    eport ? NULL : desc, 0);
++	if (!r)
++		return -1;
++	if (eport && r3g_nft_set_userdata(r, desc, created, eport, 0) < 0) {
++		nftnl_rule_free(r);
++		return -1;
++	}
+ 
+ 	return nft_send_rule(r, NFT_MSG_NEWRULE, RULE_CHAIN_FILTER);
+ }
+ 
++int
++add_filter_rule2(const char *ifname, const char *rhost, const char *iaddr,
++                 unsigned short eport, unsigned short iport, int proto, const char *desc)
++{
++	UNUSED(eport);
++	return r3g_add_mapping_filter(ifname, rhost, 0, iaddr, iport, proto, desc, 0);
++}
++
++static int
++r3g_ipv4_redirect(const rule_t *p)
++{
++	return p->type == RULE_NAT && p->nat_type == NFT_NAT_DNAT &&
++	       p->nat_family == NFPROTO_IPV4 && p->handle &&
++	       (p->proto == IPPROTO_TCP || p->proto == IPPROTO_UDP) &&
++	       p->dport && p->nat_port && p->nat_addr;
++}
++
++static const char *
++r3g_rule_ifname(const rule_t *p, char name[IFNAMSIZ])
++{
++	if (r3g_valid_ifname(p->ingress_ifname))
++		return p->ingress_ifname;
++	if (p->ingress_ifidx && if_indextoname(p->ingress_ifidx, name) && r3g_valid_ifname(name))
++		return name;
++	return NULL;
++}
++
++/* Device-less rules are ambiguous and block reuse of their protocol/port. */
++static int
++r3g_find_redirect(const char *ifname, unsigned short eport, int proto, rule_t **result)
++{
++	rule_t *p;
++	*result = NULL;
++	LIST_FOREACH(p, &head_redirect, entry) {
++		char name[IFNAMSIZ];
++		const char *device;
++		if (!r3g_ipv4_redirect(p) || p->dport != eport || p->proto != proto)
++			continue;
++		device = r3g_rule_ifname(p, name);
++		if (!device)
++			return -1;
++		if (strcmp(device, ifname))
++			continue;
++		if (*result)
++			return -1;
++		*result = p;
++	}
++	return *result ? 0 : 1;
++}
++
++static void
++r3g_copy_mapping(struct r3g_mapping *mapping, const rule_t *p, const char *device)
++{
++	size_t length = p->desc ? strnlen(p->desc, R3G_DESC_MAX) : 0;
++	memset(mapping, 0, sizeof(*mapping));
++	strcpy(mapping->ifname, device);
++	mapping->proto = p->proto;
++	mapping->eport = p->dport;
++	mapping->remote = p->saddr;
++	mapping->internal = p->nat_addr;
++	mapping->iport = p->nat_port;
++	mapping->created = p->created;
++	mapping->expires = p->expires;
++	if (length)
++		memcpy(mapping->desc, p->desc, length);
++}
++
++int
++r3g_mapping_at(const char *ifname, unsigned int index, struct r3g_mapping *mapping)
++{
++	const rule_t *p;
++	if (!r3g_valid_ifname(ifname) || r3g_refresh_redirect() < 0)
++		return -1;
++	LIST_FOREACH(p, &head_redirect, entry) {
++		char name[IFNAMSIZ];
++		const char *device = r3g_rule_ifname(p, name);
++		if (!r3g_ipv4_redirect(p) || !device || strcmp(ifname, device) || index-- != 0)
++			continue;
++		r3g_copy_mapping(mapping, p, device);
++		return 0;
++	}
++	return 1;
++}
++
++int
++r3g_mapping_lookup(const char *ifname, unsigned short eport, int proto,
++                   struct r3g_mapping *mapping)
++{
++	rule_t *p;
++	int rc;
++	if (!r3g_valid_ifname(ifname) || r3g_refresh_redirect() < 0)
++		return -1;
++	rc = r3g_find_redirect(ifname, eport, proto, &p);
++	if (!rc)
++		r3g_copy_mapping(mapping, p, ifname);
++	return rc;
++}
++
++uint64_t
++r3g_mapping_created(const char *ifname, unsigned short eport, int proto)
++{
++	struct r3g_mapping m;
++	return r3g_mapping_lookup(ifname, eport, proto, &m) == 0 ? m.created : 0;
++}
++
++static int
++r3g_same_target(const rule_t *r, const rule_t *f)
++{
++	return r->proto == f->proto && r->nat_addr == f->daddr &&
++	       r->nat_port == f->dport && r->saddr == f->saddr &&
++	       r->ingress_ifidx == f->ingress_ifidx &&
++	       !strcmp(r->ingress_ifname, f->ingress_ifname);
++}
++
++static int
++r3g_find_filter(const rule_t *redirect, rule_t **filter)
++{
++	rule_t *p;
++	*filter = NULL;
++	/* Older, untagged forwards have no reliable association with a filter.
++	 * Restoring those leases with this daemon tags both rules. */
++	if (redirect->mapping_eport != redirect->dport || r3g_refresh_filter() < 0)
++		return -1;
++	LIST_FOREACH(p, &head_filter, entry) {
++		if (p->type != RULE_FILTER || p->filter_action != NF_ACCEPT || !p->handle ||
++		    p->sport || !r3g_same_target(redirect, p) ||
++		    p->mapping_eport != redirect->dport || p->created != redirect->created ||
++		    p->expires != redirect->expires)
++			continue;
++		if (*filter)
++			return -1;
++		*filter = p;
++	}
++	return *filter ? 0 : -1;
++}
++
++int
++r3g_nft_delete_mapping(const struct r3g_mapping *m)
++{
++	rule_t *redirect, *filter;
++	uint32_t generation;
++	int rc;
++	if (!r3g_valid_ifname(m->ifname) || r3g_nft_generation(&generation) < 0 || r3g_refresh_redirect() < 0)
++		return -1;
++	rc = r3g_find_redirect(m->ifname, m->eport, m->proto, &redirect);
++	if (rc)
++		return rc;
++	if (redirect->saddr != m->remote || redirect->nat_addr != m->internal || redirect->nat_port != m->iport)
++		return 1;
++	if (r3g_find_filter(redirect, &filter) < 0)
++		return -1;
++	return r3g_nft_delete_pair(redirect, filter, generation);
++}
++
++int
++r3g_write_mapping(const char *ifname, const char *rhost, unsigned short eport,
++                  const char *iaddr, unsigned short iport, int proto,
++                  const char *desc, unsigned int expires, uint64_t created, int replace)
++{
++	rule_t *old_redirect, *old_filter = NULL;
++	struct nftnl_rule *redirect = NULL, *filter = NULL;
++	struct in_addr remote = { 0 }, internal;
++	uint32_t generation;
++	int rc, result = -1;
++	if (!r3g_valid_ifname(ifname) || !eport || !iport || (proto != IPPROTO_TCP && proto != IPPROTO_UDP) ||
++	    inet_pton(AF_INET, iaddr, &internal) != 1 || !internal.s_addr ||
++	    (rhost && *rhost && strcmp(rhost, "*") &&
++	     (inet_pton(AF_INET, rhost, &remote) != 1 || !remote.s_addr)) ||
++	    r3g_nft_generation(&generation) < 0 || r3g_refresh_redirect() < 0)
++		return -1;
++	rc = r3g_find_redirect(ifname, eport, proto, &old_redirect);
++	if (rc != (replace ? 0 : 1))
++		return -1;
++	if (replace) {
++		if (old_redirect->nat_addr != internal.s_addr || old_redirect->saddr != remote.s_addr ||
++		    r3g_find_filter(old_redirect, &old_filter) < 0)
++			return -1;
++		created = old_redirect->created;
++	}
++	redirect = rule_set_dnat(nft_nat_family, ifname, proto, remote.s_addr, eport,
++	                         internal.s_addr, iport, NULL, NULL);
++	filter = rule_set_filter(nft_ipv4_family, ifname, proto, remote.s_addr, internal.s_addr,
++	                         eport, iport, 0, NULL, NULL);
++	if (redirect && filter && r3g_nft_set_userdata(redirect, desc, created, eport, expires) == 0 &&
++	    r3g_nft_set_userdata(filter, desc, created, eport, expires) == 0)
++		result = r3g_nft_write_pair(redirect, filter, old_redirect, old_filter, generation);
++	if (redirect)
++		nftnl_rule_free(redirect);
++	if (filter)
++		nftnl_rule_free(filter);
++	return result;
++}
++
++/* Take one snapshot for the allow checks. Exact pair deletion refreshes the
++ * caches, so never hold a rule pointer across a delete. */
++int
++r3g_nft_prune_acl(const struct upnpperm *rules, unsigned int count)
++{
++	const rule_t *p;
++	struct r3g_mapping *list = NULL;
++	size_t n = 0, capacity = 0, i;
++	int failed = 0, changed = 0;
++
++	if (r3g_refresh_redirect() < 0)
++		return -1;
++	LIST_FOREACH(p, &head_redirect, entry) {
++		struct in_addr addr = { p->nat_addr };
++		char name[IFNAMSIZ];
++		const char *device;
++		if (!r3g_ipv4_redirect(p) ||
++		    check_upnp_rule_against_permissions(rules, count, p->dport, addr,
++		                                        p->nat_port, p->desc))
++			continue;
++		device = r3g_rule_ifname(p, name);
++		if (!device) {
++			failed = 1;
++			continue;
++		}
++		if (n == capacity) {
++			struct r3g_mapping *tmp;
++			capacity = capacity ? capacity * 2 : 8;
++			if (capacity <= n || capacity > SIZE_MAX / sizeof(*list) ||
++			    !(tmp = realloc(list, capacity * sizeof(*list)))) {
++				failed = 1;
++				break;
++			}
++			list = tmp;
++		}
++		r3g_copy_mapping(&list[n++], p, device);
++	}
++	for (i = 0; i < n; ++i) {
++		if (r3g_nft_delete_mapping(&list[i]) != 0)
++			failed = 1;
++		else
++			changed = 1;
++	}
++	free(list);
++#ifdef ENABLE_EVENTS
++	if (changed)
++		upnp_event_var_change_notify(EWanIPC);
++#else
++	UNUSED(changed);
++#endif
++	return failed ? -1 : 0;
++}
++
+ /*
+  * add_peer_dscp_rule2() is not supported due to nft does not support
+  * dscp set.
+@@ -307,59 +509,25 @@ delete_filter_rule(const char * ifname, unsigned short port, int proto)
+  */
+ int
+ delete_redirect_and_filter_rules(unsigned short eport, int proto)
++{
++	struct r3g_mapping mapping;
++	int rc;
++	rc = r3g_mapping_lookup(ext_if_name, eport, proto, &mapping);
++	if (rc == 0)
++		return r3g_nft_delete_mapping(&mapping) == 0 ? 0 : -1;
++	return -1;
++}
++
++#ifdef PCP_PEER
++/* The pinned package has PCP PEER disabled. Keep peer deletion isolated. */
++int
++r3g_delete_peer(unsigned short eport, int proto)
+ {
+ 	rule_t *p;
+ 	struct nftnl_rule *r = NULL;
+ 	in_addr_t iaddr = 0;
+ 	uint16_t iport = 0;
+ 
+-	d_printf(("delete_redirect_and_filter_rules(%d %d)\n", eport, proto));
+-	refresh_nft_cache_redirect();
+-
+-	// Delete Redirect Rule  eport => iaddr:iport
+-	LIST_FOREACH(p, &head_redirect, entry) {
+-		d_printf(("redirect src %08x:%hu dst %08x:%hu nat %08x:%hu proto=%d  type=%d nat_type=%d\n",
+-		          p->saddr, p->sport, p->daddr, p->dport, p->nat_addr, p->nat_port, p->proto,
+-		          p->type, p->nat_type));
+-		if (p->dport == eport && p->proto == proto &&
+-		    (p->type == RULE_NAT && p->nat_type == NFT_NAT_DNAT)) {
+-			iaddr = p->nat_addr;
+-			iport = p->nat_port;
+-			syslog(LOG_DEBUG, "%s: found redirect rule %hu => %08x:%hu proto %d",
+-			       "delete_redirect_and_filter_rules", eport, iaddr, iport, proto);
+-
+-			r = rule_del_handle(p);
+-			/* Todo: send bulk request */
+-			nft_send_rule(r, NFT_MSG_DELRULE, RULE_CHAIN_REDIRECT);
+-			break;
+-		}
+-	}
+-
+-	if (iaddr != 0 && iport != 0) {
+-		refresh_nft_cache_filter();
+-		// Delete Forward Rule  on iaddr:iport
+-		LIST_FOREACH(p, &head_filter, entry) {
+-			d_printf(("filter   src %08x:%hu dst %08x:%hu nat %08x:%hu proto=%d  type=%d nat_type=%d\n",
+-			          p->saddr, p->sport, p->daddr, p->dport, p->nat_addr, p->nat_port, p->proto,
+-			          p->type, p->nat_type));
+-			if (p->dport == iport && p->daddr == iaddr && p->proto == proto
+-			    && p->type == RULE_FILTER) {
+-				syslog(LOG_DEBUG, "%s: found forward/filter rule %08x:%hu proto %d",
+-				       "delete_redirect_and_filter_rules", iaddr, iport, p->proto);
+-				r = rule_del_handle(p);
+-				/* Todo: send bulk request */
+-				nft_send_rule(r, NFT_MSG_DELRULE, RULE_CHAIN_FILTER);
+-				break;
+-			}
+-		}
+-	} else {
+-		syslog(LOG_WARNING, "%s: redirect rule with eport=%hu proto %d NOT FOUND",
+-		       "delete_redirect_and_filter_rules", eport, proto);
+-	}
+-
+-	iaddr = 0;
+-	iport = 0;
+-
+ 	refresh_nft_cache_peer();
+ 	// Delete Peer Rule
+ 	LIST_FOREACH(p, &head_peer, entry) {
+@@ -380,7 +548,7 @@ delete_redirect_and_filter_rules(unsigned short eport, int proto)
+ 		// Delete Forward Rule
+ 		LIST_FOREACH(p, &head_filter, entry) {
+ 			if (p->dport == iport &&
+-				p->daddr == iaddr && p->type == RULE_FILTER) {
++				p->daddr == iaddr && p->type == RULE_FILTER && !p->mapping_eport) {
+ 				r = rule_del_handle(p);
+ 				/* Todo: send bulk request */
+ 				nft_send_rule(r, NFT_MSG_DELRULE, RULE_CHAIN_FILTER);
+@@ -391,6 +559,7 @@ delete_redirect_and_filter_rules(unsigned short eport, int proto)
+ 
+ 	return 0;
+ }
++#endif
+ 
+ /*
+  * get peer by index as array.
+@@ -463,7 +632,7 @@ get_peer_rule_by_index(int index,
+ 			}
+ 
+ 			if (timestamp) {
+-				*timestamp = get_timestamp(r->dport, r->proto);
++				*timestamp = 0;
+ 			}
+ 
+ 			return 0;
+@@ -500,11 +669,13 @@ get_redirect_rule_count(const char * ifname)
+ {
+ 	rule_t *r;
+ 	int n = 0;
+-	UNUSED(ifname);
+-
+-	refresh_nft_cache_redirect();
++	if (!r3g_valid_ifname(ifname) || refresh_nft_cache_redirect() < 0)
++		return -1;
+ 	LIST_FOREACH(r, &head_redirect, entry) {
+-		n++;
++		char name[IFNAMSIZ];
++		const char *device = r3g_rule_ifname(r, name);
++		if (r3g_ipv4_redirect(r) && device && !strcmp(ifname, device))
++			++n;
+ 	}
+ 	return n;
+ }
+@@ -514,7 +685,7 @@ get_redirect_rule_count(const char * ifname)
+  * return -1 when the rule was not found
+  */
+ int
+-get_redirect_rule_by_index(int index,
++r3g_redirect_by_index(int index, const char *scope,
+ 			   char * ifname, unsigned short * eport,
+ 			   char * iaddr, int iaddrlen, unsigned short * iport,
+ 			   int * proto, char * desc, int desclen,
+@@ -526,12 +697,17 @@ get_redirect_rule_by_index(int index,
+ 	int i = 0;
+ 
+ 	d_printf(("get_redirect_rule_by_index()\n"));
+-	refresh_nft_cache_redirect();
++	if (refresh_nft_cache_redirect() < 0)
++		return -1;
+ 
+ 	LIST_FOREACH(r, &head_redirect, entry) {
++		char name[IFNAMSIZ];
++		const char *device = r3g_rule_ifname(r, name);
++		if (!r3g_ipv4_redirect(r) || !device || (scope && strcmp(scope, device)))
++			continue;
+ 		if (i++ == index) {
+ 			if (ifname != NULL) {
+-				if_indextoname(r->ingress_ifidx, ifname);
++				strcpy(ifname, device);
+ 			}
+ 
+ 			if (eport != NULL) {
+@@ -569,7 +745,7 @@ get_redirect_rule_by_index(int index,
+ 			}
+ 
+ 			if (timestamp != NULL) {
+-				*timestamp = get_timestamp(*eport, *proto);
++				*timestamp = r->expires;
+ 			}
+ 
+ 			if (packets)
+@@ -584,6 +760,17 @@ get_redirect_rule_by_index(int index,
+ 	return -1;
+ }
+ 
++int
++get_redirect_rule_by_index(int index, char *ifname, unsigned short *eport,
++                           char *iaddr, int iaddrlen, unsigned short *iport,
++                           int *proto, char *desc, int desclen, char *rhost, int rhostlen,
++                           unsigned int *timestamp, u_int64_t *packets, u_int64_t *bytes)
++{
++	return ext_if_name ? r3g_redirect_by_index(index, ext_if_name, ifname, eport, iaddr, iaddrlen,
++	                                           iport, proto, desc, desclen, rhost, rhostlen,
++	                                           timestamp, packets, bytes) : -1;
++}
++
+ /*
+  * return -1 not found.
+  * return 0 found
+@@ -600,15 +787,11 @@ get_nat_redirect_rule(const char * nat_chain_name, const char * ifname,
+ 	rule_t *p;
+ 	struct in_addr addr;
+ 	UNUSED(nat_chain_name);
+-	UNUSED(ifname);
+-	UNUSED(rhost);
+-	UNUSED(rhostlen);
+-
+-	refresh_nft_cache_redirect();
+-
+-	LIST_FOREACH(p, &head_redirect, entry) {
+-		if (p->proto == proto &&
+-		    p->dport == eport) {
++	if (!ifname)
++		ifname = ext_if_name;
++	if (!r3g_valid_ifname(ifname) || refresh_nft_cache_redirect() < 0)
++		return -1;
++	if (r3g_find_redirect(ifname, eport, proto, &p) == 0) {
+ 
+ 			if (p->nat_addr && iaddr) {
+ 				addr.s_addr = p->nat_addr;
+@@ -624,9 +807,14 @@ get_nat_redirect_rule(const char * nat_chain_name, const char * ifname,
+ 
+ 			if (iport)
+ 				*iport = p->nat_port;
++			if (rhost && rhostlen > 0) {
++				rhost[0] = '\0';
++				if (p->saddr && !inet_ntop(AF_INET, &p->saddr, rhost, rhostlen))
++					return -1;
++			}
+ 
+ 			if(timestamp != NULL)
+-				*timestamp = get_timestamp(eport, proto);
++				*timestamp = p->expires;
+ 
+ 			if(packets)
+ 				*packets = p->packets;
+@@ -634,7 +822,6 @@ get_nat_redirect_rule(const char * nat_chain_name, const char * ifname,
+ 				*bytes = p->bytes;
+ 
+ 			return 0;
+-		}
+ 	}
+ 
+ 	return -1;
+@@ -667,7 +854,9 @@ get_portmappings_in_range(unsigned short startport, unsigned short endport,
+ 	refresh_nft_cache_redirect();
+ 
+ 	LIST_FOREACH(p, &head_redirect, entry) {
+-		if (p->proto == proto &&
++		char name[IFNAMSIZ];
++		const char *device = r3g_rule_ifname(p, name);
++		if (r3g_ipv4_redirect(p) && device && ext_if_name && !strcmp(device, ext_if_name) && p->proto == proto &&
+ 		    startport <= p->dport &&
+ 		    p->dport <= endport) {
+ 
+@@ -698,11 +887,7 @@ update_portmapping_desc_timestamp(const char * ifname,
+                    unsigned short eport, int proto,
+                    const char * desc, unsigned int timestamp)
+ {
+-	UNUSED(ifname);
+-	UNUSED(desc);
+-	remove_timestamp_entry(eport, proto);
+-	add_timestamp_entry(eport, proto, timestamp);
+-	return 0;
++	return update_portmapping(ifname, eport, proto, 0, desc, timestamp);
+ }
+ 
+ int
+@@ -712,25 +897,15 @@ update_portmapping(const char * ifname, unsigned short eport, int proto,
+ {
+ 	char iaddr_str[INET_ADDRSTRLEN];
+ 	char rhost[INET_ADDRSTRLEN];
+-	int r;
++	unsigned short current_iport;
+ 
+ 	d_printf(("update_portmapping()\n"));
+ 
+ 	iaddr_str[0] = '\0';
+ 	rhost[0] = '\0';
+-	if (get_redirect_rule(NULL, eport, proto, iaddr_str, INET_ADDRSTRLEN, NULL, NULL, 0, rhost, INET_ADDRSTRLEN, NULL, 0, 0) < 0)
+-		return -1;
+-
+-	r = delete_redirect_and_filter_rules(eport, proto);
+-	if (r < 0)
+-		return -1;
+-
+-	if (add_redirect_rule2(ifname, rhost, eport, iaddr_str, iport, proto,
+-						  desc, timestamp) < 0)
+-		return -1;
+-
+-	if (add_filter_rule2(ifname, rhost, iaddr_str, eport, iport, proto, desc) < 0)
++	if (get_redirect_rule(ifname, eport, proto, iaddr_str, INET_ADDRSTRLEN, &current_iport,
++	                      NULL, 0, rhost, INET_ADDRSTRLEN, NULL, 0, 0) < 0)
+ 		return -1;
+-
+-	return 0;
++	return r3g_write_mapping(ifname, rhost, eport, iaddr_str, iport ? iport : current_iport,
++	                         proto, desc, timestamp, 0, 1);
+ }
+diff --git a/netfilter_nft/nftnlrdr_misc.c b/netfilter_nft/nftnlrdr_misc.c
+index fd05e99..4c98aef 100644
+--- a/netfilter_nft/nftnlrdr_misc.c
++++ b/netfilter_nft/nftnlrdr_misc.c
+@@ -24,10 +24,14 @@
+ #include <arpa/inet.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
++#include <sys/time.h>
++#include <poll.h>
+ #include <sys/queue.h>
+ #include <errno.h>
+ 
+ #include <linux/netfilter.h>
++#include <linux/netfilter/nf_conntrack_common.h>
++#include <linux/netfilter/nf_conntrack_tuple_common.h>
+ #include <linux/netfilter/nfnetlink.h>
+ #include <linux/netfilter/nf_tables.h>
+ #include <linux/ipv6.h>
+@@ -267,11 +271,15 @@ parse_rule_meta(struct nftnl_expr *e, rule_t *r)
+ 		reg_type = RULE_REG_IIF;
+ 		set_reg(r, dreg, reg_type, 0);
+ 		break;
++	case NFT_META_IIFNAME:
++		set_reg(r, dreg, RULE_REG_IIFNAME, 0);
++		break;
+ 	case NFT_META_OIF:
+-		reg_type = RULE_REG_IIF;
++		reg_type = RULE_REG_OIF;
+ 		set_reg(r, dreg, reg_type, 0);
+ 		break;
+ 	default:
++		set_reg(r, dreg, RULE_REG_NONE, 0);
+ 		log_debug("parse_rule_meta :Not support key %d\n", key);
+ 		break;
+ 	}
+@@ -286,7 +294,7 @@ parse_rule_nat(struct nftnl_expr *e, rule_t *r)
+ 	r->type = RULE_NAT;
+ 
+ 	r->nat_type = nftnl_expr_get_u32(e, NFTNL_EXPR_NAT_TYPE);
+-	r->family = nftnl_expr_get_u32(e, NFTNL_EXPR_NAT_FAMILY);
++	r->nat_family = nftnl_expr_get_u32(e, NFTNL_EXPR_NAT_FAMILY);
+ 	addr_min_reg = nftnl_expr_get_u32(e, NFTNL_EXPR_NAT_REG_ADDR_MIN);
+ 	addr_max_reg = nftnl_expr_get_u32(e, NFTNL_EXPR_NAT_REG_ADDR_MAX);
+ 	/* see expr_add_nat() :
+@@ -298,6 +306,7 @@ parse_rule_nat(struct nftnl_expr *e, rule_t *r)
+ 	if (addr_min_reg != addr_max_reg ||
+ 	    proto_min_reg != proto_max_reg) {
+ 		log_error( "Unsupport proto/addr range for NAT");
++		return;
+ 	}
+ 
+ 	reg_val_ptr = get_reg_val_ptr(r, proto_min_reg);
+@@ -433,6 +442,14 @@ parse_rule_cmp(struct nftnl_expr *e, rule_t *r)
+ 			r->ingress_ifidx = *(const uint32_t *)data_val;
+ 		}
+ 		break;
++	case RULE_REG_IIFNAME:
++		if (data_len == sizeof(r->ingress_ifname) && memchr(data_val, '\0', data_len))
++			memcpy(r->ingress_ifname, data_val, data_len);
++		break;
++	case RULE_REG_OIF:
++		if (data_len == sizeof(uint32_t))
++			memcpy(&r->egress_ifidx, data_val, data_len);
++		break;
+ 	case RULE_REG_IP_SRC_ADDR:
+ 		if (data_len == sizeof(in_addr_t)) {
+ 			r->saddr = *(const in_addr_t *)data_val;
+@@ -531,6 +548,31 @@ struct table_cb_data {
+ 	enum rule_type type;
+ };
+ 
++/* A leading NUL distinguishes metadata from legacy C-string descriptions. */
++static const unsigned char r3g_magic[] = { 0, 'R', '3', 'G' };
++#define R3G_USERDATA_V1 (sizeof(r3g_magic) + 1 + 8 + 2)
++#define R3G_USERDATA_HEADER (R3G_USERDATA_V1 + 4)
++
++int
++r3g_nft_set_userdata(struct nftnl_rule *rule, const char *desc,
++                     uint64_t created, uint16_t mapping_eport, uint32_t expires)
++{
++	unsigned char data[NFTNL_RULE_USERDATA_MAX_LEN];
++	size_t i, len = desc ? strnlen(desc, sizeof(data) - R3G_USERDATA_HEADER) : 0;
++
++	memcpy(data, r3g_magic, sizeof(r3g_magic));
++	data[sizeof(r3g_magic)] = 2;
++	for (i = 0; i < 8; ++i)
++		data[sizeof(r3g_magic) + 1 + i] = (unsigned char)(created >> (56 - 8 * i));
++	data[R3G_USERDATA_V1 - 2] = (unsigned char)(mapping_eport >> 8);
++	data[R3G_USERDATA_V1 - 1] = (unsigned char)mapping_eport;
++	for (i = 0; i < 4; ++i)
++		data[R3G_USERDATA_V1 + i] = (unsigned char)(expires >> (24 - 8 * i));
++	if (len)
++		memcpy(data + R3G_USERDATA_HEADER, desc, len);
++	return nftnl_rule_set_data(rule, NFTNL_RULE_USERDATA, data, R3G_USERDATA_HEADER + len);
++}
++
+ /* callback.
+  * return values :
+  *   MNL_CB_ERROR : an error has occurred. Stop callback runqueue.
+@@ -566,16 +608,33 @@ table_cb(const struct nlmsghdr *nlh, void *data)
+ 			memset(r, 0, sizeof(rule_t));
+ 
+ 			chain = nftnl_rule_get_str(rule, NFTNL_RULE_CHAIN);
+-			if (strcmp(chain, nft_prerouting_chain) == 0 ||
+-				strcmp(chain, nft_postrouting_chain) == 0 ||
+-				strcmp(chain, nft_forward_chain) == 0) {
+-				r->table = strdup(nftnl_rule_get_str(rule, NFTNL_RULE_TABLE));
++			if (chain && !strcmp(chain, CB_DATA(chain)) &&
++			    nftnl_rule_get_str(rule, NFTNL_RULE_TABLE) &&
++			    !strcmp(nftnl_rule_get_str(rule, NFTNL_RULE_TABLE), CB_DATA(table))) {
++				r->table = strdup(CB_DATA(table));
+ 				r->chain = strdup(chain);
+ 				r->family = nftnl_rule_get_u32(rule, NFTNL_RULE_FAMILY);
+ 				if (nftnl_rule_is_set(rule, NFTNL_RULE_USERDATA)) {
+ 					const char *descr;
+ 					descr = (const char *) nftnl_rule_get_data(rule, NFTNL_RULE_USERDATA,
+ 															 &r->desc_len);
++					if (r->desc_len >= R3G_USERDATA_V1 &&
++					    !memcmp(descr, r3g_magic, sizeof(r3g_magic))) {
++						const unsigned char *metadata = (const unsigned char *)descr + sizeof(r3g_magic);
++						unsigned int i;
++						size_t header = metadata[0] == 1 ? R3G_USERDATA_V1 :
++						                metadata[0] == 2 ? R3G_USERDATA_HEADER : 0;
++						if (header && r->desc_len >= header) {
++							for (i = 1; i <= 8; ++i)
++								r->created = (r->created << 8) | metadata[i];
++							r->mapping_eport = (uint16_t)(metadata[9] << 8) | metadata[10];
++							if (metadata[0] == 2)
++								for (i = 11; i <= 14; ++i)
++									r->expires = (r->expires << 8) | metadata[i];
++							descr += header;
++							r->desc_len -= header;
++						}
++					}
+ 					if (r->desc_len > 0) {
+ 						r->desc = malloc(r->desc_len + 1);
+ 						if (r->desc != NULL) {
+@@ -583,6 +642,7 @@ table_cb(const struct nlmsghdr *nlh, void *data)
+ 							r->desc[r->desc_len] = '\0';
+ 						} else {
+ 							syslog(LOG_ERR, "failed to allocate %u bytes for desc", r->desc_len);
++							result = MNL_CB_ERROR;
+ 						}
+ 					}
+ 				}
+@@ -594,6 +654,7 @@ table_cb(const struct nlmsghdr *nlh, void *data)
+ 				if (itr == NULL) {
+ 					syslog(LOG_ERR, "%s: nftnl_expr_iter_create() FAILED",
+ 					       "table_cb");
++					result = MNL_CB_ERROR;
+ 				} else {
+ 					struct nftnl_expr *expr;
+ 
+@@ -603,7 +664,9 @@ table_cb(const struct nlmsghdr *nlh, void *data)
+ 					nftnl_expr_iter_destroy(itr);
+ 				}
+ 
+-				switch (r->type) {
++				if (!r->table || !r->chain)
++					result = MNL_CB_ERROR;
++				if (result == MNL_CB_OK) switch (r->type) {
+ 				case RULE_NAT:
+ 					switch (r->nat_type) {
+ 					case NFT_NAT_SNAT:
+@@ -629,9 +692,12 @@ table_cb(const struct nlmsghdr *nlh, void *data)
+ 					break;
+ 				}
+ 			} else {
+-				syslog(LOG_WARNING, "unknown chain '%s'", chain);
++				syslog(LOG_WARNING, "unexpected table or chain in rule dump");
+ 			}
+ 			if (r != NULL) {
++				free(r->table);
++				free(r->chain);
++				free(r->desc);
+ 				free(r);
+ 			}
+ 		}
+@@ -641,6 +707,12 @@ table_cb(const struct nlmsghdr *nlh, void *data)
+ }
+ #undef CB_DATA
+ 
++static struct mnl_socket *r3g_netlink(void);
++static void flush_nft_cache(struct rule_list *head);
++static int dump_chain(struct mnl_socket *socket, uint32_t seq,
++                      struct rule_list *head, const char *table, const char *chain,
++                      uint32_t family, enum rule_type type, int bounded);
++
+ int
+ refresh_nft_cache_filter(void)
+ {
+@@ -674,7 +746,43 @@ refresh_nft_cache_redirect(void)
+ 	return 0;
+ }
+ 
+-void
++int
++r3g_refresh_redirect(void)
++{
++	struct mnl_socket *socket = r3g_netlink();
++	int rc;
++	if (!socket)
++		return -1;
++	rule_list_redirect_validate = RULE_CACHE_INVALID;
++	rc = dump_chain(socket, 1, &head_redirect, nft_nat_table, nft_prerouting_chain,
++	                nft_nat_family, RULE_NAT, 1);
++	mnl_socket_close(socket);
++	if (rc == 0)
++		rule_list_redirect_validate = RULE_CACHE_VALID;
++	else
++		flush_nft_cache(&head_redirect);
++	return rc;
++}
++
++int
++r3g_refresh_filter(void)
++{
++	struct mnl_socket *socket = r3g_netlink();
++	int rc;
++	if (!socket)
++		return -1;
++	rule_list_filter_validate = RULE_CACHE_INVALID;
++	rc = dump_chain(socket, 1, &head_filter, nft_table, nft_forward_chain,
++	                nft_ipv4_family, RULE_FILTER, 1);
++	mnl_socket_close(socket);
++	if (rc == 0)
++		rule_list_filter_validate = RULE_CACHE_VALID;
++	else
++		flush_nft_cache(&head_filter);
++	return rc;
++}
++
++static void
+ flush_nft_cache(struct rule_list *head)
+ {
+ 	rule_t *p1, *p2;
+@@ -702,6 +810,87 @@ flush_nft_cache(struct rule_list *head)
+  */
+ int
+ refresh_nft_cache(struct rule_list *head, const char *table, const char *chain, uint32_t family, enum rule_type type)
++{
++	if (mnl_sock == NULL) {
++		log_error("netlink not connected");
++		return -1;
++	}
++	mnl_seq = time(NULL);
++	return dump_chain(mnl_sock, mnl_seq, head, table, chain, family, type, 0);
++}
++
++#define R3G_NETLINK_TIMEOUT_MS 500
++
++static int64_t
++r3g_monotonic_ms(void)
++{
++	struct timespec ts;
++	if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
++		return -1;
++	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static ssize_t
++r3g_receive(struct mnl_socket *socket, void *buf, size_t size, int64_t deadline)
++{
++	struct pollfd pfd = { mnl_socket_get_fd(socket), POLLIN, 0 };
++	struct sockaddr_nl peer;
++	struct iovec buffer = { buf, size };
++	struct msghdr message = { .msg_name = &peer, .msg_namelen = sizeof(peer),
++	                          .msg_iov = &buffer, .msg_iovlen = 1 };
++	ssize_t n;
++	int64_t now;
++	int ready;
++	do {
++		now = r3g_monotonic_ms();
++		if (now < 0 || now >= deadline) {
++			errno = ETIMEDOUT;
++			return -1;
++		}
++		ready = poll(&pfd, 1, (int)(deadline - now));
++	} while (ready < 0 && errno == EINTR);
++	if (ready <= 0) {
++		if (ready == 0)
++			errno = ETIMEDOUT;
++		return -1;
++	}
++	n = recvmsg(pfd.fd, &message, MSG_DONTWAIT);
++	if (n < 0)
++		return -1;
++	if (message.msg_namelen != sizeof(peer) || peer.nl_family != AF_NETLINK ||
++	    peer.nl_pid != 0 || (message.msg_flags & MSG_TRUNC)) {
++		errno = EBADMSG;
++		return -1;
++	}
++	return n;
++}
++
++/* NLMSG_DONE can carry an error even when the earlier multipart records
++ * were valid. In that case the partial cache cannot be used. */
++static int
++dump_done(const struct nlmsghdr *nlh, void *unused)
++{
++	int error;
++	(void)unused;
++	if (mnl_nlmsg_get_payload_len(nlh) < sizeof(error))
++		return MNL_CB_ERROR;
++	memcpy(&error, mnl_nlmsg_get_payload(nlh), sizeof(error));
++	return error == 0 ? MNL_CB_STOP : MNL_CB_ERROR;
++}
++
++static int
++dump_unexpected(const struct nlmsghdr *nlh, void *unused)
++{
++	(void)nlh;
++	(void)unused;
++	errno = EBADMSG;
++	return MNL_CB_ERROR;
++}
++
++static int
++dump_chain(struct mnl_socket *socket, uint32_t seq, struct rule_list *head,
++           const char *table, const char *chain, uint32_t family, enum rule_type type,
++           int bounded)
+ {
+ 	char buf[MNL_SOCKET_BUFFER_SIZE];
+ 	struct nlmsghdr *nlh;
+@@ -709,11 +898,13 @@ refresh_nft_cache(struct rule_list *head, const char *table, const char *chain,
+ 	struct nftnl_rule *rule;
+ 	int ret;
+ 	ssize_t n;
++	int64_t deadline = 0;
+ 
+-	if (mnl_sock == NULL) {
+-		log_error("netlink not connected");
+-		return -1;
+-	}
++	static mnl_cb_t control[NLMSG_MIN_TYPE] = {
++		[NLMSG_DONE] = dump_done,
++		[NLMSG_ERROR] = dump_unexpected,
++		[NLMSG_OVERRUN] = dump_unexpected,
++	};
+ 	flush_nft_cache(head);
+ 
+ 	rule = nftnl_rule_alloc();
+@@ -722,15 +913,14 @@ refresh_nft_cache(struct rule_list *head, const char *table, const char *chain,
+ 		return -1;
+ 	}
+ 
+-	mnl_seq = time(NULL);
+ 	nlh = nftnl_rule_nlmsg_build_hdr(buf, NFT_MSG_GETRULE, family,
+-					NLM_F_DUMP, mnl_seq);
++					NLM_F_DUMP, seq);
+ 	nftnl_rule_set_str(rule, NFTNL_RULE_TABLE, table);
+ 	nftnl_rule_set_str(rule, NFTNL_RULE_CHAIN, chain);
+ 	nftnl_rule_nlmsg_build_payload(nlh, rule);
+ 	nftnl_rule_free(rule);
+ 
+-	if (mnl_socket_sendto(mnl_sock, nlh, nlh->nlmsg_len) < 0) {
++	if (mnl_socket_sendto(socket, nlh, nlh->nlmsg_len) < 0) {
+ 		log_error("mnl_socket_sendto() FAILED: %m");
+ 		return -1;
+ 	}
+@@ -738,18 +928,26 @@ refresh_nft_cache(struct rule_list *head, const char *table, const char *chain,
+ 	data.table = table;
+ 	data.chain = chain;
+ 	data.type = type;
++	if (bounded) {
++		deadline = r3g_monotonic_ms();
++		if (deadline < 0)
++			return -1;
++		deadline += R3G_NETLINK_TIMEOUT_MS;
++	}
+ 	do {
+-		n = mnl_socket_recvfrom(mnl_sock, buf, sizeof(buf));
++		n = bounded ? r3g_receive(socket, buf, sizeof(buf), deadline) :
++		    mnl_socket_recvfrom(socket, buf, sizeof(buf));
+ 		if (n < 0) {
+ 			syslog(LOG_ERR, "%s: mnl_socket_recvfrom: %m",
+ 			       "refresh_nft_cache");
+ 			return -1;
+ 		} else if (n == 0) {
+-			break;
++			return -1;
+ 		}
+ 		/* https://git.netfilter.org/libmnl/tree/src/callback.c#n48 */
+ 		errno = 0;
+-		ret = mnl_cb_run(buf, n, mnl_seq, mnl_portid, table_cb, &data);
++		ret = mnl_cb_run2(buf, n, seq, mnl_socket_get_portid(socket), table_cb, &data,
++		                  control, NLMSG_MIN_TYPE);
+ 		if (ret <= -1 /*== MNL_CB_ERROR*/) {
+ 			syslog(LOG_DEBUG, "%s: mnl_cb_run returned %d: %m",
+ 			       "refresh_nft_cache", ret);
+@@ -761,7 +959,7 @@ refresh_nft_cache(struct rule_list *head, const char *table, const char *chain,
+ 	return 0;
+ }
+ 
+-static void
++static int
+ expr_add_payload(struct nftnl_rule *r, uint32_t base, uint32_t dreg,
+                  uint32_t offset, uint32_t len)
+ {
+@@ -770,7 +968,7 @@ expr_add_payload(struct nftnl_rule *r, uint32_t base, uint32_t dreg,
+ 	e = nftnl_expr_alloc("payload");
+ 	if (e == NULL) {
+ 		log_error("nftnl_expr_alloc(\"%s\") FAILED", "payload");
+-		return;
++		return -1;
+ 	}
+ 
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_PAYLOAD_BASE, base);
+@@ -779,9 +977,10 @@ expr_add_payload(struct nftnl_rule *r, uint32_t base, uint32_t dreg,
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_PAYLOAD_LEN, len);
+ 
+ 	nftnl_rule_add_expr(r, e);
++	return 0;
+ }
+ 
+-static void
++static int
+ expr_add_cmp(struct nftnl_rule *r, uint32_t sreg, uint32_t op,
+ 	     const void *data, uint32_t data_len)
+ {
+@@ -790,7 +989,7 @@ expr_add_cmp(struct nftnl_rule *r, uint32_t sreg, uint32_t op,
+ 	e = nftnl_expr_alloc("cmp");
+ 	if (e == NULL) {
+ 		log_error("nftnl_expr_alloc(\"%s\") FAILED", "cmp");
+-		return;
++		return -1;
+ 	}
+ 
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_CMP_SREG, sreg);
+@@ -798,6 +997,7 @@ expr_add_cmp(struct nftnl_rule *r, uint32_t sreg, uint32_t op,
+ 	nftnl_expr_set(e, NFTNL_EXPR_CMP_DATA, data, data_len);
+ 
+ 	nftnl_rule_add_expr(r, e);
++	return 0;
+ }
+ 
+ #ifdef ENABLE_NFT_RULE_COUNTER
+@@ -816,7 +1016,7 @@ expr_add_counter(struct nftnl_rule *r)
+ }
+ #endif
+ 
+-static void
++static int
+ expr_add_meta(struct nftnl_rule *r, uint32_t meta_key, uint32_t dreg)
+ {
+ 	struct nftnl_expr *e;
+@@ -824,58 +1024,129 @@ expr_add_meta(struct nftnl_rule *r, uint32_t meta_key, uint32_t dreg)
+ 	e = nftnl_expr_alloc("meta");
+ 	if (e == NULL) {
+ 		log_error("nftnl_expr_alloc(\"%s\") FAILED", "meta");
+-		return;
++		return -1;
+ 	}
+ 
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_META_KEY, meta_key);
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_META_DREG, dreg);
+ 
+ 	nftnl_rule_add_expr(r, e);
++	return 0;
+ }
+ 
+-static void
++int
++r3g_valid_ifname(const char *ifname)
++{
++	static const char chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
++	size_t len;
++	if (!ifname || !(len = strnlen(ifname, IFNAMSIZ)) || len >= IFNAMSIZ ||
++	    !strcmp(ifname, ".") || !strcmp(ifname, ".."))
++		return 0;
++	return strspn(ifname, chars) == len;
++}
++
++static int
++r3g_match_ingress_ipv4(struct nftnl_rule *r, uint8_t family, const char *ifname)
++{
++	char name[IFNAMSIZ] = { 0 };
++	uint8_t ipv4 = NFPROTO_IPV4;
++	if (!r3g_valid_ifname(ifname))
++		return -1;
++	memcpy(name, ifname, strlen(ifname));
++	if (family == NFPROTO_INET &&
++	    (expr_add_meta(r, NFT_META_NFPROTO, NFT_REG_1) < 0 ||
++	     expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &ipv4, sizeof(ipv4)) < 0))
++		return -1;
++	if (expr_add_meta(r, NFT_META_IIFNAME, NFT_REG_1) < 0)
++		return -1;
++	return expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, name, sizeof(name));
++}
++
++static int
++r3g_ct_load(struct nftnl_rule *r, uint32_t key, int dir)
++{
++	struct nftnl_expr *e = nftnl_expr_alloc("ct");
++	if (!e)
++		return -1;
++	nftnl_expr_set_u32(e, NFTNL_EXPR_CT_KEY, key);
++	nftnl_expr_set_u32(e, NFTNL_EXPR_CT_DREG, NFT_REG_1);
++	if (dir >= 0)
++		nftnl_expr_set_u8(e, NFTNL_EXPR_CT_DIR, dir);
++	nftnl_rule_add_expr(r, e);
++	return 0;
++}
++
++static int
++r3g_match_original_dnat(struct nftnl_rule *r, unsigned short eport)
++{
++	uint32_t mask = IPS_DST_NAT, zero = 0;
++	uint16_t port = htons(eport);
++	uint8_t direction = IP_CT_DIR_ORIGINAL;
++	struct nftnl_expr *e;
++	if (r3g_ct_load(r, NFT_CT_DIRECTION, -1) < 0 ||
++	    expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &direction, sizeof(direction)) < 0 ||
++	    r3g_ct_load(r, NFT_CT_PROTO_DST, IP_CT_DIR_ORIGINAL) < 0 ||
++	    expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &port, sizeof(port)) < 0 ||
++	    r3g_ct_load(r, NFT_CT_STATUS, -1) < 0)
++		return -1;
++	e = nftnl_expr_alloc("bitwise");
++	if (!e)
++		return -1;
++	nftnl_expr_set_u32(e, NFTNL_EXPR_BITWISE_SREG, NFT_REG_1);
++	nftnl_expr_set_u32(e, NFTNL_EXPR_BITWISE_DREG, NFT_REG_1);
++	nftnl_expr_set_u32(e, NFTNL_EXPR_BITWISE_LEN, sizeof(mask));
++	nftnl_expr_set(e, NFTNL_EXPR_BITWISE_MASK, &mask, sizeof(mask));
++	nftnl_expr_set(e, NFTNL_EXPR_BITWISE_XOR, &zero, sizeof(zero));
++	nftnl_rule_add_expr(r, e);
++	return expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &mask, sizeof(mask));
++}
++
++static int
+ expr_set_reg_val_u32(struct nftnl_rule *r, enum nft_registers dreg, uint32_t val)
+ {
+ 	struct nftnl_expr *e;
+ 	e = nftnl_expr_alloc("immediate");
+ 	if (e == NULL) {
+ 		log_error("nftnl_expr_alloc(\"%s\") FAILED", "immediate");
+-		return;
++		return -1;
+ 	}
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_IMM_DREG, dreg);
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_IMM_DATA, val);
+ 	nftnl_rule_add_expr(r, e);
++	return 0;
+ }
+ 
+-static void
++static int
+ expr_set_reg_val_u16(struct nftnl_rule *r, enum nft_registers dreg, uint16_t val)
+ {
+ 	struct nftnl_expr *e;
+ 	e = nftnl_expr_alloc("immediate");
+ 	if (e == NULL) {
+ 		log_error("nftnl_expr_alloc(\"%s\") FAILED", "immediate");
+-		return;
++		return -1;
+ 	}
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_IMM_DREG, dreg);
+ 	nftnl_expr_set_u16(e, NFTNL_EXPR_IMM_DATA, val);
+ 	nftnl_rule_add_expr(r, e);
++	return 0;
+ }
+ 
+-static void
++static int
+ expr_set_reg_verdict(struct nftnl_rule *r, uint32_t val)
+ {
+ 	struct nftnl_expr *e;
+ 	e = nftnl_expr_alloc("immediate");
+ 	if (e == NULL) {
+ 		log_error("nftnl_expr_alloc(\"%s\") FAILED", "immediate");
+-		return;
++		return -1;
+ 	}
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_IMM_DREG, NFT_REG_VERDICT);
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_IMM_VERDICT, val);
+ 	nftnl_rule_add_expr(r, e);
++	return 0;
+ }
+ 
+-static void
++static int
+ expr_add_nat(struct nftnl_rule *r, uint32_t t, uint32_t family,
+ 	     in_addr_t addr_min, uint16_t proto_min, uint32_t flags)
+ {
+@@ -885,22 +1156,35 @@ expr_add_nat(struct nftnl_rule *r, uint32_t t, uint32_t family,
+ 	e = nftnl_expr_alloc("nat");
+ 	if (e == NULL) {
+ 		log_error("nftnl_expr_alloc(\"%s\") FAILED", "nat");
+-		return;
++		return -1;
+ 	}
+ 
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_NAT_TYPE, t);
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_NAT_FAMILY, family);
+ 
+ 	/* To IP Address */
+-	expr_set_reg_val_u32(r, NFT_REG_1, (uint32_t)addr_min);
++	if (expr_set_reg_val_u32(r, NFT_REG_1, (uint32_t)addr_min) < 0 ||
++	    expr_set_reg_val_u16(r, NFT_REG_2, proto_min) < 0) {
++		nftnl_expr_free(e);
++		return -1;
++	}
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_NAT_REG_ADDR_MIN, NFT_REG_1);
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_NAT_REG_ADDR_MAX, NFT_REG_1);
+ 	/* To Port */
+-	expr_set_reg_val_u16(r, NFT_REG_2, proto_min);
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_NAT_REG_PROTO_MIN, NFT_REG_2);
+ 	nftnl_expr_set_u32(e, NFTNL_EXPR_NAT_REG_PROTO_MAX, NFT_REG_2);
+ 
+ 	nftnl_rule_add_expr(r, e);
++	return 0;
++}
++
++static int
++r3g_payload_eq(struct nftnl_rule *r, uint32_t base, uint32_t offset,
++               const void *value, uint32_t len)
++{
++	if (expr_add_payload(r, base, NFT_REG_1, offset, len) < 0)
++		return -1;
++	return expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, value, len);
+ }
+ 
+ struct nftnl_rule *
+@@ -988,9 +1272,8 @@ rule_set_dnat(uint8_t family, const char * ifname, uint8_t proto,
+ 	      const char *handle)
+ {
+ 	struct nftnl_rule *r = NULL;
+-	uint16_t dport;
++	uint16_t dport = htons(eport);
+ 	uint64_t handle_num;
+-	uint32_t if_idx;
+ 
+ 	r = nftnl_rule_alloc();
+ 	if (r == NULL) {
+@@ -1013,49 +1296,30 @@ rule_set_dnat(uint8_t family, const char * ifname, uint8_t proto,
+ 		nftnl_rule_set_u64(r, NFTNL_RULE_POSITION, handle_num);
+ 	}
+ 
+-#ifdef USE_IFNAME_IN_RULES
+-	if (ifname != NULL) {
+-		if_idx = (uint32_t)if_nametoindex(ifname);
+-		expr_add_meta(r, NFT_META_IIF, NFT_REG_1);
+-		expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &if_idx,
+-			     sizeof(uint32_t));
+-	}
+-#endif
+-
+-	/* Source IP */
+-	if (rhost != 0) {
+-		expr_add_payload(r, NFT_PAYLOAD_NETWORK_HEADER, NFT_REG_1,
+-		                 offsetof(struct iphdr, saddr), sizeof(in_addr_t));
+-		expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &rhost, sizeof(in_addr_t));
+-	}
+-
+-	/* Protocol */
+-	expr_add_payload(r, NFT_PAYLOAD_NETWORK_HEADER, NFT_REG_1,
+-	                 offsetof(struct iphdr, protocol), sizeof(uint8_t));
+-	expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &proto, sizeof(uint8_t));
+-
+-	if (proto == IPPROTO_TCP) {
+-		dport = htons(eport);
+-		expr_add_payload(r, NFT_PAYLOAD_TRANSPORT_HEADER, NFT_REG_1,
+-		                 offsetof(struct tcphdr, dest), sizeof(uint16_t));
+-		expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &dport, sizeof(uint16_t));
+-	} else if (proto == IPPROTO_UDP) {
+-		dport = htons(eport);
+-		expr_add_payload(r, NFT_PAYLOAD_TRANSPORT_HEADER, NFT_REG_1,
+-		                 offsetof(struct udphdr, dest), sizeof(uint16_t));
+-		expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &dport, sizeof(uint16_t));
+-	}
++	if ((proto != IPPROTO_TCP && proto != IPPROTO_UDP) ||
++	    r3g_match_ingress_ipv4(r, family, ifname) < 0 ||
++	    (rhost && r3g_payload_eq(r, NFT_PAYLOAD_NETWORK_HEADER,
++	                             offsetof(struct iphdr, saddr), &rhost, sizeof(rhost)) < 0) ||
++	    r3g_payload_eq(r, NFT_PAYLOAD_NETWORK_HEADER,
++	                   offsetof(struct iphdr, protocol), &proto, sizeof(proto)) < 0 ||
++	    r3g_payload_eq(r, NFT_PAYLOAD_TRANSPORT_HEADER,
++	                   offsetof(struct tcphdr, dest), &dport, sizeof(dport)) < 0)
++		goto fail;
+ 
+ #ifdef ENABLE_NFT_RULE_COUNTER
+ 	/* Counter */
+ 	expr_add_counter(r);
+ #endif
+ 
+-	expr_add_nat(r, NFT_NAT_DNAT, NFPROTO_IPV4, ihost, htons(iport), 0);
++	if (expr_add_nat(r, NFT_NAT_DNAT, NFPROTO_IPV4, ihost, htons(iport), 0) < 0)
++		goto fail;
+ 
+ 	debug_rule(r);
+ 
+ 	return r;
++fail:
++	nftnl_rule_free(r);
++	return NULL;
+ }
+ 
+ struct nftnl_rule *
+@@ -1065,6 +1329,7 @@ rule_set_filter(uint8_t family, const char * ifname, uint8_t proto,
+ 		unsigned short rport, const char *descr, const char *handle)
+ {
+ 	struct nftnl_rule *r = NULL;
++	uint16_t dport = htons(iport);
+ 
+ 	r = nftnl_rule_alloc();
+ 	if (r == NULL) {
+@@ -1072,31 +1337,35 @@ rule_set_filter(uint8_t family, const char * ifname, uint8_t proto,
+ 		return NULL;
+ 	}
+ 
+-	r = rule_set_filter_common(r, family, ifname, proto, eport, iport, rport, descr, handle);
+-
+-	/* Destination IP */
+-	expr_add_payload(r, NFT_PAYLOAD_NETWORK_HEADER, NFT_REG_1,
+-	                 offsetof(struct iphdr, daddr), sizeof(uint32_t));
+-	expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &iaddr, sizeof(uint32_t));
+-
+-	/* Source IP */
+-	if (rhost != 0) {
+-		expr_add_payload(r, NFT_PAYLOAD_NETWORK_HEADER, NFT_REG_1,
+-		                 offsetof(struct iphdr, saddr), sizeof(in_addr_t));
+-		expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &rhost,
+-			     sizeof(in_addr_t));
++	if (eport) {
++		nftnl_rule_set_u32(r, NFTNL_RULE_FAMILY, family);
++		nftnl_rule_set_str(r, NFTNL_RULE_TABLE, nft_table);
++		nftnl_rule_set_str(r, NFTNL_RULE_CHAIN, nft_forward_chain);
++		if ((proto != IPPROTO_TCP && proto != IPPROTO_UDP) ||
++		    r3g_match_ingress_ipv4(r, family, ifname) < 0 ||
++		    r3g_match_original_dnat(r, eport) < 0 ||
++		    r3g_payload_eq(r, NFT_PAYLOAD_TRANSPORT_HEADER,
++		                   offsetof(struct tcphdr, dest), &dport, sizeof(dport)) < 0)
++			goto fail;
++	} else {
++		r = rule_set_filter_common(r, family, ifname, proto, eport, iport, rport, descr, handle);
+ 	}
+ 
+-	/* Protocol */
+-	expr_add_payload(r, NFT_PAYLOAD_NETWORK_HEADER, NFT_REG_1,
+-	                 offsetof(struct iphdr, protocol), sizeof(uint8_t));
+-	expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &proto, sizeof(uint8_t));
+-
+-	expr_set_reg_verdict(r, NF_ACCEPT);
++	if (r3g_payload_eq(r, NFT_PAYLOAD_NETWORK_HEADER,
++	                   offsetof(struct iphdr, daddr), &iaddr, sizeof(iaddr)) < 0 ||
++	    (rhost && r3g_payload_eq(r, NFT_PAYLOAD_NETWORK_HEADER,
++	                             offsetof(struct iphdr, saddr), &rhost, sizeof(rhost)) < 0) ||
++	    r3g_payload_eq(r, NFT_PAYLOAD_NETWORK_HEADER,
++	                   offsetof(struct iphdr, protocol), &proto, sizeof(proto)) < 0 ||
++	    expr_set_reg_verdict(r, NF_ACCEPT) < 0)
++		goto fail;
+ 
+ 	debug_rule(r);
+ 
+ 	return r;
++fail:
++	nftnl_rule_free(r);
++	return NULL;
+ }
+ 
+ /*
+@@ -1255,6 +1524,172 @@ nft_mnl_batch_put(char *buf, uint16_t type, uint32_t seq)
+ 	nfg->res_id = NFNL_SUBSYS_NFTABLES;
+ }
+ 
++/* Use a separate socket so timeout or extra acknowledgements cannot affect
++ * miniupnpd's regular requests. The kernel checks the generation at commit. */
++static struct mnl_socket *
++r3g_netlink(void)
++{
++	struct mnl_socket *sock = mnl_socket_open(NETLINK_NETFILTER);
++	struct timeval timeout = { 0, R3G_NETLINK_TIMEOUT_MS * 1000 };
++	int fd;
++	if (!sock)
++		return NULL;
++	fd = mnl_socket_get_fd(sock);
++	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
++	    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0 ||
++	    mnl_socket_bind(sock, 0, MNL_SOCKET_AUTOPID) < 0) {
++		mnl_socket_close(sock);
++		return NULL;
++	}
++	return sock;
++}
++
++static int
++r3g_generation_cb(const struct nlmsghdr *nlh, void *data)
++{
++	const struct nlattr *attr;
++	uint32_t *generation = data;
++	if (nlh->nlmsg_type != ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWGEN))
++		return MNL_CB_ERROR;
++	mnl_attr_for_each(attr, nlh, sizeof(struct nfgenmsg)) {
++		if (mnl_attr_get_type(attr) == NFTA_GEN_ID && mnl_attr_validate(attr, MNL_TYPE_U32) == 0) {
++			*generation = ntohl(mnl_attr_get_u32(attr));
++			return *generation ? MNL_CB_STOP : MNL_CB_ERROR;
++		}
++	}
++	return MNL_CB_ERROR;
++}
++
++int
++r3g_nft_generation(uint32_t *generation)
++{
++	struct mnl_socket *sock = r3g_netlink();
++	char buf[MNL_SOCKET_BUFFER_SIZE];
++	struct nlmsghdr *nlh;
++	ssize_t n;
++	int64_t deadline;
++	int result = -1;
++	if (!sock)
++		return -1;
++	*generation = 0;
++	nlh = nftnl_rule_nlmsg_build_hdr(buf, NFT_MSG_GETGEN, NFPROTO_UNSPEC, 0, 1);
++	if (mnl_socket_sendto(sock, nlh, nlh->nlmsg_len) >= 0) {
++		deadline = r3g_monotonic_ms();
++		n = deadline < 0 ? -1 : r3g_receive(sock, buf, sizeof(buf), deadline + R3G_NETLINK_TIMEOUT_MS);
++		if (n > 0 && mnl_cb_run(buf, n, 1, mnl_socket_get_portid(sock),
++		                         r3g_generation_cb, generation) == MNL_CB_STOP && *generation)
++			result = 0;
++	}
++	mnl_socket_close(sock);
++	return result;
++}
++
++int
++r3g_nft_write_pair(struct nftnl_rule *redirect, struct nftnl_rule *filter,
++                   rule_t *old_redirect, rule_t *old_filter, uint32_t generation)
++{
++	struct nftnl_rule *r = NULL, *f = NULL, *rules[4];
++	struct mnl_socket *sock = NULL;
++	struct mnl_nlmsg_batch *batch = NULL;
++	struct nlmsghdr *nlh;
++	char buf[MNL_SOCKET_BUFFER_SIZE * 2], ack[MNL_SOCKET_BUFFER_SIZE];
++	unsigned int confirmed = 0, i, count = 0;
++	ssize_t n;
++	int remaining, result = -1;
++	int64_t deadline;
++
++	if ((!old_redirect != !old_filter) || (!redirect != !filter) ||
++	    (!old_redirect && !redirect) || !generation)
++		goto done;
++	if (old_redirect) {
++		r = rule_del_handle(old_redirect);
++		f = rule_del_handle(old_filter);
++		if (!r || !f)
++			goto done;
++		rules[count++] = r;
++		rules[count++] = f;
++	}
++	if (redirect) {
++		rules[count++] = redirect;
++		rules[count++] = filter;
++	}
++	sock = r3g_netlink();
++	if (!sock)
++		goto done;
++	batch = mnl_nlmsg_batch_start(buf, MNL_SOCKET_BUFFER_SIZE);
++	if (!batch)
++		goto done;
++	nft_mnl_batch_put(mnl_nlmsg_batch_current(batch), NFNL_MSG_BATCH_BEGIN, 1);
++	nlh = mnl_nlmsg_batch_current(batch);
++	mnl_attr_put_u32(nlh, NFNL_BATCH_GENID, htonl(generation));
++	if (!mnl_nlmsg_batch_next(batch))
++		goto done;
++	for (i = 0; i < count; ++i) {
++		int deleting = old_redirect && i < 2;
++		struct nftnl_rule *rule = rules[i];
++		nlh = nftnl_rule_nlmsg_build_hdr(mnl_nlmsg_batch_current(batch),
++		                                 deleting ? NFT_MSG_DELRULE : NFT_MSG_NEWRULE,
++		                                 nftnl_rule_get_u32(rule, NFTNL_RULE_FAMILY),
++		                                 deleting ? NLM_F_ACK : NLM_F_APPEND | NLM_F_CREATE | NLM_F_ACK,
++		                                 2 + i);
++		nftnl_rule_nlmsg_build_payload(nlh, rule);
++		if (!mnl_nlmsg_batch_next(batch))
++			goto done;
++	}
++	nft_mnl_batch_put(mnl_nlmsg_batch_current(batch), NFNL_MSG_BATCH_END, 2 + count);
++	nlh = mnl_nlmsg_batch_current(batch);
++	nlh->nlmsg_flags |= NLM_F_ACK;
++	if (!mnl_nlmsg_batch_next(batch))
++		goto done;
++
++	/* Invalidate even if communication fails after the kernel commits. */
++	rule_list_redirect_validate = RULE_CACHE_INVALID;
++	rule_list_filter_validate = RULE_CACHE_INVALID;
++	if (mnl_socket_sendto(sock, mnl_nlmsg_batch_head(batch), mnl_nlmsg_batch_size(batch)) < 0)
++		goto done;
++	deadline = r3g_monotonic_ms();
++	if (deadline < 0)
++		goto done;
++	deadline += R3G_NETLINK_TIMEOUT_MS;
++	/* The pinned kernel acknowledges the batch end only after commit. */
++	while (confirmed != ((1U << (count + 1)) - 1)) {
++		n = r3g_receive(sock, ack, sizeof(ack), deadline);
++		if (n <= 0)
++			goto done;
++		remaining = (int)n;
++		for (nlh = (struct nlmsghdr *)ack; mnl_nlmsg_ok(nlh, remaining);
++		     nlh = mnl_nlmsg_next(nlh, &remaining)) {
++			const struct nlmsgerr *err;
++			if (nlh->nlmsg_pid != mnl_socket_get_portid(sock) ||
++			    nlh->nlmsg_type != NLMSG_ERROR || mnl_nlmsg_get_payload_len(nlh) < sizeof(*err))
++				goto done;
++			err = mnl_nlmsg_get_payload(nlh);
++			if (err->error || nlh->nlmsg_seq < 2 || nlh->nlmsg_seq > 2 + count)
++				goto done;
++			confirmed |= 1U << (nlh->nlmsg_seq - 2);
++		}
++		if (remaining)
++			goto done;
++	}
++	result = 0;
++done:
++	if (batch)
++		mnl_nlmsg_batch_stop(batch);
++	if (sock)
++		mnl_socket_close(sock);
++	if (r)
++		nftnl_rule_free(r);
++	if (f)
++		nftnl_rule_free(f);
++	return result;
++}
++
++int
++r3g_nft_delete_pair(rule_t *redirect, rule_t *filter, uint32_t generation)
++{
++	return r3g_nft_write_pair(NULL, NULL, redirect, filter, generation);
++}
++
+ int
+ nft_send_rule(struct nftnl_rule * rule, uint16_t cmd, enum rule_chain_type chain_type)
+ {
+diff --git a/netfilter_nft/nftnlrdr_misc.h b/netfilter_nft/nftnlrdr_misc.h
+index b6fed92..d1b6530 100644
+--- a/netfilter_nft/nftnlrdr_misc.h
++++ b/netfilter_nft/nftnlrdr_misc.h
+@@ -9,6 +9,7 @@
+  * in the LICENCE file provided within the distribution.
+  */
+ #include <sys/queue.h>
++#include <net/if.h>
+ 
+ extern const char * nft_table;
+ extern const char * nft_nat_table;
+@@ -24,6 +25,7 @@ extern int nft_ipv6_family;
+ enum rule_reg_type { 
+ 	RULE_REG_NONE,
+ 	RULE_REG_IIF,
++	RULE_REG_IIFNAME,
+ 	RULE_REG_OIF,
+ 	RULE_REG_IP_SRC_ADDR,
+ 	RULE_REG_IP_DEST_ADDR,
+@@ -62,7 +64,9 @@ typedef struct rule_t {
+ 	uint32_t nat_type;
+ 	uint32_t filter_action;
+ 	uint32_t family;
++	uint32_t nat_family;
+ 	uint32_t ingress_ifidx;
++	char ingress_ifname[IFNAMSIZ];
+ 	uint32_t egress_ifidx;
+ 	in_addr_t saddr;
+ 	struct in6_addr saddr6;
+@@ -81,6 +85,9 @@ typedef struct rule_t {
+ 	uint64_t bytes;
+ 	char * desc;
+ 	uint32_t desc_len;
++	uint64_t created;
++	uint32_t expires;
++	uint16_t mapping_eport;
+ } rule_t;
+ 
+ LIST_HEAD(rule_list, rule_t);
+@@ -140,6 +147,15 @@ rule_set_filter_common(struct nftnl_rule *r, uint8_t family, const char * ifname
+ 		uint8_t proto, unsigned short eport, unsigned short iport, 
+ 		unsigned short rport, const char *descr, const char *handle);
+ struct nftnl_rule *rule_del_handle(rule_t *r);
++int r3g_nft_set_userdata(struct nftnl_rule *rule, const char *desc,
++                         uint64_t created, uint16_t mapping_eport, uint32_t expires);
++int r3g_refresh_redirect(void);
++int r3g_refresh_filter(void);
++int r3g_nft_generation(uint32_t *generation);
++int r3g_valid_ifname(const char *ifname);
++int r3g_nft_delete_pair(rule_t *redirect, rule_t *filter, uint32_t generation);
++int r3g_nft_write_pair(struct nftnl_rule *redirect, struct nftnl_rule *filter,
++                       rule_t *old_redirect, rule_t *old_filter, uint32_t generation);
+ int refresh_nft_cache_filter(void);
+ int refresh_nft_cache_redirect(void);
+ int refresh_nft_cache_peer(void);
+diff --git a/r3g_acl.c b/r3g_acl.c
+new file mode 100644
+index 0000000..4f417b0
+--- /dev/null
++++ b/r3g_acl.c
+@@ -0,0 +1,342 @@
++/* Volatile, deadline-bound ACL for the managed IPv4 UPnP instance. */
++#include "config.h"
++
++#include <arpa/inet.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <syslog.h>
++#include <time.h>
++
++#include "upnpglobalvars.h"
++#include "r3g_mapping.h"
++
++#define ACL_LEASE_FILE "/var/run/miniupnpd.leases"
++#define ACL_EARLIEST INT64_C(1704067200) /* 2024-01-01 UTC */
++#define ACL_SECOND INT64_C(1000000000)
++#define ACL_TTL (25 * ACL_SECOND)
++#define ACL_CLOCK_TOLERANCE (ACL_SECOND / 4)
++
++struct acl_clock {
++	int64_t real, mono;
++};
++
++static struct upnpperm *base_rules;
++static unsigned int base_count;
++static char *active_body;
++static size_t active_len;
++static int managed, pending;
++static int64_t expiry_real, expiry_mono, offset, blocked_until;
++static int64_t retry_at;
++
++static int
++unsigned_decimal(const char *s, uint64_t limit, uint64_t *out)
++{
++	uint64_t v = 0;
++	if (!s || !*s || (*s == '0' && s[1]))
++		return 0;
++	for (; *s; ++s) {
++		unsigned int d = (unsigned char)*s - (unsigned int)'0';
++		if (d > 9 || d > limit || v > (limit - d) / 10)
++			return 0;
++		v = 10 * v + d;
++	}
++	*out = v;
++	return 1;
++}
++
++/* Both the generated base ACL and the temporary ACL have the same order:
++ * external port exclusions, LAN allows, then a full deny. */
++static int
++rule_type(const struct upnpperm *p)
++{
++	if (p->re || p->iport_min != 0 || p->iport_max != 65535 ||
++	    p->eport_min > p->eport_max)
++		return -1;
++	if (p->type == UPNPPERM_DENY && !p->address.s_addr && !p->mask.s_addr)
++		return p->eport_min == 0 && p->eport_max == 65535 ? 2 : 0;
++	if (p->type == UPNPPERM_ALLOW && p->eport_min == 1024 && p->eport_max == 65535 &&
++	    p->address.s_addr && p->mask.s_addr && !(p->address.s_addr & ~p->mask.s_addr)) {
++		uint32_t host_bits = ~ntohl(p->mask.s_addr);
++		if (!(host_bits & (host_bits + 1)))
++			return 1;
++	}
++	return -1;
++}
++
++static int
++port_range(char *s, unsigned short *low, unsigned short *high)
++{
++	uint64_t a, b;
++	char *first = strsep(&s, "-");
++	if (!unsigned_decimal(first, 65535, &a) || !unsigned_decimal(s, 65535, &b) || a > b)
++		return 0;
++	*low = (unsigned short)a;
++	*high = (unsigned short)b;
++	return 1;
++}
++
++static int
++parse_rule(char *line, struct upnpperm *p)
++{
++	char *type = strsep(&line, " "), *ext = strsep(&line, " ");
++	char *cidr = strsep(&line, " "), *ip = strsep(&cidr, "/");
++	uint64_t prefix;
++
++	if (!type || !ip || inet_pton(AF_INET, ip, &p->address) != 1 ||
++	    !unsigned_decimal(cidr, 32, &prefix) ||
++	    !port_range(ext, &p->eport_min, &p->eport_max) ||
++	    !port_range(line, &p->iport_min, &p->iport_max))
++		return -1;
++	if (!strcmp(type, "allow"))
++		p->type = UPNPPERM_ALLOW;
++	else if (!strcmp(type, "deny"))
++		p->type = UPNPPERM_DENY;
++	else
++		return -1;
++	p->mask.s_addr = prefix ? htonl(UINT32_MAX << (32 - prefix)) : 0;
++	return rule_type(p);
++}
++
++static struct upnpperm *
++parse_body(const char *body, size_t len, unsigned int *count)
++{
++	struct upnpperm *rules;
++	const char *end = body + len, *p, *eol;
++	unsigned int lines = 0, i;
++	int order = 0, type;
++	char line[64];
++
++	for (p = body; p < end; ++p)
++		lines += *p == '\n';
++	if (!lines || lines > len / 20 || end[-1] != '\n')
++		return NULL;
++	rules = calloc(lines, sizeof(*rules));
++	if (!rules)
++		return NULL;
++	for (i = 0, p = body; p < end; p = eol + 1, ++i) {
++		size_t n;
++		eol = memchr(p, '\n', end - p);
++		n = (size_t)(eol - p);
++		if (!n || n >= sizeof(line) || memchr(p, '\0', n))
++			goto invalid;
++		memcpy(line, p, n);
++		line[n] = '\0';
++		type = parse_rule(line, &rules[i]);
++		if (type < order || (type == 2) != (i + 1 == lines))
++			goto invalid;
++		order = type;
++	}
++	*count = lines;
++	return rules;
++invalid:
++	free(rules);
++	return NULL;
++}
++
++static int
++clock_sample(struct acl_clock *s)
++{
++	struct timespec real, mono;
++	if (clock_gettime(CLOCK_MONOTONIC, &mono) < 0 || mono.tv_sec < 0 ||
++	    (uint64_t)mono.tv_sec > (uint64_t)(INT64_MAX / ACL_SECOND - 60))
++		return 0;
++	s->mono = (int64_t)mono.tv_sec * ACL_SECOND + mono.tv_nsec;
++	if (clock_gettime(CLOCK_REALTIME, &real) < 0 ||
++	    real.tv_sec < ACL_EARLIEST || (uint64_t)real.tv_sec > UINT32_MAX)
++		return 0;
++	s->real = (int64_t)real.tv_sec * ACL_SECOND + real.tv_nsec;
++	return 1;
++}
++
++static int
++clock_jump(const struct acl_clock *s, int64_t prior_offset)
++{
++	int64_t current = s->real - s->mono;
++	return current > prior_offset + ACL_CLOCK_TOLERANCE ||
++	       current < prior_offset - ACL_CLOCK_TOLERANCE;
++}
++
++static int
++reconcile(void)
++{
++	int saved = r3g_prune_leases(upnppermlist, num_upnpperm);
++	int live = r3g_nft_prune_acl(upnppermlist, num_upnpperm);
++	if (saved < 0 || live < 0) {
++		if (!pending)
++			syslog(LOG_ERR, "could not finish pruning mappings for the UPnP ACL");
++		pending = 1;
++		return -1;
++	}
++	pending = 0;
++	return 0;
++}
++
++int
++r3g_acl_init(void)
++{
++#ifdef ENABLE_LEASEFILE
++	unsigned int i;
++	int type, order = 0;
++
++	if (!lease_file || strcmp(lease_file, ACL_LEASE_FILE) ||
++	    !GETFLAG(ENABLEUPNPMASK) || !GETFLAG(SECUREMODEMASK) || !num_upnpperm)
++		return 0;
++#ifdef ENABLE_NATPMP
++	if (GETFLAG(ENABLENATPMPMASK))
++		return 0;
++#endif
++#ifdef ENABLE_IPV6
++	if (!GETFLAG(IPV6DISABLEDMASK))
++		return 0;
++#endif
++	for (i = 0; i < num_upnpperm; ++i) {
++		type = rule_type(&upnppermlist[i]);
++		if (type < order || (type == 2) != (i + 1 == num_upnpperm))
++			return 0;
++		order = type;
++	}
++	base_rules = upnppermlist;
++	base_count = num_upnpperm;
++	managed = 1;
++	return reconcile();
++#else
++	return 0;
++#endif
++}
++
++static int
++restore(void)
++{
++	if (!active_body)
++		return pending ? -1 : 0;
++	free(active_body);
++	active_body = NULL;
++	free(upnppermlist);
++	upnppermlist = base_rules;
++	num_upnpperm = base_count;
++	return reconcile();
++}
++
++static int
++check_active(const struct acl_clock *s, int valid)
++{
++	int jumped = valid && (active_body || blocked_until) && clock_jump(s, offset);
++	if (jumped) {
++		/* Allow queued pre-adjustment heartbeats to age out before accepting
++		 * a new timed window. */
++		blocked_until = s->mono + ACL_TTL;
++		offset = s->real - s->mono;
++	}
++	if (valid && s->mono >= blocked_until)
++		blocked_until = 0;
++	if (active_body && (!valid || jumped || s->real >= expiry_real || s->mono >= expiry_mono)) {
++		restore();
++		return 0;
++	}
++	return valid && !blocked_until;
++}
++
++int
++r3g_acl_request(const char *request, size_t len)
++{
++	struct acl_clock s = { 0 }, after = { 0 };
++	struct upnpperm *rules;
++	const char *body;
++	char header[21], *copy;
++	size_t n;
++	uint64_t seconds;
++	int64_t deadline;
++	unsigned int count;
++	int valid;
++
++	if (len == 6 && !memcmp(request, "ACL 0\n", 6))
++		return restore();
++	if (!managed || pending || len <= 5 || len > R3G_ACL_DATAGRAM_MAX ||
++	    memcmp(request, "ACL ", 4) || !(body = memchr(request + 4, '\n', len - 4)))
++		return -1;
++	n = (size_t)(body - (request + 4));
++	if (!n || n >= sizeof(header) || memchr(request + 4, '\0', n))
++		return -1;
++	memcpy(header, request + 4, n);
++	header[n] = '\0';
++	if (!unsigned_decimal(header, UINT32_MAX, &seconds) || !seconds)
++		return -1;
++	deadline = (int64_t)seconds * ACL_SECOND;
++	++body;
++	n = len - (size_t)(body - request);
++	valid = clock_sample(&s);
++	if (!check_active(&s, valid) || deadline <= s.real || deadline - s.real > ACL_TTL)
++		return -1;
++	if (active_body && active_len == n && !memcmp(active_body, body, n)) {
++		/* Refresh the deadline without changing rules or reconciling. */
++		expiry_real = deadline;
++		expiry_mono = s.mono + (deadline - s.real);
++		return 0;
++	}
++	if (!(rules = parse_body(body, n, &count)))
++		return -1;
++	copy = malloc(n);
++	if (!copy) {
++		free(rules);
++		return -1;
++	}
++	memcpy(copy, body, n);
++	if (active_body) {
++		free(active_body);
++		free(upnppermlist);
++	}
++	active_body = copy;
++	active_len = n;
++	upnppermlist = rules;
++	num_upnpperm = count;
++	expiry_real = deadline;
++	expiry_mono = s.mono + (deadline - s.real);
++	offset = s.real - s.mono;
++	if (reconcile() < 0) {
++		restore();
++		return -1;
++	}
++	valid = clock_sample(&after);
++	if (!check_active(&after, valid) || pending)
++		return -1;
++	return 0;
++}
++
++void
++r3g_acl_tick(struct timeval *timeout)
++{
++	struct acl_clock s = { 0 };
++	int64_t wait_ns = ACL_SECOND;
++	int64_t us;
++	int valid;
++
++	if (!active_body && !pending && !blocked_until)
++		return;
++	valid = clock_sample(&s);
++	check_active(&s, valid);
++	if (pending && s.mono >= retry_at) {
++		retry_at = s.mono + ACL_SECOND;
++		reconcile();
++	}
++	if (!timeout || (!active_body && !pending && !blocked_until))
++		return;
++	if (active_body && expiry_mono - s.mono < wait_ns)
++		wait_ns = expiry_mono - s.mono;
++	if (active_body && expiry_real - s.real < wait_ns)
++		wait_ns = expiry_real - s.real;
++	us = (wait_ns + 999) / 1000;
++	if (timeout->tv_sec > us / 1000000 ||
++	    (timeout->tv_sec == us / 1000000 && timeout->tv_usec > us % 1000000)) {
++		timeout->tv_sec = us / 1000000;
++		timeout->tv_usec = us % 1000000;
++	}
++}
++
++void
++r3g_acl_shutdown(void)
++{
++	/* Leases and the kernel must not retain temporary grants after an orderly
++	 * stop. The next startup also checks both against the original ACL. */
++	restore();
++}
+diff --git a/r3g_control.c b/r3g_control.c
+new file mode 100644
+index 0000000..91fd0a1
+--- /dev/null
++++ b/r3g_control.c
+@@ -0,0 +1,256 @@
++/* Root-only, local IPv4 mapping management. */
++#include <arpa/inet.h>
++#include <errno.h>
++#include <inttypes.h>
++#include <limits.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/select.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <syslog.h>
++#include <unistd.h>
++
++#include "r3g_mapping.h"
++#include "upnpglobalvars.h"
++
++#define CONTROL_PATH "/var/run/r3g-upnp.sock"
++#define CLIENT_DIR "/tmp/r3g-ui"
++#define CLIENT_PREFIX CLIENT_DIR "/"
++
++void
++r3g_control_close(int fd)
++{
++	if (fd >= 0) {
++		unlink(CONTROL_PATH);
++		close(fd);
++	}
++}
++
++int
++r3g_control_open(void)
++{
++	struct sockaddr_un addr = { .sun_family = AF_UNIX, .sun_path = CONTROL_PATH };
++	struct stat st;
++	int fd, on = 1, result;
++	mode_t mask;
++
++	if (geteuid() != 0) {
++		errno = EACCES;
++		return -1;
++	}
++	fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd < 0)
++		return -1;
++	if (fd >= FD_SETSIZE) {
++		errno = EMFILE;
++		goto fail;
++	}
++	if (setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) < 0)
++		goto fail;
++	/* /var/run is managed by root. Remove only an orphaned daemon socket. */
++	if (lstat(CONTROL_PATH, &st) == 0) {
++		if (!S_ISSOCK(st.st_mode) || st.st_uid != 0) {
++			errno = EEXIST;
++			goto fail;
++		}
++		if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
++			errno = EADDRINUSE;
++			goto fail;
++		}
++		if (errno != ECONNREFUSED || unlink(CONTROL_PATH) < 0)
++			goto fail;
++	} else if (errno != ENOENT) {
++		goto fail;
++	}
++	mask = umask(0177);
++	result = bind(fd, (struct sockaddr *)&addr, sizeof(addr));
++	umask(mask);
++	if (result == 0)
++		return fd;
++fail:
++	result = errno;
++	close(fd);
++	errno = result;
++	return -1;
++}
++
++static int
++valid_client(const struct sockaddr_un *addr, socklen_t len)
++{
++	const size_t base = offsetof(struct sockaddr_un, sun_path);
++	const size_t prefix = sizeof(CLIENT_PREFIX) - 1;
++	struct stat st;
++	const char *name;
++
++	if (len <= base + prefix + 1 || len > sizeof(*addr) ||
++	    addr->sun_family != AF_UNIX ||
++	    addr->sun_path[len - base - 1] != '\0' ||
++	    strlen(addr->sun_path) != len - base - 1 ||
++	    memcmp(addr->sun_path, CLIENT_PREFIX, prefix) != 0)
++		return 0;
++	name = addr->sun_path + prefix;
++	if (strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, ".."))
++		return 0;
++	return lstat(CLIENT_DIR, &st) == 0 && S_ISDIR(st.st_mode) &&
++	       st.st_uid == 0 && (st.st_mode & 0777) == 0700 &&
++	       lstat(addr->sun_path, &st) == 0 && S_ISSOCK(st.st_mode) &&
++	       st.st_uid == 0 && (st.st_mode & 0777) == 0600;
++}
++
++static int
++number(const char *s, unsigned int limit, unsigned int *val)
++{
++	unsigned int n = 0;
++	unsigned int digit;
++	if (!*s)
++		return 0;
++	while (*s) {
++		if (*s < '0' || *s > '9')
++			return 0;
++		digit = (unsigned int)(*s++ - '0');
++		if (n > (limit - digit) / 10)
++			return 0;
++		n = 10 * n + digit;
++	}
++	*val = n;
++	return 1;
++}
++
++static const char *
++reply_for(char *request, char *reply, size_t size)
++{
++	struct r3g_mapping m;
++	struct in_addr addr;
++	unsigned int index, port;
++	char *field[6], *it = request;
++	size_t n = 0, j;
++	int rc;
++	char remote[INET_ADDRSTRLEN], internal[INET_ADDRSTRLEN];
++	char hex[2 * R3G_DESC_MAX + 1];
++	static const char digits[] = "0123456789abcdef";
++
++	while (it && n < sizeof(field) / sizeof(*field))
++		field[n++] = strsep(&it, " ");
++	if (it)
++		return "ERR\n";
++	if (n == 2 && !strcmp(field[0], "LIST") && number(field[1], UINT_MAX, &index)) {
++		rc = r3g_mapping_at(ext_if_name, index, &m);
++		if (rc != 0)
++			return rc > 0 ? "END\n" : "ERR\n";
++		if (!inet_ntop(AF_INET, &m.internal, internal, sizeof(internal)) ||
++		    (m.remote && !inet_ntop(AF_INET, &m.remote, remote, sizeof(remote))))
++			return "ERR\n";
++		for (j = 0; j < R3G_DESC_MAX && m.desc[j]; ++j) {
++			unsigned char c = (unsigned char)m.desc[j];
++			hex[2 * j] = digits[c >> 4];
++			hex[2 * j + 1] = digits[c & 15];
++		}
++		hex[2 * j] = '\0';
++		rc = snprintf(reply, size, "MAPPING %s %hu %s %s %hu %" PRIu64 " %s\n",
++		              m.proto == IPPROTO_TCP ? "TCP" : "UDP", m.eport,
++		              m.remote ? remote : "-", internal, m.iport, m.created, j ? hex : "-");
++		return rc >= 0 && (size_t)rc < size ? reply : "ERR\n";
++	}
++	if (n != 6 || strcmp(field[0], "DEL"))
++		return "ERR\n";
++	memset(&m, 0, sizeof(m));
++	if (!r3g_valid_ifname(ext_if_name))
++		return "ERR\n";
++	strcpy(m.ifname, ext_if_name);
++	if (!strcmp(field[1], "TCP"))
++		m.proto = IPPROTO_TCP;
++	else if (!strcmp(field[1], "UDP"))
++		m.proto = IPPROTO_UDP;
++	else
++		return "ERR\n";
++	if (!number(field[2], 65535, &port) || port == 0)
++		return "ERR\n";
++	m.eport = (unsigned short)port;
++	if (strcmp(field[3], "-")) {
++		if (inet_pton(AF_INET, field[3], &addr) != 1 || !addr.s_addr)
++			return "ERR\n";
++		m.remote = addr.s_addr;
++	}
++	if (inet_pton(AF_INET, field[4], &addr) != 1 || !addr.s_addr ||
++	    !number(field[5], 65535, &port) || port == 0)
++		return "ERR\n";
++	m.internal = addr.s_addr;
++	m.iport = (unsigned short)port;
++	rc = r3g_delete_mapping(&m);
++	return rc == 0 ? "OK\n" : rc > 0 ? "STALE\n" : "ERR\n";
++}
++
++void
++r3g_control_read(int fd)
++{
++	/* One request per loop; all local socket I/O is nonblocking. */
++	struct sockaddr_un addr;
++	struct msghdr msg;
++	struct iovec iov;
++	struct cmsghdr *cmsg;
++	struct ucred cred;
++	union {
++		struct cmsghdr align;
++		char buf[CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(4 * sizeof(int))];
++	} ancillary;
++	static char request[R3G_ACL_DATAGRAM_MAX];
++	char reply[2 * R3G_DESC_MAX + 96];
++	const char *out = "ERR\n";
++	ssize_t n, j;
++	int seen = 0, rights = 0;
++	size_t offset, payload, step;
++
++	memset(&addr, 0, sizeof(addr));
++	memset(&msg, 0, sizeof(msg));
++	iov.iov_base = request;
++	iov.iov_len = sizeof(request);
++	msg.msg_name = &addr;
++	msg.msg_namelen = sizeof(addr);
++	msg.msg_iov = &iov;
++	msg.msg_iovlen = 1;
++	msg.msg_control = ancillary.buf;
++	msg.msg_controllen = sizeof(ancillary.buf);
++	n = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
++	if (n < 0)
++		return;
++	/* Inspect every delivered message, even if the kernel truncated SCM_RIGHTS. */
++	for (offset = 0; offset + sizeof(*cmsg) <= msg.msg_controllen; offset += step) {
++		cmsg = (struct cmsghdr *)(void *)(ancillary.buf + offset);
++		if (cmsg->cmsg_len < CMSG_LEN(0) || cmsg->cmsg_len > msg.msg_controllen - offset)
++			return;
++		step = CMSG_ALIGN(cmsg->cmsg_len);
++		if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_CREDENTIALS &&
++		    cmsg->cmsg_len == CMSG_LEN(sizeof(cred))) {
++			memcpy(&cred, CMSG_DATA(cmsg), sizeof(cred));
++			seen = cred.uid == 0;
++		} else if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
++			size_t bytes = cmsg->cmsg_len - CMSG_LEN(0);
++			int received;
++			rights = 1;
++			for (payload = 0; payload + sizeof(received) <= bytes; payload += sizeof(received)) {
++				memcpy(&received, CMSG_DATA(cmsg) + payload, sizeof(received));
++				close(received);
++			}
++		}
++	}
++	if (!seen || rights || (msg.msg_flags & MSG_CTRUNC) || !valid_client(&addr, msg.msg_namelen))
++		return;
++	if (!(msg.msg_flags & MSG_TRUNC) && n > 1 && request[n - 1] == '\n') {
++		if (n >= 4 && !memcmp(request, "ACL ", 4)) {
++			out = r3g_acl_request(request, (size_t)n) == 0 ? "OK\n" : "ERR\n";
++		} else if (n <= 128) {
++			for (j = 0; j < n - 1 && request[j] >= ' ' && request[j] <= '~'; ++j)
++				;
++			if (j == n - 1) {
++				request[j] = '\0';
++				out = reply_for(request, reply, sizeof(reply));
++			}
++		}
++	}
++	if (sendto(fd, out, strlen(out), MSG_DONTWAIT | MSG_NOSIGNAL,
++	           (struct sockaddr *)&addr, msg.msg_namelen) < 0)
++		syslog(LOG_DEBUG, "local mapping reply failed: %m");
++}
+diff --git a/r3g_mapping.h b/r3g_mapping.h
+new file mode 100644
+index 0000000..98317d0
+--- /dev/null
++++ b/r3g_mapping.h
+@@ -0,0 +1,66 @@
++/* Local IPv4 mapping management for the nftables build. */
++#ifndef R3G_MAPPING_H
++#define R3G_MAPPING_H
++
++#include <netinet/in.h>
++#include <net/if.h>
++#include <stdint.h>
++#include <sys/types.h>
++#include <stddef.h>
++#include <sys/time.h>
++
++#define R3G_DESC_MAX 256
++#define R3G_ACL_DATAGRAM_MAX 65535
++
++struct r3g_mapping {
++	char ifname[IFNAMSIZ];
++	in_addr_t remote, internal;
++	unsigned short eport, iport;
++	int proto;
++	uint64_t created;
++	unsigned int expires;
++	char desc[R3G_DESC_MAX + 1];
++};
++
++/* 0 = found/deleted, 1 = end/stale, -1 = error. */
++int r3g_mapping_at(const char *ifname, unsigned int index, struct r3g_mapping *mapping);
++int r3g_mapping_lookup(const char *ifname, unsigned short eport, int proto,
++                       struct r3g_mapping *mapping);
++int r3g_delete_mapping(const struct r3g_mapping *mapping);
++int r3g_valid_ifname(const char *ifname);
++int r3g_nft_delete_mapping(const struct r3g_mapping *mapping);
++#ifdef PCP_PEER
++int r3g_delete_peer(unsigned short eport, int proto);
++#endif
++int r3g_add_mapping(const char *ifname, const char *rhost, unsigned short eport,
++                    const char *iaddr, unsigned short iport, int proto,
++                    const char *desc, unsigned int expires, uint64_t created);
++int r3g_add_mapping_filter(const char *ifname, const char *rhost, unsigned short eport,
++                           const char *iaddr, unsigned short iport, int proto,
++                           const char *desc, uint64_t created);
++uint64_t r3g_mapping_created(const char *ifname, unsigned short eport, int proto);
++int r3g_write_mapping(const char *ifname, const char *rhost, unsigned short eport,
++                      const char *iaddr, unsigned short iport, int proto,
++                      const char *desc, unsigned int expires, uint64_t created,
++                      int replace);
++int r3g_redirect_on(const char *ifname, const char *rhost, unsigned short eport,
++                    const char *iaddr, unsigned short iport, const char *protocol,
++                    const char *desc, unsigned int duration);
++int r3g_redirect_by_index(int index, const char *scope, char *ifname, unsigned short *eport,
++                          char *iaddr, int iaddrlen, unsigned short *iport,
++                          int *proto, char *desc, int desclen, char *rhost, int rhostlen,
++                          unsigned int *timestamp, u_int64_t *packets, u_int64_t *bytes);
++
++int r3g_control_open(void);
++void r3g_control_close(int fd);
++void r3g_control_read(int fd);
++
++struct upnpperm;
++int r3g_acl_init(void);
++int r3g_acl_request(const char *request, size_t len);
++void r3g_acl_tick(struct timeval *timeout);
++void r3g_acl_shutdown(void);
++int r3g_prune_leases(const struct upnpperm *rules, unsigned int count);
++int r3g_nft_prune_acl(const struct upnpperm *rules, unsigned int count);
++
++#endif
+diff --git a/upnpredirect.c b/upnpredirect.c
+index 569c418..2f2979b 100644
+--- a/upnpredirect.c
++++ b/upnpredirect.c
+@@ -8,19 +8,27 @@
+ 
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ #include <syslog.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+ #include <net/if.h>
+ #include <arpa/inet.h>
++#include <inttypes.h>
++#include <errno.h>
++#include <limits.h>
++#include <time.h>
+ 
+ #include <stdio.h>
+-#include <ctype.h>
+ #include <unistd.h>
+ 
+ #include "macros.h"
+ #include "config.h"
++#ifdef USE_NFTABLES
++#include "r3g_mapping.h"
++#include "getifaddr.h"
++#endif
+ #include "upnpredirect.h"
+ #include "upnpglobalvars.h"
+ #include "upnpevents.h"
+@@ -51,18 +59,102 @@
+ #define PRIu64 "llu"
+ #endif
+ 
++#ifdef USE_NFTABLES
++static int r3g_redirect_internal_on(const char *ifname, const char *rhost, unsigned short eport,
++                                    const char *iaddr, unsigned short iport, int proto,
++                                    const char *desc, unsigned int timestamp, uint64_t created);
++
++static int
++r3g_device_available(const char *ifname)
++{
++	struct in_addr addr;
++	char ip[INET_ADDRSTRLEN];
++	if (!r3g_valid_ifname(ifname))
++		return 0;
++	if (ext_if_name && !strcmp(ifname, ext_if_name))
++		return !disable_port_forwarding && if_nametoindex(ifname) != 0;
++	return getifaddr(ifname, ip, sizeof(ip), &addr, NULL) == 0 && addr.s_addr &&
++	       (GETFLAG(ALLOWPRIVATEIPV4MASK) || !addr_is_reserved(&addr));
++}
++#endif
++
+ #ifdef ENABLE_LEASEFILE
++#define LEASE_PREFIX "R3G1:"
++#define LEASE_WAN_PREFIX "R3G2:"
++#define LEASE_DESC_MAX 256
++#define LEASE_LINE_MAX 700
++
+ static int
+-lease_file_add(unsigned short eport,
++lease_number(const char *s, uint64_t max_value, uint64_t *value)
++{
++	uint64_t n = 0;
++	unsigned int digit;
++	if (!s || !*s)
++		return 0;
++	while (*s) {
++		if (*s < '0' || *s > '9')
++			return 0;
++		digit = (unsigned int)(*s++ - '0');
++		if (n > (max_value - digit) / 10)
++			return 0;
++		n = n * 10 + digit;
++	}
++	*value = n;
++	return 1;
++}
++
++static int
++lease_unhex(char *hex)
++{
++	static const char digits[] = "0123456789abcdef";
++	char *out = hex;
++	const char *hi, *lo;
++	if (strlen(hex) > 2 * LEASE_DESC_MAX)
++		return 0;
++	while (*hex) {
++		if (!hex[1] || !(hi = strchr(digits, hex[0])) || !(lo = strchr(digits, hex[1])) ||
++		    (hi == digits && lo == digits))
++			return 0;
++		*out++ = (char)(((hi - digits) << 4) | (lo - digits));
++		hex += 2;
++	}
++	*out = '\0';
++	return 1;
++}
++
++static int
++lease_file_add(const char *ifname, unsigned short eport,
+                const char * iaddr,
+                unsigned short iport,
+                int proto,
++               const char *rhost,
+                const char * desc,
+-               unsigned int timestamp)
++               unsigned int timestamp, uint64_t created)
+ {
+ 	FILE * fd;
++	struct in_addr addr;
++	char internal[INET_ADDRSTRLEN], remote[INET_ADDRSTRLEN];
++	size_t i;
++	int failed;
+ 
+ 	if (lease_file == NULL) return 0;
++#ifdef USE_NFTABLES
++	if (!r3g_valid_ifname(ifname))
++		return -1;
++#else
++	UNUSED(ifname);
++#endif
++	if (inet_aton(iaddr, &addr) != 1 || !addr.s_addr ||
++	    !inet_ntop(AF_INET, &addr, internal, sizeof(internal)))
++		return -1;
++	if (rhost && *rhost && strcmp(rhost, "*")) {
++		if (inet_pton(AF_INET, rhost, &addr) != 1 || !addr.s_addr ||
++		    !inet_ntop(AF_INET, &addr, remote, sizeof(remote)))
++			return -1;
++		rhost = remote;
++	} else {
++		rhost = "-";
++	}
+ 
+ 	fd = fopen( lease_file, "a");
+ 	if (fd==NULL) {
+@@ -79,49 +171,130 @@ lease_file_add(unsigned short eport,
+ #endif
+ 	}
+ 
+-	fprintf(fd, "%s:%hu:%s:%hu:%u:",
+-	        proto_itoa(proto), eport, iaddr, iport,
+-	        timestamp);
+-	while(*desc) {
+-		/* skip non-printable characters, including CR and LF */
+-		if (*desc >= ' ')
+-			fputc(*desc, fd);
+-		desc++;
+-	}
++#ifdef USE_NFTABLES
++	fprintf(fd, LEASE_WAN_PREFIX "%s:", ifname);
++#else
++	fputs(LEASE_PREFIX, fd);
++#endif
++	fprintf(fd, "%s:%hu:%s:%hu:%u:%s:%" PRIu64 ":",
++	        proto_itoa(proto), eport, internal, iport, timestamp, rhost, created);
++	for (i = 0; desc && i < LEASE_DESC_MAX && desc[i]; ++i)
++		fprintf(fd, "%02x", (unsigned int)(unsigned char)desc[i]);
+ 	fputc('\n', fd);
+-	fclose(fd);
++	failed = ferror(fd);
++	return fclose(fd) || failed ? -1 : 0;
++}
+ 
+-	return 0;
++/* A bounded line buffer is large enough for every record we write. Ignore an
++ * oversized legacy record in full, including continuation chunks. */
++static int
++lease_read_line(FILE *fd, char *line, size_t size)
++{
++	int ch;
++	if (!fgets(line, size, fd))
++		return 0;
++	if (strchr(line, '\n'))
++		return 1;
++	while ((ch = fgetc(fd)) != '\n' && ch != EOF)
++		;
++	return -1;
+ }
+ 
++/* Split the prefix and tuple, leaving a legacy description with colons intact. */
+ static int
+-lease_file_remove(unsigned short eport, int proto)
++lease_parse(char *line, char **proto, unsigned short *eport, char **iaddr,
++            unsigned short *iport, unsigned int *expires, char **remote,
++            uint64_t *created, char **desc, const char **ifname)
+ {
+-	FILE* fd, *fdt;
+-	int tmp;
+-	char buf[512];
+-	char str[32];
+-	char tmpfilename[128];
+-	int str_size, buf_size;
++	struct in_addr addr;
++	uint64_t n;
++	int current = strncmp(line, LEASE_PREFIX, sizeof(LEASE_PREFIX) - 1) == 0;
++	int scoped = strncmp(line, LEASE_WAN_PREFIX, sizeof(LEASE_WAN_PREFIX) - 1) == 0;
++	char *end = strchr(line, '\n'), *port;
++	if (!end)
++		return 0;
++	*end = '\0';
++	if (end > line && end[-1] == '\r')
++		end[-1] = '\0';
++	*ifname = ext_if_name;
++	if (scoped) {
++#ifdef USE_NFTABLES
++		line += sizeof(LEASE_WAN_PREFIX) - 1;
++		*ifname = strsep(&line, ":");
++		if (!r3g_valid_ifname(*ifname))
++			return 0;
++#else
++		return 0;
++#endif
++	} else if (current)
++		line += sizeof(LEASE_PREFIX) - 1;
++	*proto = strsep(&line, ":");
++	if (!*proto || (strcmp(*proto, "TCP") && strcmp(*proto, "UDP")))
++		return 0;
++	if (!lease_number(strsep(&line, ":"), 65535, &n) || !n)
++		return 0;
++	*eport = (unsigned short)n;
++	*iaddr = strsep(&line, ":");
++	if (!*iaddr || inet_pton(AF_INET, *iaddr, &addr) != 1 || !addr.s_addr)
++		return 0;
++	port = strsep(&line, ":");
++	if (!lease_number(port, 65535, &n) || !n)
++		return 0;
++	*iport = (unsigned short)n;
++	if (!lease_number(strsep(&line, ":"), UINT_MAX, &n))
++		return 0;
++	*expires = (unsigned int)n;
++	*remote = NULL;
++	*created = 0;
++	if (current || scoped) {
++		*remote = strsep(&line, ":");
++		if (!*remote)
++			return 0;
++		if (!strcmp(*remote, "-"))
++			*remote = NULL;
++		else if (inet_pton(AF_INET, *remote, &addr) != 1 || !addr.s_addr)
++			return 0;
++		if (!lease_number(strsep(&line, ":"), UINT64_MAX, created) || !line || !lease_unhex(line))
++			return 0;
++	}
++	*desc = line;
++	return line != NULL;
++}
+ 
++static int
++lease_matches(const char *device, unsigned short ep, int protocol, const char *iaddr,
++              unsigned short ip, const char *rhost, const char *ifname, unsigned short eport,
++              int proto, const char *internal, unsigned short iport, const char *remote)
++{
++	return device && ifname && !strcmp(device, ifname) && ep == eport && protocol == proto &&
++	       (!internal || (!strcmp(iaddr, internal) && ip == iport &&
++	                     ((!rhost && !remote) || (rhost && remote && !strcmp(rhost, remote)))));
++}
+ 
++static int
++lease_file_stage_remove(const char *ifname, unsigned short eport, int proto, const char *internal,
++                        unsigned short iport, const char *remote,
++                        const struct upnpperm *rules, unsigned int count,
++                        char *tmpfilename, size_t tmpsize)
++{
++	FILE* fd, *fdt;
++	int tmp, rc, failed = 0, changed = 0;
++	char buf[LEASE_LINE_MAX], copy[LEASE_LINE_MAX];
++
++	tmpfilename[0] = '\0';
+ 	if (lease_file == NULL) return 0;
+ 
+-	if (strlen( lease_file) + 7 > sizeof(tmpfilename)) {
++	if (strlen(lease_file) + 7 > tmpsize) {
+ 		syslog(LOG_ERR, "Lease filename is too long");
+ 		return -1;
+ 	}
+ 
+-	snprintf( tmpfilename, sizeof(tmpfilename), "%sXXXXXX", lease_file);
+-
+ 	fd = fopen( lease_file, "r");
+ 	if (fd==NULL) {
+-		return 0;
++		return errno == ENOENT ? 0 : -1;
+ 	}
+ 
+-	snprintf( str, sizeof(str), "%s:%u", proto_itoa(proto), eport);
+-	str_size = strlen(str);
+-
++	snprintf(tmpfilename, tmpsize, "%sXXXXXX", lease_file);
+ 	tmp = mkstemp(tmpfilename);
+ 	if (tmp==-1) {
+ 		fclose(fd);
+@@ -130,25 +303,78 @@ lease_file_remove(unsigned short eport, int proto)
+ 	}
+ 	fchmod(tmp, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+ 	fdt = fdopen(tmp, "a");
+-
+-	buf[sizeof(buf)-1] = 0;
+-	while( fgets(buf, sizeof(buf)-1, fd) != NULL) {
+-		buf_size = strlen(buf);
+-
+-		if (buf_size < str_size || strncmp(str, buf, str_size)!=0) {
+-			fwrite(buf, buf_size, 1, fdt);
++	if (!fdt) {
++		close(tmp);
++		fclose(fd);
++		unlink(tmpfilename);
++		return -1;
++	}
++	while ((rc = lease_read_line(fd, buf, sizeof(buf))) != 0) {
++		const char *device;
++		char *pr, *ia, *rh, *d;
++		unsigned short ep, ip;
++		unsigned int expiry;
++		uint64_t created;
++		struct in_addr addr;
++		int match;
++		if (rc < 0 && rules) {
++			changed = 1;
++			continue;
+ 		}
++		if (rc < 0) {
++			failed = 1;
++			break;
++		}
++		strcpy(copy, buf);
++		match = lease_parse(copy, &pr, &ep, &ia, &ip, &expiry, &rh, &created, &d, &device);
++		if (rules)
++			match = !match || inet_pton(AF_INET, ia, &addr) != 1 ||
++			        !check_upnp_rule_against_permissions(rules, count, ep, addr, ip, d);
++		else
++			match = match && lease_matches(device, ep, proto_atoi(pr), ia, ip, rh,
++			                                ifname, eport, proto, internal, iport, remote);
++		changed |= match;
++		if (!match && fputs(buf, fdt) == EOF)
++			failed = 1;
+ 	}
+-	fclose(fdt);
++	if (ferror(fd))
++		failed = 1;
++	if (fclose(fdt) != 0)
++		failed = 1;
+ 	fclose(fd);
+ 
+-	if (rename(tmpfilename, lease_file) < 0) {
+-		syslog(LOG_ERR, "could not rename temporary lease file to %s", lease_file);
+-		remove(tmpfilename);
++	if (failed) {
++		syslog(LOG_ERR, "could not update lease file %s", lease_file);
++		unlink(tmpfilename);
++		return -1;
++	}
++	if (!changed) {
++		unlink(tmpfilename);
++		tmpfilename[0] = '\0';
+ 	}
+ 
+ 	return 0;
++}
+ 
++static int
++lease_file_commit_remove(const char *tmpfilename)
++{
++	if (*tmpfilename && rename(tmpfilename, lease_file) < 0) {
++		syslog(LOG_ERR, "could not replace lease file %s: %m", lease_file);
++		unlink(tmpfilename);
++		return -1;
++	}
++	return 0;
++}
++
++static int
++lease_file_remove(const char *ifname, unsigned short eport, int proto)
++{
++	char tmpfilename[128];
++	if (lease_file_stage_remove(ifname, eport, proto, NULL, 0, NULL, NULL, 0,
++	                            tmpfilename, sizeof(tmpfilename)) < 0)
++		return -1;
++	return lease_file_commit_remove(tmpfilename);
+ }
+ 
+ /* reload_from_lease_file()
+@@ -157,20 +383,23 @@ lease_file_remove(unsigned short eport, int proto)
+ int reload_from_lease_file(void)
+ {
+ 	FILE * fd;
+-	char * p;
+ 	unsigned short eport, iport;
+ 	char * proto;
+ 	char * iaddr;
+ 	char * desc;
+ 	char * rhost;
++	const char *ifname;
++#ifndef USE_NFTABLES
+ 	unsigned int leaseduration;
++#endif
+ 	unsigned int timestamp;
+ 	time_t current_time;
+ #ifndef LEASEFILE_USE_REMAINING_TIME
+ 	time_t current_unix_time;
+ #endif
+-	char line[320];
+-	int r;
++	char line[LEASE_LINE_MAX];
++	uint64_t created;
++	int r, read_result;
+ 
+ 	if(!lease_file) return -1;
+ 	fd = fopen( lease_file, "r");
+@@ -180,61 +409,26 @@ int reload_from_lease_file(void)
+ 	}
+ 	if(unlink(lease_file) < 0) {
+ 		syslog(LOG_WARNING, "could not unlink file %s : %m", lease_file);
++		fclose(fd);
++		return -1;
+ 	}
+ 
+ 	current_time = upnp_time();
+ #ifndef LEASEFILE_USE_REMAINING_TIME
+ 	current_unix_time = time(NULL);
+ #endif
+-	while(fgets(line, sizeof(line), fd)) {
+-		syslog(LOG_DEBUG, "parsing lease file line '%s'", line);
+-		proto = line;
+-		p = strchr(line, ':');
+-		if(!p) {
+-			syslog(LOG_ERR, "unrecognized data in lease file");
+-			continue;
+-		}
+-		*(p++) = '\0';
+-		iaddr = strchr(p, ':');
+-		if(!iaddr) {
+-			syslog(LOG_ERR, "unrecognized data in lease file");
+-			continue;
+-		}
+-		*(iaddr++) = '\0';
+-		eport = (unsigned short)atoi(p);
+-		p = strchr(iaddr, ':');
+-		if(!p) {
+-			syslog(LOG_ERR, "unrecognized data in lease file");
+-			continue;
+-		}
+-		*(p++) = '\0';
+-		iport = (unsigned short)atoi(p);
+-		p = strchr(p, ':');
+-		if(!p) {
+-			syslog(LOG_ERR, "unrecognized data in lease file");
+-			continue;
+-		}
+-		*(p++) = '\0';
+-		desc = strchr(p, ':');
+-		if(!desc) {
++	while ((read_result = lease_read_line(fd, line, sizeof(line))) != 0) {
++		if (read_result < 0 || !lease_parse(line, &proto, &eport, &iaddr, &iport,
++		                                  &timestamp, &rhost, &created, &desc, &ifname)) {
+ 			syslog(LOG_ERR, "unrecognized data in lease file");
+ 			continue;
+ 		}
+-		*(desc++) = '\0';
+-		/*timestamp = (unsigned int)atoi(p);*/
+-		timestamp = (unsigned int)strtoul(p, NULL, 10);
+-		/* trim description */
+-		while(isspace(*desc))
+-			desc++;
+-		p = desc;
+-		while(*(p+1))
+-			p++;
+-		while(isspace(*p) && (p > desc))
+-			*(p--) = '\0';
+ 
+ 		if(timestamp > 0) {
+ #ifdef LEASEFILE_USE_REMAINING_TIME
++#ifndef USE_NFTABLES
+ 			leaseduration = timestamp;
++#endif
+ 			timestamp += current_time;	/* convert to our time */
+ #else
+ 			if(timestamp <= (unsigned int)current_unix_time) {
+@@ -242,22 +436,48 @@ int reload_from_lease_file(void)
+ 				       eport, iaddr, iport, proto);
+ 				continue;
+ 			} else {
++#ifndef USE_NFTABLES
+ 				leaseduration = timestamp - current_unix_time;
+-				timestamp = leaseduration + current_time; /* convert to our time */
++#endif
++				timestamp = (timestamp - current_unix_time) + current_time;
+ 			}
+ #endif
+ 		} else {
++#ifndef USE_NFTABLES
+ 			leaseduration = 0;	/* default value */
++#endif
+ 		}
+-		rhost = NULL;
++#ifdef USE_NFTABLES
++		{
++			struct r3g_mapping existing;
++			int found = r3g_mapping_lookup(ifname, eport, proto_atoi(proto), &existing);
++			struct in_addr addr;
++			if (inet_pton(AF_INET, iaddr, &addr) != 1 ||
++			    !check_upnp_rule_against_permissions(upnppermlist, num_upnpperm, eport, addr, iport, desc))
++				continue;
++#ifdef CHECK_PORTINUSE
++			if (found == 1 && ifname && port_in_use(ifname, eport, proto_atoi(proto), iaddr, iport) > 0)
++				found = 0;
++#endif
++			/* The installed service configures only the primary external device.
++			 * Preserve inactive devices' records without reassigning them. */
++			r = found == 1 && ext_if_name && !strcmp(ifname, ext_if_name) ?
++			    r3g_redirect_internal_on(ifname, rhost, eport, iaddr, iport,
++			                             proto_atoi(proto), desc, timestamp, created) : -2;
++			if (r == -1)
++				r = -2;
++		}
++#else
+ 		r = upnp_redirect(rhost, eport, iaddr, iport, proto, desc, leaseduration);
++#endif
+ 		if(r == -1) {
+ 			syslog(LOG_ERR, "Failed to redirect %hu -> %s:%hu protocol %s",
+ 			       eport, iaddr, iport, proto);
+ 		} else if(r == -2) {
+ 			/* Add the redirection again to the lease file */
+-			lease_file_add(eport, iaddr, iport, proto_atoi(proto),
+-			               desc, timestamp);
++			if (lease_file_add(ifname, eport, iaddr, iport, proto_atoi(proto),
++			                   rhost, desc, timestamp, created) < 0)
++				syslog(LOG_ERR, "could not preserve mapping lease");
+ 		}
+ 	}
+ 	fclose(fd);
+@@ -272,19 +492,32 @@ void lease_file_rewrite(void)
+ 	unsigned short eport, iport;
+ 	int proto;
+ 	char iaddr[32];
+-	char desc[64];
++	char desc[LEASE_DESC_MAX + 1];
+ 	char rhost[40];
++	char ifname[IFNAMSIZ];
+ 	unsigned int timestamp;
++	uint64_t created;
+ 
+ 	if (lease_file == NULL) return;
+ 	remove(lease_file);
+ 	for(index = 0; ; index++) {
+-		if(get_redirect_rule_by_index(index, 0/*ifname*/, &eport, iaddr, sizeof(iaddr),
++		memset(desc, 0, sizeof(desc));
++		memset(rhost, 0, sizeof(rhost));
++		strcpy(ifname, "");
++#ifdef USE_NFTABLES
++		if(r3g_redirect_by_index(index, NULL, ifname, &eport, iaddr, sizeof(iaddr),
++#else
++		if(get_redirect_rule_by_index(index, ifname, &eport, iaddr, sizeof(iaddr),
++#endif
+ 		                              &iport, &proto, desc, sizeof(desc),
+ 		                              rhost, sizeof(rhost), &timestamp,
+ 		                              0, 0) < 0)
+ 			break;
+-		if(lease_file_add(eport, iaddr, iport, proto, desc, timestamp) < 0)
++		created = 0;
++#ifdef USE_NFTABLES
++		created = r3g_mapping_created(ifname, eport, proto);
++#endif
++		if(lease_file_add(ifname, eport, iaddr, iport, proto, rhost, desc, timestamp, created) < 0)
+ 			break;
+ 	}
+ }
+@@ -300,24 +533,58 @@ void lease_file_rewrite(void)
+  *          -3 permission check failed
+  *          -4 already redirected (other mechanism)
+  */
++#ifdef USE_NFTABLES
++int
++r3g_redirect_on(const char *ifname, const char *rhost, unsigned short eport,
++#else
+ int
+ upnp_redirect(const char * rhost, unsigned short eport,
++#endif
+               const char * iaddr, unsigned short iport,
+               const char * protocol, const char * desc,
+               unsigned int leaseduration)
+ {
+-	int proto, r;
+-	char iaddr_old[32];
+-	char rhost_old[32];
++#ifndef USE_NFTABLES
++	const char *ifname = ext_if_name;
++	char iaddr_old[32], rhost_old[32];
+ 	unsigned short iport_old;
++#else
++	struct r3g_mapping previous;
++	char iaddr_old[INET_ADDRSTRLEN], rhost_old[INET_ADDRSTRLEN] = "";
++	unsigned short iport_old = 0;
++#endif
++	int proto, r;
+ 	struct in_addr address;
+ 	unsigned int timestamp;
++#if defined(ENABLE_LEASEFILE) && defined(USE_NFTABLES)
++	uint64_t created;
++#endif
++#ifdef USE_NFTABLES
++	char internal[INET_ADDRSTRLEN];
++	struct in_addr remote;
++	if (!r3g_device_available(ifname) ||
++	    !protocol || (strcasecmp(protocol, "TCP") && strcasecmp(protocol, "UDP")) || !eport || !iport)
++		return -1;
++#endif
+ 
+ 	proto = proto_atoi(protocol);
+ 	if(inet_aton(iaddr, &address) <= 0) {
+ 		syslog(LOG_ERR, "inet_aton(%s) FAILED", iaddr);
+ 		return -1;
+ 	}
++#ifdef USE_NFTABLES
++	if (!address.s_addr || !inet_ntop(AF_INET, &address, internal, sizeof(internal)))
++		return -1;
++	iaddr = internal;
++	if (rhost && *rhost && strcmp(rhost, "*")) {
++		if (inet_pton(AF_INET, rhost, &remote) != 1 || !remote.s_addr)
++			return -1;
++	} else {
++		rhost = NULL;
++	}
++	/* Other work in this iteration may have crossed the deadline. */
++	r3g_acl_tick(NULL);
++#endif
+ 
+ 	if(!check_upnp_rule_against_permissions(upnppermlist, num_upnpperm,
+ 	                                        eport, address, iport, desc)) {
+@@ -361,10 +628,22 @@ upnp_redirect(const char * rhost, unsigned short eport,
+ 	 *     =         =           =           =         Success (overwrite)
+ 	 */
+ 	rhost_old[0] = '\0';
+-	r = get_redirect_rule(ext_if_name, eport, proto,
++#ifdef USE_NFTABLES
++	r = r3g_mapping_lookup(ifname, eport, proto, &previous);
++	if (r < 0)
++		return -1;
++	if (r == 0) {
++		if (!inet_ntop(AF_INET, &previous.internal, iaddr_old, sizeof(iaddr_old)) ||
++		    (previous.remote && !inet_ntop(AF_INET, &previous.remote, rhost_old, sizeof(rhost_old))))
++			return -1;
++		iport_old = previous.iport;
++	}
++#else
++	r = get_redirect_rule(ifname, eport, proto,
+ 	                      iaddr_old, sizeof(iaddr_old), &iport_old, 0, 0,
+ 	                      rhost_old, sizeof(rhost_old),
+ 	                      &timestamp, 0, 0);
++#endif
+ 	if(r == 0) {
+ 		if(strcmp(iaddr, iaddr_old)==0 &&
+ 		   ((rhost == NULL && rhost_old[0]=='\0') ||
+@@ -373,17 +652,28 @@ upnp_redirect(const char * rhost, unsigned short eport,
+ 			syslog(LOG_INFO, "updating existing port mapping %hu %s (rhost '%s') => %s:%hu",
+ 				eport, protocol, rhost_old, iaddr_old, iport_old);
+ 			timestamp = (leaseduration > 0) ? upnp_time() + leaseduration : 0;
++#if defined(ENABLE_LEASEFILE) && defined(USE_NFTABLES)
++			created = previous.created;
++#endif
+ 			if(iport != iport_old) {
+-				r = update_portmapping(ext_if_name, eport, proto, iport, desc, timestamp);
++				r = update_portmapping(ifname, eport, proto, iport, desc, timestamp);
+ 			} else {
+-				r = update_portmapping_desc_timestamp(ext_if_name, eport, proto, desc, timestamp);
++				r = update_portmapping_desc_timestamp(ifname, eport, proto, desc, timestamp);
+ 			}
+ #ifdef ENABLE_LEASEFILE
+ 			if(r == 0) {
+-				lease_file_remove(eport, proto);
+-				lease_file_add(eport, iaddr, iport, proto, desc, timestamp);
++				if (lease_file_remove(ifname, eport, proto) < 0 ||
++				    lease_file_add(ifname, eport, iaddr, iport, proto, rhost, desc, timestamp,
++#ifdef USE_NFTABLES
++				                   created) < 0)
++#else
++				                   0) < 0)
++#endif
++					syslog(LOG_ERR, "could not update mapping lease");
+ 			}
+ #endif /* ENABLE_LEASEFILE */
++			if (r == 0 && timestamp && (!nextruletoclean_timestamp || timestamp < nextruletoclean_timestamp))
++				nextruletoclean_timestamp = timestamp;
+ 			return r;
+ 		} else {
+ 			syslog(LOG_INFO, "port %hu %s (rhost '%s') already redirected to %s:%hu",
+@@ -391,7 +681,7 @@ upnp_redirect(const char * rhost, unsigned short eport,
+ 			return -2;
+ 		}
+ #ifdef CHECK_PORTINUSE
+-	} else if (port_in_use(ext_if_name, eport, proto, iaddr, iport) > 0) {
++	} else if (port_in_use(ifname, eport, proto, iaddr, iport) > 0) {
+ 		syslog(LOG_INFO, "port %hu protocol %s already in use",
+ 		       eport, protocol);
+ 		return -4;
+@@ -400,17 +690,55 @@ upnp_redirect(const char * rhost, unsigned short eport,
+ 		timestamp = (leaseduration > 0) ? upnp_time() + leaseduration : 0;
+ 		syslog(LOG_INFO, "redirecting port %hu to %s:%hu protocol %s for: %s",
+ 			eport, iaddr, iport, protocol, desc);
++#ifdef USE_NFTABLES
++		{
++			time_t now = time(NULL);
++			return r3g_redirect_internal_on(ifname, rhost, eport, iaddr, iport, proto, desc,
++			                                timestamp, now > 0 ? (uint64_t)now : 0);
++		}
++#else
+ 		return upnp_redirect_internal(rhost, eport, iaddr, iport, proto,
+ 		                              desc, timestamp);
++#endif
+ 	}
+ }
+ 
++#ifdef USE_NFTABLES
++int
++upnp_redirect(const char *rhost, unsigned short eport, const char *iaddr, unsigned short iport,
++              const char *protocol, const char *desc, unsigned int leaseduration)
++{
++	return r3g_redirect_on(ext_if_name, rhost, eport, iaddr, iport, protocol, desc, leaseduration);
++}
++
+ int
+ upnp_redirect_internal(const char * rhost, unsigned short eport,
+                        const char * iaddr, unsigned short iport,
+                        int proto, const char * desc,
+                        unsigned int timestamp)
+ {
++	time_t now = time(NULL);
++	return r3g_redirect_internal_on(ext_if_name, rhost, eport, iaddr, iport, proto, desc,
++	                                timestamp, now > 0 ? (uint64_t)now : 0);
++}
++
++static int
++r3g_redirect_internal_on(const char *ifname, const char *rhost, unsigned short eport,
++                         const char *iaddr, unsigned short iport, int proto,
++                         const char *desc, unsigned int timestamp, uint64_t created)
++{
++	if (!r3g_device_available(ifname) ||
++	    r3g_write_mapping(ifname, rhost, eport, iaddr, iport, proto, desc, timestamp, created, 0) < 0)
++		return -1;
++#else
++int
++upnp_redirect_internal(const char *rhost, unsigned short eport, const char *iaddr, unsigned short iport,
++                       int proto, const char *desc, unsigned int timestamp)
++{
++#ifdef ENABLE_LEASEFILE
++	uint64_t created = 0;
++#endif
++	const char *ifname = ext_if_name;
+ 	/*syslog(LOG_INFO, "redirecting port %hu to %s:%hu protocol %s for: %s",
+ 		eport, iaddr, iport, protocol, desc);			*/
+ 	if(disable_port_forwarding)
+@@ -420,9 +748,6 @@ upnp_redirect_internal(const char * rhost, unsigned short eport,
+ 		return -1;
+ 	}
+ 
+-#ifdef ENABLE_LEASEFILE
+-	lease_file_add( eport, iaddr, iport, proto, desc, timestamp);
+-#endif
+ /*	syslog(LOG_INFO, "creating pass rule to %s:%hu protocol %s for: %s",
+ 		iaddr, iport, protocol, desc);*/
+ 	if(add_filter_rule2(ext_if_name, rhost, iaddr, eport, iport, proto, desc) < 0) {
+@@ -432,6 +757,11 @@ upnp_redirect_internal(const char * rhost, unsigned short eport,
+ #endif
+ 		return -1;
+ 	}
++#endif
++#ifdef ENABLE_LEASEFILE
++	if (lease_file_add(ifname, eport, iaddr, iport, proto, rhost, desc, timestamp, created) < 0)
++		syslog(LOG_ERR, "could not save mapping lease");
++#endif
+ 	if(timestamp > 0) {
+ 		if(!nextruletoclean_timestamp || (timestamp < nextruletoclean_timestamp))
+ 			nextruletoclean_timestamp = timestamp;
+@@ -518,12 +848,87 @@ upnp_get_redirection_infos_by_index(int index,
+ 	}
+ }
+ 
++#ifdef USE_NFTABLES
++static int
++r3g_delete_from_device(const char *ifname, unsigned short eport, int proto)
++{
++	struct r3g_mapping m;
++	int rc = r3g_mapping_lookup(ifname, eport, proto, &m);
++	if (rc)
++		return rc;
++	return r3g_delete_mapping(&m);
++}
++
++/* This also removes stale leases with no corresponding live nftables rule. */
++int
++r3g_prune_leases(const struct upnpperm *rules, unsigned int count)
++{
++#ifdef ENABLE_LEASEFILE
++	char tmpfilename[128];
++	if (lease_file_stage_remove(NULL, 0, 0, NULL, 0, NULL, rules, count,
++	                            tmpfilename, sizeof(tmpfilename)) < 0)
++		return -1;
++	return lease_file_commit_remove(tmpfilename);
++#else
++	UNUSED(rules);
++	UNUSED(count);
++	return 0;
++#endif
++}
++
++int
++r3g_delete_mapping(const struct r3g_mapping *mapping)
++{
++	int rc;
++#ifdef ENABLE_LEASEFILE
++	char internal[INET_ADDRSTRLEN], remote[INET_ADDRSTRLEN];
++	char tmpfilename[128];
++	if (!inet_ntop(AF_INET, &mapping->internal, internal, sizeof(internal)) ||
++	    (mapping->remote && !inet_ntop(AF_INET, &mapping->remote, remote, sizeof(remote))))
++		return -1;
++	/* Detect lease read/write failures before asking the kernel to delete. */
++	if (!r3g_valid_ifname(mapping->ifname) ||
++	    lease_file_stage_remove(mapping->ifname, mapping->eport, mapping->proto, internal, mapping->iport,
++	                            mapping->remote ? remote : NULL, NULL, 0,
++	                            tmpfilename, sizeof(tmpfilename)) < 0)
++		return -1;
++#endif
++	rc = r3g_nft_delete_mapping(mapping);
++	if (rc != 0) {
++#ifdef ENABLE_LEASEFILE
++		if (*tmpfilename)
++			unlink(tmpfilename);
++#endif
++		return rc;
++	}
++#ifdef ENABLE_EVENTS
++	upnp_event_var_change_notify(EWanIPC);
++#endif
++#ifdef ENABLE_LEASEFILE
++	if (lease_file_commit_remove(tmpfilename) < 0) {
++		syslog(LOG_ERR, "mapping removed from nftables; lease record could not be removed");
++		return -1;
++	}
++#endif
++	return 0;
++}
++#endif
++
+ /* called from natpmp.c too */
+ int
+ _upnp_delete_redir(unsigned short eport, int proto)
+ {
+ 	int r;
+-#if defined(__linux__)
++#if defined(USE_NFTABLES)
++	r = r3g_delete_from_device(ext_if_name, eport, proto);
++	if (!r)
++		return 0;
++#ifdef PCP_PEER
++	if (r > 0)
++		return r3g_delete_peer(eport, proto);
++#endif
++	return -1;
++#elif defined(__linux__)
+ 	r = delete_redirect_and_filter_rules(eport, proto);
+ #elif defined(USE_PF)
+ 	r = delete_redirect_and_filter_rules(ext_if_name, eport, proto);
+@@ -531,8 +936,8 @@ _upnp_delete_redir(unsigned short eport, int proto)
+ 	r = delete_redirect_rule(ext_if_name, eport, proto);
+ 	delete_filter_rule(ext_if_name, eport, proto);
+ #endif
+-#ifdef ENABLE_LEASEFILE
+-	lease_file_remove( eport, proto);
++#if defined(ENABLE_LEASEFILE) && !defined(USE_NFTABLES)
++	lease_file_remove(ext_if_name, eport, proto);
+ #endif
+ 
+ #ifdef ENABLE_EVENTS
+@@ -593,9 +998,15 @@ get_upnp_rules_state_list(int max_rules_number_target)
+ 		return 0;
+ 	current_time = upnp_time();
+ 	nextruletoclean_timestamp = 0;
++#ifdef USE_NFTABLES
++	while(r3g_redirect_by_index(i, NULL, tmp->ifname, &tmp->eport, 0, 0,
++	                             &iport, &proto, 0, 0, 0, 0, &timestamp,
++	                             &tmp->packets, &tmp->bytes) >= 0)
++#else
+ 	while(get_redirect_rule_by_index(i, /*ifname*/0, &tmp->eport, 0, 0,
+ 	                              &iport, &proto, 0, 0, 0,0, &timestamp,
+ 								  &tmp->packets, &tmp->bytes) >= 0)
++#endif
+ 	{
+ 		tmp->to_remove = 0;
+ 		if(timestamp > 0) {
+@@ -618,10 +1029,13 @@ get_upnp_rules_state_list(int max_rules_number_target)
+ 	}
+ #ifdef PCP_PEER
+ 	i=0;
+-	while(get_peer_rule_by_index(i, /*ifname*/0, &tmp->eport, 0, 0,
++	while(tmp && get_peer_rule_by_index(i, /*ifname*/0, &tmp->eport, 0, 0,
+ 		                              &iport, &proto, 0, 0, 0,0,0, &timestamp,
+ 									  &tmp->packets, &tmp->bytes) >= 0)
+ 	{
++#ifdef USE_NFTABLES
++		tmp->ifname[0] = '\0';
++#endif
+ 		tmp->to_remove = 0;
+ 		if(timestamp > 0) {
+ 			/* need to remove this port mapping ? */
+@@ -650,7 +1064,21 @@ get_upnp_rules_state_list(int max_rules_number_target)
+ 		{
+ 			syslog(LOG_NOTICE, "remove port mapping %hu %s because it has expired",
+ 			       tmp->eport, proto_itoa(tmp->proto));
++#ifdef USE_NFTABLES
++			{
++				int rc;
++#ifdef PCP_PEER
++				if (!tmp->ifname[0])
++					rc = r3g_delete_peer(tmp->eport, tmp->proto);
++				else
++#endif
++					rc = r3g_delete_from_device(tmp->ifname, tmp->eport, tmp->proto);
++				if (rc < 0 && (!nextruletoclean_timestamp || nextruletoclean_timestamp > current_time + 1))
++					nextruletoclean_timestamp = current_time + 1;
++			}
++#else
+ 			_upnp_delete_redir(tmp->eport, tmp->proto);
++#endif
+ 			*p = tmp->next;
+ 			free(tmp);
+ 			i--;
+@@ -673,7 +1101,6 @@ get_upnp_rules_state_list(int max_rules_number_target)
+ void
+ remove_unused_rules(struct rule_state * list)
+ {
+-	char ifname[IFNAMSIZ];
+ 	unsigned short iport;
+ 	struct rule_state * tmp;
+ 	u_int64_t packets;
+@@ -684,7 +1111,13 @@ remove_unused_rules(struct rule_state * list)
+ 	while(list)
+ 	{
+ 		/* remove the rule if no traffic has used it */
+-		if(get_redirect_rule(ifname, list->eport, list->proto,
++		if(get_redirect_rule(
++#ifdef USE_NFTABLES
++		                     list->ifname,
++#else
++		                     ext_if_name,
++#endif
++		                     list->eport, list->proto,
+ 	                         0, 0, &iport, 0, 0, 0, 0, &timestamp,
+ 		                     &packets, &bytes) >= 0)
+ 		{
+@@ -694,8 +1127,12 @@ remove_unused_rules(struct rule_state * list)
+ 				       "%" PRIu64 "packets %" PRIu64 "bytes",
+ 				       list->eport, proto_itoa(list->proto),
+ 				       packets, bytes);
+-				_upnp_delete_redir(list->eport, list->proto);
+-				n++;
++#ifdef USE_NFTABLES
++				if (r3g_delete_from_device(list->ifname, list->eport, list->proto) == 0)
++#else
++				if (_upnp_delete_redir(list->eport, list->proto) == 0)
++#endif
++					++n;
+ 			}
+ 		}
+ 		tmp = list;
+diff --git a/upnpredirect.h b/upnpredirect.h
+index bb105de..9c4f58c 100644
+--- a/upnpredirect.h
++++ b/upnpredirect.h
+@@ -13,6 +13,9 @@
+ #include <sys/types.h>
+ 
+ #include "config.h"
++#ifdef USE_NFTABLES
++#include <net/if.h>
++#endif
+ 
+ #ifdef ENABLE_LEASEFILE
+ int reload_from_lease_file(void);
+@@ -86,6 +89,9 @@ struct rule_state
+ 	unsigned short eport;
+ 	unsigned char proto;
+ 	unsigned char to_remove;
++#ifdef USE_NFTABLES
++	char ifname[IFNAMSIZ];
++#endif
+ };
+ 
+ /* return a linked list of all rules
