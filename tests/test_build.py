@@ -277,6 +277,41 @@ class BuildPolicyTests(unittest.TestCase):
         self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
         return config, packages
 
+    def test_lede_buildpackage_generated_provides(self):
+        policy = self.policy
+        config, packages = self.reviewed_packages()
+        # Pinned include/package.mk prepends @$(1)-any before Dumpinfo/Package.
+        with tempfile.TemporaryDirectory() as tmp:
+            scan = Path(tmp) / '.packageinfo'
+            scan.write_bytes(b'Package: ip-full\nProvides: @ip-full-any ip\n@@\n'
+                             b'Package: miniupnpd-nftables\nProvides: @miniupnpd-nftables-any miniupnpd\n@@\n')
+            for name, fields in policy.parse_packageinfo(scan).items():
+                packages[name].update(fields)
+        self.assertEqual(policy.audit_package_origins(config, packages), [])
+        self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
+        for name, virtual in [('ip-full', 'ip'), (policy.MINIUPNPD_PACKAGE, 'miniupnpd')]:
+            alias = f'@{name}-any'
+            for invalid in (alias, f'@other-any {virtual}', f'{alias} {alias} {virtual}',
+                            f'{alias} @{virtual}', f'{alias} {virtual} extra', f'{virtual} {virtual}'):
+                with self.subTest(package=name, provides=invalid):
+                    changed = {**packages, name: {**packages[name], 'Provides': invalid}}
+                    self.assertTrue(any(name in err for err in policy.audit_package_origins(config, changed)))
+
+    def test_ui_depends_on_ppp_without_selecting_it_via_pptpd(self):
+        policy = self.policy
+        seed = policy.parse_config(ROOT / 'config/r3g.config')
+        source = (ROOT / 'package/r3g-ui/Makefile').read_text(encoding='utf-8')
+        tokens = re.search(r'^\s*DEPENDS:=(.*)$', source.replace('\\\n', ' '), re.M)[1].split()
+        for name in ('ppp', 'pptpd'):
+            self.assertIn(name, tokens)
+            self.assertNotIn('+' + name, tokens)
+            self.assertIn(name, policy.REQUIRED_RUNTIME_DEPENDENCIES['r3g-ui'])
+        for name in ('ppp', 'pptpd', 'ppp-mod-pppoe', 'ppp-mod-pptp', 'ppp-mod-pppol2tp', 'xl2tpd', 'r3g-ui'):
+            self.assertEqual(seed['CONFIG_PACKAGE_' + name], 'y')
+        config, packages = self.reviewed_packages()
+        packages['r3g-ui']['Depends'] = ' '.join(tokens)
+        self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
+
     def test_vpn_selection_versions_and_exact_exceptions(self):
         policy = self.policy
         config, packages = self.reviewed_packages()
@@ -1232,6 +1267,21 @@ class BuildScriptContractTests(unittest.TestCase):
                     ast.parse(text, filename=name)
                 for index, code in enumerate(re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", text, re.S)):
                     ast.parse(code, filename=name + ":python-" + str(index))
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("awk"), "Bash and awk required")
+    def test_defconfig_rejects_cycle_even_when_make_writes_config_and_exits_zero(self):
+        source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
+        self.assertEqual(source.count("\n    checked_defconfig\n"), 2)
+        function = re.search(r"^checked_defconfig\(\) \{.*?^\}", source, re.M | re.S)[0]
+        script = "set -euo pipefail\ntimeout() { cat >&2; return \"$result\"; }\n" + function + "\nresult=$1\nchecked_defconfig"
+        ok = "# configuration written to .config\n"
+        cycle = "tmp/.config-package.in:2179:error: recursive dependency detected!\n"
+        for output, status, expected in [(ok, 0, 0), (cycle + ok, 0, 1), (ok, 2, 2)]:
+            with self.subTest(output=output, status=status):
+                run = subprocess.run(["bash", "-c", script, "fixture", str(status)], input=output,
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, expected, run.stderr)
+                self.assertEqual(run.stdout, output)
 
     def test_local_and_ci_use_unlimited_read_only_retries_with_overall_deadlines(self):
         workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")

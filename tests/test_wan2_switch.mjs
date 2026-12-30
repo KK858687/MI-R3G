@@ -332,6 +332,12 @@ config r3g_arp 'kept'
   assert.equal(run(run(matchingVid, 'lan2', '0:lan2'), '', '0:'), matchingVid);
   for (const vid of ['1', '2', '11', '0', '011', '0xb', '4095']) reject(inNetwork(merged, stub(vid)));
   reject(inNetwork(merged, stub(3)), 'lan2', '', { code: 'unsupported_wan2', message: /'retired' occupies VLAN 3/ });
+  for (const length of [100, 101]) {
+    reject(inNetwork(merged, stub(3, 'x'.repeat(length))), 'lan2', '', {
+      code: 'unsupported_wan2',
+      message: /^Switch VLAN section 'x{100}' occupies VLAN 3, which WAN2 requires\.$/
+    });
+  }
   for (const entry of [stub(4).replace("option ports '6t'", "list ports '6t'"),
     stub(4).replace("ports '6t'", "ports '6t 2'"), stub(4).replace("ports '6t'", "ports '6'"),
     stub(4).replace("'switch0'", "'switch1'"), `${stub(4)}\n option vid '3'`,
