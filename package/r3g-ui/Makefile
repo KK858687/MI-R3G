@@ -11,6 +11,8 @@ PKG_ASLR_PIE_REGULAR:=1
 
 include $(INCLUDE_DIR)/package.mk
 
+# PPP plugins require PPP; selecting it here (also via pptpd) creates
+# a Kconfig cycle. Both prerequisites are explicitly enabled in r3g.config.
 define Package/r3g-ui
   SECTION:=admin
   CATEGORY:=Administration
@@ -19,8 +21,8 @@ define Package/r3g-ui
            +netifd +swconfig +dnsmasq +firewall4 +odhcpd-ipv6only +procd \
            +ddns-scripts +ddns-scripts-services +ddns-scripts-cloudflare +ddns-scripts-dnspod \
            +smartdns +curl +ca-bundle +miniupnpd-nftables \
-           +jsonfilter +resolveip +ip-full +coreutils-stat +r3g-mwan3 +frpc +frps +pptpd +xl2tpd \
-           +ppp +ppp-mod-pptp +ppp-mod-pppol2tp +wireguard-tools +kmod-wireguard \
+           +jsonfilter +resolveip +ip-full +coreutils-stat +r3g-mwan3 +frpc +frps pptpd +xl2tpd \
+           ppp +ppp-mod-pptp +ppp-mod-pppol2tp +wireguard-tools +kmod-wireguard \
            +kmod-nft-xfrm +kmod-crypto-gcm +kmod-crypto-seqiv \
            +strongswan +strongswan-charon +strongswan-swanctl +strongswan-mod-openssl \
            +strongswan-mod-vici +strongswan-mod-kdf +strongswan-mod-random \
