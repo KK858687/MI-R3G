@@ -11,6 +11,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import struct
@@ -1170,11 +1171,11 @@ class BuildScriptContractTests(unittest.TestCase):
         lines = [line.split("#", 1)[0].rstrip() for line in blocks[0].splitlines()]
         self.assertEqual([line for line in lines if line], ["  workflow_dispatch:"])
 
-    def test_build_workflow_python_heredoc_survives_yaml_indentation_and_parses(self):
+    def workflow_step_script(self, name):
         workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
         lines = workflow.splitlines()
         step = next(index for index, line in enumerate(lines)
-                    if line.strip() == "- name: Syntax, LF and verifier regression tests")
+                    if line.strip() == "- name: " + name)
         step_indent = len(lines[step]) - len(lines[step].lstrip())
         step_end = next(
             (index for index in range(step + 1, len(lines))
@@ -1210,13 +1211,194 @@ class BuildScriptContractTests(unittest.TestCase):
             line[yaml_indent:] if line.strip() else ""
             for line in block
         )
+        return script
 
+    def test_build_workflow_python_heredoc_survives_yaml_indentation_and_parses(self):
+        script = self.workflow_step_script("Syntax, LF and verifier regression tests")
         snippets = re.findall(
             r"(?m)^python3 - <<'PY'\n([\s\S]*?)\nPY(?=\n|$)", script
         )
         self.assertEqual(len(snippets), 1,
                          "The YAML-normalized workflow must expose exactly one Python heredoc.")
         ast.parse(snippets[0], filename=".github/workflows/build.yml:checks-python-heredoc")
+
+    def test_release_is_separate_manual_verified_and_least_privilege(self):
+        source = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        release = re.search(r"^  release:\n.*?(?=^  [a-z_]+:\n|\Z)", source, re.M | re.S)[0]
+        firmware = re.search(r"^  firmware:\n.*?(?=^  [a-z_]+:\n|\Z)", source, re.M | re.S)[0]
+        self.assertRegex(source, r"(?m)^permissions:\n  contents: read$")
+        self.assertEqual(source.count("contents: write"), 1)
+        self.assertIn("contents: write", release)
+        self.assertIn("needs: firmware", release)
+        self.assertIn("github.event_name == 'workflow_dispatch'", release)
+        self.assertIn("needs.firmware.outputs.verified == 'true'", release)
+        self.assertIn("actions/download-artifact@v4", release)
+        self.assertIn("artifact-ids: ${{ needs.firmware.outputs.artifact_id }}", release)
+        self.assertIn("merge-multiple: true", release)
+        self.assertIn("steps.firmware_assets.outputs.artifact-id", firmware)
+        self.assertIn("steps.build.outputs.verified", firmware)
+        self.assertIn("id: firmware_assets", firmware)
+        self.assertNotIn("actions/checkout", release)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", release)
+        script = self.workflow_step_script("Publish verified firmware to GitHub Releases")
+        self.assertNotIn("${{", script, "Do not inject workflow expressions into shell source")
+        self.assertIn('tag="r3g-v1-dev-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"', script)
+        for required in ('gh release create', '--repo "$GITHUB_REPOSITORY"', '--target "$GITHUB_SHA"',
+                         '--prerelease', '--latest=false', '--notes-file', '"${assets[@]}"'):
+            self.assertIn(required, script)
+        for forbidden in ('--clobber', 'gh release delete', 'git push', 'artifacts/run/diagnostics', 'bin/targets/'):
+            self.assertNotIn(forbidden, script)
+        self.assertLess(script.index('python3 -'), script.index('gh release create'))
+        self.assertLess(script.index('gh api --method GET'), script.index('gh release create'))
+        self.assertIn('git/matching-refs/tags/$tag', script)
+        self.assertIn('[[ "$existing_ref" == "refs/tags/$tag" ]]', script)
+        self.assertIn('FIRMWARE_ARTIFACT_ID: ${{ needs.firmware.outputs.artifact_id }}', release)
+        self.assertIn('$FIRMWARE_ARTIFACT_ID', script)
+        self.assertIn('R3G v1', script)
+        self.assertIn('v2', script)
+
+    def test_release_preflight_checks_only_exact_verified_staged_assets(self):
+        script = self.workflow_step_script("Publish verified firmware to GitHub Releases")
+        snippets = re.findall(r"(?m)^python3 - <<'PY'\n([\s\S]*?)\nPY(?=\n|$)", script)
+        self.assertEqual(len(snippets), 1)
+        code = snippets[0]
+        ast.parse(code)
+        artifact_gate = load_script("verify-artifacts")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / 'fixture.bin'
+            fixture.write_bytes(b'Synthetic release-gate input, NOT firmware.\n')
+            report = {'ok': True, 'profile': 'xiaomi_mi-router-3g',
+                      'files_sha256': {fixture.name: artifact_gate.POLICY.sha256(fixture)}}
+            asset_dir = root / 'release-assets'
+
+            def check():
+                return subprocess.run([sys.executable, '-B', '-c', code], cwd=root,
+                                      capture_output=True, text=True, timeout=10)
+
+            self.assertNotEqual(check().returncode, 0, 'Missing assets must fail before publication')
+            artifact_gate.stage(asset_dir, report, {fixture.name: fixture})
+            # Releases downloads Ubuntu-produced artifacts. Windows text writes
+            # translate LF; make this fixture match Linux without relaxing the gate.
+            sums = asset_dir / 'SHA256SUMS'
+            sums.write_bytes(sums.read_bytes().replace(b'\r\n', b'\n'))
+            run = check()
+            self.assertEqual(run.returncode, 0, run.stderr)
+            originals = {p.name: p.read_bytes() for p in asset_dir.iterdir()}
+
+            def restore():
+                for name, data in originals.items():
+                    (asset_dir / name).write_bytes(data)
+
+            for name in originals:
+                with self.subTest(tampered=name):
+                    (asset_dir / name).write_bytes(originals[name] + b'changed')
+                    self.assertNotEqual(check().returncode, 0)
+                    restore()
+                with self.subTest(missing=name):
+                    (asset_dir / name).unlink()
+                    self.assertNotEqual(check().returncode, 0)
+                    restore()
+            for name in ('extra.log', '.private', 'unverified-directory'):
+                with self.subTest(extra=name):
+                    path = asset_dir / name
+                    if name.endswith('directory'):
+                        path.mkdir()
+                    else:
+                        path.write_bytes(b'not allowlisted')
+                    self.assertNotEqual(check().returncode, 0)
+                    path.rmdir() if path.is_dir() else path.unlink()
+            for field, value in [('ok', False), ('ok', 1), ('profile', 'xiaomi_mi-router-3g-v2'),
+                                 ('files_sha256', {}), ('files_sha256', {'../fixture.bin': '0' * 64}),
+                                 ('files_sha256', {fixture.name: '0' * 64}),
+                                 ('files_sha256', {fixture.name: 'A' * 64}),
+                                 ('files_sha256', {'verification.json': '0' * 64})]:
+                with self.subTest(field=field, value=value):
+                    changed = {**report, field: value}
+                    (asset_dir / 'verification.json').write_text(json.dumps(changed), encoding='utf-8')
+                    # Recompute checksum file so malformed reports do not pass
+                    # merely because the file-set/hash validation is present.
+                    (asset_dir / 'SHA256SUMS').write_bytes(''.join(
+                        f'{artifact_gate.POLICY.sha256(p)}  {p.name}\n'
+                        for p in sorted(asset_dir.iterdir()) if p.name != 'SHA256SUMS').encode('ascii'))
+                    self.assertNotEqual(check().returncode, 0)
+                    restore()
+            duplicate = '{"ok": false, ' + json.dumps(report)[1:]
+            (asset_dir / 'verification.json').write_text(duplicate, encoding='utf-8')
+            (asset_dir / 'SHA256SUMS').write_bytes(''.join(
+                f'{artifact_gate.POLICY.sha256(p)}  {p.name}\n'
+                for p in sorted(asset_dir.iterdir()) if p.name != 'SHA256SUMS').encode('ascii'))
+            self.assertNotEqual(check().returncode, 0, 'Duplicate JSON keys must not be silently accepted')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux symlink semantics for release assets')
+    def test_release_preflight_rejects_symlink_assets_and_root(self):
+        script = self.workflow_step_script("Publish verified firmware to GitHub Releases")
+        code = re.findall(r"(?m)^python3 - <<'PY'\n([\s\S]*?)\nPY(?=\n|$)", script)[0]
+        artifact_gate = load_script('verify-artifacts')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / 'fixture.bin'
+            fixture.write_bytes(b'Not a firmware image.')
+            report = {'ok': True, 'profile': 'xiaomi_mi-router-3g',
+                      'files_sha256': {fixture.name: artifact_gate.POLICY.sha256(fixture)}}
+            assets = root / 'release-assets'
+            artifact_gate.stage(assets, report, {fixture.name: fixture})
+
+            def check():
+                return subprocess.run([sys.executable, '-B', '-c', code], cwd=root,
+                                      capture_output=True, text=True, timeout=10).returncode
+
+            self.assertEqual(check(), 0)
+            (assets / fixture.name).unlink()
+            (assets / fixture.name).symlink_to(fixture)
+            self.assertNotEqual(check(), 0)
+            (assets / fixture.name).unlink()
+            shutil.copyfile(fixture, assets / fixture.name)
+            assets.rename(root / 'real-assets')
+            assets.symlink_to(root / 'real-assets', target_is_directory=True)
+            self.assertNotEqual(check(), 0)
+
+    @unittest.skipUnless(shutil.which('bash'), 'Bash required for offline gh shell-contract fixture')
+    def test_release_tag_collision_or_lookup_failure_never_calls_create(self):
+        script = self.workflow_step_script('Publish verified firmware to GitHub Releases')
+        fragment = script[script.index('tag="r3g-v1-dev-'):]
+        prefix = '''set -euo pipefail
+GITHUB_REPOSITORY=owner/example
+GITHUB_SHA=0123456789abcdef0123456789abcdef01234567
+GITHUB_RUN_ID=12345
+GITHUB_RUN_ATTEMPT=2
+FIRMWARE_ARTIFACT_ID=67890
+GITHUB_STEP_SUMMARY=summary.txt
+GITHUB_OUTPUT=output.txt
+notes_file=notes.txt
+assets=(release-assets/fixture.bin)
+gh() {
+    printf '%s\\n' "$*" >> gh-calls.txt
+    if [[ "$1" == api ]]; then
+        printf '%s' "$MOCK_REFS"
+        return "$MOCK_LOOKUP_STATUS"
+    fi
+    printf 'https://github.com/owner/example/releases/tag/r3g-v1-dev-12345-2\\n'
+    return "$MOCK_CREATE_STATUS"
+}
+'''
+        exact = 'refs/tags/r3g-v1-dev-12345-2'
+        for refs, lookup, create, expected, publications in [
+                ('', 0, 0, 0, 1), (exact + '-other\n', 0, 0, 0, 1),
+                (exact, 0, 0, 1, 0), (exact + '-other\n' + exact + '\n', 0, 0, 1, 0),
+                ('', 1, 0, 1, 0), ('', 4, 0, 4, 0), ('', 0, 2, 2, 1)]:
+            with self.subTest(refs=refs, lookup=lookup, create=create), tempfile.TemporaryDirectory() as tmp:
+                # gh is a shell function, so this fixture cannot perform a real
+                # GitHub read or write, even when the host happens to have gh.
+                run = subprocess.run(['bash', '-c', prefix + fragment], cwd=tmp, capture_output=True,
+                                     text=True, timeout=10, env={**os.environ,
+                                     'MOCK_REFS': refs, 'MOCK_LOOKUP_STATUS': str(lookup),
+                                     'MOCK_CREATE_STATUS': str(create)})
+                self.assertEqual(run.returncode, expected, run.stderr)
+                calls = (Path(tmp) / 'gh-calls.txt').read_text().splitlines()
+                self.assertEqual(sum(line.startswith('release create ') for line in calls), publications)
+                self.assertEqual(sum(line.startswith('api ') for line in calls), 1)
+                self.assertIn(exact.rsplit('/', 1)[1], (Path(tmp) / 'summary.txt').read_text())
 
     def test_actual_prepare_generator_disables_offload_and_public_runtime_feeds(self):
         source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
