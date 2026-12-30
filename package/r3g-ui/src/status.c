@@ -27,7 +27,7 @@ static int64_t sys_number(const char *path)
     return *end ? 0 : value;
 }
 
-static json_object *addresses(json_object *status, const char *key)
+static json_object *addresses(json_object *status, const char *key, int family)
 {
     json_object *out = json_object_new_array();
     json_object *source = jget(status, key);
@@ -35,24 +35,46 @@ static json_object *addresses(json_object *status, const char *key)
     size_t count = json_object_array_length(source);
     for (size_t i = 0; i < count && i < 16; i++) {
         const char *a = jstr(json_object_array_get_idx(source, i), "address");
-        if (*a) json_object_array_add(out, json_object_new_string(a));
+        unsigned char binary[sizeof(struct in6_addr)];
+        if (*a && (family == AF_UNSPEC || inet_pton(family, a, binary) == 1))
+            json_object_array_add(out, json_object_new_string(a));
     }
     return out;
 }
 
-static json_object *interface_info(const char *name)
+static json_object *interface_summary(json_object *s)
 {
     json_object *out = json_object_new_object();
-    char object[80];
-    snprintf(object, sizeof(object), "network.interface.%s", name);
-    json_object *s = ubus_call(object, "status");
     add_bool(out, "up", jbool(s, "up", false));
     add_string(out, "proto", jstr(s, "proto"));
     add_string(out, "device", *jstr(s, "l3_device") ? jstr(s, "l3_device") : jstr(s, "device"));
     add_int(out, "uptime", json_object_get_int64(jget(s, "uptime")));
-    json_object_object_add(out, "ipv4", addresses(s, "ipv4-address"));
-    json_object_object_add(out, "ipv6", addresses(s, "ipv6-address"));
-    if (s) json_object_put(s);
+    json_object_object_add(out, "ipv4", addresses(s, "ipv4-address", AF_UNSPEC));
+    json_object_object_add(out, "ipv6", addresses(s, "ipv6-address", AF_UNSPEC));
+    return out;
+}
+
+/* Only the managed IPv4 WAN2 uses VLAN 3. A missing or inconsistent netifd
+ * response is unknown, not evidence of a down link. Never count PPPoE's
+ * underlying Ethernet counters as traffic on its logical interface. */
+static json_object *wan2_info(json_object *s, const char *proto)
+{
+    json_object *out = json_object_new_object(), *uptime = jget(s, "uptime");
+    const char *link = jstr(s, "device"), *l3 = jstr(s, "l3_device");
+    bool ppp = !strcmp(proto, "pppoe");
+    if (!json_object_is_type(jget(s, "up"), json_type_boolean) ||
+        strcmp(jstr(s, "proto"), proto) || (*link && strcmp(link, "eth0.3")) ||
+        (*l3 && strcmp(l3, ppp ? "pppoe-wan2" : "eth0.3"))) {
+        json_object_object_add(out, "up", NULL);
+    } else {
+        add_bool(out, "up", jbool(s, "up", false));
+        add_string(out, "proto", proto);
+        add_string(out, "link_device", link);
+        add_string(out, "device", *l3 || ppp ? l3 : link);
+        if (json_object_is_type(uptime, json_type_int) && json_object_get_int64(uptime) >= 0)
+            add_int(out, "uptime", json_object_get_int64(uptime));
+        json_object_object_add(out, "ipv4", addresses(s, "ipv4-address", AF_INET));
+    }
     return out;
 }
 
@@ -87,6 +109,20 @@ enum {
     MAX_CLIENT_RESERVATIONS = 256
 };
 
+enum wan6_state { WAN6_UNKNOWN, WAN6_DISABLED, WAN6_CONFIGURED };
+
+struct wan6_binding {
+    enum wan6_state state;
+    const char *proto;
+    const char *parent_proto;
+    char carrier[16];
+    char device[16];
+    bool alias;
+};
+
+/* status is generated once per CGI request. The snapshots own their strings. */
+static struct wan6_binding wan6_config[2];
+
 struct client_server {
     const char *interface;
     uint32_t address, mask;
@@ -110,6 +146,15 @@ struct client_config {
 static char device_ipv6_server_bindings[2][32];
 static size_t device_ipv6_server_binding_count;
 static bool device_ipv6_server_config_available;
+
+/* Fixed-size per-request copies, independent of DHCP pool and IPv6 settings.
+ * A candidate becomes usable only after netifd confirms the same binding. */
+struct arp_lan {
+    char device[16];
+    uint32_t address, mask;
+    bool verified;
+};
+static struct arp_lan arp_lans[2];
 
 static bool client_config_same(const struct stat *before, const struct stat *after)
 {
@@ -304,9 +349,10 @@ static bool client_switch_vlan(struct uci_context *ctx, struct uci_package *netw
     uci_foreach_element(&network->sections, element) {
         struct uci_section *section = uci_to_section(element);
         bool ports_valid, matches;
-        if (strcmp(section->type, "switch_vlan") ||
-            strcmp(client_option(ctx, section, "device", ""), "switch0"))
-            continue;
+        if (strcmp(section->type, "switch_vlan")) continue;
+        const char *device = client_option(ctx, section, "device", "");
+        if (!device) return false;
+        if (strcmp(device, "switch0")) continue;
         matches = client_list_has(ctx, section, "ports", port, &ports_valid);
         if (!ports_valid) return false;
         if (!matches) continue;
@@ -324,15 +370,17 @@ static bool client_interface_uses_device(struct uci_context *ctx,
     const char *configured = client_option(ctx, interface, "device", "");
     struct uci_element *element;
     bool found = false;
+    if (!configured || !*configured) return false;
     if (!strcmp(configured, device)) return true;
     uci_foreach_element(&network->sections, element) {
         struct uci_section *section = uci_to_section(element);
         bool ports_valid, has_port;
-        if (strcmp(section->type, "device") ||
-            strcmp(client_option(ctx, section, "name", ""), configured))
-            continue;
-        if (found || strcmp(client_option(ctx, section, "type", ""), "bridge"))
-            return false;
+        if (strcmp(section->type, "device")) continue;
+        const char *name = client_option(ctx, section, "name", "");
+        const char *type = client_option(ctx, section, "type", "");
+        if (!name || !type) return false;
+        if (strcmp(name, configured)) continue;
+        if (found || strcmp(type, "bridge")) return false;
         has_port = client_list_has(ctx, section, "ports", device, &ports_valid);
         if (!ports_valid) return false;
         found = has_port;
@@ -343,21 +391,22 @@ static bool client_interface_uses_device(struct uci_context *ctx,
 static bool client_ipv6_interface_active(struct uci_context *ctx,
                                          struct uci_package *network,
                                          const char *name, unsigned vlan,
-                                         bool lan1)
+                                         bool check_ipv6_disabled)
 {
     struct uci_section *interface = uci_lookup_section(ctx, network, name);
     char device[32];
     bool disabled;
+    const char *proto = interface ? client_option(ctx, interface, "proto", NULL) : NULL;
     if (!interface || strcmp(interface->type, "interface") ||
         !client_option_bool(ctx, interface, "disabled", false, &disabled) ||
-        disabled || strcmp(client_option(ctx, interface, "proto", ""), "static") ||
+        disabled || !proto || strcmp(proto, "static") ||
         !v_lan_pair(client_option(ctx, interface, "ipaddr", ""),
                     client_option(ctx, interface, "netmask", "")))
         return false;
     snprintf(device, sizeof(device), "eth0.%u", vlan);
     if (!client_interface_uses_device(ctx, network, interface, device)) return false;
-    if (lan1 &&
-        !strcmp(client_option(ctx, interface, "r3g_ipv6_lan_disabled", ""), "1"))
+    if (check_ipv6_disabled &&
+        (!client_option_bool(ctx, interface, "r3g_ipv6_lan_disabled", false, &disabled) || disabled))
         return false;
     return true;
 }
@@ -374,29 +423,85 @@ static bool device_runtime_name_valid(const char *name)
     return true;
 }
 
+static void arp_lan_candidate(struct uci_context *ctx, struct uci_package *network,
+                              const char *name, unsigned vid, struct arp_lan *lan)
+{
+    struct uci_section *iface = uci_lookup_section(ctx, network, name);
+    struct uci_section *wan = uci_lookup_section(ctx, network, "wan");
+    const char *device = iface ? client_option(ctx, iface, "device", NULL) : NULL;
+    const char *uplink = wan ? client_option(ctx, wan, "device", NULL) : NULL;
+    char vlan_device[16];
+    snprintf(vlan_device, sizeof(vlan_device), "eth0.%u", vid);
+    if (!device_runtime_name_valid(device) || strlen(device) >= sizeof(lan->device) ||
+        !uplink || !*uplink || !strcmp(device, uplink) || !strcmp(vlan_device, uplink) ||
+        !strcmp(device, "pppoe-wan") || !strcmp(device, "pppoe-wan2") ||
+        ((!strcmp(name, "r3g_lan2") || !strncmp(device, "eth0.", 5)) &&
+         strcmp(device, vlan_device))) return;
+    /* The caller already verified the static address, mask and VLAN binding. */
+    memcpy(lan->device, device, strlen(device) + 1);
+    lan->address = client_ipv4_number(client_option(ctx, iface, "ipaddr", ""));
+    lan->mask = client_ipv4_number(client_option(ctx, iface, "netmask", ""));
+}
+
 static bool client_ipv6_servers(struct client_config *config,
                                 struct uci_package *dhcp,
-                                struct uci_package *network)
+                                struct uci_package *network, bool managed_wan2)
 {
     struct uci_context *ctx = config->ctx;
     struct uci_element *element;
     struct uci_section *lan1_vlan, *lan2_vlan;
+    struct uci_section *wan2_vlan = uci_lookup_section(ctx, network, "r3g_wan2_vlan");
+    const char *lan_port = "3";
     unsigned lan1_vid, lan2_vid;
     bool lan2_topology = false, ports_valid, has_cpu;
 
     config->ipv6_server_count = 0;
     config->ipv6_server_config_valid = false;
-    if (!client_switch_vlan(ctx, network, "3", &lan1_vlan, &lan1_vid) ||
+    /* The logical LAN stays on VLAN 1 when either jack is reassigned. A
+     * managed WAN2 VLAN must never be considered a second local DHCP server. */
+    if (managed_wan2 || wan2_vlan) {
+        struct uci_section *actual;
+        unsigned vid;
+        if (!managed_wan2 || !wan2_vlan) return false;
+        const char *owner = client_option(ctx, wan2_vlan, "r3g_wan2", NULL);
+        const char *port = client_option(ctx, wan2_vlan, "r3g_port", NULL);
+        const char *ports = client_option(ctx, wan2_vlan, "ports", NULL);
+        if (!owner || strcmp(owner, "1") || !port || !ports ||
+            (strcmp(port, "lan1") && strcmp(port, "lan2"))) return false;
+        bool first = !strcmp(port, "lan1");
+        if (strcmp(ports, first ? "3 6t" : "2 6t") ||
+            !client_switch_vlan(ctx, network, first ? "3" : "2", &actual, &vid) ||
+            actual != wan2_vlan || vid != 3) return false;
+        lan_port = first ? "2" : "3";
+    }
+    if (!client_switch_vlan(ctx, network, lan_port, &lan1_vlan, &lan1_vid) ||
+        (managed_wan2 && lan1_vid != 1) ||
         !client_list_has(ctx, lan1_vlan, "ports", "6t", &ports_valid) ||
         !ports_valid ||
-        !client_ipv6_interface_active(ctx, network, "lan", lan1_vid, true))
+        !client_ipv6_interface_active(ctx, network, "lan", lan1_vid, false))
         return false;
-    if (client_switch_vlan(ctx, network, "2", &lan2_vlan, &lan2_vid) &&
+    if (!managed_wan2 && client_switch_vlan(ctx, network, "2", &lan2_vlan, &lan2_vid) &&
         lan2_vlan != lan1_vlan && lan2_vid != lan1_vid &&
         (has_cpu = client_list_has(ctx, lan2_vlan, "ports", "6t", &ports_valid)) &&
         ports_valid && has_cpu &&
         client_ipv6_interface_active(ctx, network, "r3g_lan2", lan2_vid, false))
         lan2_topology = true;
+
+    /* Check the physical WAN separately, including its VLAN ID. Resolve IPv4
+     * even when the logical LAN has IPv6 or its DHCP server disabled. */
+    struct uci_section *wan_vlan, *wan = uci_lookup_section(ctx, network, "wan");
+    unsigned wan_vid;
+    bool disabled_wan;
+    bool wan_known = client_switch_vlan(ctx, network, "1", &wan_vlan, &wan_vid);
+    if (!wan_known && !wan_vlan && wan && !managed_wan2 &&
+        client_option_bool(ctx, wan, "disabled", false, &disabled_wan) && disabled_wan)
+        wan_known = true; /* A disabled WAN can have no physical VLAN member. */
+    if (wan_known && wan_vid != lan1_vid &&
+        (managed_wan2 || !uci_lookup_section(ctx, network, "wan2"))) {
+        arp_lan_candidate(ctx, network, "lan", lan1_vid, &arp_lans[0]);
+        if (lan2_topology && wan_vid != lan2_vid)
+            arp_lan_candidate(ctx, network, "r3g_lan2", lan2_vid, &arp_lans[1]);
+    }
 
     uci_foreach_element(&dhcp->sections, element) {
         struct uci_section *pool = uci_to_section(element), *interface;
@@ -405,7 +510,7 @@ static bool client_ipv6_servers(struct client_config *config,
         if (strcmp(pool->type, "dhcp")) continue;
         binding = client_option(ctx, pool, "interface", "");
         mode = client_option(ctx, pool, "dhcpv6", "");
-        if (!binding || strcmp(mode, "server") ||
+        if (!binding || !mode || strcmp(mode, "server") ||
             !client_option_bool(ctx, pool, "ignore", false, &ignored) ||
             ignored ||
             !client_option_bool(ctx, pool, "disabled", false, &disabled) ||
@@ -423,7 +528,7 @@ static bool client_ipv6_servers(struct client_config *config,
                 continue;
         } else if (!strcmp(binding, "r3g_lan2")) {
             managed = client_option(ctx, pool, "r3g_managed", "");
-            if (strcmp(managed, "1") || !lan2_topology ||
+            if (!managed || strcmp(managed, "1") || !lan2_topology ||
                 config->ipv6_server_count >=
                     sizeof(config->ipv6_server_interfaces) /
                     sizeof(config->ipv6_server_interfaces[0]))
@@ -517,6 +622,168 @@ static bool client_reservations(struct client_config *config, struct uci_package
     return true;
 }
 
+/* Reuse the committed network snapshot already read once per status request.
+ * Only retain literals, since the UCI context is freed before querying ubus. */
+static const char *wan2_protocol;
+
+static const char *wan_parent_protocol(const char *proto)
+{
+    if (!proto) return NULL;
+    if (!strcmp(proto, "dhcp")) return "dhcp";
+    if (!strcmp(proto, "static")) return "static";
+    if (!strcmp(proto, "pppoe")) return "pppoe";
+    return NULL;
+}
+
+static const char *managed_wan2_protocol(struct uci_context *ctx, struct uci_package *network)
+{
+    struct uci_section *iface = uci_lookup_section(ctx, network, "wan2");
+    const char *owner, *device, *proto;
+    bool disabled;
+    if (!iface || strcmp(iface->type, "interface") ||
+        !client_option_bool(ctx, iface, "disabled", false, &disabled) || disabled)
+        return NULL;
+    owner = client_option(ctx, iface, "r3g_wan2", NULL);
+    device = client_option(ctx, iface, "device", NULL);
+    proto = client_option(ctx, iface, "proto", NULL);
+    if (!owner || strcmp(owner, "1") || !device || strcmp(device, "eth0.3") || !proto)
+        return NULL;
+    return wan_parent_protocol(proto);
+}
+
+static void wan6_configure(struct uci_context *ctx, struct uci_package *network,
+                           bool second, const char *second_proto,
+                           struct wan6_binding *binding)
+{
+    struct uci_section *v6 = uci_lookup_section(ctx, network, second ? "wan2v6" : "wan6"), *parent;
+    const char *uplink, *proto, *device, *carrier, *parent_proto, *ipv6;
+    bool disabled, ppp;
+    memset(binding, 0, sizeof(*binding));
+    if (!v6) {
+        binding->state = WAN6_DISABLED;
+        return;
+    }
+    if (strcmp(v6->type, "interface") ||
+        !client_option_bool(ctx, v6, "disabled", false, &disabled)) return;
+    if (disabled) {
+        binding->state = WAN6_DISABLED;
+        return;
+    }
+    uplink = client_option(ctx, v6, "r3g_uplink", second ? "" : "wan");
+    proto = client_option(ctx, v6, "proto", NULL);
+    device = client_option(ctx, v6, "device", NULL);
+    if (!uplink || strcmp(uplink, second ? "wan2" : "wan") ||
+        !proto || (strcmp(proto, "dhcpv6") && strcmp(proto, "static")) || !device ||
+        uci_lookup_option(ctx, v6, "ifname") || uci_lookup_option(ctx, v6, "type") ||
+        uci_lookup_option(ctx, v6, "ports") || uci_lookup_option(ctx, v6, "network")) return;
+    parent = uci_lookup_section(ctx, network, uplink);
+    if (!parent || strcmp(parent->type, "interface") ||
+        !client_option_bool(ctx, parent, "disabled", false, &disabled) || disabled) return;
+    parent_proto = second ? second_proto : wan_parent_protocol(client_option(ctx, parent, "proto", NULL));
+    ipv6 = client_option(ctx, parent, "ipv6", "auto");
+    carrier = client_option(ctx, parent, "device", NULL);
+    if (!parent_proto || !ipv6 || !carrier || !device_runtime_name_valid(carrier) ||
+        strlen(carrier) >= sizeof(binding->carrier)) return;
+    if (second) {
+        const char *enabled = client_option(ctx, v6, "disabled", "");
+        if (!enabled || strcmp(enabled, "0")) return;
+    } else if (!strcmp(ipv6, "0")) {
+        binding->state = WAN6_DISABLED;
+        return;
+    }
+    ppp = !strcmp(parent_proto, "pppoe");
+    const char *alias = second ? "@wan2" : "@wan";
+    if (ppp ? strcmp(device, alias) : strcmp(device, carrier) && (second || strcmp(device, alias))) return;
+    binding->state = WAN6_CONFIGURED;
+    binding->proto = !strcmp(proto, "static") ? "static" : "dhcpv6";
+    binding->parent_proto = parent_proto;
+    binding->alias = *device == '@';
+    strcpy(binding->carrier, carrier);
+    strcpy(binding->device, ppp ? (second ? "pppoe-wan2" : "pppoe-wan") : carrier);
+}
+
+/* Netifd emits l3_device and active addresses only while the interface is up.
+ * A direct Ethernet child can be up without an IPv4 lease on its parent. */
+static bool wan6_runtime_field(json_object *s, const char *key,
+                               const char *expected, bool required)
+{
+    json_object *value;
+    if (!s || !json_object_object_get_ex(s, key, &value)) return !required;
+    return json_object_is_type(value, json_type_string) &&
+           json_object_get_string_len(value) == (int)strlen(expected) &&
+           !strcmp(json_object_get_string(value), expected);
+}
+
+static void wan6_add_addresses(json_object *out, json_object *s)
+{
+    json_object *raw = jget(s, "ipv6-address");
+    if (!json_object_is_type(raw, json_type_array)) return;
+    size_t count = json_object_array_length(raw);
+    for (size_t i = 0; i < count && i < 16; i++) {
+        json_object *value = jget(json_object_array_get_idx(raw, i), "address");
+        struct in6_addr ip;
+        char canonical[INET6_ADDRSTRLEN];
+        if (!json_object_is_type(value, json_type_string)) continue;
+        const char *text = json_object_get_string(value);
+        if (strlen(text) != (size_t)json_object_get_string_len(value) ||
+            inet_pton(AF_INET6, text, &ip) != 1 || IN6_IS_ADDR_UNSPECIFIED(&ip) ||
+            IN6_IS_ADDR_MULTICAST(&ip) || IN6_IS_ADDR_LOOPBACK(&ip) ||
+            IN6_IS_ADDR_V4MAPPED(&ip) || !inet_ntop(AF_INET6, &ip, canonical, sizeof(canonical)))
+            continue;
+        size_t n = json_object_array_length(out), j;
+        for (j = 0; j < n; j++)
+            if (!strcmp(canonical, json_object_get_string(json_object_array_get_idx(out, j)))) break;
+        if (j == n) json_object_array_add(out, json_object_new_string(canonical));
+    }
+}
+
+static json_object *wan6_observe(const struct wan6_binding *binding,
+                                 const struct wan6_binding *other_config,
+                                 json_object *parent, json_object *other, json_object *s)
+{
+    if (binding->state == WAN6_DISABLED) return json_object_new_array();
+    /* An overlap makes ownership ambiguous even when one status is missing. */
+    if (binding->state != WAN6_CONFIGURED ||
+        (other_config->state == WAN6_CONFIGURED &&
+         (!strcmp(binding->carrier, other_config->carrier) ||
+          !strcmp(binding->device, other_config->device) ||
+          !strcmp(binding->carrier, other_config->device) ||
+          !strcmp(binding->device, other_config->carrier)))) return NULL;
+    bool up = jbool(s, "up", false), parent_up = jbool(parent, "up", false);
+    if (!json_object_is_type(jget(s, "up"), json_type_boolean) ||
+        !wan6_runtime_field(s, "proto", binding->proto, true) ||
+        !wan6_runtime_field(s, "l3_device", binding->device, up) ||
+        !wan6_runtime_field(s, "device", binding->device, !up) ||
+        (up && !json_object_is_type(jget(s, "ipv6-address"), json_type_array))) return NULL;
+    if (parent && (!json_object_is_type(jget(parent, "up"), json_type_boolean) ||
+                   !wan6_runtime_field(parent, "proto", binding->parent_proto, true) ||
+                   !wan6_runtime_field(parent, "device", binding->carrier, false) ||
+                   !wan6_runtime_field(parent, "l3_device", binding->device,
+                                       binding->alias && parent_up))) return NULL;
+    if (binding->alias && up && !parent_up) return NULL;
+    if (other && (!strcmp(jstr(other, "l3_device"), binding->device) ||
+                  !strcmp(jstr(other, "l3_device"), binding->carrier) ||
+                  !strcmp(jstr(other, "device"), binding->carrier) ||
+                  !strcmp(jstr(other, "device"), binding->device))) return NULL;
+    json_object *out = json_object_new_array();
+    if (out && up) wan6_add_addresses(out, s);
+    if (out && parent_up && wan6_runtime_field(parent, "l3_device", binding->device, true))
+        wan6_add_addresses(out, parent);
+    return out;
+}
+
+static void wan6_attribute(const struct wan6_binding binding[2], json_object *wan,
+                            json_object *wan2, json_object *wan_status, json_object *wan2_status,
+                            json_object *wan6_status, json_object *wan2v6_status)
+{
+    /* Null reports an unverified observation. An empty array follows a
+     * disabled profile or a verified interface with no active addresses. */
+    json_object_object_add(wan, "ipv6",
+        wan6_observe(&binding[0], &binding[1], wan_status, wan2_status, wan6_status));
+    if (wan2) json_object_object_add(wan2, "ipv6",
+        wan6_observe(&binding[1], &binding[0], wan2_status, wan_status, wan2v6_status));
+}
+
 static struct client_config *client_config_load(void)
 {
     char *dhcp_text = NULL, *network_text = NULL;
@@ -525,6 +792,9 @@ static struct client_config *client_config_load(void)
     struct uci_package *dhcp = NULL, *network = NULL;
     int lock = global_lock();
     bool ok;
+    wan2_protocol = NULL;
+    memset(wan6_config, 0, sizeof(wan6_config));
+    memset(arp_lans, 0, sizeof(arp_lans));
     if (lock < 0) return NULL;
     /* Snapshot committed, fixed files while writers are excluded. Parsing is
      * outside the lock; libuci never reopens paths or imports pending deltas. */
@@ -538,12 +808,16 @@ static struct client_config *client_config_load(void)
     config->ctx->flags |= UCI_FLAG_STRICT;
     if (!client_config_import(config->ctx, dhcp_text, "dhcp", &dhcp) ||
         !client_config_import(config->ctx, network_text, "network", &network) ||
-        !client_config_bounded(dhcp) || !client_config_bounded(network) ||
-        !client_servers(config, dhcp, network) || !client_reservations(config, dhcp))
+        !client_config_bounded(dhcp) || !client_config_bounded(network))
+        goto fail;
+    wan2_protocol = managed_wan2_protocol(config->ctx, network);
+    wan6_configure(config->ctx, network, false, NULL, &wan6_config[0]);
+    wan6_configure(config->ctx, network, true, wan2_protocol, &wan6_config[1]);
+    if (!client_servers(config, dhcp, network) || !client_reservations(config, dhcp))
         goto fail;
     /* IPv6 lease attribution is optional; retain IPv4 clients if the current
      * LAN/VLAN configuration cannot establish the narrow local allowlist. */
-    (void)client_ipv6_servers(config, dhcp, network);
+    (void)client_ipv6_servers(config, dhcp, network, wan2_protocol != NULL);
     free(dhcp_text);
     free(network_text);
     return config;
@@ -1444,6 +1718,53 @@ static const char *device_ipv6_identity_status_reason(
     }
 }
 
+static bool arp_runtime_matches(const struct arp_lan *lan, json_object *status)
+{
+    json_object *list = jget(status, "ipv4-address");
+    if (!*lan->device || !jbool(status, "up", false) ||
+        (has_key(status, "available") && !jbool(status, "available", false)) ||
+        (has_key(status, "pending") && jbool(status, "pending", true)) ||
+        strcmp(jstr(status, "proto"), "static") ||
+        strcmp(jstr(status, "l3_device"), lan->device) ||
+        (has_key(status, "device") && strcmp(jstr(status, "device"), lan->device)) ||
+        !json_object_is_type(list, json_type_array) || json_object_array_length(list) > 16)
+        return false;
+    for (size_t i = 0; i < json_object_array_length(list); i++) {
+        json_object *row = json_object_array_get_idx(list, i), *prefix = jget(row, "mask");
+        int bits = json_object_get_int(prefix);
+        if (json_object_is_type(prefix, json_type_int) && bits > 0 && bits <= 30 &&
+            lan->mask == (UINT32_MAX << (32 - bits)) &&
+            lan->address == client_ipv4_number(jstr(row, "address"))) return true;
+    }
+    return false;
+}
+
+/* Reuse the overview's primary LAN read; query a second logical LAN only
+ * when the switch actually has a separate routed LAN VLAN. */
+static void arp_verify_lans(json_object *primary)
+{
+    arp_lans[0].verified = arp_runtime_matches(&arp_lans[0], primary);
+    if (*arp_lans[1].device) {
+        json_object *second = ubus_call("network.interface.r3g_lan2", "status");
+        arp_lans[1].verified = arp_runtime_matches(&arp_lans[1], second);
+        if (second) json_object_put(second);
+    }
+}
+
+static bool arp_lan_host(const char *ip, const char *device)
+{
+    uint32_t address = client_ipv4_number(ip);
+    const struct arp_lan *match = NULL;
+    for (size_t i = 0; i < 2; i++) {
+        const struct arp_lan *lan = &arp_lans[i];
+        if (!*lan->device || ((address ^ lan->address) & lan->mask)) continue;
+        uint32_t host = address & ~lan->mask;
+        if (match || address == lan->address || !host || host == ~lan->mask) return false;
+        match = lan;
+    }
+    return match && match->verified && !strcmp(device, match->device);
+}
+
 static bool device_arp_read(const struct device_client_ip_map *ip_map,
                             struct device_traffic_observation *observations,
                             size_t count)
@@ -1465,7 +1786,7 @@ static bool device_arp_read(const struct device_client_ip_map *ip_map,
         if (sscanf(line, "%15s %15s %15s %31s %15s %31s",
                    ip, hardware, flags_text, mac, mask, device) != 6 ||
             !v_ipv4(ip) || !v_mac(mac) || !device_hex(flags_text, &flags) ||
-             !(flags & 0x2) || (flags & 0x4))
+            !(flags & 0x2) || (flags & 0x4) || !arp_lan_host(ip, device))
             continue;
         int index = device_client_ip_lookup(ip_map, ip);
         if (index < 0 || (size_t)index >= count) continue;
@@ -1839,14 +2160,26 @@ json_object *status_get(struct api_error *e)
     }
     add_int(mem, "available", available);
     json_object_object_add(out, "memory", mem);
-    json_object *wan = interface_info("wan"), *wan6 = interface_info("wan6");
-    json_object *v6 = jget(wan6, "ipv6");
-    if (v6 && json_object_array_length(v6))
-        json_object_object_add(wan, "ipv6", json_object_get(v6));
-    json_object_object_add(out, "wan", wan);
-    json_object_put(wan6);
-    json_object_object_add(out, "lan", interface_info("lan"));
     json_object *client_rows = clients();
+    json_object *wan_status = ubus_call("network.interface.wan", "status");
+    json_object *wan2_status = wan2_protocol ? ubus_call("network.interface.wan2", "status") : NULL;
+    json_object *wan6_status = wan6_config[0].state == WAN6_CONFIGURED ?
+        ubus_call("network.interface.wan6", "status") : NULL;
+    json_object *wan2v6_status = wan6_config[1].state == WAN6_CONFIGURED ?
+        ubus_call("network.interface.wan2v6", "status") : NULL;
+    json_object *wan = interface_summary(wan_status);
+    json_object *wan2 = wan2_protocol ? wan2_info(wan2_status, wan2_protocol) : NULL;
+    wan6_attribute(wan6_config, wan, wan2, wan_status, wan2_status, wan6_status, wan2v6_status);
+    json_object_object_add(out, "wan", wan);
+    if (wan2) json_object_object_add(out, "wan2", wan2);
+    if (wan_status) json_object_put(wan_status);
+    if (wan2_status) json_object_put(wan2_status);
+    if (wan6_status) json_object_put(wan6_status);
+    if (wan2v6_status) json_object_put(wan2v6_status);
+    json_object *lan = ubus_call("network.interface.lan", "status");
+    arp_verify_lans(lan);
+    json_object_object_add(out, "lan", interface_summary(lan));
+    if (lan) json_object_put(lan);
     if (!client_rows) client_rows = json_object_new_array();
     json_object_object_add(out, "clients", client_rows);
     device_traffic_identity_context = client_rows;
@@ -1903,7 +2236,17 @@ json_object *clone_mac_get(const char *remote, struct api_error *e)
 {
     char arp[8192], line[256], found[18] = "";
     const char *cursor;
-    if (!v_ipv4(remote) || !read_text("/proc/net/arp", arp, sizeof(arp))) {
+    struct client_config *config = v_ipv4(remote) ? client_config_load() : NULL;
+    if (!config) {
+        set_error(e, 409, "mac_clone_unavailable", "无法核实当前管理客户端的 IPv4 局域网接口。");
+        return NULL;
+    }
+    uci_free_context(config->ctx);
+    free(config);
+    json_object *lan = ubus_call("network.interface.lan", "status");
+    arp_verify_lans(lan);
+    if (lan) json_object_put(lan);
+    if (!read_text("/proc/net/arp", arp, sizeof(arp))) {
         set_error(e, 409, "mac_clone_unavailable",
                   "当前管理连接没有可读取的 IPv4 邻居记录。");
         return NULL;
@@ -1929,7 +2272,7 @@ json_object *clone_mac_get(const char *remote, struct api_error *e)
         cursor += n + (cursor[n] == '\n');
         if (sscanf(line, "%15s %15s %15s %17s %15s %31s",
                    address, hardware_type, flags_text, mac, mask, device) != 6 ||
-            strcmp(address, remote)) continue;
+            strcmp(address, remote) || !arp_lan_host(address, device)) continue;
         errno = 0;
         flags = strtoul(flags_text, &end, 16);
         if (errno || end == flags_text || *end || (flags & 0x2) == 0 || !v_mac(mac))

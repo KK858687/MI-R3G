@@ -25,6 +25,22 @@
 #define MAX_DHCP_SERVERS 8
 #define MAX_ROUTES 32
 #define MAX_NAT_RULES 32
+#define MAX_NAT_POLICIES 16
+#define MAX_NAT_POLICY_GROUPS 8
+#define MAX_NAT_POLICY_ADDRESSES 16
+#define MAX_NAT_POLICY_NAME 48
+#define NAT_POLICY_FILE "/etc/r3g-ui/nat-policies.json"
+#define NAT_POLICY_CANDIDATE R3G_RUNTIME "/nat-policies.candidate"
+#define NAT_POLICY_TEMPLATE "/usr/share/firewall4/templates/r3g-nat.uc"
+#define FW4_RULESET_TEMPLATE "/usr/share/firewall4/templates/ruleset.uc"
+#define MAC_GROUP_FILE "/etc/r3g-ui/mac-groups.json"
+#define MAX_MAC_GROUPS 8
+#define MAX_MAC_GROUP_ADDRESSES 16
+#define MAX_MAC_GROUP_NAME 48
+#define IPV6_GROUP_FILE "/etc/r3g-ui/ipv6-groups.json"
+#define MAX_IPV6_GROUPS 8
+#define MAX_IPV6_GROUP_ADDRESSES 16
+#define MAX_IPV6_GROUP_NAME 48
 #define MAX_DDNS_SERVICES 8
 #define MAX_DNS_RULES 32
 #define MAX_DNS_OVERRIDES 32
@@ -34,12 +50,16 @@
 #define MAX_DNS_SUBSCRIPTION_URL 512
 #define MAX_DNS_SUBSCRIPTION_NAME 64
 #define DNS_SMART_PORT 6053
+/* SmartDNS 47.1 parses -set-mark with atoll(). This decimal bit (0x10000000)
+ * identifies upstream sockets; mwan3 owns 0x3f00 and selects the actual link. */
+#define DNS_UPSTREAM_MARK "268435456"
 #define DNS_DEFAULT_CACHE 1500
 #define DNS_FILTER_CONF "/etc/smartdns/r3g-filter.conf"
 #define DNS_FILTER_INCLUDE "conf-file " DNS_FILTER_CONF
 #define DNS_FILTER_SCRIPT "/usr/sbin/r3g-dns-filter"
 #define DNS_INTERCEPT_SCRIPT "/usr/sbin/r3g-dns-intercept"
 #define DNS_INTERCEPT_RULES "/var/run/r3g-dns-intercept/rules.nft"
+#define DNS_RELOAD_DUE R3G_RUNTIME "/dns-firewall.pending"
 #define MAX_NTP_SERVERS 4
 #define MAX_NTP_INTERFACES 4
 #define MAX_ARP_ENTRIES 64
@@ -51,7 +71,7 @@
 #define MAX_WIFI_APS_PER_RADIO 4
 #define MAX_WIFI_MACS 64
 #define RELOAD_TIMEOUT 4
-#define WORKER_GRACE 40
+#define WORKER_GRACE 60 /* Multi-WAN restoration has up to 55 s of bounded commands. */
 #define DDNS_CONFIG_PATH "/etc/config/ddns"
 #define WATCHDOG_POLL_MS 1000
 
@@ -98,11 +118,12 @@ static const struct {
     { "dhcp", "/etc/config/dhcp", R3G_ROLLBACK "/dhcp" },
     { "firewall", "/etc/config/firewall", R3G_ROLLBACK "/firewall" },
     { "smartdns", R3G_SMARTDNS_CONFIG, R3G_ROLLBACK "/smartdns" },
-    { "smartdns-rules", R3G_SMARTDNS_RULES, R3G_ROLLBACK "/smartdns-rules" }
+    { "smartdns-rules", R3G_SMARTDNS_RULES, R3G_ROLLBACK "/smartdns-rules" },
+    { "mwan3", "/etc/config/mwan3", R3G_ROLLBACK "/mwan3" }
 };
 
 struct snapshot {
-    bool present[7];
+    bool present[sizeof(snapshot_files) / sizeof(snapshot_files[0])];
     bool confirmed;
     char kind[16];
     long long created;
@@ -129,7 +150,6 @@ struct changes {
     struct uci_package *packages[4];
     size_t count;
     char lan_ip[INET_ADDRSTRLEN];
-    char generated_duid[64];
     bool dns_rules_set;
     bool dns_filter_apply;
     char dns_rules[MAX_DNS_RULE_TEXT];
@@ -163,6 +183,11 @@ struct firewall_mac_access_value {
 
 static struct uci_section *device_section(struct uci_context *ctx, struct uci_package *p,
                                           const char *name, const char *type, bool *ambiguous);
+static json_object *get_upnp_capability(void);
+static bool upnp_groups_valid(json_object *groups, json_object *previous, struct api_error *e);
+static json_object *read_time_groups(struct api_error *e);
+static bool time_group_ref_valid(json_object *entry, struct api_error *e);
+static bool time_group_active(json_object *document, const char *name, const struct tm *local);
 
 static bool fail(struct api_error *e, int status, const char *code, const char *message)
 {
@@ -308,6 +333,8 @@ static bool path_exists(const char *path)
 static bool snapshot_included(const char *kind, size_t index)
 {
     if (index >= sizeof(snapshot_files) / sizeof(snapshot_files[0])) return false;
+    if (!strcmp(kind, "multiwan"))
+        return index == 0 || index == 3 || index == 4 || index == 7;
     if (!strcmp(kind, "network") || !strcmp(kind, "wifi"))
         return index <= 2;
     if (!strcmp(kind, "vlan") || !strcmp(kind, "routes"))
@@ -434,12 +461,12 @@ static bool watchdog_heartbeat_write(void)
 static const char *config_path(const char *name)
 {
     static const char *const names[] = {
-        "network", "wireless", "uhttpd", "dhcp", "firewall", "system", "smartdns", "ddns", NULL
+        "network", "wireless", "uhttpd", "dhcp", "firewall", "system", "smartdns", "ddns", "upnpd", "mwan3", NULL
     };
     static const char *const paths[] = {
         "/etc/config/network", "/etc/config/wireless", "/etc/config/uhttpd",
         "/etc/config/dhcp", "/etc/config/firewall", "/etc/config/system",
-        R3G_SMARTDNS_CONFIG, DDNS_CONFIG_PATH
+        R3G_SMARTDNS_CONFIG, DDNS_CONFIG_PATH, "/etc/config/upnpd", "/etc/config/mwan3"
     };
     for (size_t i = 0; names[i]; i++) if (!strcmp(name, names[i])) return paths[i];
     return NULL;
@@ -1204,19 +1231,95 @@ static bool switch_port_has(struct uci_context *ctx, struct uci_section *s,
     return false;
 }
 
-static int blacklist_append(json_object *array, const char *mac, bool disabled)
+static bool nat_policy_name(const char *name);
+
+static json_object *blacklist_find(json_object *array, const char *mac)
 {
-    for (size_t i = 0; i < json_object_array_length(array); i++)
-        if (!strcasecmp(jstr(json_object_array_get_idx(array, i), "mac"), mac))
-            return json_object_get_boolean(json_object_object_get(json_object_array_get_idx(array, i),
-                                                                  "disabled")) == disabled ? 1 : -1;
-    if (json_object_array_length(array) >= MAX_LEASES) return 0;
-    json_object *item = json_object_new_object();
-    if (!item) return 0;
+    for (size_t i = 0; i < json_object_array_length(array); i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        if (!strcasecmp(jstr(item, "mac"), mac)) return item;
+    }
+    return NULL;
+}
+
+static bool blacklist_add_time_group(json_object *item, const char *time_group, struct api_error *e)
+{
+    json_object *value = json_object_new_string(time_group);
+    if (value && json_object_object_add(item, "time_group", value) == 0) return true;
+    json_object_put(value);
+    return fail(e, 500, "out_of_memory", "Cannot allocate DHCP blacklist time group.");
+}
+
+static bool blacklist_append(json_object *array, const char *mac, bool disabled,
+                             const char *time_group, bool require_complete, struct api_error *e)
+{
+    json_object *item;
+    if (!v_mac(mac))
+        return !require_complete || fail(e, 409, "blacklist_state_conflict",
+                                         "Cannot preserve a DHCP blacklist rule with an invalid MAC address.");
+    item = blacklist_find(array, mac);
+    if (item) {
+        if (jbool(item, "disabled", false) != disabled)
+            return fail(e, 409, "blacklist_state_conflict",
+                        "A DHCP blacklist MAC has conflicting enable states across firewall zones.");
+        if (strcmp(jstr(item, "time_group"), time_group))
+            return fail(e, 409, "blacklist_state_conflict",
+                        "A DHCP blacklist MAC has conflicting time groups across firewall zones.");
+        return true;
+    }
+    if (json_object_array_length(array) >= MAX_LEASES)
+        return fail(e, 409, "too_many_blacklist_entries",
+                    "At most 64 distinct MAC addresses per DHCP family can be managed.");
+    item = json_object_new_object();
+    if (!item) return fail(e, 500, "out_of_memory", "Cannot allocate DHCP blacklist entry.");
     add_string(item, "mac", mac);
     add_bool(item, "disabled", disabled);
-    json_object_array_add(array, item);
-    return 1;
+    if (*time_group && !blacklist_add_time_group(item, time_group, e)) {
+        json_object_put(item);
+        return false;
+    }
+    if (json_object_array_add(array, item) == 0) return true;
+    json_object_put(item);
+    return fail(e, 500, "out_of_memory", "Cannot allocate DHCP blacklist entry.");
+}
+
+static bool read_blacklist_kind(struct uci_context *ctx, struct uci_package *firewall,
+                                const char *kind, json_object *array, bool require_complete,
+                                struct api_error *e)
+{
+    struct uci_element *el;
+    uci_foreach_element(&firewall->sections, el) {
+        struct uci_section *rule = uci_to_section(el);
+        struct uci_option *mac, *ref;
+        const char *time_group = "";
+        bool disabled;
+        if (strcmp(rule->type, "rule") || strcmp(option(ctx, rule, "r3g_managed", ""), "1") ||
+            strcmp(option(ctx, rule, "r3g_kind", ""), kind)) continue;
+        mac = uci_lookup_option(ctx, rule, "src_mac");
+        /* An implicit rebuild must never prune a rule we could not read. */
+        if (!mac || (mac->type != UCI_TYPE_STRING && mac->type != UCI_TYPE_LIST) ||
+            (mac->type == UCI_TYPE_LIST && mac->v.list.next == &mac->v.list)) {
+            if (require_complete)
+                return fail(e, 409, "blacklist_state_conflict",
+                            "Cannot preserve a DHCP blacklist rule without a source MAC address.");
+            continue;
+        }
+        ref = uci_lookup_option(ctx, rule, "r3g_time_group");
+        if (ref) {
+            if (ref->type != UCI_TYPE_STRING || (*ref->v.string && !nat_policy_name(ref->v.string)))
+                return fail(e, 409, "time_group_invalid_reference", "A saved DHCP blacklist time group is invalid.");
+            time_group = ref->v.string;
+        }
+        disabled = !option_bool(ctx, rule, "enabled", true);
+        if (mac->type == UCI_TYPE_STRING) {
+            if (!blacklist_append(array, mac->v.string, disabled, time_group, require_complete, e)) return false;
+        } else if (mac->type == UCI_TYPE_LIST) {
+            struct uci_element *entry;
+            uci_foreach_element(&mac->v.list, entry)
+                if (!blacklist_append(array, entry->name, disabled, time_group, require_complete, e)) return false;
+        }
+    }
+    return true;
 }
 
 static bool ipv6_unicast(const char *value)
@@ -1249,17 +1352,92 @@ static bool dns_unicast(const char *value)
            !IN6_IS_ADDR_LINKLOCAL(&address) && !IN6_IS_ADDR_V4MAPPED(&address);
 }
 
-static bool ipv6_relay_master_present(struct uci_context *ctx, struct uci_package *dhcp)
+static const char *ipv6_relay_master_interface(struct uci_context *ctx, struct uci_section *s)
+{
+    static const char *const keys[] = {
+        "r3g_ipv6_relay", "interface", "master", "ra", "dhcpv6", "ndp", NULL
+    };
+    struct uci_element *el;
+    const char *name = option(ctx, s, "interface", "");
+    if (!s->anonymous || strcmp(s->type, "dhcp") ||
+        (strcmp(name, "wan6") && strcmp(name, "wan2v6")) ||
+        strcmp(option(ctx, s, "r3g_ipv6_relay", ""), "1") ||
+        strcmp(option(ctx, s, "master", ""), "1") ||
+        strcmp(option(ctx, s, "ra", ""), "relay") ||
+        strcmp(option(ctx, s, "dhcpv6", ""), "relay") ||
+        strcmp(option(ctx, s, "ndp", ""), "relay")) return NULL;
+    uci_foreach_element(&s->options, el) {
+        size_t i;
+        for (i = 0; keys[i] && strcmp(keys[i], el->name); i++) {}
+        if (!keys[i] || uci_to_option(el)->type != UCI_TYPE_STRING) return NULL;
+    }
+    return name;
+}
+
+static bool ipv6_relay_master_present(struct uci_context *ctx, struct uci_package *dhcp,
+                                      const char *interface)
 {
     struct uci_element *el;
     uci_foreach_element(&dhcp->sections, el) {
-        struct uci_section *section = uci_to_section(el);
-        if (!strcmp(section->type, "dhcp") &&
-            !strcmp(option(ctx, section, "r3g_ipv6_relay", ""), "1") &&
-            !strcmp(option(ctx, section, "interface", ""), "wan6") &&
-            option_bool(ctx, section, "master", false)) return true;
+        const char *name = ipv6_relay_master_interface(ctx, uci_to_section(el));
+        if (name && !strcmp(name, interface)) return true;
     }
     return false;
+}
+
+static const char *wan2_port(struct uci_context *ctx, struct uci_package *network);
+static bool w2_ipv6_prepare(struct uci_context *ctx, struct uci_package *network,
+                             struct uci_package *firewall, bool enabled, const char *mode,
+                             const char *prefix,
+                             struct api_error *e);
+
+static const char *ipv6_wan_mode(struct uci_context *ctx, struct uci_section *w,
+                                bool legacy_relay)
+{
+    const char *saved = option(ctx, w, "r3g_ipv6_saved_mode", "");
+    if (!strcmp(saved, "static") || !strcmp(saved, "relay") || !strcmp(saved, "dhcpv6"))
+        return saved;
+    if (!strcmp(option(ctx, w, "proto", "dhcpv6"), "static")) return "static";
+    return legacy_relay ? "relay" : "dhcpv6";
+}
+
+static const char *ipv6_wan_prefix(struct uci_context *ctx, struct uci_section *w)
+{
+    const char *prefix = option(ctx, w, "reqprefix", "auto");
+    return !strcmp(prefix, "no") ? "auto" : prefix;
+}
+
+static void ipv6_wan_address(struct uci_context *ctx, struct uci_section *w,
+                             char address[INET6_ADDRSTRLEN], char bits[4])
+{
+    const char *value = option(ctx, w, "ip6addr", "");
+    const char *slash = strchr(value, '/');
+    size_t length = slash ? (size_t)(slash - value) : strlen(value);
+    address[0] = 0;
+    if (length < INET6_ADDRSTRLEN) {
+        memcpy(address, value, length);
+        address[length] = 0;
+    }
+    snprintf(bits, 4, "%s", slash ? slash + 1 : "");
+}
+
+static json_object *get_ipv6_wan(struct uci_context *ctx, struct uci_section *s, bool enabled,
+                                const char *interface, const char *mode, const char *dns_key)
+{
+    char address[INET6_ADDRSTRLEN], bits[4];
+    json_object *w = json_object_new_object(), *dns = json_object_new_array();
+    add_bool(w, "enabled", enabled);
+    add_string(w, "interface", interface);
+    add_string(w, "mode", mode);
+    add_string(w, "prefix", ipv6_wan_prefix(ctx, s));
+    add_string(w, "duid", *option(ctx, s, "clientid", "") ? "random" : "default");
+    ipv6_wan_address(ctx, s, address, bits);
+    add_string(w, "ipaddr", address);
+    add_string(w, "prefixlen", bits);
+    add_string(w, "gateway", option(ctx, s, "ip6gw", ""));
+    if (s) option_array(ctx, s, dns_key, dns);
+    json_object_object_add(w, "dns", dns);
+    return w;
 }
 
 static json_object *get_ipv6(struct uci_context *ctx, struct api_error *e)
@@ -1267,8 +1445,9 @@ static json_object *get_ipv6(struct uci_context *ctx, struct api_error *e)
     struct uci_package *network = load_package(ctx, "network", e);
     struct uci_package *dhcp;
     struct uci_section *wan, *wan6, *lan, *dhcp_lan;
-    json_object *root, *w, *l, *dns;
-    const char *static_ip6;
+    json_object *root, *l, *dns;
+    struct uci_section *wan2v6;
+    const char *static_ip6, *uplink, *mode;
     if (!network || !(dhcp = load_package(ctx, "dhcp", e))) return NULL;
     wan = named_section(ctx, network, "wan", "interface");
     wan6 = named_section(ctx, network, "wan6", "interface");
@@ -1278,41 +1457,27 @@ static json_object *get_ipv6(struct uci_context *ctx, struct api_error *e)
         fail(e, 409, "unsupported_ipv6", "Existing wan6, lan and dhcp.lan sections are required.");
         return NULL;
     }
-    root = json_object_new_object(); w = json_object_new_object(); l = json_object_new_object();
-    add_bool(w, "enabled", !option_bool(ctx, wan6, "disabled", false) &&
-             strcmp(option(ctx, wan, "ipv6", "auto"), "0"));
-    add_string(w, "interface", option(ctx, wan6, "network", "wan6"));
-    add_string(w, "mode", !strcmp(option(ctx, wan6, "r3g_ipv6_saved_mode", ""),
-                                  "static") ||
-        !strcmp(option(ctx, wan6, "proto", "dhcpv6"), "static") ? "static" :
-        (*option(ctx, wan6, "r3g_ipv6_saved_mode", "") &&
-         !strcmp(option(ctx, wan6, "r3g_ipv6_saved_mode", ""), "relay")) ||
-        ipv6_relay_master_present(ctx, dhcp) ||
-        !strcmp(option(ctx, dhcp_lan, "dhcpv6", ""), "relay") ? "relay" : "dhcpv6");
-    add_string(w, "prefix", !strcmp(option(ctx, wan6, "reqprefix", "auto"), "no")
-        ? "auto" : option(ctx, wan6, "reqprefix", "auto"));
-    add_string(w, "duid", *option(ctx, wan6, "clientid", "") ? "random" : "default");
-    static_ip6 = option(ctx, wan6, "ip6addr", "");
-    {
-        const char *slash = strchr(static_ip6, '/');
-        if (slash) {
-            char address[INET6_ADDRSTRLEN], bits[4];
-            size_t length = (size_t)(slash - static_ip6);
-            if (length < sizeof(address)) {
-                memcpy(address, static_ip6, length); address[length] = 0;
-                add_string(w, "ipaddr", address);
-            } else add_string(w, "ipaddr", "");
-            snprintf(bits, sizeof(bits), "%s", slash + 1);
-            add_string(w, "prefixlen", bits);
-        } else {
-            add_string(w, "ipaddr", static_ip6);
-            add_string(w, "prefixlen", "");
-        }
+    wan2v6 = named_section(ctx, network, "wan2v6", "interface");
+    uplink = option(ctx, lan, "r3g_ipv6_uplink", "wan");
+    bool second = !strcmp(uplink, "wan2"), available = *wan2_port(ctx, network) != '\0';
+    if ((!second && strcmp(uplink, "wan")) || (second && !available)) {
+        fail(e, 409, "unsupported_ipv6", "The saved IPv6 uplink does not match the managed WAN layout.");
+        return NULL;
     }
-    add_string(w, "gateway", option(ctx, wan6, "ip6gw", ""));
-    dns = json_object_new_array(); option_array(ctx, wan6, "dns", dns);
-    json_object_object_add(w, "dns", dns);
+    root = json_object_new_object(); l = json_object_new_object();
+    add_bool(root, "wan2_available", available);
+    mode = ipv6_wan_mode(ctx, wan6, ipv6_relay_master_present(ctx, dhcp, "wan6") ||
+                         (!second && !strcmp(option(ctx, dhcp_lan, "dhcpv6", ""), "relay")));
+    json_object_object_add(root, "wan", get_ipv6_wan(ctx, wan6,
+        !option_bool(ctx, wan6, "disabled", false) && strcmp(option(ctx, wan, "ipv6", "auto"), "0"),
+        option(ctx, wan6, "network", "wan6"), mode, "dns"));
+    if (available) {
+        mode = ipv6_wan_mode(ctx, wan2v6, ipv6_relay_master_present(ctx, dhcp, "wan2v6"));
+        json_object_object_add(root, "wan2", get_ipv6_wan(ctx, wan2v6,
+            wan2v6 && !option_bool(ctx, wan2v6, "disabled", true), "wan2v6", mode, "r3g_dns"));
+    }
     {
+        add_string(l, "uplink", uplink);
         bool lan_off = !strcmp(option(ctx, lan, "r3g_ipv6_lan_disabled", ""), "1");
         const char *dhcpv6 = lan_off
             ? option(ctx, dhcp_lan, "r3g_ipv6_saved_dhcpv6", "disabled")
@@ -1352,7 +1517,6 @@ static json_object *get_ipv6(struct uci_context *ctx, struct api_error *e)
         option_array(ctx, dhcp_lan, lan_off ? "r3g_ipv6_saved_dns" : "dns", dns);
         json_object_object_add(l, "dns", dns);
     }
-    json_object_object_add(root, "wan", w);
     json_object_object_add(root, "lan", l);
     return root;
 }
@@ -1398,6 +1562,9 @@ static json_object *get_routes(struct uci_context *ctx, struct api_error *e)
 }
 
 #define REDIAL_DEFAULT "04:30"
+#define WAN2_REDIAL_DEFAULT "05:00"
+
+static bool wan2_redial_available(struct uci_context *ctx, struct uci_package *network);
 
 static bool redial_time_valid(const char *time)
 {
@@ -1433,6 +1600,10 @@ static json_object *get_network(struct uci_context *ctx, struct api_error *e)
     else json_object_object_add(w, "mtu", NULL);
     add_bool(w, "redial_enabled", !strcmp(option(ctx, wan, "r3g_redial", "0"), "1"));
     add_string(w, "redial_time", option(ctx, wan, "r3g_redial_time", REDIAL_DEFAULT));
+    if (wan2_redial_available(ctx, p)) {
+        add_bool(w, "wan2_redial_enabled", !strcmp(option(ctx, wan, "r3g_wan2_redial", "0"), "1"));
+        add_string(w, "wan2_redial_time", option(ctx, wan, "r3g_wan2_redial_time", WAN2_REDIAL_DEFAULT));
+    }
     add_string(w, "username", option(ctx, wan, "username", ""));
     add_bool(w, "password_set", *option(ctx, wan, "password", "") != 0);
     add_string(w, "ipaddr", option(ctx, wan, "ipaddr", ""));
@@ -1597,6 +1768,11 @@ static json_object *get_vlan(struct uci_context *ctx, struct api_error *e)
     bool ambiguous, lan1_ambiguous, lan2_ambiguous;
     if (!p) return NULL;
     if (!vlan_layout_unique(ctx, p, e)) return NULL;
+    const char *uplink = wan2_port(ctx, p);
+    if (!*uplink && uci_lookup_section(ctx, p, "wan2")) {
+        fail(e, 409, "unsupported_vlan", "Unverified WAN2 switch layout; VLAN editing is locked.");
+        return NULL;
+    }
     lan1_vlan = vlan_for_port(ctx, p, physical_switch_port(0), &lan1_ambiguous);
     lan2_vlan = vlan_for_port(ctx, p, physical_switch_port(1), &lan2_ambiguous);
     lan_iface = named_section(ctx, p, "lan", "interface");
@@ -1620,7 +1796,9 @@ static json_object *get_vlan(struct uci_context *ctx, struct api_error *e)
             fail(e, 409, "unsupported_vlan", "A physical switch port is ambiguous or its switch VLAN lacks the tagged CPU port 6.");
             return NULL;
         }
-        snprintf(id, sizeof(id), "%s", i == 0 ? "lan" : i == 1 ? "r3g_lan2" : "wan");
+        bool is_wan2 = !strcmp(physical_name(i), uplink);
+        snprintf(id, sizeof(id), "%s", is_wan2 ? "wan2" : i == 2 ? "wan" :
+                 i == 0 || *uplink ? "lan" : "r3g_lan2");
         iface = named_section(ctx, p, id, "interface");
         display_iface = iface;
         if (i == 1 && sw == lan1_vlan) {
@@ -1639,11 +1817,12 @@ static json_object *get_vlan(struct uci_context *ctx, struct api_error *e)
             !strncmp(device, "eth0.", 5)) decimal(device + 5, 4094, &fallback_vid);
         port = json_object_new_object();
         add_string(port, "id", physical_name(i));
-        add_bool(port, "enabled", sw != NULL && display_iface &&
+        if (is_wan2) add_bool(port, "wan2", true);
+        add_bool(port, "enabled", !is_wan2 && sw != NULL && display_iface &&
                  !option_bool(ctx, display_iface, "disabled", false));
         add_int(port, "vid", option_integer(ctx, sw, "vlan", (int64_t)fallback_vid));
-        add_string(port, "ipaddr", option(ctx, display_iface, "ipaddr", ""));
-        add_string(port, "netmask", option(ctx, display_iface, "netmask", ""));
+        add_string(port, "ipaddr", is_wan2 ? "" : option(ctx, display_iface, "ipaddr", ""));
+        add_string(port, "netmask", is_wan2 ? "" : option(ctx, display_iface, "netmask", ""));
         if (i == 1 && sw == lan1_vlan) {
             char lan_device[64] = "";
             if (device_name(ctx, p, lan_iface, lan_device, sizeof(lan_device), 0))
@@ -1829,45 +2008,10 @@ static json_object *get_dhcp(struct uci_context *ctx, struct api_error *e)
         add_bool(server, "disabled", option_bool(ctx, pool, "ignore", false));
         json_object_array_add(servers, server);
     }
-    uci_foreach_element(&firewall->sections, el) {
-        struct uci_section *rule = uci_to_section(el);
-        struct uci_option *mac;
-        const char *kind;
-        bool disabled;
-        if (strcmp(rule->type, "rule") || strcmp(option(ctx, rule, "r3g_managed", ""), "1")) continue;
-        kind = option(ctx, rule, "r3g_kind", "");
-        if (strcmp(kind, "dhcp4-blacklist") && strcmp(kind, "dhcp6-blacklist")) continue;
-        mac = uci_lookup_option(ctx, rule, "src_mac");
-        if (!mac) continue;
-        disabled = !option_bool(ctx, rule, "enabled", true);
-        if (mac->type == UCI_TYPE_STRING) {
-            int appended;
-            if (!v_mac(mac->v.string)) continue;
-            appended = blacklist_append(!strcmp(kind, "dhcp4-blacklist") ? v4 : v6,
-                                        mac->v.string, disabled);
-            if (appended <= 0) {
-                json_object_put(root);
-                fail(e, 409, appended ? "blacklist_state_conflict" : "too_many_blacklist_entries",
-                     appended ? "A DHCP blacklist MAC has conflicting enable states across firewall zones." :
-                     "At most 64 distinct MAC addresses per DHCP family can be managed.");
-                return NULL;
-            }
-        } else {
-            struct uci_element *entry;
-            uci_foreach_element(&mac->v.list, entry) {
-                int appended;
-                if (!v_mac(entry->name)) continue;
-                appended = blacklist_append(!strcmp(kind, "dhcp4-blacklist") ? v4 : v6,
-                                            entry->name, disabled);
-                if (appended <= 0) {
-                    json_object_put(root);
-                    fail(e, 409, appended ? "blacklist_state_conflict" : "too_many_blacklist_entries",
-                         appended ? "A DHCP blacklist MAC has conflicting enable states across firewall zones." :
-                         "At most 64 distinct MAC addresses per DHCP family can be managed.");
-                    return NULL;
-                }
-            }
-        }
+    if (!read_blacklist_kind(ctx, firewall, "dhcp4-blacklist", v4, false, e) ||
+        !read_blacklist_kind(ctx, firewall, "dhcp6-blacklist", v6, false, e)) {
+        json_object_put(root);
+        return NULL;
     }
     uci_foreach_element(&p->sections, el) {
         struct uci_section *host = uci_to_section(el);
@@ -1947,7 +2091,7 @@ static struct uci_section *smartdns_main_section(struct uci_context *ctx,
     return found;
 }
 
-static bool smartdns_installed(void)
+static bool smartdns_installed(bool require_mark)
 {
     /* The pinned 47.1 init translates this UCI contract. An unrelated binary
      * or init script must never turn an unsupported mode into a false success. */
@@ -1971,7 +2115,8 @@ static bool smartdns_installed(void)
         !read_text("/etc/init.d/smartdns", init, sizeof(init))) return false;
     for (size_t i = 0; contract[i]; i++)
         if (!strstr(init, contract[i])) return false;
-    return true;
+    return !require_mark || (strstr(init, "config_get set_mark \"$section\" \"set_mark\"") &&
+                             strstr(init, "-set-mark $set_mark"));
 }
 
 static bool dns_https_endpoint(const char *value);
@@ -2699,7 +2844,7 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
         json_object_put(upstreams);
         return NULL;
     }
-    if (regular_config(R3G_SMARTDNS_CONFIG) && smartdns_installed()) {
+    if (regular_config(R3G_SMARTDNS_CONFIG) && smartdns_installed(false)) {
         smartdns = load_optional_package(ctx, "smartdns");
         if (!smartdns) {
             fail(e, 409, "dns_acceleration_unavailable",
@@ -2806,8 +2951,7 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
     }
     root = json_object_new_object();
     add_bool(root, "enabled", smart_enabled ||
-             option_bool(ctx, dnsmasq, "r3g_dns_enabled",
-                         *primary || *secondary || option_bool(ctx, dnsmasq, "filter_aaaa", false)));
+             option_bool(ctx, dnsmasq, "r3g_dns_enabled", *primary || *secondary));
     add_string(root, "primary", primary);
     add_string(root, "secondary", secondary);
     json_object_object_add(root, "upstreams", upstreams);
@@ -2840,6 +2984,66 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
     }
     json_object_object_add(root, "overrides", overrides);
     return root;
+}
+
+static json_object *get_multiwan(struct uci_context *ctx, struct api_error *e);
+
+/* GET-only snapshot. Keep the DNS configuration usable when tracking is
+ * unavailable and never copy WAN credentials or proxy URLs into DNS. */
+static void dns_routing_snapshot(struct uci_context *ctx, json_object *root)
+{
+    static const char *const fields[] = {
+        "available", "enabled", "mode", "primary", "weight1", "weight2", "status",
+        "failover_wan", "failover_wan2", NULL
+    };
+    struct api_error ignored = {0};
+    struct uci_package *network, *smartdns, *mwan3;
+    struct uci_section *wan2, *main;
+    struct uci_element *el;
+    bool marked = true, classified = false;
+    json_object *mw, *routing;
+    if (!path_exists("/etc/config/mwan3")) return;
+    mw = get_multiwan(ctx, &ignored);
+    routing = json_object_new_object();
+    if (!mw || !routing) {
+        json_object_put(mw);
+        json_object_put(routing);
+        return;
+    }
+    for (size_t i = 0; fields[i]; i++)
+        json_object_object_add(routing, fields[i], json_object_get(jget(mw, fields[i])));
+    network = uci_lookup_package(ctx, "network");
+    wan2 = network ? named_section(ctx, network, "wan2", "interface") : NULL;
+    add_bool(routing, "wan2_peer_dns", wan2 && strcmp(option(ctx, wan2, "proto", ""), "static") &&
+             option_bool(ctx, wan2, "peerdns", true));
+    mwan3 = uci_lookup_package(ctx, "mwan3");
+    if (mwan3) {
+        uci_foreach_element(&mwan3->sections, el) {
+            struct uci_section *rule = uci_to_section(el);
+            const char *mark = option(ctx, rule, "fwmark", "");
+            const char *mask = option(ctx, rule, "fwmask", "");
+            if (!strcmp(rule->type, "rule") && !strcmp(option(ctx, rule, "use_policy", ""), "r3g_both") &&
+                !strcmp(option(ctx, rule, "family", ""), "ipv4") && option_bool(ctx, rule, "enabled", true) &&
+                (!strcmp(mark, DNS_UPSTREAM_MARK) || !strcmp(mark, "0x10000000")) &&
+                (!strcmp(mask, DNS_UPSTREAM_MARK) || !strcmp(mask, "0x10000000"))) classified = true;
+        }
+    }
+    add_bool(routing, "smartdns_policy", classified);
+    /* get_dns loads this package only after checking the installed contract. */
+    smartdns = uci_lookup_package(ctx, "smartdns");
+    main = smartdns ? first_section(smartdns, "smartdns") : NULL;
+    if (main && option_bool(ctx, main, "enabled", false)) {
+        uci_foreach_element(&smartdns->sections, el) {
+            struct uci_section *server = uci_to_section(el);
+            if (!strcmp(server->type, "server") && option_bool(ctx, server, "enabled", true) &&
+                strcmp(option(ctx, server, "set_mark", ""), DNS_UPSTREAM_MARK)) marked = false;
+        }
+    }
+    add_bool(routing, "smartdns_marked", marked);
+    add_bool(routing, "smartdns_available", main && (!wan2 || smartdns_installed(true)));
+    add_bool(routing, "proxy_configured", main && *option(ctx, main, "proxy_server", ""));
+    json_object_object_add(root, "routing", routing);
+    json_object_put(mw);
 }
 
 static bool wan_networks(struct uci_context *ctx, struct uci_section *s)
@@ -3006,6 +3210,8 @@ static bool firewall_zone_network_add(const char *name, size_t length, bool lan_
         *wan_network = true;
         return true;
     }
+    if (!lan_zone && length == 4 && !strncmp(name, "wan2", length)) return true;
+    if (!lan_zone && length == 6 && !strncmp(name, "wan2v6", length)) return true;
     if (!lan_zone && length == 4 && !strncmp(name, "wan6", length)) {
         *wan_network = true;
         return true;
@@ -3240,6 +3446,7 @@ static json_object *get_firewall(struct uci_context *ctx, struct api_error *e)
     add_bool(root, "enabled", rc == 0);
     add_bool(root, "flow_offloading", option_bool(ctx, defaults, "flow_offloading", false));
     add_bool(root, "flow_offloading_hw", option_bool(ctx, defaults, "flow_offloading_hw", false));
+    add_bool(root, "multiwan", *wan2_port(ctx, load_optional_package(ctx, "network")) != 0);
     zones = json_object_new_array();
     json_object_object_add(root, "wan_zones", zones);
     uci_foreach_element(&p->sections, el) {
@@ -3316,13 +3523,12 @@ static json_object *get_firewall(struct uci_context *ctx, struct api_error *e)
     add_bool(connection_capability, "available", false);
     add_bool(connection_capability, "writable", false);
     add_int(connection_capability, "max_entries", 0);
-    add_int(connection_capability, "requested_max_entries", 32);
     add_string(connection_capability, "reason",
-               "The pinned kernel include/netfilter.mk lacks NFT_CONNLIMIT/NF_CONNCOUNT mappings, and the dependent packages are blocked. Connection-limit enforcement is unavailable; packet-rate limiting is not a substitute.");
+               "Use the separate connection.limits action for availability, settings and changes.");
     add_string(connection_capability, "scope",
-               "Requested scope is router-forwarded new IPv4/IPv6 TCP/UDP conntrack flows only, with per-IP or aggregate counting.");
+               "New tracked LAN-to-WAN connections per source IPv4 address or visible Ethernet source MAC.");
     add_string(connection_capability, "limitation",
-               "No managed connection-limit rules are implemented, installed or enforced. This capability does not control same-L2/bridge traffic or existing flows.");
+               "The firewall action does not manage connection limits. Established flows and same-L2 traffic are outside their scope.");
     json_object_object_add(root, "connection_limits", json_object_new_array());
     json_object_object_add(root, "connection_limits_capability", connection_capability);
     return root;
@@ -3587,15 +3793,19 @@ static bool nat_zone_present(struct uci_context *ctx, struct uci_package *firewa
 }
 
 static bool nat_runtime_wan_safe(const char *lan_ip, const char *lan_mask,
-                                  struct api_error *e)
+                                  bool second, bool allow_down, struct api_error *e)
 {
-    json_object *status = ubus_call("network.interface.wan", "status"), *addresses, *up;
+    json_object *status = ubus_call(second ? "network.interface.wan2" : "network.interface.wan", "status"), *addresses, *up;
     bool valid = false, overlap = false;
     uint32_t lan = ipv4_number(lan_ip), mask = ipv4_number(lan_mask);
     if (!status || !json_object_is_type(status, json_type_object) ||
         !json_object_object_get_ex(status, "up", &up) ||
-        !json_object_is_type(up, json_type_boolean) || !json_object_get_boolean(up) ||
-        !json_object_object_get_ex(status, "ipv4-address", &addresses) ||
+        !json_object_is_type(up, json_type_boolean)) goto done;
+    /* An explicitly down interface has no usable ingress. Keep the remaining
+     * line and removal of inactive mappings manageable. Missing ubus evidence
+     * is never treated as a down link. */
+    if (!json_object_get_boolean(up)) { valid = allow_down; goto done; }
+    if (!json_object_object_get_ex(status, "ipv4-address", &addresses) ||
         !json_object_is_type(addresses, json_type_array) ||
         json_object_array_length(addresses) < 1 ||
         json_object_array_length(addresses) > 8) goto done;
@@ -3646,6 +3856,8 @@ static bool nat_validate_base(struct uci_context *ctx, struct uci_package *firew
                     "NAT requires an enabled firewall service whose state can be verified.");
     if (!(network = load_package(ctx, "network", e)) ||
         !lan_address(ctx, network, lan_ip, lan_mask, e)) return false;
+    const char *uplink = wan2_port(ctx, network);
+    const char *management = !strcmp(uplink, "lan1") ? "lan2" : "lan1";
     vlan = get_vlan(ctx, e);
     if (!vlan) return false;
     if (!json_object_object_get_ex(vlan, "ports", &ports) ||
@@ -3656,7 +3868,7 @@ static bool nat_validate_base(struct uci_context *ctx, struct uci_package *firew
     for (size_t i = 0; i < json_object_array_length(ports); i++) {
         json_object *port = json_object_array_get_idx(ports, i);
         const char *id = jstr(port, "id");
-        if (id && !strcmp(id, "lan1") && jbool(port, "enabled", false)) {
+        if (id && !strcmp(id, management) && jbool(port, "enabled", false)) {
             lan_enabled = true;
             break;
         }
@@ -3680,7 +3892,15 @@ static bool nat_validate_base(struct uci_context *ctx, struct uci_package *firew
     } else {
         if (strcmp(wan_proto, "dhcp") && strcmp(wan_proto, "pppoe"))
             return fail(e, 409, "unsupported_nat", "Only a verified DHCP, PPPoE or static IPv4 WAN is supported.");
-        if (!nat_runtime_wan_safe(*lan_ip, *lan_mask, e)) return false;
+        if (!nat_runtime_wan_safe(*lan_ip, *lan_mask, false, *uplink != 0, e)) return false;
+    }
+    if (*uplink) {
+        struct uci_section *other = named_section(ctx, network, "wan2", "interface");
+        if (!strcmp(option(ctx, other, "proto", ""), "static")) {
+            const char *ip = option(ctx, other, "ipaddr", ""), *mask = option(ctx, other, "netmask", "");
+            if (!v_lan_pair(ip, mask) || nat_subnets_overlap(*lan_ip, *lan_mask, ip, mask))
+                return invalid(e, "Check WAN2 address and LAN subnet overlap.");
+        } else if (!nat_runtime_wan_safe(*lan_ip, *lan_mask, true, true, e)) return false;
     }
     return true;
 }
@@ -3694,14 +3914,13 @@ static bool nat_managed_rule(struct uci_context *ctx, struct uci_section *sectio
              (!strcmp(kind, "nat") || !strcmp(kind, "nat-rule")));
 }
 
-static bool nat_managed_options_safe(struct uci_context *ctx,
-                                     struct uci_section *section,
+static bool nat_managed_options_safe(struct uci_section *section,
                                      struct api_error *e)
 {
     static const char *const allowed[] = {
         "name", "r3g_managed", "r3g_kind", "family", "target", "src",
         "src_dport", "dest", "dest_ip", "dest_port", "enabled",
-        "reflection", "proto", NULL
+        "reflection", "proto", "r3g_inlet", NULL
     };
     struct uci_element *el;
     uci_foreach_element(&section->options, el) {
@@ -3715,7 +3934,6 @@ static bool nat_managed_options_safe(struct uci_context *ctx,
             return fail(e, 409, "unsupported_nat",
                         "A managed firewall redirect contains an unsupported option or representation.");
     }
-    (void)ctx;
     return true;
 }
 
@@ -3726,16 +3944,21 @@ static bool nat_managed_dmz(struct uci_context *ctx, struct uci_section *section
            !strcmp(option(ctx, section, "r3g_kind", ""), "dmz");
 }
 
+static bool nat_inlet_valid(const char *inlet, bool wan2_enabled)
+{
+    return !strcmp(inlet, "wan") || (wan2_enabled && !strcmp(inlet, "wan2"));
+}
+
 static bool nat_add_rule_json(struct uci_context *ctx, struct uci_section *section,
-                              const char *lan_ip, const char *lan_mask,
+                              const char *lan_ip, const char *lan_mask, bool wan2_enabled,
                               json_object *rules, struct api_error *e)
 {
     const char *name, *src_zone, *src_port, *dest_zone, *dest_ip, *dest_port;
-    const char *family, *target;
+    const char *family, *target, *inlet;
     char protocol[8];
     bool enabled, reflection;
     json_object *rule = json_object_new_object();
-    if (!nat_managed_options_safe(ctx, section, e) ||
+    if (!nat_managed_options_safe(section, e) ||
         !v_identifier(section->e.name) ||
         !nat_string_option(ctx, section, "name", &name) ||
         !nat_string_option(ctx, section, "src", &src_zone) ||
@@ -3751,6 +3974,8 @@ static bool nat_add_rule_json(struct uci_context *ctx, struct uci_section *secti
     }
     if (!nat_optional_string(ctx, section, "family", "", &family) ||
         !nat_optional_string(ctx, section, "target", "DNAT", &target) ||
+        !nat_optional_string(ctx, section, "r3g_inlet", "wan", &inlet) ||
+        !nat_inlet_valid(inlet, wan2_enabled) ||
         !v_clean_string(name, 1, 80) || strcmp(src_zone, "wan") ||
         strcmp(dest_zone, "lan") || strcmp(target, "DNAT") ||
         (*family && strcmp(family, "ipv4")) ||
@@ -3765,6 +3990,7 @@ static bool nat_add_rule_json(struct uci_context *ctx, struct uci_section *secti
     add_bool(rule, "enabled", enabled);
     add_string(rule, "protocol", protocol);
     add_string(rule, "src_zone", src_zone);
+    add_string(rule, "inlet", inlet);
     add_string(rule, "src_port", src_port);
     add_string(rule, "dest_zone", dest_zone);
     add_string(rule, "dest_ip", dest_ip);
@@ -3789,13 +4015,13 @@ static bool nat_all_ports(const char *value)
 }
 
 static bool nat_read_dmz(struct uci_context *ctx, struct uci_section *section,
-                         const char *lan_ip, const char *lan_mask,
-                         struct nat_dmz_state *state, struct api_error *e)
+                          const char *lan_ip, const char *lan_mask, bool wan2_enabled,
+                          struct nat_dmz_state states[2], struct api_error *e)
 {
-    const char *src, *src_port, *dest, *dest_ip, *dest_port, *family, *target;
+    const char *src, *src_port, *dest, *dest_ip, *dest_port, *family, *target, *inlet;
     char protocol[8];
     bool enabled, reflection;
-    if (!nat_managed_options_safe(ctx, section, e) ||
+    if (!nat_managed_options_safe(section, e) ||
         !nat_string_option(ctx, section, "src", &src) ||
         !nat_string_option(ctx, section, "src_dport", &src_port) ||
         !nat_string_option(ctx, section, "dest", &dest) ||
@@ -3805,13 +4031,15 @@ static bool nat_read_dmz(struct uci_context *ctx, struct uci_section *section,
         !nat_bool_option(ctx, section, "enabled", true, &enabled) ||
         !nat_bool_option(ctx, section, "reflection", false, &reflection)) return fail(
             e, 409, "unsupported_nat", "A managed DMZ redirect contains an invalid option.");
-    (void)reflection;
     if (!nat_optional_string(ctx, section, "family", "", &family) ||
         !nat_optional_string(ctx, section, "target", "DNAT", &target) ||
+        !nat_optional_string(ctx, section, "r3g_inlet", "wan", &inlet) ||
+        !nat_inlet_valid(inlet, wan2_enabled) || (!strcmp(inlet, "wan2") && reflection) ||
         strcmp(src, "wan") || strcmp(dest, "lan") || strcmp(target, "DNAT") ||
         (*family && strcmp(family, "ipv4")) || !nat_all_ports(src_port) ||
         !nat_all_ports(dest_port) || !host_ip_valid(dest_ip, lan_ip, lan_mask))
         return fail(e, 409, "unsupported_nat", "A managed DMZ redirect is outside the supported WAN-to-LAN IPv4 scope.");
+    struct nat_dmz_state *state = &states[!strcmp(inlet, "wan2")];
     if (state->present && (state->enabled != enabled || strcmp(state->host, dest_ip)))
         return fail(e, 409, "unsupported_nat", "Managed DMZ redirects disagree about their host or enabled state.");
     if (!state->present) {
@@ -3837,13 +4065,18 @@ static bool nat_read_dmz(struct uci_context *ctx, struct uci_section *section,
 static json_object *get_nat(struct uci_context *ctx, struct api_error *e)
 {
     struct uci_package *firewall = load_package(ctx, "firewall", e);
+    struct uci_package *network;
+    bool wan2_enabled;
     const char *lan_ip, *lan_mask;
     struct uci_element *element;
-    struct nat_dmz_state dmz = {0};
-    json_object *root, *rules, *dmz_json, *upnp;
+    struct nat_dmz_state dmz[2] = {{0}};
+    json_object *root, *rules, *upnp;
     size_t count = 0;
-    if (!firewall || !nat_validate_base(ctx, firewall, &lan_ip, &lan_mask, e)) return NULL;
+    if (!firewall || !nat_validate_base(ctx, firewall, &lan_ip, &lan_mask, e) ||
+        !(network = load_package(ctx, "network", e))) return NULL;
+    wan2_enabled = *wan2_port(ctx, network) != '\0';
     root = json_object_new_object();
+    add_bool(root, "wan2_available", wan2_enabled);
     rules = json_object_new_array();
     uci_foreach_element(&firewall->sections, element) {
         struct uci_section *section = uci_to_section(element);
@@ -3854,37 +4087,37 @@ static json_object *get_nat(struct uci_context *ctx, struct api_error *e)
                 fail(e, 409, "too_many_nat_rules", "At most 32 managed NAT rules are supported.");
                 return NULL;
             }
-            if (!nat_add_rule_json(ctx, section, lan_ip, lan_mask, rules, e)) {
+            if (!nat_add_rule_json(ctx, section, lan_ip, lan_mask, wan2_enabled, rules, e)) {
                 json_object_put(root);
                 json_object_put(rules);
                 return NULL;
             }
         } else if (nat_managed_dmz(ctx, section) &&
-                   !nat_read_dmz(ctx, section, lan_ip, lan_mask, &dmz, e)) {
+                   !nat_read_dmz(ctx, section, lan_ip, lan_mask, wan2_enabled, dmz, e)) {
             json_object_put(root);
             json_object_put(rules);
             return NULL;
         }
     }
-    if (dmz.present && (!dmz.tcp || !dmz.udp)) {
-        json_object_put(root);
-        json_object_put(rules);
-        fail(e, 409, "unsupported_nat", "Managed DMZ requires both TCP and UDP redirects.");
-        return NULL;
+    for (size_t i = 0; i < (wan2_enabled ? 2u : 1u); i++) {
+        if (dmz[i].present && (!dmz[i].tcp || !dmz[i].udp)) {
+            json_object_put(root);
+            json_object_put(rules);
+            fail(e, 409, "unsupported_nat", "Each managed DMZ requires both TCP and UDP redirects.");
+            return NULL;
+        }
+        json_object *value = json_object_new_object();
+        add_bool(value, "enabled", dmz[i].present && dmz[i].enabled);
+        add_string(value, "host", dmz[i].present ? dmz[i].host : "");
+        json_object_object_add(root, i ? "dmz_wan2" : "dmz", value);
     }
-    dmz_json = json_object_new_object();
-    add_bool(dmz_json, "enabled", dmz.present && dmz.enabled);
-    add_string(dmz_json, "host", dmz.present ? dmz.host : "");
-    upnp = json_object_new_object();
-    add_bool(upnp, "supported", false);
-    add_bool(upnp, "installed", false);
-    add_string(upnp, "status", "unsupported");
-    add_string(upnp, "reason", "miniupnpd-nftables is not included in this build.");
+    upnp = get_upnp_capability();
     json_object_object_add(root, "rules", rules);
-    json_object_object_add(root, "dmz", dmz_json);
     json_object_object_add(root, "upnp", upnp);
     return root;
 }
+
+#define DDNS_UPDATE_SCRIPT "/usr/sbin/r3g-ddns-update"
 
 struct ddns_provider_cap {
     const char *id;
@@ -3968,6 +4201,7 @@ static bool ddns_provider_available(size_t index)
     provider = &ddns_provider_caps[index];
     if (!strcmp(provider->id, "aliyun") || !strcmp(provider->id, "3322") ||
         !strcmp(provider->id, "oray") || !ddns_script("/usr/bin/curl") ||
+        !ddns_script(DDNS_UPDATE_SCRIPT) ||
         !safe_fixed_directory("/etc/ssl/certs") ||
         !regular_config("/etc/ssl/certs/ca-certificates.crt")) return false;
     if (!strcmp(provider->id, "custom")) return true;
@@ -4022,40 +4256,27 @@ static bool ddns_unavailable_error(struct api_error *e, const char *message)
 }
 
 static bool ddns_interface_valid(struct uci_context *ctx, struct uci_package *network,
-                                 const char *value)
+                                 const char *value, bool use_ipv6)
 {
-    static const char *const allowed[] = { "wan", "wan6", NULL };
     struct uci_section *iface;
     char device[64];
-    bool known = false;
-    if (!*value) return false;
-    for (size_t i = 0; allowed[i]; i++)
-        if (!strcmp(value, allowed[i])) known = true;
-    if (!known) return false;
+    if (use_ipv6 ? strcmp(value, "wan6") :
+        strcmp(value, "wan") && (strcmp(value, "wan2") || !*wan2_port(ctx, network)))
+        return false;
     iface = named_section(ctx, network, value, "interface");
-    return iface && strcmp(value, "loopback") &&
-           !option_bool(ctx, iface, "disabled", false) &&
+    /* Preserve a disabled wan6 binding for reading and removing AAAA records.
+     * Enabling a record still requires an active administrative interface. */
+    return iface && (use_ipv6 || !option_bool(ctx, iface, "disabled", false)) &&
            device_name(ctx, network, iface, device, sizeof(device), 0);
 }
 
 static bool ddns_add_interfaces(struct uci_context *ctx, struct uci_package *network,
                                 json_object *array)
 {
-    static const char *const allowed[] = { "wan", "wan6", NULL };
-    struct uci_element *el;
-    uci_foreach_element(&network->sections, el) {
-        struct uci_section *iface = uci_to_section(el);
-        char device[64];
-        if (strcmp(iface->type, "interface") || !v_identifier(iface->e.name) ||
-            !strcmp(iface->e.name, "loopback") ||
-            option_bool(ctx, iface, "disabled", false) ||
-            !device_name(ctx, network, iface, device, sizeof(device), 0)) continue;
-        bool known = false;
-        for (size_t i = 0; allowed[i]; i++)
-            if (!strcmp(iface->e.name, allowed[i])) known = true;
-        if (!known) continue;
-        json_object_array_add(array, json_object_new_string(iface->e.name));
-    }
+    static const char *const allowed[] = { "wan", "wan2", "wan6", NULL };
+    for (size_t i = 0; allowed[i]; i++)
+        if (ddns_interface_valid(ctx, network, allowed[i], !strcmp(allowed[i], "wan6")))
+            json_object_array_add(array, json_object_new_string(allowed[i]));
     return true;
 }
 
@@ -4063,8 +4284,10 @@ static bool ddns_service_string(struct uci_context *ctx, struct uci_section *sec
                                 const char *key, const char *fallback,
                                 const char **value, size_t max, struct api_error *e)
 {
+    struct uci_option *entry = uci_lookup_option(ctx, section, key);
     const char *raw = option(ctx, section, key, fallback);
-    if (strlen(raw) > max || (strlen(raw) && !v_clean_string(raw, 1, max)))
+    if ((entry && entry->type != UCI_TYPE_STRING) || strlen(raw) > max ||
+        (*raw && !v_clean_string(raw, 1, max)))
         return invalid(e, "A DDNS configuration string exceeds its bounded format.");
     *value = raw;
     return true;
@@ -4121,7 +4344,7 @@ static bool ddns_add_service_json(struct uci_context *ctx, struct uci_package *n
                                   struct api_error *e)
 {
     const char *service, *domain, *interface, *network_name, *ip_source;
-    const char *name, *lookup_host;
+    const char *name, *lookup_host, *script, *binding;
     char host[254];
     int provider;
     bool use_ipv6, enabled;
@@ -4130,24 +4353,31 @@ static bool ddns_add_service_json(struct uci_context *ctx, struct uci_package *n
         !ddns_service_string(ctx, section, "service_name", "", &service, 64, e) ||
         !ddns_service_string(ctx, section, "domain", "", &domain, 253, e) ||
         !ddns_service_string(ctx, section, "interface", "", &interface, 63, e) ||
-        !ddns_service_string(ctx, section, "ip_network", interface, &network_name, 63, e) ||
+        !ddns_service_string(ctx, section, "ip_network", "", &network_name, 63, e) ||
+        !ddns_service_string(ctx, section, "bind_network", "", &binding, 63, e) ||
+        !ddns_service_string(ctx, section, "update_script", "", &script, 128, e) ||
         !ddns_service_string(ctx, section, "ip_source", "network", &ip_source, 16, e) ||
         !ddns_service_string(ctx, section, "lookup_host", "", &lookup_host, 253, e) ||
         !ddns_service_string(ctx, section, "r3g_name", section->e.name, &name, 64, e))
         return false;
     provider = ddns_provider_index(option(ctx, section, "r3g_provider", ""));
-    if (provider < 0) provider = ddns_provider_for_service(service);
-    if (provider < 0 || strcmp(service, ddns_provider_caps[provider].service) ||
+    if (provider < 0 && !*script) provider = ddns_provider_for_service(service);
+    /* Legacy WAN/WAN6 records use the upstream service_name. A named service
+     * overrides update_script in 2.8.2-58, so a bound record must omit it. */
+    if (provider < 0 || !nat_bool_option(ctx, section, "use_ipv6", false, &use_ipv6) ||
+        (*script ? strcmp(script, DDNS_UPDATE_SCRIPT) || *service || strcmp(interface, binding) ||
+                   !*option(ctx, section, "r3g_generation", "") :
+                   strcmp(service, ddns_provider_caps[provider].service) || !strcmp(interface, "wan2") ||
+                   (*binding && strcmp(interface, binding))) ||
         !ddns_domain_host(domain, !strcmp(ddns_provider_caps[provider].id, "cloudflare") ||
                                   !strcmp(ddns_provider_caps[provider].id, "dnspod"), host) ||
-        !ddns_interface_valid(ctx, network, interface) ||
+        !ddns_interface_valid(ctx, network, interface, use_ipv6) ||
         strcmp(interface, network_name) ||
         (*lookup_host && !dns_rule_domain(lookup_host)) ||
         strcmp(ip_source, "network"))
         return fail(e, 409, "ddns_invalid_service",
                     "A DDNS service contains an invalid provider, domain, interface or address source.");
-    if (!nat_bool_option(ctx, section, "use_ipv6", false, &use_ipv6) ||
-        !nat_bool_option(ctx, section, "enabled", false, &enabled))
+    if (!nat_bool_option(ctx, section, "enabled", false, &enabled))
         return fail(e, 409, "ddns_invalid_service",
                     "A DDNS service has an invalid address-family or enabled option.");
     item = json_object_new_object();
@@ -4272,7 +4502,7 @@ static bool ddns_sections_safe(struct uci_context *ctx, struct uci_package *pack
         "r3g_managed", "r3g_name", "r3g_provider", "service_name", "lookup_host",
         "domain", "username", "password", "interface", "ip_source", "ip_network",
         "use_ipv6", "enabled", "update_url", "use_https", "cacert", "use_logfile",
-        "use_syslog", NULL
+        "use_syslog", "bind_network", "r3g_generation", "update_script", NULL
     };
     static const char *const global_keys[] = {
         "ddns_dateformat", "ddns_rundir", "ddns_logdir", "ddns_loglines",
@@ -4304,6 +4534,9 @@ static bool ddns_sections_safe(struct uci_context *ctx, struct uci_package *pack
                     return ddns_unavailable_error(e, "An enabled external DDNS service must be reviewed or disabled before this page can reload DDNS.");
                 continue; /* Preserve disabled native placeholders unchanged. */
             }
+            if (uci_lookup_option(ctx, section, "update_script") &&
+                strcmp(option(ctx, section, "update_script", ""), DDNS_UPDATE_SCRIPT))
+                return ddns_unavailable_error(e, "Unexpected DDNS update script.");
             allowed = managed_keys;
         } else {
             return ddns_unavailable_error(e, "An unsupported DDNS configuration section prevents a safe service reload.");
@@ -4374,7 +4607,7 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
         bool enabled, use_ipv6, clear_user, clear_password, clear_token, clear_url;
         bool user_present, password_present, token_present, token_id_present;
         bool token_key_present, url_present;
-        char user[257], secret[257], url[256], host[254];
+        char user[257], secret[257], url[256], host[254], generation[33];
         int provider;
         if (!object_keys(item, servicekeys, e) ||
             !string_field(item, "id", "", &id, e) ||
@@ -4383,7 +4616,7 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
             !string_field(item, "domain", "", &domain, e) ||
             !string_field(item, "ip_source", "network", &ip_source, e) ||
             !string_field(item, "interface", "", &interface, e) ||
-             !string_field(item, "ip_network", interface, &binding, e) ||
+            !string_field(item, "ip_network", interface, &binding, e) ||
             !string_field(item, "lookup_host", "", &lookup, e) ||
             !bool_field(item, "enabled", false, &enabled, e) ||
             !bool_field(item, "use_ipv6", false, &use_ipv6, e) ||
@@ -4396,12 +4629,14 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
             (use_ipv6 && !ddns_provider_caps[provider].ipv6))
             return ddns_unavailable_error(e, "The requested DDNS provider/address family has no verified secure installed implementation.");
         if (!v_clean_string(name, 1, 64) || strcmp(ip_source, "network") ||
-            !ddns_interface_valid(ctx, network, interface) || strcmp(binding, interface) ||
-            (use_ipv6 ? strcmp(binding, "wan6") : strcmp(binding, "wan")) ||
+            !ddns_interface_valid(ctx, network, interface, use_ipv6) || strcmp(binding, interface) ||
+            (enabled && use_ipv6 &&
+             (option_bool(ctx, named_section(ctx, network, "wan6", "interface"), "disabled", false) ||
+              !strcmp(option(ctx, named_section(ctx, network, "wan", "interface"), "ipv6", "auto"), "0"))) ||
             !ddns_domain_host(domain, !strcmp(provider_id, "cloudflare") ||
                                       !strcmp(provider_id, "dnspod"), host) ||
             (*lookup && (!strchr(lookup, '.') || !dns_rule_domain(lookup))))
-            return invalid(e, "DDNS requires a valid domain and the matching configured WAN/WAN6 network source.");
+            return invalid(e, "DDNS requires a valid domain and a matching WAN or managed WAN2 (A) or WAN6 (AAAA) source.");
         if (!*lookup) lookup = host;
         if (*id) {
             section = named_section(ctx, package, id, "service");
@@ -4411,6 +4646,13 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
         }
         for (size_t j = 0; j < i; j++) {
             json_object *prior = json_object_array_get_idx(services, j);
+            if (enabled && jbool(prior, "enabled", false) && !use_ipv6 &&
+                !jbool(prior, "use_ipv6", false) && strcmp(interface, jstr(prior, "interface"))) {
+                char prior_host[254];
+                if (!ddns_domain_host(jstr(prior, "domain"), strcmp(jstr(prior, "provider"), "custom") != 0,
+                                      prior_host) || !strcasecmp(host, prior_host))
+                    return invalid(e, "Two uplinks cannot update the same DDNS A record.");
+            }
             if ((section && section == seen[j]) ||
                 (!strcasecmp(domain, jstr(prior, "domain")) &&
                  !strcmp(provider_id, jstr(prior, "provider")) &&
@@ -4456,12 +4698,16 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
             (enabled && strcmp(provider_id, "custom") && (!*user || !*secret)))
             return invalid(e, "Enabled provider DDNS requires safe stored credentials; omitted or empty credentials are preserved.");
         if (!strcmp(provider_id, "custom")) {
+            if (enabled && !strstr(url, "[IP]"))
+                return invalid(e, "Enabled custom DDNS requires an explicit [IP] in the HTTPS URL.");
             if ((*url && !ddns_https_update_url(url)) || (enabled && !*url))
                 return invalid(e, "Custom DDNS requires an HTTPS URL using only [DOMAIN], [USERNAME], [PASSWORD], [IP], [PARAMENC] and [PARAMOPT] substitutions.");
         } else if (url_present && *update_url) {
             return invalid(e, "Only custom DDNS accepts an update URL.");
         }
         if (!section && !(section = ddns_new_service(ctx, package, e))) return false;
+        if (!random_hex(generation, 16))
+            return fail(e, 500, "random_failed", "Cannot identify the saved DDNS configuration.");
         seen[i] = section;
         if (!set_option(ctx, section, "r3g_managed", "1", e) ||
             !set_option(ctx, section, "r3g_name", name, e) ||
@@ -4471,6 +4717,10 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
             !set_option(ctx, section, "interface", interface, e) ||
             !set_option(ctx, section, "ip_source", "network", e) ||
             !set_option(ctx, section, "ip_network", binding, e) ||
+            !set_option(ctx, section, "bind_network", binding, e) ||
+            !set_option(ctx, section, "r3g_generation", generation, e) ||
+            !set_option(ctx, section, "update_script", DDNS_UPDATE_SCRIPT, e) ||
+            !delete_option(ctx, section, "service_name", e) ||
             !set_option(ctx, section, "enabled", enabled ? "1" : "0", e) ||
             !set_option(ctx, section, "use_ipv6", use_ipv6 ? "1" : "0", e) ||
             !set_option(ctx, section, "use_https", "1", e) ||
@@ -4481,12 +4731,9 @@ static bool prepare_ddns(struct uci_context *ctx, json_object *body,
                     !delete_option(ctx, section, "username", e)) return false;
         if (*secret ? !set_option(ctx, section, "password", secret, e) :
                       !delete_option(ctx, section, "password", e)) return false;
-        if (!strcmp(provider_id, "custom")) {
-            if (!delete_option(ctx, section, "service_name", e) ||
-                (*url ? !set_option(ctx, section, "update_url", url, e) :
-                        !delete_option(ctx, section, "update_url", e))) return false;
-        } else if (!set_option(ctx, section, "service_name", ddns_provider_caps[provider].service, e) ||
-                   !delete_option(ctx, section, "update_url", e)) return false;
+        if (!strcmp(provider_id, "custom") && *url) {
+            if (!set_option(ctx, section, "update_url", url, e)) return false;
+        } else if (!delete_option(ctx, section, "update_url", e)) return false;
         memset(user, 0, sizeof(user)); memset(secret, 0, sizeof(secret)); memset(url, 0, sizeof(url));
     }
     uci_foreach_element_safe(&package->sections, tmp, el) {
@@ -4517,7 +4764,8 @@ static bool ntp_domain_valid(const char *value)
 {
     const char *p = value, *start;
     size_t length;
-    if (!value || !*value || strlen(value) > 253 || value[strlen(value) - 1] == '.')
+    if (!value || !*value || strlen(value) > 253 || value[strlen(value) - 1] == '.' ||
+        value[strspn(value, "0123456789.")] == '\0')
         return false;
     while (*p) {
         start = p;
@@ -4820,8 +5068,46 @@ static json_object *get_ntp(struct uci_context *ctx, struct api_error *e)
     return root;
 }
 
+static bool lan_arp_valid(struct uci_context *ctx, struct uci_package *network,
+                          const char *binding, const char *ip, const char *mask, struct api_error *e)
+{
+    struct uci_element *el;
+    uci_foreach_element(&network->sections, el) {
+        struct uci_section *s = uci_to_section(el);
+        if ((!strcmp(s->type, "neighbor") || !strcmp(s->type, "r3g_arp")) &&
+            !strcmp(option(ctx, s, "r3g_managed", ""), "1") &&
+            !strcmp(option(ctx, s, "interface", ""), binding) &&
+            (!ip || !host_ip_valid(option(ctx, s, "ipaddr", ""), ip, mask)))
+            return invalid(e, "Update or remove ARP bindings before changing their LAN interface or subnet.");
+    }
+    return true;
+}
+
+static bool lan_destinations_valid(struct uci_context *ctx, const char *ip, const char *mask,
+                                   struct api_error *e)
+{
+    struct uci_package *network = load_package(ctx, "network", e);
+    struct uci_package *firewall = load_package(ctx, "firewall", e);
+    struct uci_element *el;
+    if (!network || !firewall) return false;
+    uci_foreach_element(&firewall->sections, el) {
+        struct uci_section *s = uci_to_section(el);
+        if ((nat_managed_rule(ctx, s) || nat_managed_dmz(ctx, s)) &&
+            !host_ip_valid(option(ctx, s, "dest_ip", ""), ip, mask))
+            return invalid(e, "Update or remove port mappings and DMZ hosts outside the new LAN first.");
+    }
+    return lan_arp_valid(ctx, network, "lan", ip, mask, e);
+}
+
+static bool sync_lan_options(struct uci_context *ctx, struct uci_package *dhcp,
+                             struct uci_section *lan, const char *mask,
+                             const char *gateway, struct changes *ch, struct api_error *e);
+
+/* For network/VLAN edits, preserve an explicit alternate gateway but move
+ * the default gateway with the router. DHCP edits supply their own pool. */
 static bool check_lan_pool(struct uci_context *ctx, const char *ip, const char *mask,
-                            const char *old_ip, const char *old_mask, struct api_error *e)
+                            const char *old_ip, const char *old_mask, const char *gateway,
+                            struct changes *ch, struct api_error *e)
 {
     struct uci_package *p = load_package(ctx, "dhcp", e);
     struct uci_section *lan;
@@ -4830,20 +5116,30 @@ static bool check_lan_pool(struct uci_context *ctx, const char *ip, const char *
     lan = named_section(ctx, p, "lan", "dhcp");
     if (!lan || strcmp(option(ctx, lan, "interface", ""), "lan"))
         return fail(e, 409, "unsupported_dhcp", "An existing LAN DHCP section is required.");
-    if (!pool_valid(ip, mask, option_integer(ctx, lan, "start", 100),
+    if ((strcmp(ip, old_ip) || strcmp(mask, old_mask)) && !lan_destinations_valid(ctx, ip, mask, e)) return false;
+    if (ch && !pool_valid(ip, mask, option_integer(ctx, lan, "start", 100),
                     option_integer(ctx, lan, "limit", 150)))
         return invalid(e, "The LAN address would invalidate the DHCP pool or place the router in it.");
+    if (ch) {
+        gateway = option(ctx, lan, "r3g_gateway", old_ip);
+        if (!*gateway || !strcmp(gateway, old_ip)) gateway = ip;
+        else if (!host_ip_valid(gateway, ip, mask))
+            return invalid(e, "Update the alternate DHCP gateway before moving LAN.");
+    }
     uci_foreach_element(&p->sections, el) {
         struct uci_section *host = uci_to_section(el);
         /* Select reservations from either side of the move, then validate
          * every selected address against the candidate subnet.  Looking only
          * through the old subnet can hide a managed/new-subnet lease. */
-        if ((host_visible(ctx, host, old_ip, old_mask) ||
-             host_visible(ctx, host, ip, mask)) &&
-            !host_ip_valid(option(ctx, host, "ip", ""), ip, mask))
+        if (!host_visible(ctx, host, old_ip, old_mask) && !host_visible(ctx, host, ip, mask)) continue;
+        if (!host_ip_valid(option(ctx, host, "ip", ""), ip, mask))
             return invalid(e, "Update LAN reservations before moving their subnet or assigning a reserved router address.");
+        char host_mask[INET_ADDRSTRLEN];
+        if (!dhcp_host_mask_get(ctx, p, host, host_mask, sizeof(host_mask), e) ||
+            !dhcp_host_mask_validate(option(ctx, host, "ip", ""), host_mask, ip, mask, gateway, e))
+            return false;
     }
-    return true;
+    return !ch || sync_lan_options(ctx, p, lan, mask, gateway, ch, e);
 }
 
 /* Match config_generate: ppp.sh treats an absent/auto ipv6 as AUTOIPV6,
@@ -4952,13 +5248,56 @@ unsupported:
     return fail(e, 409, "unsupported_device", "WAN MTU requires a dedicated WAN VLAN without a separate device MTU.");
 }
 
+/* Keep both schedules on wan. The managed wan2 interface has a closed
+ * option list and is removed when returning its port to the LAN. */
+static bool prepare_wan2_redial(struct uci_context *ctx, struct uci_package *network,
+                                struct uci_section *wan, json_object *w, struct api_error *e)
+{
+    json_object *field;
+    const char *time = NULL;
+    bool enabled, was_enabled = !strcmp(option(ctx, wan, "r3g_wan2_redial", "0"), "1");
+    bool toggle = json_object_object_get_ex(w, "wan2_redial_enabled", &field);
+    if (!bool_field(w, "wan2_redial_enabled", was_enabled, &enabled, e) ||
+        !string_field(w, "wan2_redial_time", NULL, &time, e)) return false;
+    if (!toggle && !time && !was_enabled) return true;
+    if (!wan2_redial_available(ctx, network)) {
+        if (!toggle && !time) return true;
+        return fail(e, 409, "wan2_redial_unavailable", "WAN2 redial requires a managed PPPoE uplink.");
+    }
+    if (toggle && enabled && !time && !uci_lookup_option(ctx, wan, "r3g_wan2_redial_time"))
+        time = WAN2_REDIAL_DEFAULT;
+    const char *effective = time ? time : option(ctx, wan, "r3g_wan2_redial_time", "");
+    if ((time || (toggle && enabled)) && !redial_time_valid(effective))
+        return invalid(e, "WAN2 redial time must be HH:MM from 00:00 to 23:59.");
+    if (enabled && !strcmp(option(ctx, wan, "proto", ""), "pppoe") &&
+        !strcmp(option(ctx, wan, "r3g_redial", "0"), "1") &&
+        !strcmp(effective, option(ctx, wan, "r3g_redial_time", REDIAL_DEFAULT)))
+        return invalid(e, "Choose different PPPoE redial times for WAN and WAN2.");
+    return (!toggle || set_option(ctx, wan, "r3g_wan2_redial", enabled ? "1" : "0", e)) &&
+           (!time || set_option(ctx, wan, "r3g_wan2_redial_time", time, e));
+}
+
+static bool check_second_subnet(struct uci_context *ctx, struct uci_package *network,
+                                const char *ip, const char *mask, struct api_error *e)
+{
+    struct uci_section *second = named_section(ctx, network, "wan2", "interface");
+    if (!second || strcmp(option(ctx, second, "r3g_wan2", ""), "1")) return true;
+    if (strcmp(option(ctx, second, "proto", ""), "static"))
+        return nat_runtime_wan_safe(ip, mask, true, true, e);
+    const char *addr = option(ctx, second, "ipaddr", ""), *prefix = option(ctx, second, "netmask", "");
+    if (!v_lan_pair(addr, prefix) || ipv4_subnets_overlap(ip, mask, addr, prefix))
+        return fail(e, 409, "wan2_overlap", "Check the WAN2 subnet for overlap with LAN or WAN.");
+    return true;
+}
+
 static bool prepare_network(struct uci_context *ctx, json_object *body,
                                struct changes *ch, struct api_error *e)
 {
     static const char *const topkeys[] = { "wan", "lan", NULL };
     static const char *const wankeys[] = {
         "proto", "username", "password", "password_clear", "ipaddr", "netmask",
-        "gateway", "dns", "peerdns", "macaddr", "mtu", "redial_enabled", "redial_time", NULL
+        "gateway", "dns", "peerdns", "macaddr", "mtu", "redial_enabled", "redial_time",
+        "wan2_redial_enabled", "wan2_redial_time", NULL
     };
     static const char *const lankeys[] = { "ipaddr", "netmask", "macaddr", NULL };
     struct uci_package *p;
@@ -5047,6 +5386,14 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
         return invalid(e, "WAN and LAN MAC values must be empty or valid unicast addresses.");
     if (*wan_mac && *lan_mac && !strcasecmp(wan_mac, lan_mac))
         return invalid(e, "WAN and LAN MAC addresses must be different.");
+    {
+        struct uci_section *device = named_section(ctx, p, "r3g_wan2_device", "device");
+        const char *mac = option(ctx, device, "macaddr", "");
+        if (*mac && !strcmp(option(ctx, device, "r3g_wan2", ""), "1") &&
+            !strcmp(option(ctx, device, "name", ""), "eth0.3") &&
+            (!strcasecmp(mac, wan_mac) || !strcasecmp(mac, lan_mac)))
+            return fail(e, 409, "wan2_mac_conflict", "WAN1, WAN2 and LAN custom MAC addresses must be different.");
+    }
     pppoe = !strcmp(proto, "pppoe");
     is_static = !strcmp(proto, "static");
     if (strcmp(proto, "dhcp") && !pppoe && !is_static)
@@ -5065,11 +5412,24 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
         if ((a & m & lm) == (ipv4_number(lan_ip) & m & lm))
             return invalid(e, "WAN and LAN IPv4 subnets must not overlap.");
     }
+    if (!check_second_subnet(ctx, p, lan_ip, lan_mask, e) ||
+        (is_static && !check_second_subnet(ctx, p, ip, mask, e))) return false;
     lan_changed = strcmp(lan_ip, option(ctx, lan, "ipaddr", "")) ||
                   strcmp(lan_mask, option(ctx, lan, "netmask", ""));
+    if (lan_changed && !is_static && !strcmp(proto, option(ctx, wan, "proto", "dhcp")) &&
+        !nat_runtime_wan_safe(lan_ip, lan_mask, false, true, e)) return false;
+    if (lan_changed || is_static) {
+        struct uci_section *other = named_section(ctx, p, "r3g_lan2", "interface");
+        const char *addr = option(ctx, other, "ipaddr", ""), *prefix = option(ctx, other, "netmask", "");
+        if (other && !option_bool(ctx, other, "disabled", false) &&
+            !strcmp(option(ctx, other, "proto", ""), "static") &&
+            (!v_lan_pair(addr, prefix) || ipv4_subnets_overlap(lan_ip, lan_mask, addr, prefix) ||
+             (is_static && ipv4_subnets_overlap(ip, mask, addr, prefix))))
+            return invalid(e, "Check the separate LAN2 subnet for overlap with LAN or WAN.");
+    }
     if (lan_changed && !check_lan_pool(ctx, lan_ip, lan_mask,
                                      option(ctx, lan, "ipaddr", ""),
-                                     option(ctx, lan, "netmask", ""), e)) return false;
+                                     option(ctx, lan, "netmask", ""), NULL, ch, e)) return false;
     snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", lan_ip);
     if (w) {
         if (!wan6_sync(ctx, p, wan, proto, option(ctx, wan, "device", ""), false, e) ||
@@ -5095,6 +5455,7 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
         if (!set_device_mac(ctx, p, wan, wan_mac, e)) return false;
         if (set_redial && !set_option(ctx, wan, "r3g_redial", redial ? "1" : "0", e)) return false;
         if (redial_time && !set_option(ctx, wan, "r3g_redial_time", redial_time, e)) return false;
+        if (!prepare_wan2_redial(ctx, p, wan, w, e)) return false;
         if (set_mtu) {
             char value[24];
             snprintf(value, sizeof(value), "%lld", (long long)mtu);
@@ -5167,57 +5528,55 @@ static bool json_ipv4_dns_valid(json_object *array, size_t max, struct api_error
 }
 
 static bool ipv6_relay_master(struct uci_context *ctx, struct uci_package *dhcp,
-                              bool enabled, struct api_error *e)
+                              const char *interface, struct api_error *e)
 {
-    struct uci_element *el, *tmp;
+    static const char *const modes[] = { "ra", "dhcpv6", "ndp", NULL };
+    struct uci_element *el;
     struct uci_section *master = NULL;
-    if (enabled) {
-        uci_foreach_element(&dhcp->sections, el) {
-            struct uci_section *section = uci_to_section(el);
-            if (!strcmp(section->type, "dhcp") &&
-                !strcmp(option(ctx, section, "interface", ""), "wan6") &&
-                option_bool(ctx, section, "master", false) &&
-                strcmp(option(ctx, section, "r3g_ipv6_relay", ""), "1"))
-                return fail(e, 409, "unsupported_ipv6_relay",
-                            "An external DHCPv6 relay master already owns wan6.");
-        }
-    }
+    if (interface && uci_lookup_section(ctx, dhcp, interface))
+        return fail(e, 409, "unsupported_ipv6_relay", "The selected DHCP section name is already in use.");
     uci_foreach_element(&dhcp->sections, el) {
         struct uci_section *section = uci_to_section(el);
-        if (!strcmp(option(ctx, section, "r3g_ipv6_relay", ""), "1")) {
-            if (strcmp(section->type, "dhcp") || master)
+        if (uci_lookup_option(ctx, section, "r3g_ipv6_relay")) {
+            if (master || !ipv6_relay_master_interface(ctx, section))
                 return fail(e, 409, "unsupported_ipv6_relay",
                             "The managed DHCPv6 relay master configuration is ambiguous.");
             master = section;
+        } else if (interface && !strcmp(section->type, "dhcp")) {
+            const char *bound = option(ctx, section, "interface", section->e.name);
+            if (!strcmp(bound, interface) || !strcmp(section->e.name, interface))
+                return fail(e, 409, "unsupported_ipv6_relay",
+                            "An external DHCP section already uses the selected IPv6 uplink.");
+            if (option_bool(ctx, section, "master", false))
+                return fail(e, 409, "unsupported_ipv6_relay",
+                            "An external IPv6 relay master would conflict with the selected uplink.");
+            if (!strcmp(section->e.name, "lan")) {
+                if (uci_lookup_option(ctx, section, "ifname") || uci_lookup_option(ctx, section, "networkid"))
+                    return fail(e, 409, "unsupported_ipv6_relay",
+                                "The LAN DHCP section has an external device binding.");
+                continue;
+            }
+            if (!strcmp(bound, "lan"))
+                return fail(e, 409, "unsupported_ipv6_relay", "An external DHCP section already uses LAN.");
+            for (size_t i = 0; modes[i]; i++) {
+                const char *mode = option(ctx, section, modes[i], "disabled");
+                if (!strcmp(mode, "relay") || !strcmp(mode, "hybrid"))
+                    return fail(e, 409, "unsupported_ipv6_relay",
+                                "Another DHCP section is configured for IPv6 relay or hybrid mode.");
+            }
         }
     }
-    if (!enabled) {
-        if (master && !delete_section(ctx, master, e)) return false;
-        return true;
-    }
+    if (!interface) return !master || delete_section(ctx, master, e);
     if (!master) {
-        if (named_section(ctx, dhcp, "wan6", "dhcp") ||
-            uci_lookup_section(ctx, dhcp, "wan6"))
-            return fail(e, 409, "unsupported_ipv6_relay",
-                        "A pre-existing dhcp.wan6 section is not owned by R3G Lite and will not be overwritten.");
         if (uci_add_section(ctx, dhcp, "dhcp", &master) != UCI_OK)
             return fail(e, 500, "uci_set_failed", "Cannot create the DHCPv6 relay master section.");
     }
-    if (!set_option(ctx, master, "r3g_ipv6_relay", "1", e) ||
-        !set_option(ctx, master, "interface", "wan6", e) ||
-        !set_option(ctx, master, "master", "1", e) ||
-        !set_option(ctx, master, "ra", "relay", e) ||
-        !set_option(ctx, master, "dhcpv6", "relay", e) ||
-        !set_option(ctx, master, "ndp", "relay", e)) return false;
-    uci_foreach_element_safe(&dhcp->sections, tmp, el) {
-        struct uci_section *section = uci_to_section(el);
-        if (section != master && !strcmp(section->type, "dhcp") &&
-            !strcmp(option(ctx, section, "interface", ""), "wan6") &&
-            !option_bool(ctx, section, "master", false))
-            return fail(e, 409, "unsupported_ipv6_relay",
-                        "Another DHCP section already uses wan6 without relay-master mode.");
-    }
-    return true;
+    return set_option(ctx, master, "r3g_ipv6_relay", "1", e) &&
+           set_option(ctx, master, "interface", interface, e) &&
+           set_option(ctx, master, "master", "1", e) &&
+           set_option(ctx, master, "ra", "relay", e) &&
+           set_option(ctx, master, "dhcpv6", "relay", e) &&
+           set_option(ctx, master, "ndp", "relay", e);
 }
 
 static bool copy_option_value(struct uci_context *ctx, struct uci_section *source,
@@ -5235,30 +5594,100 @@ static bool copy_option_value(struct uci_context *ctx, struct uci_section *sourc
     return true;
 }
 
+struct ipv6_wan_edit {
+    bool enabled;
+    const char *mode, *prefix, *duid, *ipaddr, *gateway;
+    uint64_t prefixlen;
+    json_object *dns;
+    char saved_ipaddr[INET6_ADDRSTRLEN], saved_prefixlen[4];
+};
+
+static bool ipv6_wan_literal(const char *value)
+{
+    struct in6_addr address;
+    return ipv6_unicast(value) && inet_pton(AF_INET6, value, &address) == 1 &&
+           !IN6_IS_ADDR_V4MAPPED(&address);
+}
+
+static bool ipv6_wan_fields(struct uci_context *ctx, json_object *body, struct uci_section *saved,
+                            const char *name, struct ipv6_wan_edit *w, struct api_error *e)
+{
+    static const char *const keys[] = {
+        "enabled", "interface", "mode", "prefix", "duid", "ipaddr", "prefixlen", "gateway", "dns", NULL
+    };
+    const char *interface, *prefixlen;
+    ipv6_wan_address(ctx, saved, w->saved_ipaddr, w->saved_prefixlen);
+    if (!object_keys(body, keys, e) ||
+        !bool_field(body, "enabled", w->enabled, &w->enabled, e) ||
+        !string_field(body, "interface", name, &interface, e) ||
+        !string_field(body, "mode", w->mode, &w->mode, e) ||
+        !string_field(body, "prefix", ipv6_wan_prefix(ctx, saved), &w->prefix, e) ||
+        !string_field(body, "duid", *option(ctx, saved, "clientid", "") ? "random" : "default", &w->duid, e) ||
+        !string_field(body, "ipaddr", w->saved_ipaddr, &w->ipaddr, e) ||
+        !string_field(body, "prefixlen", w->saved_prefixlen, &prefixlen, e) ||
+        !string_field(body, "gateway", option(ctx, saved, "ip6gw", ""), &w->gateway, e)) return false;
+    if (strcmp(interface, name)) return invalid(e, "Choose the fixed logical IPv6 interface for this WAN.");
+    if (strcmp(w->mode, "dhcpv6") && strcmp(w->mode, "static") && strcmp(w->mode, "relay"))
+        return invalid(e, "IPv6 WAN access must be dhcpv6, relay or static.");
+    if (strcmp(w->prefix, "auto") && strcmp(w->prefix, "60") && strcmp(w->prefix, "62") && strcmp(w->prefix, "64"))
+        return invalid(e, "Requested IPv6 prefix length must be automatic, 60, 62 or 64.");
+    if (strcmp(w->duid, "default") && strcmp(w->duid, "random"))
+        return invalid(e, "IPv6 client DUID must be default or random.");
+    if (w->enabled && json_object_object_get_ex(body, "dns", &w->dns) && !json_ipv6_dns_valid(w->dns, e)) return false;
+    if (w->enabled && !strcmp(w->mode, "static") &&
+        (!ipv6_wan_literal(w->ipaddr) || !decimal(prefixlen, 128, &w->prefixlen) || !w->prefixlen ||
+         (*w->gateway && !ipv6_wan_literal(w->gateway))))
+        return invalid(e, "Static IPv6 WAN requires an address, prefix length and valid optional gateway.");
+    return true;
+}
+
+static bool ipv6_wan_options(struct uci_context *ctx, struct uci_section *s,
+                             const struct ipv6_wan_edit *w, const char *dns_key,
+                             bool keep_duid, struct api_error *e)
+{
+    if (!strcmp(w->mode, "static")) {
+        char address[INET6_ADDRSTRLEN + 5];
+        snprintf(address, sizeof(address), "%s/%u", w->ipaddr, (unsigned)w->prefixlen);
+        if (!set_option(ctx, s, "ip6addr", address, e) ||
+            !delete_option(ctx, s, "clientid", e)) return false;
+        if (*w->gateway ? !set_option(ctx, s, "ip6gw", w->gateway, e) : !delete_option(ctx, s, "ip6gw", e))
+            return false;
+    } else {
+        if (!delete_option(ctx, s, "ip6addr", e) || !delete_option(ctx, s, "ip6gw", e)) return false;
+        if (!strcmp(w->duid, "random")) {
+            if (!keep_duid || !*option(ctx, s, "clientid", "")) {
+                char random[33], duid[37];
+                if (!random_hex(random, 16)) return fail(e, 500, "random_failed", "Cannot create a random DHCPv6 DUID.");
+                snprintf(duid, sizeof(duid), "0004%s", random);
+                if (!set_option(ctx, s, "clientid", duid, e)) return false;
+            }
+        } else if (!delete_option(ctx, s, "clientid", e)) return false;
+    }
+    return !w->dns || replace_list(ctx, s, dns_key, w->dns, e);
+}
+
 static bool prepare_ipv6(struct uci_context *ctx, json_object *body,
                          struct changes *ch, struct api_error *e)
 {
-    static const char *const topkeys[] = { "wan", "lan", NULL };
-    static const char *const wankeys[] = {
-        "enabled", "interface", "mode", "prefix", "duid", "ipaddr", "prefixlen", "gateway", "dns", NULL
-    };
+    static const char *const topkeys[] = { "wan", "wan2", "lan", NULL };
     static const char *const lankeys[] = {
-        "enabled", "mode", "type", "interface", "prefix", "ra_bind", "dns", "ipaddr", NULL
+        "enabled", "mode", "type", "interface", "prefix", "ra_bind", "dns", "ipaddr", "uplink", NULL
     };
-    struct uci_package *network, *dhcp;
-    struct uci_section *wan, *wan6, *lan, *dhcp_lan;
+    struct uci_package *network, *dhcp, *firewall = NULL;
+    struct uci_section *wan, *wan6, *wan2v6, *lan, *dhcp_lan;
+    struct ipv6_wan_edit first = { .enabled = true, .mode = "dhcpv6" }, second = {0};
     const char *lan_ip, *lan_mask;
-    json_object *w, *l, *dns;
+    json_object *w, *w2 = NULL, *l, *dns;
     json_object *wan_enabled_value, *lan_enabled_value;
-    const char *interface, *mode, *prefix, *duid, *ipaddr, *prefixlen, *gateway;
+    const char *uplink, *relay_interface = NULL, *old_second_mode;
     const char *lan_mode, *lan_type, *lan_interface, *lan_prefix, *lan_ip6;
     const char *ra_bind;
-    bool wan_enabled, lan_enabled;
-    if (!object_keys(body, topkeys, e) || json_object_object_length(body) != 2 ||
+    bool lan_enabled, edit_second, bind_lan, relay_first, relay_second;
+    if (!object_keys(body, topkeys, e) ||
         !json_object_object_get_ex(body, "wan", &w) ||
         !json_object_object_get_ex(body, "lan", &l) ||
-        !object_keys(w, wankeys, e) || !object_keys(l, lankeys, e) ||
         !json_object_object_get_ex(w, "enabled", &wan_enabled_value) ||
+        !object_keys(l, lankeys, e) ||
         !json_object_object_get_ex(l, "enabled", &lan_enabled_value))
         return invalid(e, "IPv6 WAN and LAN objects are required.");
     if (!(network = load_package(ctx, "network", e)) ||
@@ -5268,103 +5697,116 @@ static bool prepare_ipv6(struct uci_context *ctx, json_object *body,
     snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", lan_ip);
     wan = named_section(ctx, network, "wan", "interface");
     wan6 = named_section(ctx, network, "wan6", "interface");
+    wan2v6 = named_section(ctx, network, "wan2v6", "interface");
     lan = named_section(ctx, network, "lan", "interface");
     dhcp_lan = named_section(ctx, dhcp, "lan", "dhcp");
     if (!wan || !wan6 || !lan || !dhcp_lan)
         return fail(e, 409, "unsupported_ipv6", "Existing wan, wan6, lan and dhcp.lan sections are required.");
-    if (!bool_field(w, "enabled", true, &wan_enabled, e) ||
+    edit_second = json_object_object_get_ex(body, "wan2", &w2);
+    second.enabled = wan2v6 && !option_bool(ctx, wan2v6, "disabled", true);
+    old_second_mode = ipv6_wan_mode(ctx, wan2v6, ipv6_relay_master_present(ctx, dhcp, "wan2v6"));
+    second.mode = old_second_mode;
+    if (!ipv6_wan_fields(ctx, w, NULL, "wan6", &first, e) ||
+        (edit_second && !ipv6_wan_fields(ctx, w2, wan2v6, "wan2v6", &second, e)) ||
         !bool_field(l, "enabled", true, &lan_enabled, e) ||
-        !string_field(w, "interface", "wan6", &interface, e) ||
-        !string_field(w, "mode", "dhcpv6", &mode, e) ||
-        !string_field(w, "prefix", "auto", &prefix, e) ||
-        !string_field(w, "duid", "default", &duid, e) ||
-        !string_field(w, "ipaddr", "", &ipaddr, e) ||
-        !string_field(w, "prefixlen", "", &prefixlen, e) ||
-        !string_field(w, "gateway", "", &gateway, e) ||
+        !string_field(l, "uplink", option(ctx, lan, "r3g_ipv6_uplink", "wan"), &uplink, e) ||
         !string_field(l, "mode", "both", &lan_mode, e) ||
         !string_field(l, "type", "auto", &lan_type, e) ||
         !string_field(l, "interface", "lan", &lan_interface, e) ||
         !string_field(l, "prefix", "auto", &lan_prefix, e) ||
         !string_field(l, "ipaddr", "", &lan_ip6, e) ||
         !string_field(l, "ra_bind", lan_interface, &ra_bind, e)) return false;
-    if (strcmp(interface, "wan6") || strcmp(lan_interface, "lan"))
-        return invalid(e, "Only the existing wan6 uplink and LAN interface are supported by this R3G v1 build.");
+    if (strcmp(lan_interface, "lan")) return invalid(e, "Only the existing LAN interface is supported.");
+    bool use_second = !strcmp(uplink, "wan2");
+    if (!use_second && strcmp(uplink, "wan")) return invalid(e, "Choose WAN1 or WAN2 for IPv6.");
+    if ((use_second || edit_second || second.enabled) && !*wan2_port(ctx, network))
+        return fail(e, 409, "wan2_ipv6_unavailable", "Enable and verify managed WAN2 before assigning IPv6 to it.");
+    if (use_second && lan_enabled && !second.enabled)
+        return invalid(e, "LAN on WAN2 requires an enabled WAN2 IPv6 uplink.");
+    relay_first = first.enabled && !strcmp(first.mode, "relay");
+    relay_second = second.enabled && !strcmp(second.mode, "relay");
+    if (relay_first && relay_second) return invalid(e, "Only one IPv6 WAN relay may be enabled.");
+    if (use_second ? relay_first : relay_second)
+        return invalid(e, "An enabled IPv6 relay must use the uplink selected for LAN.");
     if (*ra_bind && (!v_identifier(ra_bind) || strcmp(ra_bind, lan_interface)))
         return invalid(e, "RA advertisements can only bind to the same LAN interface as this DHCPv6 configuration.");
-    if (wan_enabled && strcmp(mode, "dhcpv6") && strcmp(mode, "static") && strcmp(mode, "relay"))
-        return invalid(e, "IPv6 WAN access must be dhcpv6, relay or static.");
     if (lan_enabled && strcmp(lan_mode, "stateful") && strcmp(lan_mode, "stateless") && strcmp(lan_mode, "both"))
         return invalid(e, "LAN DHCPv6 mode must be stateful, stateless or both.");
     if (lan_enabled && strcmp(lan_type, "auto") && strcmp(lan_type, "static") && strcmp(lan_type, "relay"))
         return invalid(e, "LAN IPv6 configuration type must be auto, static or relay.");
-    if (lan_enabled && wan_enabled && ((!strcmp(mode, "relay") && strcmp(lan_type, "relay")) ||
-        (strcmp(mode, "relay") && !strcmp(lan_type, "relay"))))
-        return invalid(e, "WAN relay mode and LAN relay type must be selected together.");
-    if (lan_enabled && !strcmp(lan_type, "relay") && (!wan_enabled || strcmp(mode, "relay")))
-        return invalid(e, "LAN relay requires an enabled WAN relay master.");
-    if (lan_enabled && !strcmp(lan_type, "relay") && !*ra_bind)
-        return invalid(e, "IPv6 relay mode requires RA relay to be bound to LAN.");
-    if (wan_enabled && strcmp(prefix, "auto") && strcmp(prefix, "60") && strcmp(prefix, "62") && strcmp(prefix, "64"))
-        return invalid(e, "Requested IPv6 prefix length must be automatic, 60, 62 or 64.");
-    if (wan_enabled && strcmp(duid, "default") && strcmp(duid, "random"))
-        return invalid(e, "IPv6 client DUID must be default or random.");
+    if (lan_enabled) {
+        bool lan_relay = !strcmp(lan_type, "relay");
+        if (lan_relay != (use_second ? relay_second : relay_first))
+            return invalid(e, "LAN relay requires relay mode on the selected enabled IPv6 uplink.");
+        if (lan_relay) {
+            if (!*ra_bind) return invalid(e, "IPv6 relay mode requires RA relay to be bound to LAN.");
+            relay_interface = use_second ? "wan2v6" : "wan6";
+        }
+    }
     if (lan_enabled && strcmp(lan_prefix, "auto") && strcmp(lan_prefix, "60") &&
         strcmp(lan_prefix, "62") && strcmp(lan_prefix, "64"))
         return invalid(e, "LAN IPv6 prefix length must be automatic, 60, 62 or 64.");
-    if (wan_enabled && json_object_object_get_ex(w, "dns", &dns) && !json_ipv6_dns_valid(dns, e)) return false;
     if (lan_enabled && json_object_object_get_ex(l, "dns", &dns) && !json_ipv6_dns_valid(dns, e)) return false;
-    if (wan_enabled && !strcmp(mode, "static")) {
-        uint64_t bits;
-        if (!ipv6_unicast(ipaddr) || !decimal(prefixlen, 128, &bits) || !bits ||
-            (*gateway && !ipv6_unicast(gateway)))
-            return invalid(e, "Static IPv6 WAN requires an address, prefix length and valid optional gateway.");
-    }
     if (lan_enabled && !strcmp(lan_type, "static") &&
         (!ipv6_unicast(lan_ip6) || (strcmp(lan_prefix, "60") && strcmp(lan_prefix, "62") &&
                              strcmp(lan_prefix, "64"))))
         return invalid(e, "Static LAN IPv6 requires a valid unicast address and prefix length 60, 62 or 64.");
-    if (lan_enabled && !strcmp(lan_type, "auto") && *lan_ip6)
-        return invalid(e, "Automatic LAN IPv6 mode must not include a static address.");
-    if (wan_enabled && !strcmp(duid, "random")) {
-        char random[33];
-        if (!random_hex(random, 16)) return fail(e, 500, "random_failed", "Cannot create a random DHCPv6 DUID.");
-        snprintf(ch->generated_duid, sizeof(ch->generated_duid), "0004%s", random);
+    if (lan_enabled && strcmp(lan_type, "static") && *lan_ip6)
+        return invalid(e, "Automatic or relay LAN IPv6 mode must not include a static address.");
+    if (!ipv6_relay_master(ctx, dhcp, relay_interface, e)) return false;
+    if (edit_second && (second.enabled || wan2v6 || strcmp(second.mode, "dhcpv6") || strcmp(second.prefix, "auto"))) {
+        bool mode_changed = strcmp(second.mode, old_second_mode) != 0;
+        firewall = load_package(ctx, "firewall", e);
+        if (!firewall || !w2_ipv6_prepare(ctx, network, firewall, second.enabled, second.mode, second.prefix, e))
+            return false;
+        wan2v6 = named_section(ctx, network, "wan2v6", "interface");
+        if (!wan2v6) return fail(e, 500, "uci_set_failed", "Cannot find the prepared WAN2 IPv6 interface.");
+        /* Neither DHCPv6 peer DNS nor the manually entered WAN2 DNS may
+         * contribute to the shared router resolver. */
+        if (second.enabled) {
+            if (!ipv6_wan_options(ctx, wan2v6, &second, "r3g_dns", true, e)) return false;
+        } else if (mode_changed &&
+                   (!delete_option(ctx, wan2v6, "ip6addr", e) || !delete_option(ctx, wan2v6, "ip6gw", e) ||
+                    (!strcmp(second.mode, "static") && !delete_option(ctx, wan2v6, "clientid", e)))) return false;
     }
-    if (wan_enabled) {
+    bind_lan = edit_second || second.enabled || json_object_object_get_ex(l, "uplink", &dns) ||
+               uci_lookup_option(ctx, lan, "r3g_ipv6_uplink");
+    if (bind_lan) {
+        if (!set_option(ctx, lan, "r3g_ipv6_uplink", uplink, e) ||
+            !delete_option(ctx, lan, "ip6class", e) ||
+            (!strcmp(lan_type, "auto") &&
+             !add_list(ctx, lan, "ip6class", use_second ? "wan2v6" : "wan6", e))) return false;
+    }
+    if (first.enabled) {
+        bool dynamic = strcmp(first.mode, "static") != 0;
         if (!set_option(ctx, wan6, "disabled", "0", e) ||
             !wan6_sync(ctx, network, wan, option(ctx, wan, "proto", "dhcp"),
                        option(ctx, wan, "device", ""), true, e) ||
-            !delete_option(ctx, wan6, "r3g_ipv6_saved_mode", e)) return false;
-        if (!strcmp(mode, "dhcpv6") || !strcmp(mode, "relay")) {
-            if (!set_option(ctx, wan6, "proto", "dhcpv6", e) ||
-                !set_option(ctx, wan6, "reqprefix", !strcmp(mode, "relay") ? "no" : prefix, e) ||
-                !delete_option(ctx, wan6, "ip6addr", e) ||
-                !delete_option(ctx, wan6, "ip6gw", e)) return false;
-            if (!strcmp(duid, "random")) {
-                if (!set_option(ctx, wan6, "clientid", ch->generated_duid, e)) return false;
-            } else if (!delete_option(ctx, wan6, "clientid", e)) return false;
-        } else {
-            char value[INET6_ADDRSTRLEN + 6];
-            snprintf(value, sizeof(value), "%s/%s", ipaddr, prefixlen);
-            if (!set_option(ctx, wan6, "proto", "static", e) ||
-                !set_option(ctx, wan6, "ip6addr", value, e) ||
-                !set_option(ctx, wan6, "reqprefix", "no", e)) return false;
-            if (*gateway) {
-                if (!set_option(ctx, wan6, "ip6gw", gateway, e)) return false;
-            } else if (!delete_option(ctx, wan6, "ip6gw", e)) return false;
-            if (!delete_option(ctx, wan6, "clientid", e)) return false;
-        }
-        if (json_object_object_get_ex(w, "dns", &dns) && !replace_list(ctx, wan6, "dns", dns, e))
-            return false;
+            (!strcmp(first.mode, "relay") ? !set_option(ctx, wan6, "r3g_ipv6_saved_mode", "relay", e) :
+                                           !delete_option(ctx, wan6, "r3g_ipv6_saved_mode", e)) ||
+            !set_option(ctx, wan6, "proto", dynamic ? "dhcpv6" : "static", e) ||
+            !set_option(ctx, wan6, "reqprefix", !strcmp(first.mode, "dhcpv6") ? first.prefix : "no", e) ||
+            !ipv6_wan_options(ctx, wan6, &first, "dns", false, e)) return false;
     } else {
         if (!set_option(ctx, wan6, "disabled", "1", e) ||
             !set_option(ctx, wan, "ipv6", "0", e) ||
-            !set_option(ctx, wan6, "r3g_ipv6_saved_mode", mode, e)) return false;
+            !set_option(ctx, wan6, "r3g_ipv6_saved_mode", first.mode, e)) return false;
     }
     if (lan_enabled) {
+        if (!strcmp(option(ctx, lan, "r3g_ipv6_lan_disabled", ""), "1") &&
+            !has_key(l, "dns") && strcmp(lan_type, "relay")) {
+            json_object *saved_dns = json_object_new_array();
+            if (!saved_dns) return fail(e, 500, "out_of_memory", "Cannot restore LAN IPv6 DNS.");
+            option_array(ctx, dhcp_lan, "r3g_ipv6_saved_dns", saved_dns);
+            bool restored = json_ipv6_dns_valid(saved_dns, e) && replace_list(ctx, dhcp_lan, "dns", saved_dns, e);
+            json_object_put(saved_dns);
+            if (!restored) return false;
+        }
         if (!set_option(ctx, lan, "ipv6", "auto", e) ||
             !delete_option(ctx, lan, "r3g_ipv6_lan_disabled", e)) return false;
-        if (!strcmp(lan_type, "auto")) {
+        /* netifd needs ip6assign in addition to ip6class for managed
+         * automatic assignment. Relay takes its prefix from upstream RA. */
+        if (!strcmp(lan_type, "auto") || (!bind_lan && !strcmp(lan_type, "relay"))) {
             const char *existing = option(ctx, lan, "ip6assign", "");
             uint64_t previous;
             char default_assignment[4] = "64";
@@ -5401,7 +5843,7 @@ static bool prepare_ipv6(struct uci_context *ctx, json_object *body,
         {
             static const char *const saved[] = {
                 "r3g_ipv6_saved_dhcpv6", "r3g_ipv6_saved_ra", "r3g_ipv6_saved_ndp",
-                "r3g_ipv6_saved_ra_slaac", "r3g_ipv6_saved_ra_flags", NULL
+                "r3g_ipv6_saved_ra_slaac", "r3g_ipv6_saved_ra_flags", "r3g_ipv6_saved_dns", NULL
             };
             for (size_t i = 0; saved[i]; i++)
                 if (!delete_option(ctx, dhcp_lan, saved[i], e)) return false;
@@ -5425,51 +5867,49 @@ static bool prepare_ipv6(struct uci_context *ctx, json_object *body,
             !set_option(ctx, dhcp_lan, "ndp", "disabled", e) ||
             !delete_option(ctx, dhcp_lan, "dns", e)) return false;
     }
-    if (!ipv6_relay_master(ctx, dhcp, wan_enabled && !strcmp(mode, "relay"), e)) return false;
+    if (firewall) ch->packages[ch->count++] = firewall;
     ch->packages[ch->count++] = network;
     ch->packages[ch->count++] = dhcp;
     return true;
 }
 
-static bool switch_ports_replace(struct uci_context *ctx, struct uci_section *s,
-                                 const char *remove, struct api_error *e)
+/* Pinned swconfig's swlib_map_settings ignores UCI lists. Recognize the
+ * previous UI's list form for migration only. Never turn arbitrary list
+ * entries into active hardware memberships when saving another VLAN. */
+static bool switch_port_collect(const char *word, size_t length, unsigned *seen)
+{
+    unsigned bit;
+    if (length == 2 && !memcmp(word, "6t", 2)) bit = 1U << 6;
+    else if (length == 1 && *word >= '1' && *word <= '3') bit = 1U << (*word - '0');
+    else return false;
+    if (*seen & bit) return false;
+    *seen |= bit;
+    return true;
+}
+
+static bool switch_ports_supported(struct uci_context *ctx, struct uci_section *s)
 {
     struct uci_option *o = uci_lookup_option(ctx, s, "ports");
-    char entries[32][32];
-    size_t count = 0;
-    if (o) {
-        if (o->type == UCI_TYPE_STRING) {
-            const char *p = o->v.string;
-            while (*p) {
-                const char *start;
-                size_t n;
-                while (isspace((unsigned char)*p)) p++;
-                start = p;
-                while (*p && !isspace((unsigned char)*p)) p++;
-                n = (size_t)(p - start);
-                if (!n) continue;
-                if (n >= sizeof(entries[0]) || count == 32)
-                    return fail(e, 409, "unsupported_vlan", "A switch VLAN port list is outside the supported size.");
-                memcpy(entries[count], start, n); entries[count++][n] = 0;
-            }
-        } else {
-            struct uci_element *el;
-            uci_foreach_element(&o->v.list, el) {
-                if (strlen(el->name) >= sizeof(entries[0]) || count == 32)
-                    return fail(e, 409, "unsupported_vlan", "A switch VLAN port list is outside the supported size.");
-                snprintf(entries[count++], sizeof(entries[0]), "%s", el->name);
-            }
+    const char *vlan = option(ctx, s, "vlan", "");
+    unsigned seen = 0;
+    /* swconfig parses vlan in base 0; our VLAN IDs are decimal. */
+    if (!o || *vlan == '0' || (uci_lookup_option(ctx, s, "vid") &&
+                               strcmp(option(ctx, s, "vid", ""), vlan))) return false;
+    if (o->type == UCI_TYPE_STRING) {
+        const char *p = o->v.string;
+        while (*p) {
+            p += strspn(p, " \t\r\n");
+            if (!*p) break;
+            size_t n = strcspn(p, " \t\r\n");
+            if (!switch_port_collect(p, n, &seen)) return false;
+            p += n;
         }
+    } else if (o->type == UCI_TYPE_LIST) {
+        struct uci_element *el;
+        uci_foreach_element(&o->v.list, el)
+            if (!switch_port_collect(el->name, strlen(el->name), &seen)) return false;
     }
-    if (!delete_option(ctx, s, "ports", e)) return false;
-    for (size_t i = 0; i < count; i++) {
-        size_t n = strlen(remove);
-        bool same = !strcmp(entries[i], remove) ||
-            (strlen(entries[i]) == n + 1 && !strncmp(entries[i], remove, n) &&
-             (entries[i][n] == 't' || entries[i][n] == '*'));
-        if (!same && !add_list(ctx, s, "ports", entries[i], e)) return false;
-    }
-    return true;
+    return (seen & (1U << 6)) != 0;
 }
 
 static bool device_ports_replace(struct uci_context *ctx, struct uci_section *device,
@@ -5641,8 +6081,7 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
     } entries[3];
     struct uci_package *network, *http, *firewall, *dhcp;
     struct uci_section *iface, *lan_bridge, *current_lan_vlan;
-    struct uci_section *vlan_sections[3] = { NULL, NULL, NULL };
-    struct uci_element *el, *tmp;
+    struct uci_element *el;
     json_object *array;
     const char *old_lan_ip, *old_lan_mask;
     size_t count;
@@ -5657,6 +6096,8 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
         return invalid(e, "Supply exactly the three R3G v1 ports: lan1, lan2 and wan.");
     if (!(network = load_package(ctx, "network", e)) ||
         !lan_address(ctx, network, &old_lan_ip, &old_lan_mask, e)) return false;
+    if (uci_lookup_section(ctx, network, "wan2") || uci_lookup_section(ctx, network, "r3g_wan2_vlan"))
+        return fail(e, 409, "wan2_in_use", "Disable WAN2 before editing switch VLANs.");
     /* The VLAN writes below can replace the UCI options backing these pointers. */
     snprintf(original_lan_ip, sizeof(original_lan_ip), "%s", old_lan_ip);
     snprintf(original_lan_mask, sizeof(original_lan_mask), "%s", old_lan_mask);
@@ -5710,6 +6151,19 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
     } else if (separate_lan2 && !v_lan_pair(entries[1].ip, entries[1].mask)) {
         return invalid(e, "A separate enabled LAN2 VLAN requires its own IPv4 address and subnet mask.");
     }
+    if (!lan_arp_valid(ctx, network, "r3g_lan2", separate_lan2 ? entries[1].ip : NULL,
+                       entries[1].mask, e)) return false;
+    if (entries[2].enabled) {
+        struct uci_section *wan = named_section(ctx, network, "wan", "interface");
+        const char *gateway = option(ctx, wan, "gateway", "");
+        if (!*entries[2].ip && !strcmp(option(ctx, wan, "proto", ""), "static")) {
+            const char *ip = option(ctx, wan, "ipaddr", ""), *mask = option(ctx, wan, "netmask", "");
+            if (!v_lan_pair(ip, mask) || ipv4_subnets_overlap(ip, mask, entries[0].ip, entries[0].mask) ||
+                (separate_lan2 && ipv4_subnets_overlap(ip, mask, entries[1].ip, entries[1].mask)))
+                return invalid(e, "Check the retained static WAN address for overlap with the LAN VLANs.");
+        } else if (*entries[2].ip && *gateway && !host_ip_valid(gateway, entries[2].ip, entries[2].mask))
+            return invalid(e, "Update the static WAN address and gateway together in Network settings first.");
+    }
     for (size_t i = 0; i < 3; i++) {
         for (size_t j = 0; j < i; j++) {
             if (entries[i].enabled && entries[j].enabled && entries[i].vid == entries[j].vid &&
@@ -5724,25 +6178,28 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
             }
         }
     }
+    uci_foreach_element(&network->sections, el) {
+        struct uci_section *s = uci_to_section(el);
+        if (!strcmp(s->type, "switch_vlan") && !strcmp(option(ctx, s, "device", ""), "switch0") &&
+            !switch_ports_supported(ctx, s))
+            return fail(e, 409, "unsupported_vlan", "A switch VLAN has unsupported port membership or a conflicting VID.");
+    }
     if (!(dhcp = load_package(ctx, "dhcp", e)) ||
         !(firewall = load_package(ctx, "firewall", e)) ||
         !vlan_dhcp_binding_safe(ctx, network, dhcp, separate_lan2,
                                 entries[1].ip, entries[1].mask, e) ||
         !vlan_firewall_binding(ctx, firewall, separate_lan2, e)) return false;
-    /* Remove all three untagged ports from their old shared VLANs before
-     * assigning one tagged CPU uplink plus one physical access port each. */
-    uci_foreach_element_safe(&network->sections, tmp, el) {
+    /* All old members were verified above. Retain the tagged CPU on old
+     * VLANs and rebuild each selected VLAN as one scalar, including shared LAN. */
+    uci_foreach_element(&network->sections, el) {
         struct uci_section *s = uci_to_section(el);
         if (strcmp(s->type, "switch_vlan") || strcmp(option(ctx, s, "device", ""), "switch0"))
             continue;
-        for (size_t i = 0; i < 3; i++)
-            if (!switch_ports_replace(ctx, s, physical_switch_port(i), e)) return false;
-        if (!uci_lookup_option(ctx, s, "ports") &&
-            !delete_section(ctx, s, e)) return false;
+        if (!set_option(ctx, s, "ports", "6t", e)) return false;
     }
     for (size_t i = 0; i < 3; i++) {
         struct uci_section *vlan = NULL;
-        char value[16], device[32], interface_name[32];
+        char value[16], device[32], interface_name[32], members[16];
         snprintf(interface_name, sizeof(interface_name),
                  "%s", i == 0 ? "lan" : i == 1 ? "r3g_lan2" : "wan");
         if (!entries[i].enabled) {
@@ -5751,9 +6208,6 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
             continue;
         }
         if (i == 1 && shared_lan2) {
-            if (!vlan_sections[0] ||
-                !add_list(ctx, vlan_sections[0], "ports", physical_switch_port(i), e))
-                return false;
             iface = named_section(ctx, network, interface_name, "interface");
             if (iface && !set_option(ctx, iface, "disabled", "1", e)) return false;
             continue;
@@ -5769,35 +6223,14 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
         }
         if (!vlan && uci_add_section(ctx, network, "switch_vlan", &vlan) != UCI_OK)
             return fail(e, 500, "uci_set_failed", "Cannot create a switch VLAN.");
-        if (vlan) {
-            struct uci_option *ports = uci_lookup_option(ctx, vlan, "ports");
-            struct uci_element *entry;
-            if (ports && ports->type == UCI_TYPE_STRING) {
-                const char *raw = ports->v.string;
-                while (*raw) {
-                    const char *start;
-                    size_t length;
-                    while (isspace((unsigned char)*raw)) raw++;
-                    start = raw;
-                    while (*raw && !isspace((unsigned char)*raw)) raw++;
-                    length = (size_t)(raw - start);
-                    if (length && !(length == 2 && !strncmp(start, "6t", 2)))
-                        return invalid(e, "Requested VLAN ID is still used by an unmanaged switch port.");
-                }
-            } else if (ports) {
-                uci_foreach_element(&ports->v.list, entry)
-                    if (strcmp(entry->name, "6t"))
-                        return invalid(e, "Requested VLAN ID is still used by an unmanaged switch port.");
-            }
-        }
         snprintf(value, sizeof(value), "%lld", (long long)entries[i].vid);
         snprintf(device, sizeof(device), "eth0.%lld", (long long)entries[i].vid);
+        if (i == 0 && shared_lan2)
+            snprintf(members, sizeof(members), "6t %s %s", physical_switch_port(0), physical_switch_port(1));
+        else snprintf(members, sizeof(members), "6t %s", physical_switch_port(i));
         if (!set_option(ctx, vlan, "device", "switch0", e) ||
             !set_option(ctx, vlan, "vlan", value, e) ||
-            !delete_option(ctx, vlan, "ports", e) ||
-            !add_list(ctx, vlan, "ports", "6t", e) ||
-            !add_list(ctx, vlan, "ports", physical_switch_port(i), e)) return false;
-        vlan_sections[i] = vlan;
+            !set_option(ctx, vlan, "ports", members, e)) return false;
         iface = named_section(ctx, network, interface_name, "interface");
         if (!iface) {
             struct uci_ptr rename;
@@ -5849,7 +6282,7 @@ static bool prepare_vlan(struct uci_context *ctx, json_object *body,
             return invalid(e, "The lan1 VLAN must remain enabled as the management LAN.");
         if (strcmp(original_lan_ip, entries[0].ip) || strcmp(original_lan_mask, entries[0].mask)) {
             if (!check_lan_pool(ctx, entries[0].ip, entries[0].mask,
-                                original_lan_ip, original_lan_mask, e))
+                                original_lan_ip, original_lan_mask, NULL, ch, e))
                 return false;
             lan_changed = true;
         } else lan_changed = false;
@@ -6452,6 +6885,7 @@ static bool route_mask_equal(const char *family, const char *first, const char *
 }
 
 struct route_vlan_state {
+    bool wan2;
     bool wan;
     bool lan1;
     bool lan2;
@@ -6508,20 +6942,24 @@ static bool route_vlan_state_get(struct uci_context *ctx, struct uci_package *ne
         return fail(e, 409, "unsupported_vlan",
                     "The configured R3G v1 VLAN ports are incomplete or invalid.");
     state->wan = enabled[0];
-    state->lan1 = enabled[1];
-    state->lan2 = enabled[2] && vids[1] != vids[2];
+    const char *uplink = wan2_port(ctx, network);
+    state->wan2 = *uplink != 0;
+    /* lan1 here denotes the management bridge, even if only LAN2 remains. */
+    state->lan1 = enabled[!strcmp(uplink, "lan1") ? 2 : 1];
+    state->lan2 = !state->wan2 && enabled[2] && vids[1] != vids[2];
     return true;
 }
 
 static bool route_interface_active(struct uci_context *ctx, struct uci_package *network,
-                                   const char *wanted, const struct route_vlan_state *state,
+                                   const char *family, const char *wanted, const struct route_vlan_state *state,
                                    struct api_error *e)
 {
     (void)ctx;
     (void)network;
-    if (!state || !wanted)
+    if (!state || !family || !wanted)
         return fail(e, 409, "unsupported_vlan", "The configured route interface cannot be verified.");
     if (!strcmp(wanted, "wan")) return state->wan;
+    if (!strcmp(wanted, "wan2")) return state->wan2 && !strcmp(family, "ipv4");
     if (!strcmp(wanted, "lan")) return state->lan1;
     if (!strcmp(wanted, "r3g_lan2")) return state->lan2;
     return false;
@@ -6554,45 +6992,31 @@ static bool firewall_zones_for_binding(struct uci_context *ctx, struct uci_packa
 }
 
 static bool firewall_zones_for_servers(struct uci_context *ctx, struct uci_package *firewall,
-                                       struct uci_package *dhcp, json_object *servers,
+                                       struct uci_package *dhcp, struct uci_package *network,
                                        char names[MAX_DHCP_SERVERS][64],
                                        size_t *zone_count, struct api_error *e)
 {
     struct uci_element *el;
     *zone_count = 0;
-    if (servers) {
-        for (size_t i = 0; i < json_object_array_length(servers); i++) {
-            json_object *server = json_object_array_get_idx(servers, i);
-            if (!firewall_zones_for_binding(ctx, firewall, jstr(server, "interface"),
-                                            names, zone_count, e))
-                return fail(e, 409, "blacklist_zone_missing",
-                            "A DHCP server interface must belong to a firewall zone before its MAC blacklist can be enforced.");
+    /* An ignored IPv4 pool may still serve DHCPv6. Only a disabled LAN2
+     * interface can retain an ignored pool after losing its VLAN zone. */
+    uci_foreach_element(&dhcp->sections, el) {
+        struct uci_section *pool = uci_to_section(el);
+        if (strcmp(pool->type, "dhcp") ||
+            (strcmp(pool->e.name, "lan") && strcmp(option(ctx, pool, "r3g_managed", ""), "1"))) continue;
+        const char *binding = option(ctx, pool, "interface", "");
+        if (!strcmp(binding, "r3g_lan2") && option_bool(ctx, pool, "ignore", false)) {
+            struct uci_section *iface = named_section(ctx, network, binding, "interface");
+            if (iface && option_bool(ctx, iface, "disabled", false)) continue;
         }
-    } else {
-        /* A blacklist-only POST does not carry the DHCP server list. Resolve
-         * all currently active managed pools, including an independent LAN2,
-         * rather than silently dropping an existing enforcement zone. */
-        if (!dhcp)
+        if ((strcmp(binding, "lan") && strcmp(binding, "r3g_lan2")) ||
+            !firewall_zones_for_binding(ctx, firewall, binding, names, zone_count, e))
             return fail(e, 409, "blacklist_zone_missing",
-                        "The DHCP configuration cannot be read to preserve blacklist enforcement.");
-        uci_foreach_element(&dhcp->sections, el) {
-            struct uci_section *pool = uci_to_section(el);
-            const char *binding;
-            if (strcmp(pool->type, "dhcp") || option_bool(ctx, pool, "ignore", false))
-                continue;
-            binding = option(ctx, pool, "interface", "");
-            if (strcmp(binding, "lan") && strcmp(binding, "r3g_lan2") &&
-                strcmp(binding, "lan2") && strcmp(pool->e.name, "lan") &&
-                strcmp(option(ctx, pool, "r3g_managed", ""), "1"))
-                continue;
-            if (!firewall_zones_for_binding(ctx, firewall, binding, names, zone_count, e))
-                return fail(e, 409, "blacklist_zone_missing",
-                            "An active DHCP server interface must belong to a firewall zone before its MAC blacklist can be enforced.");
-        }
+                        "A managed DHCP server must belong to a LAN firewall zone for blacklist enforcement.");
     }
     if (!*zone_count)
         return fail(e, 409, "blacklist_zone_missing",
-                    "No active DHCP server firewall zone is available for blacklist enforcement.");
+                    "No managed DHCP server firewall zone is available for blacklist enforcement.");
     return true;
 }
 
@@ -6688,6 +7112,29 @@ static bool dhcp_options_safe(struct uci_context *ctx, struct uci_section *s,
     }
     uci_foreach_element(&o->v.list, el)
         if (!dhcp_option_value_safe(el->name, old1, old3, old6, update_dns, &seen_dns)) return false;
+    return true;
+}
+
+static bool sync_lan_options(struct uci_context *ctx, struct uci_package *dhcp,
+                             struct uci_section *lan, const char *mask,
+                             const char *gateway, struct changes *ch, struct api_error *e)
+{
+    const char *old_mask = option(ctx, lan, "r3g_netmask", "");
+    const char *old_gateway = option(ctx, lan, "r3g_gateway", "");
+    char old1[20] = "", old3[20] = "", next1[20], next3[20];
+    if (*old_mask) snprintf(old1, sizeof(old1), "1,%s", old_mask);
+    if (*old_gateway) snprintf(old3, sizeof(old3), "3,%s", old_gateway);
+    if (!dhcp_options_safe(ctx, lan, old1, old3, NULL, false) ||
+        ((*old_mask || *old_gateway) && (!v_netmask(old_mask) || !v_ipv4(old_gateway) ||
+         !option_bool(ctx, lan, "r3g_managed", false))))
+        return fail(e, 409, "unsupported_dhcp_options", "Check the existing DHCP mask and gateway before moving LAN.");
+    if (!*old_mask || (!strcmp(mask, old_mask) && !strcmp(gateway, old_gateway))) return true;
+    snprintf(next1, sizeof(next1), "1,%s", mask);
+    snprintf(next3, sizeof(next3), "3,%s", gateway);
+    if (!replace_exact_option(ctx, lan, "dhcp_option", old1, old3, next1, next3, e) ||
+        !set_option(ctx, lan, "r3g_netmask", mask, e) ||
+        (strcmp(gateway, old_gateway) && !set_option(ctx, lan, "r3g_gateway", gateway, e))) return false;
+    ch->packages[ch->count++] = dhcp;
     return true;
 }
 
@@ -6957,9 +7404,16 @@ static bool dhcp_host_mask_shared(struct uci_context *ctx,
                                   struct api_error *e)
 {
     struct uci_element *el;
+    char negated[66];
+    snprintf(negated, sizeof(negated), "!%s", tag_id);
     uci_foreach_element(&dhcp->sections, el) {
         struct uci_section *other = uci_to_section(el);
         size_t matches;
+        if (!strcmp(option(ctx, other, "networkid", ""), tag_id) ||
+            list_has(ctx, other, "match_tag", tag_id) || list_has(ctx, other, "match_tag", negated) ||
+            (other != host && !strcmp(option(ctx, other, "r3g_mask_tag", ""), tag_id)) ||
+            !strcmp(option(ctx, other, "r3g_dns_tag", ""), tag_id))
+            return fail(e, 409, "dhcp_host_mask_conflict", "Another setting references this static lease mask tag.");
         if (other == host || strcmp(other->type, "host")) continue;
         if (!dhcp_host_tag_references(ctx, other, tag_id, &matches, e)) return false;
         if (matches)
@@ -6969,17 +7423,9 @@ static bool dhcp_host_mask_shared(struct uci_context *ctx,
     return true;
 }
 
-static bool dhcp_mask_tag_owned_safe(struct uci_context *ctx,
-                                     struct uci_package *dhcp,
-                                     struct uci_section *tag,
-                                     struct api_error *e)
+static bool dhcp_mask_tag_options_safe(struct uci_section *tag, struct api_error *e)
 {
     struct uci_element *el;
-    struct uci_section *host;
-    const char *host_id = option(ctx, tag, "r3g_host", "");
-    struct uci_option *marker;
-    char value[INET_ADDRSTRLEN];
-    size_t references;
     uci_foreach_element(&tag->options, el) {
         if (strcmp(el->name, "r3g_lease_mask") &&
             strcmp(el->name, "r3g_host") && strcmp(el->name, "force") &&
@@ -6987,6 +7433,20 @@ static bool dhcp_mask_tag_owned_safe(struct uci_context *ctx,
             return fail(e, 409, "unsupported_dhcp_host_mask",
                         "A managed static lease mask tag contains an unknown option.");
     }
+    return true;
+}
+
+static bool dhcp_mask_tag_owned_safe(struct uci_context *ctx,
+                                     struct uci_package *dhcp,
+                                     struct uci_section *tag,
+                                     struct api_error *e)
+{
+    struct uci_section *host;
+    const char *host_id = option(ctx, tag, "r3g_host", "");
+    struct uci_option *marker;
+    char value[INET_ADDRSTRLEN];
+    size_t references;
+    if (!dhcp_mask_tag_options_safe(tag, e)) return false;
     host = named_section(ctx, dhcp, host_id, "host");
     marker = host ? uci_lookup_option(ctx, host, "r3g_mask_tag") : NULL;
     if (!host || !marker || marker->type != UCI_TYPE_STRING ||
@@ -7019,7 +7479,7 @@ static bool dhcp_host_mask_get(struct uci_context *ctx, struct uci_package *dhcp
     if (!*tag_id)
         return dhcp_host_mask_external_safe(ctx, dhcp, host, "", e);
     tag = lease_mask_tag(ctx, dhcp, host, &tag_id, e);
-    if (!tag) return false;
+    if (!tag || !dhcp_mask_tag_options_safe(tag, e)) return false;
     if (!dhcp_host_tag_references(ctx, host, tag_id, &references, e) || references != 1)
         return fail(e, 409, "unsupported_dhcp_host_mask",
                     "A static lease subnet mask tag is not referenced exactly once by its host.");
@@ -7372,7 +7832,7 @@ static bool lease_dns_set(struct uci_context *ctx, struct uci_package *dhcp,
 
 static bool mac_array_validate(json_object *array, struct api_error *e)
 {
-    static const char *const mac_keys[] = { "mac", "disabled", NULL };
+    static const char *const mac_keys[] = { "mac", "disabled", "time_group", NULL };
     if (!array || !json_object_is_type(array, json_type_array) ||
         json_object_array_length(array) > MAX_LEASES)
         return invalid(e, "Each DHCP blacklist supports at most 64 MAC addresses.");
@@ -7386,12 +7846,36 @@ static bool mac_array_validate(json_object *array, struct api_error *e)
             !string_field(item, "mac", "", &mac, e) ||
             !bool_field(item, "disabled", false, &disabled, e) || !v_mac(mac))
             return invalid(e, "DHCP blacklist entries require a valid unicast MAC address.");
-        for (size_t j = 0; j < i; j++) {
-            const char *prior = jstr(json_object_array_get_idx(array, j), "mac");
-            if (!strcasecmp(mac, prior)) return invalid(e, "Duplicate MAC addresses are not allowed in a DHCP blacklist.");
-        }
+        if (!time_group_ref_valid(item, e)) return false;
+        for (size_t j = 0; j < i; j++)
+            if (!strcasecmp(mac, jstr(json_object_array_get_idx(array, j), "mac")))
+                return invalid(e, "Duplicate MAC addresses are not allowed in a DHCP blacklist.");
     }
     return true;
+}
+
+/* Older clients can toggle an existing MAC without knowing its time group.
+ * Resolve omissions before regenerating the zone copies, since the set of
+ * zones and the section IDs can change in the same request. */
+static bool blacklist_inherit_time_groups(struct uci_context *ctx, struct uci_package *firewall,
+                                          json_object *array, const char *kind, struct api_error *e)
+{
+    json_object *saved = json_object_new_array();
+    bool ok;
+    if (!saved) return fail(e, 500, "out_of_memory", "Cannot allocate DHCP blacklist entries.");
+    ok = read_blacklist_kind(ctx, firewall, kind, saved, false, e);
+    for (size_t i = 0; ok && i < json_object_array_length(array); i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        json_object *prior;
+        const char *time_group;
+        if (has_key(item, "time_group")) continue;
+        prior = blacklist_find(saved, jstr(item, "mac"));
+        time_group = jstr(prior, "time_group");
+        if (*time_group)
+            ok = blacklist_add_time_group(item, time_group, e) && time_group_ref_valid(item, e);
+    }
+    json_object_put(saved);
+    return ok;
 }
 
 #define DHCP_BLACKLIST_ID_SIZE 32
@@ -7420,6 +7904,7 @@ static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *f
     for (size_t i = 0; i < json_object_array_length(array); i++) {
         json_object *item = json_object_array_get_idx(array, i);
         const char *mac = jstr(item, "mac");
+        const char *time_group = jstr(item, "time_group");
         bool disabled = json_object_get_boolean(json_object_object_get(item, "disabled"));
         for (unsigned int zi = 0; zi < zone_count; zi++) {
             char id[DHCP_BLACKLIST_ID_SIZE];
@@ -7477,6 +7962,8 @@ static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *f
                 !set_option(ctx, rule, "dest_port", port, e) ||
                 !set_option(ctx, rule, "target", "REJECT", e) ||
                 !set_option(ctx, rule, "enabled", disabled ? "0" : "1", e) ||
+                !(*time_group ? set_option(ctx, rule, "r3g_time_group", time_group, e) :
+                                delete_option(ctx, rule, "r3g_time_group", e)) ||
                 !delete_option(ctx, rule, "src_mac", e) ||
                 !add_list(ctx, rule, "src_mac", mac, e))
                 return false;
@@ -7548,13 +8035,18 @@ static bool prepare_routes(struct uci_context *ctx, json_object *body,
             !v_identifier(iface) || metric < 0 || metric > 65535 ||
             !named_section(ctx, network, iface, "interface"))
             return invalid(e, "Route family, interface or metric is invalid.");
-        if ((enabled || !*id) && !route_interface_active(ctx, network, iface, &vlan_state, e))
+        /* Even a disabled WAN2 reference prevents releasing its switch port. */
+        if ((enabled || !*id || !strcmp(iface, "wan2")) &&
+            !route_interface_active(ctx, network, family, iface, &vlan_state, e))
             return fail(e, 409, "unsupported_route_interface",
-                        "Enabled static routes and new routes must use an enabled R3G v1 WAN, LAN1 or separate LAN2 VLAN interface.");
+                        "Enabled static routes and new routes must use an enabled R3G v1 WAN, LAN1 or separate LAN2 VLAN interface. WAN2 requires active Multi-WAN and IPv4.");
         if (!strcmp(family, "ipv4")) {
             if (!route_ipv4_target_valid(target, mask) ||
                 (*gateway && !ipv4_unicast(gateway)))
                 return invalid(e, "IPv4 routes require a canonical destination and an optional unicast gateway.");
+            if (vlan_state.wan2 && enabled && !ipv4_number(mask))
+                return fail(e, 409, "multiwan_default_route",
+                            "Multi-WAN manages the IPv4 default routes. Disable the static default route or choose a more specific destination.");
         } else {
             uint64_t bits;
             if (!decimal(mask, 128, &bits) ||
@@ -7659,7 +8151,7 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
     char reservation_gateway[INET_ADDRSTRLEN];
     char original_lan_ip[INET_ADDRSTRLEN], original_lan_mask[INET_ADDRSTRLEN];
     int64_t start, limit;
-    bool disabled, lan_changed = false;
+    bool disabled, lan_changed = false, pools_changed = false;
     size_t nw = 0, nr = 0;
     json_object *leases = NULL;
     json_object *servers = NULL, *blacklist = NULL, *v4_blacklist = NULL, *v6_blacklist = NULL;
@@ -7675,9 +8167,9 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
     if (json_object_object_get_ex(body, "blacklist", &blacklist)) {
         if (!object_keys(blacklist, blacklistkeys, e) ||
             !json_object_object_get_ex(blacklist, "ipv4", &v4_blacklist) ||
-            !json_object_object_get_ex(blacklist, "ipv6", &v6_blacklist) ||
-            !mac_array_validate(v4_blacklist, e) || !mac_array_validate(v6_blacklist, e))
+            !json_object_object_get_ex(blacklist, "ipv6", &v6_blacklist))
             return invalid(e, "IPv4 and IPv6 DHCP blacklist arrays are required.");
+        if (!mac_array_validate(v4_blacklist, e) || !mac_array_validate(v6_blacklist, e)) return false;
     }
     if (!(p = load_package(ctx, "dhcp", e)) || !(network = load_package(ctx, "network", e)) ||
         !dhcp_servers_topology(ctx, network, servers, e) ||
@@ -7685,7 +8177,9 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
     snprintf(original_lan_ip, sizeof(original_lan_ip), "%s", lan_ip);
     snprintf(original_lan_mask, sizeof(original_lan_mask), "%s", mask);
     snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", lan_ip);
-    if (blacklist && !(firewall = load_package(ctx, "firewall", e))) return false;
+    if (blacklist && (!(firewall = load_package(ctx, "firewall", e)) ||
+        !blacklist_inherit_time_groups(ctx, firewall, v4_blacklist, "dhcp4-blacklist", e) ||
+        !blacklist_inherit_time_groups(ctx, firewall, v6_blacklist, "dhcp6-blacklist", e))) return false;
     lan = named_section(ctx, p, "lan", "dhcp");
     if (!lan || strcmp(option(ctx, lan, "interface", ""), "lan"))
         return fail(e, 409, "unsupported_dhcp", "An existing dhcp.lan bound to lan is required.");
@@ -7714,7 +8208,7 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
         !int_field(body, "limit", option_integer(ctx, lan, "limit", 150), &limit, e) ||
         !string_field(body, "leasetime", option(ctx, lan, "leasetime", "12h"), &leasetime, e) ||
         !bool_field(body, "disabled", option_bool(ctx, lan, "ignore", false), &disabled, e)) return false;
-    if (!pool_valid(lan_ip, mask, start, limit))
+    if (!servers && !pool_valid(lan_ip, mask, start, limit))
         return invalid(e, "The DHCP pool must fit the LAN subnet and must not include the router.");
     if (!lease_time_valid(leasetime))
         return invalid(e, "Lease time must be a positive number of m, h or d, at most 30 days.");
@@ -7831,12 +8325,15 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             if (!strcmp(option(ctx, whitelist[i], "r3g_managed", ""), "1") &&
                 !lease_dns_set(ctx, p, whitelist[i], NULL, e)) return false;
     }
+    /* With servers present, compare the authoritative LAN row against the
+     * original ignore flag below, before writing any top-level default. */
+    if (!servers && !disabled && option_bool(ctx, lan, "ignore", false)) pools_changed = true;
     snprintf(value, sizeof(value), "%lld", (long long)start);
     if (!set_option(ctx, lan, "start", value, e)) return false;
     snprintf(value, sizeof(value), "%lld", (long long)limit);
     if (!set_option(ctx, lan, "limit", value, e) ||
         !set_option(ctx, lan, "leasetime", leasetime, e) ||
-        !set_option(ctx, lan, "ignore", disabled ? "1" : "0", e)) return false;
+        (!servers && !set_option(ctx, lan, "ignore", disabled ? "1" : "0", e))) return false;
     if (servers) {
         struct uci_section *seen_servers[MAX_DHCP_SERVERS];
         const char *seen_interfaces[MAX_DHCP_SERVERS];
@@ -7864,6 +8361,7 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                 !bool_field(item, "disabled", false, &server_disabled, e)) return false;
             if (!*server_gateway) server_gateway = server_ip;
             if ((*id && !v_identifier(id)) || !v_identifier(binding) ||
+                (!strcmp(binding, "lan") != !strcmp(id, "lan")) ||
                 (!strcmp(binding, "wan") || !strcmp(binding, "wan6") || !strcmp(binding, "loopback")) ||
                 (strcmp(binding, "lan") && strcmp(binding, "r3g_lan2")))
                 return invalid(e, "DHCP servers may bind only to the LAN1 or LAN2 logical interface.");
@@ -7923,6 +8421,8 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                     return fail(e, 409, "unsupported_dhcp",
                                 "Another managed or unmanaged DHCP pool already uses this interface.");
             }
+            if (!pool || strcmp(option(ctx, pool, "interface", ""), binding) ||
+                (!server_disabled && option_bool(ctx, pool, "ignore", false))) pools_changed = true;
             if (!pool && uci_add_section(ctx, p, "dhcp", &pool) != UCI_OK)
                 return fail(e, 500, "uci_set_failed", "Cannot create a DHCP server section.");
             current_name = dhcp_pool_name(ctx, pool, binding);
@@ -7936,10 +8436,25 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                 if (!strcmp(name, dhcp_pool_name(ctx, seen_servers[j], seen_interfaces[j])))
                     return invalid(e, "DHCP server names must be unique.");
             seen_servers[i] = pool; seen_interfaces[i] = binding;
+            if (strcmp(server_ip, option(ctx, netif, "ipaddr", "")) ||
+                strcmp(server_mask, option(ctx, netif, "netmask", ""))) {
+                struct uci_section *wan = named_section(ctx, network, "wan", "interface");
+                if (!strcmp(option(ctx, wan, "proto", ""), "static")) {
+                    const char *addr = option(ctx, wan, "ipaddr", ""), *prefix = option(ctx, wan, "netmask", "");
+                    if (!v_lan_pair(addr, prefix) || ipv4_subnets_overlap(server_ip, server_mask, addr, prefix))
+                        return invalid(e, "The DHCP server subnet must not overlap the configured WAN.");
+                } else if (!nat_runtime_wan_safe(server_ip, server_mask, false, true, e)) return false;
+                if (!check_second_subnet(ctx, network, server_ip, server_mask, e)) return false;
+                if (!strcmp(binding, "r3g_lan2") &&
+                    !lan_arp_valid(ctx, network, binding, server_ip, server_mask, e)) return false;
+            }
+            if (!strcmp(binding, "lan") &&
+                (strcmp(server_ip, original_lan_ip) || strcmp(server_mask, original_lan_mask) ||
+                 strcmp(server_gateway, option(ctx, pool, "r3g_gateway", original_lan_ip))) &&
+                !check_lan_pool(ctx, server_ip, server_mask, original_lan_ip, original_lan_mask,
+                                server_gateway, NULL, e)) return false;
             if (!strcmp(binding, "lan") &&
                 (strcmp(server_ip, original_lan_ip) || strcmp(server_mask, original_lan_mask))) {
-                if (!check_lan_pool(ctx, server_ip, server_mask, original_lan_ip, original_lan_mask, e))
-                    return false;
                 lan_changed = true;
                 snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", server_ip);
             }
@@ -7980,12 +8495,23 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
                 return false;
         }
         if (!has_lan) return invalid(e, "Keep an explicit DHCP server bound to the LAN interface; disable it instead of removing it.");
+        /* A routed LAN2 remains present even when its pool is removed. */
+        struct uci_section *lan2 = named_section(ctx, network, "r3g_lan2", "interface");
+        if (lan2 && !option_bool(ctx, lan2, "disabled", false) &&
+            !strcmp(option(ctx, lan2, "proto", ""), "static")) {
+            const char *ip2 = option(ctx, lan2, "ipaddr", ""), *mask2 = option(ctx, lan2, "netmask", "");
+            if (!v_lan_pair(ip2, mask2) || ipv4_subnets_overlap(reservation_lan_ip, reservation_lan_mask, ip2, mask2))
+                return invalid(e, "The LAN1 and LAN2 subnets must remain distinct even without a DHCP pool.");
+        }
         uci_foreach_element_safe(&p->sections, tmp, el) {
             struct uci_section *pool = uci_to_section(el);
             bool keep = false;
             if (strcmp(pool->type, "dhcp") || strcmp(option(ctx, pool, "r3g_managed", ""), "1")) continue;
             for (size_t i = 0; i < nservers; i++) if (pool == seen_servers[i]) keep = true;
-            if (!keep && !delete_section(ctx, pool, e)) return false;
+            if (!keep) {
+                pools_changed = true;
+                if (!delete_section(ctx, pool, e)) return false;
+            }
         }
         if (lan_changed) {
             char binding[40];
@@ -8001,18 +8527,36 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             }
         }
     }
-    if (blacklist) {
-        if ((json_object_array_length(v4_blacklist) || json_object_array_length(v6_blacklist)) &&
-            !firewall_zones_for_servers(ctx, firewall, p, servers, blacklist_zones,
-                                        &blacklist_zone_count, e)) return false;
-        if (!update_blacklist_kind(ctx, firewall, v4_blacklist, "dhcp4-blacklist",
-                                   blacklist_zones, blacklist_zone_count,
-                                   "ipv4", "67", e) ||
-            !update_blacklist_kind(ctx, firewall, v6_blacklist, "dhcp6-blacklist",
-                                   blacklist_zones, blacklist_zone_count,
-                                   "ipv6", "547", e))
-            return false;
-        ch->packages[ch->count++] = firewall;
+    if (blacklist || pools_changed) {
+        /* Rebuild zone copies on pool changes, including reactivation. */
+        if (!blacklist) {
+            if (!(firewall = load_package(ctx, "firewall", e))) return false;
+            v4_blacklist = json_object_new_array();
+            v6_blacklist = json_object_new_array();
+            if (!v4_blacklist || !v6_blacklist) {
+                json_object_put(v4_blacklist);
+                json_object_put(v6_blacklist);
+                return fail(e, 500, "out_of_memory", "Cannot preserve DHCP blacklist rules.");
+            }
+        }
+        bool ok = blacklist || (read_blacklist_kind(ctx, firewall, "dhcp4-blacklist", v4_blacklist, true, e) &&
+                                read_blacklist_kind(ctx, firewall, "dhcp6-blacklist", v6_blacklist, true, e) &&
+                                mac_array_validate(v4_blacklist, e) && mac_array_validate(v6_blacklist, e));
+        bool any = json_object_array_length(v4_blacklist) || json_object_array_length(v6_blacklist);
+        if (ok && any)
+            ok = firewall_zones_for_servers(ctx, firewall, p, network, blacklist_zones, &blacklist_zone_count, e);
+        if (ok && (any || blacklist)) {
+            ok = update_blacklist_kind(ctx, firewall, v4_blacklist, "dhcp4-blacklist",
+                                       blacklist_zones, blacklist_zone_count, "ipv4", "67", e) &&
+                 update_blacklist_kind(ctx, firewall, v6_blacklist, "dhcp6-blacklist",
+                                       blacklist_zones, blacklist_zone_count, "ipv6", "547", e);
+            if (ok) ch->packages[ch->count++] = firewall;
+        }
+        if (!blacklist) {
+            json_object_put(v4_blacklist);
+            json_object_put(v6_blacklist);
+        }
+        if (!ok) return false;
     }
     if (servers) ch->packages[ch->count++] = network;
     if (http) ch->packages[ch->count++] = http;
@@ -8025,22 +8569,44 @@ struct nat_rule_spec {
     const char *name;
     const char *protocol;
     const char *src_zone;
+    const char *inlet;
     const char *src_port;
     const char *dest_zone;
     const char *dest_ip;
     const char *dest_port;
+    uint64_t low, high;
     bool enabled;
+    bool changed;
     bool reflection;
     struct uci_section *section;
 };
 
+static bool vpn_check_nat_rules(const struct nat_rule_spec *specs, size_t count, struct api_error *e);
+static bool vpn_check_dmz(bool secondary, struct api_error *e);
+static bool upnp_check_nat_rules(const struct nat_rule_spec *specs, size_t count, struct api_error *e);
+
+static bool nat_protocol_overlaps(const char *a, const char *b)
+{
+    return !strcmp(a, b) || !strcmp(a, "tcpudp") || !strcmp(b, "tcpudp");
+}
+
+static bool nat_mapping_conflict(const struct nat_rule_spec *a, const struct nat_rule_spec *b)
+{
+    if (!a->enabled || !b->enabled || (!a->changed && !b->changed) ||
+        a->low > b->high || b->low > a->high || !nat_protocol_overlaps(a->protocol, b->protocol))
+        return false;
+    /* Keep the duplicate rule guard even for different spellings of one port. */
+    return strcmp(a->dest_ip, b->dest_ip) || strcmp(a->dest_port, b->dest_port) ||
+           (a->low == b->low && a->high == b->high && !strcmp(a->protocol, b->protocol));
+}
+
 static bool nat_read_rule_spec(struct uci_context *ctx, struct uci_package *firewall,
                                json_object *item, const char *lan_ip,
-                               const char *lan_mask, struct nat_rule_spec *spec,
+                               const char *lan_mask, bool wan2_enabled, struct nat_rule_spec *spec,
                                struct api_error *e)
 {
     static const char *const keys[] = {
-        "id", "name", "enabled", "protocol", "src_zone", "src_port",
+        "id", "name", "enabled", "protocol", "src_zone", "inlet", "src_port",
         "dest_zone", "dest_ip", "dest_port", "reflection", NULL
     };
     if (!object_keys(item, keys, e) ||
@@ -8062,14 +8628,30 @@ static bool nat_read_rule_spec(struct uci_context *ctx, struct uci_package *fire
         if (!spec->section || !nat_managed_rule(ctx, spec->section))
             return invalid(e, "Only an existing managed NAT redirect may be updated.");
     }
+    /* A legacy client editing by ID must not move an existing WAN2 port to WAN. */
+    if (!string_field(item, "inlet", option(ctx, spec->section, "r3g_inlet", "wan"),
+                      &spec->inlet, e)) return false;
+    if (!nat_inlet_valid(spec->inlet, wan2_enabled))
+        return invalid(e, "Select WAN or an enabled WAN2 for the port mapping.");
     if (!v_clean_string(spec->name, 1, 80) ||
         (strcmp(spec->protocol, "tcp") && strcmp(spec->protocol, "udp") &&
          strcmp(spec->protocol, "tcpudp")) ||
         strcmp(spec->src_zone, "wan") || strcmp(spec->dest_zone, "lan") ||
-        !nat_port_range(spec->src_port, NULL, NULL) ||
+        !nat_port_range(spec->src_port, &spec->low, &spec->high) ||
         !nat_port_range(spec->dest_port, NULL, NULL) ||
         !host_ip_valid(spec->dest_ip, lan_ip, lan_mask))
         return invalid(e, "Invalid NAT rule name, protocol, zone, port or destination address.");
+    /* get_nat already validated the saved inventory. Only new or changed
+     * active tuples can introduce a conflict. Allow incremental cleanup. */
+    struct uci_section *old = spec->section;
+    char protocol[8];
+    bool enabled;
+    spec->changed = spec->enabled && (!old || !nat_bool_option(ctx, old, "enabled", true, &enabled) ||
+        !enabled || !nat_protocol_option(ctx, old, protocol) || strcmp(protocol, spec->protocol) ||
+        strcmp(option(ctx, old, "r3g_inlet", "wan"), spec->inlet) ||
+        strcmp(option(ctx, old, "src_dport", ""), spec->src_port) ||
+        strcmp(option(ctx, old, "dest_ip", ""), spec->dest_ip) ||
+        strcmp(option(ctx, old, "dest_port", ""), spec->dest_port));
     return true;
 }
 
@@ -8124,57 +8706,44 @@ static bool nat_set_redirect(struct uci_context *ctx, struct uci_section *sectio
 
 static bool nat_set_dmz_redirect(struct uci_context *ctx, struct uci_section *section,
                                  const char *name, const char *protocol, bool enabled,
-                                 const char *host, struct api_error *e)
+                                 const char *host, bool secondary, struct api_error *e)
 {
     return nat_set_redirect(ctx, section, name, protocol, enabled,
                             "1-65535", host, "1-65535", false, e) &&
-           set_option(ctx, section, "r3g_kind", "dmz", e);
+           set_option(ctx, section, "r3g_kind", "dmz", e) &&
+           (secondary ? set_option(ctx, section, "r3g_inlet", "wan2", e) :
+                        delete_option(ctx, section, "r3g_inlet", e));
 }
 
 static bool nat_apply_dmz(struct uci_context *ctx, struct uci_package *firewall,
-                          bool enabled, const char *host, struct api_error *e)
+                          bool enabled, const char *host, bool secondary, struct api_error *e)
 {
-    struct uci_section *tcp, *udp;
+    const char *inlet = secondary ? "wan2" : "wan";
+    const char *tcp_id = secondary ? "r3g_dmz2_tcp" : "r3g_dmz_tcp";
+    const char *udp_id = secondary ? "r3g_dmz2_udp" : "r3g_dmz_udp";
+    struct uci_section *tcp = uci_lookup_section(ctx, firewall, tcp_id);
+    struct uci_section *udp = uci_lookup_section(ctx, firewall, udp_id);
     struct uci_element *element, *temporary;
-    struct uci_section *managed[4];
-    size_t managed_count = 0;
-    bool keep;
-    tcp = named_section(ctx, firewall, "r3g_dmz_tcp", "redirect");
-    udp = named_section(ctx, firewall, "r3g_dmz_udp", "redirect");
-    if ((uci_lookup_section(ctx, firewall, "r3g_dmz_tcp") &&
-         (!tcp || !nat_managed_dmz(ctx, tcp))) ||
-        (uci_lookup_section(ctx, firewall, "r3g_dmz_udp") &&
-         (!udp || !nat_managed_dmz(ctx, udp))))
-        return fail(e, 409, "nat_identifier_conflict",
-                    "A non-managed firewall section already uses the DMZ identifier.");
-    uci_foreach_element(&firewall->sections, element) {
-        struct uci_section *section = uci_to_section(element);
-        if (!nat_managed_dmz(ctx, section)) continue;
-        if (managed_count == sizeof(managed) / sizeof(managed[0]))
-            return fail(e, 409, "unsupported_nat", "Too many managed DMZ redirects exist.");
-        managed[managed_count++] = section;
-    }
-    if (!*host) {
-        uci_foreach_element_safe(&firewall->sections, temporary, element) {
-            struct uci_section *section = uci_to_section(element);
-            if (nat_managed_dmz(ctx, section) && !delete_section(ctx, section, e)) return false;
+    if (*host) {
+        if ((tcp && (!nat_managed_dmz(ctx, tcp) || strcmp(option(ctx, tcp, "r3g_inlet", "wan"), inlet))) ||
+            (udp && (!nat_managed_dmz(ctx, udp) || strcmp(option(ctx, udp, "r3g_inlet", "wan"), inlet))))
+            return fail(e, 409, "nat_identifier_conflict",
+                        "An unrelated firewall section already uses this WAN's DMZ identifier.");
+        if (!tcp) {
+            tcp = nat_new_section(ctx, firewall, e);
+            if (!tcp || !nat_rename_section(ctx, tcp, tcp_id, e)) return false;
         }
-        return true;
+        if (!udp) {
+            udp = nat_new_section(ctx, firewall, e);
+            if (!udp || !nat_rename_section(ctx, udp, udp_id, e)) return false;
+        }
+        if (!nat_set_dmz_redirect(ctx, tcp, secondary ? "WAN2 DMZ TCP" : "DMZ TCP", "tcp", enabled, host, secondary, e) ||
+            !nat_set_dmz_redirect(ctx, udp, secondary ? "WAN2 DMZ UDP" : "DMZ UDP", "udp", enabled, host, secondary, e)) return false;
     }
-    if (!tcp) {
-        tcp = nat_new_section(ctx, firewall, e);
-        if (!tcp || !nat_rename_section(ctx, tcp, "r3g_dmz_tcp", e)) return false;
-    }
-    if (!udp) {
-        udp = nat_new_section(ctx, firewall, e);
-        if (!udp || !nat_rename_section(ctx, udp, "r3g_dmz_udp", e)) return false;
-    }
-    if (!nat_set_dmz_redirect(ctx, tcp, "DMZ TCP", "tcp", enabled, host, e) ||
-        !nat_set_dmz_redirect(ctx, udp, "DMZ UDP", "udp", enabled, host, e)) return false;
     uci_foreach_element_safe(&firewall->sections, temporary, element) {
         struct uci_section *section = uci_to_section(element);
-        keep = section == tcp || section == udp;
-        if (nat_managed_dmz(ctx, section) && !keep &&
+        if (nat_managed_dmz(ctx, section) && !strcmp(option(ctx, section, "r3g_inlet", "wan"), inlet) &&
+            (!*host || (section != tcp && section != udp)) &&
             !delete_section(ctx, section, e)) return false;
     }
     return true;
@@ -8183,32 +8752,55 @@ static bool nat_apply_dmz(struct uci_context *ctx, struct uci_package *firewall,
 static bool prepare_nat(struct uci_context *ctx, json_object *body,
                         struct changes *ch, struct api_error *e)
 {
-    static const char *const topkeys[] = { "rules", "dmz", "upnp", NULL };
+    static const char *const topkeys[] = { "rules", "dmz", "dmz_wan2", "upnp", NULL };
     static const char *const dmzkeys[] = { "enabled", "host", NULL };
     struct uci_package *firewall, *network;
     struct uci_element *element, *temporary;
     struct nat_rule_spec specs[MAX_NAT_RULES];
     struct uci_section *seen[MAX_NAT_RULES];
-    json_object *rules = NULL, *dmz = NULL, *upnp = NULL, *current = NULL;
-    const char *lan_ip, *lan_mask, *host;
-    bool dmz_enabled, has_rules, has_dmz;
+    json_object *rules = NULL, *upnp = NULL, *current = NULL;
+    const char *lan_ip, *lan_mask;
+    static const char *const dmz_names[] = {"dmz", "dmz_wan2"};
+    struct { const char *host; bool provided, enabled, unchanged; } dmz[2] = {{0}};
+    bool has_rules, wan2_enabled;
     size_t count = 0;
     if (!object_keys(body, topkeys, e)) return false;
     if (json_object_object_get_ex(body, "upnp", &upnp))
-        return fail(e, 409, "upnp_not_installed",
-                    "UPnP is unavailable because miniupnpd-nftables is not installed in this build.");
+        return fail(e, 409, "upnp_separate_action", "Use the UPnP settings action to change UPnP.");
     has_rules = json_object_object_get_ex(body, "rules", &rules);
-    has_dmz = json_object_object_get_ex(body, "dmz", &dmz);
-    if (!has_rules && !has_dmz)
+    if (has_rules && !json_object_is_type(rules, json_type_array)) return invalid(e, "NAT rules must be an array.");
+    for (size_t i = 0; i < 2; i++) {
+        json_object *value;
+        dmz[i].provided = json_object_object_get_ex(body, dmz_names[i], &value);
+        if (dmz[i].provided && (!object_keys(value, dmzkeys, e) ||
+            !string_field(value, "host", "", &dmz[i].host, e) ||
+            !bool_field(value, "enabled", false, &dmz[i].enabled, e))) return false;
+    }
+    if (!has_rules && !dmz[0].provided && !dmz[1].provided)
         return invalid(e, "Supply NAT rules or a DMZ configuration.");
     /* Validate the complete current managed redirect inventory before any
      * replacement/removal so an unknown marked option cannot be discarded. */
     current = get_nat(ctx, e);
     if (!current) return false;
+    wan2_enabled = jbool(current, "wan2_available", false);
+    for (size_t i = 0; i < 2; i++) if (dmz[i].provided) {
+        json_object *saved_dmz = jget(current, dmz_names[i]);
+        dmz[i].unchanged = jbool(saved_dmz, "enabled", false) && !strcmp(dmz[i].host, jstr(saved_dmz, "host"));
+    }
     json_object_put(current);
+    if (dmz[1].provided && !wan2_enabled)
+        return fail(e, 409, "wan2_dmz_unavailable", "Enable managed WAN2 before configuring its DMZ.");
     if (!(firewall = load_package(ctx, "firewall", e)) ||
         !(network = load_package(ctx, "network", e)) ||
         !lan_address(ctx, network, &lan_ip, &lan_mask, e)) return false;
+    for (size_t i = 0; i < 2; i++) if (dmz[i].provided) {
+        const char *host = dmz[i].host;
+        if (*host && !host_ip_valid(host, lan_ip, lan_mask))
+            return invalid(e, "The DMZ host must be a usable IPv4 address in the existing LAN subnet.");
+        if (dmz[i].enabled && !*host)
+            return invalid(e, "An enabled DMZ requires a usable IPv4 host in the existing LAN subnet.");
+        if (dmz[i].enabled && !dmz[i].unchanged && !vpn_check_dmz(i == 1, e)) return false;
+    }
     snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", lan_ip);
     memset(specs, 0, sizeof(specs));
     if (rules) {
@@ -8217,23 +8809,26 @@ static bool prepare_nat(struct uci_context *ctx, json_object *body,
             return invalid(e, "At most 32 managed NAT rules are allowed.");
         for (size_t i = 0; i < count; i++) {
             if (!nat_read_rule_spec(ctx, firewall, json_object_array_get_idx(rules, i),
-                                    lan_ip, lan_mask, &specs[i], e)) return false;
+                                    lan_ip, lan_mask, wan2_enabled, &specs[i], e)) return false;
             for (size_t j = 0; j < i; j++) {
-                if ((specs[i].section && specs[i].section == specs[j].section) ||
-                    (*specs[i].id && *specs[i].id && !strcmp(specs[i].id, specs[j].id)) ||
-                    (!strcmp(specs[i].protocol, specs[j].protocol) &&
-                     !strcmp(specs[i].src_port, specs[j].src_port) &&
-                     !strcmp(specs[i].dest_ip, specs[j].dest_ip) &&
-                     !strcmp(specs[i].dest_port, specs[j].dest_port)))
-                    return invalid(e, "NAT rule identifiers and exact forwarding tuples must be unique.");
+                if (specs[i].section && specs[i].section == specs[j].section)
+                    return invalid(e, "NAT rule identifiers must be unique.");
+                if (!strcmp(specs[i].inlet, specs[j].inlet) && nat_mapping_conflict(&specs[i], &specs[j]))
+                    return fail(e, 409, "nat_port_conflict", "Active port mappings overlap on the same WAN and protocol.");
             }
         }
+        if (!vpn_check_nat_rules(specs, count, e) || !upnp_check_nat_rules(specs, count, e)) return false;
         for (size_t i = 0; i < count; i++) {
             if (!specs[i].section && !(specs[i].section = nat_new_section(ctx, firewall, e)))
                 return false;
             if (!nat_set_redirect(ctx, specs[i].section, specs[i].name, specs[i].protocol,
                                   specs[i].enabled, specs[i].src_port, specs[i].dest_ip,
                                   specs[i].dest_port, specs[i].reflection, e)) return false;
+            /* Both logical interfaces share the wan zone. fw4 resolves the
+             * chosen interface at render time, including DHCP and PPPoE. */
+            if (!strcmp(specs[i].inlet, "wan2")) {
+                if (!set_option(ctx, specs[i].section, "r3g_inlet", "wan2", e)) return false;
+            } else if (!delete_option(ctx, specs[i].section, "r3g_inlet", e)) return false;
             seen[i] = specs[i].section;
         }
         uci_foreach_element_safe(&firewall->sections, temporary, element) {
@@ -8244,19 +8839,709 @@ static bool prepare_nat(struct uci_context *ctx, json_object *body,
             if (!keep && !delete_section(ctx, section, e)) return false;
         }
     }
-    if (dmz) {
-        if (!object_keys(dmz, dmzkeys, e) ||
-            !string_field(dmz, "host", "", &host, e) ||
-            !bool_field(dmz, "enabled", false, &dmz_enabled, e)) return false;
-        if (*host && !host_ip_valid(host, lan_ip, lan_mask))
-            return invalid(e, "The DMZ host must be a usable IPv4 address in the existing LAN subnet.");
-        if (dmz_enabled && !*host)
-            return invalid(e, "An enabled DMZ requires a usable IPv4 host in the existing LAN subnet.");
-        if (!nat_apply_dmz(ctx, firewall, dmz_enabled, host, e)) return false;
-    }
+    for (size_t i = 0; i < 2; i++)
+        if (dmz[i].provided && !nat_apply_dmz(ctx, firewall, dmz[i].enabled, dmz[i].host, i == 1, e)) return false;
     ch->packages[ch->count++] = firewall;
     return true;
 }
+
+/* General IPv4 NAT policies use the fw4 renderer's independent policy file. */
+static const char *const nat_policy_interfaces[] = {"lan", "r3g_lan2", "wan", "wan2", NULL};
+
+static bool nat_policy_array(json_object *array, size_t max)
+{
+    return array && json_object_is_type(array, json_type_array) &&
+           json_object_array_length(array) <= max;
+}
+
+static bool nat_policy_name(const char *name)
+{
+    if (!v_clean_string(name, 1, MAX_NAT_POLICY_NAME)) return false;
+    return name[0] != ' ' && name[strlen(name) - 1] != ' ';
+}
+
+static bool nat_policy_interface(const char *name)
+{
+    if (!name || !*name) return name != NULL;
+    for (size_t i = 0; nat_policy_interfaces[i]; i++)
+        if (!strcmp(name, nat_policy_interfaces[i])) return true;
+    return false;
+}
+
+static int nat_policy_name_index(json_object *items, const char *name)
+{
+    for (size_t i = 0; i < json_object_array_length(items); i++) {
+        const char *other = jstr(json_object_array_get_idx(items, i), "name");
+        if (other && !strcmp(other, name)) return (int)i;
+    }
+    return -1;
+}
+
+struct nat_policy_interval { uint32_t first, last; };
+
+static bool nat_policy_parse_cidr(const char *text, char out[19],
+                                  struct nat_policy_interval *interval)
+{
+    const char *slash = strchr(text, '/');
+    size_t length = slash ? (size_t)(slash - text) : strlen(text);
+    struct in_addr address;
+    char ip[INET_ADDRSTRLEN];
+    unsigned prefix = 32;
+    if (!length || length >= sizeof(ip)) return false;
+    memcpy(ip, text, length);
+    ip[length] = 0;
+    if (inet_pton(AF_INET, ip, &address) != 1) return false;
+    if (slash) {
+        const char *digits = slash + 1;
+        size_t n = strlen(digits);
+        if (!n || n > 2 || (n == 2 && digits[0] == '0')) return false;
+        prefix = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (digits[i] < '0' || digits[i] > '9') return false;
+            prefix = prefix * 10 + (unsigned)(digits[i] - '0');
+        }
+        if (prefix > 32) return false;
+    }
+    uint32_t host_mask = prefix == 32 ? 0 : UINT32_MAX >> prefix;
+    uint32_t first = ntohl(address.s_addr) & ~host_mask;
+    if (interval) *interval = (struct nat_policy_interval){first, first | host_mask};
+    if (!out) return true;
+    address.s_addr = htonl(first);
+    if (!inet_ntop(AF_INET, &address, ip, sizeof(ip))) return false;
+    if (prefix == 32) snprintf(out, 19, "%s", ip);
+    else snprintf(out, 19, "%s/%u", ip, prefix);
+    return true;
+}
+
+static bool nat_policy_cidr(const char *text, char out[19])
+{
+    return nat_policy_parse_cidr(text, out, NULL);
+}
+
+/* Parse a canonical, inclusive IPv4 range into host-order endpoints. */
+static bool nat_policy_group_range(const char *text, uint32_t *first, uint32_t *last)
+{
+    const char *dash = text ? strchr(text, '-') : NULL;
+    char start[INET_ADDRSTRLEN], canonical[INET_ADDRSTRLEN];
+    struct in_addr a, b;
+    size_t length;
+    if (!dash || (length = (size_t)(dash - text)) == 0 || length >= sizeof(start)) return false;
+    memcpy(start, text, length);
+    start[length] = 0;
+    if (inet_pton(AF_INET, start, &a) != 1 || inet_pton(AF_INET, dash + 1, &b) != 1 ||
+        ntohl(a.s_addr) > ntohl(b.s_addr)) return false;
+    if (!inet_ntop(AF_INET, &a, canonical, sizeof(canonical)) || strcmp(start, canonical) ||
+        !inet_ntop(AF_INET, &b, canonical, sizeof(canonical)) || strcmp(dash + 1, canonical)) return false;
+    *first = ntohl(a.s_addr);
+    *last = ntohl(b.s_addr);
+    return true;
+}
+
+static bool nat_policy_normalize_addresses(json_object *array, struct api_error *e)
+{
+    if (!nat_policy_array(array, MAX_NAT_POLICY_ADDRESSES))
+        return invalid(e, "Each NAT address list must contain at most 16 IPv4 addresses or CIDRs.");
+    for (size_t i = 0; i < json_object_array_length(array); i++) {
+        json_object *entry = json_object_array_get_idx(array, i);
+        const char *text;
+        char normalized[19];
+        if (!string_value(entry, &text, e)) return false;
+        if (!nat_policy_cidr(text, normalized))
+            return invalid(e, "NAT matches require IPv4 literals or IPv4 CIDRs.");
+        if (strcmp(normalized, text) && !json_object_set_string(entry, normalized))
+            return fail(e, 500, "out_of_memory", "Cannot normalize NAT addresses.");
+    }
+    return true;
+}
+
+static int nat_policy_compare_intervals(const void *a, const void *b)
+{
+    const struct nat_policy_interval *x = a, *y = b;
+    return x->first < y->first ? -1 : x->first > y->first ? 1 : 0;
+}
+
+static bool nat_policy_destination_scoped(json_object *list, json_object *group_list)
+{
+    struct nat_policy_interval intervals[2 * MAX_NAT_POLICY_ADDRESSES];
+    json_object *const lists[] = {list, group_list};
+    size_t count = 0;
+    uint32_t next = 0;
+    /* Both lists have already been validated and bounded. */
+    for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) {
+        if (!lists[i]) continue;
+        for (size_t j = 0; j < json_object_array_length(lists[i]); j++) {
+            const char *value = json_object_get_string(json_object_array_get_idx(lists[i], j));
+            struct nat_policy_interval *interval = &intervals[count++];
+            if (i && strchr(value, '-')) {
+                if (!nat_policy_group_range(value, &interval->first, &interval->last)) return false;
+            } else if (!nat_policy_parse_cidr(value, NULL, interval)) return false;
+        }
+    }
+    qsort(intervals, count, sizeof(intervals[0]), nat_policy_compare_intervals);
+    /* Find the first uncovered address, counting adjacent intervals as contiguous. */
+    for (size_t i = 0; i < count; i++) {
+        if (intervals[i].first > next) return true;
+        if (intervals[i].last == UINT32_MAX) return false;
+        if (intervals[i].last >= next) next = intervals[i].last + 1;
+    }
+    return count != 0;
+}
+
+static bool nat_policy_match(json_object *rule, json_object *groups, const char *addresses,
+                             const char *reference, const char *inversion, bool scoped, bool saving,
+                             struct api_error *e)
+{
+    json_object *list = jget(rule, addresses), *group_list = NULL;
+    const char *group;
+    bool invert, selected;
+    int index;
+    if (!nat_policy_normalize_addresses(list, e) ||
+        !string_field(rule, reference, NULL, &group, e) ||
+        !bool_field(rule, inversion, false, &invert, e)) return false;
+    if (!group || !has_key(rule, inversion)) return invalid(e, "Missing NAT match fields.");
+    selected = json_object_array_length(list) != 0;
+    if (*group) {
+        index = nat_policy_name_index(groups, group);
+        if (index < 0) return invalid(e, "NAT rule references an unknown IP group.");
+        group_list = jget(json_object_array_get_idx(groups, (size_t)index), "addresses");
+        selected = selected || json_object_array_length(group_list) != 0;
+        /* A legacy empty reference stays readable for repair. The renderer
+         * leaves it inactive, and no new save may turn it into a wildcard. */
+        if (saving && !selected) return invalid(e, "An empty NAT group needs a direct address or a group member.");
+    }
+    if (invert && !selected) return invalid(e, "An inverted NAT list must contain addresses.");
+    if (scoped && (invert || !nat_policy_destination_scoped(list, group_list)))
+        return invalid(e, "DNAT requires a positive, scoped original destination list.");
+    return true;
+}
+
+static bool nat_policy_validate_groups(json_object *groups, struct api_error *e)
+{
+    static const char *const group_keys[] = {"name", "addresses", NULL};
+    if (!nat_policy_array(groups, MAX_NAT_POLICY_GROUPS))
+        return invalid(e, "Supply an array of at most 8 IP groups.");
+    for (size_t i = 0; i < json_object_array_length(groups); i++) {
+        json_object *entry = json_object_array_get_idx(groups, i);
+        json_object *addresses = jget(entry, "addresses");
+        const char *name;
+        if (!object_keys(entry, group_keys, e) || !string_field(entry, "name", NULL, &name, e)) return false;
+        if (!nat_policy_name(name) || nat_policy_name_index(groups, name) != (int)i)
+            return invalid(e, "IP group names must be unique and use 1 to 48 bytes.");
+        if (!nat_policy_array(addresses, MAX_NAT_POLICY_ADDRESSES))
+            return invalid(e, "Each IP group must contain at most 16 IPv4 addresses, CIDRs, or ranges.");
+        /* Preserve legacy exact duplicates: validation also reads saved groups,
+         * and active UPnP compares a referenced group's canonical list as saved. */
+        for (size_t j = 0; j < json_object_array_length(addresses); j++) {
+            json_object *address = json_object_array_get_idx(addresses, j);
+            const char *text;
+            char normalized[19];
+            uint32_t first, last;
+            if (!string_value(address, &text, e)) return false;
+            if (strchr(text, '-')) {
+                if (!nat_policy_group_range(text, &first, &last))
+                    return invalid(e, "IP groups require IPv4 ranges with ordered endpoints.");
+                if (first != last) continue;
+                struct in_addr a = {.s_addr = htonl(first)};
+                if (!inet_ntop(AF_INET, &a, normalized, sizeof(normalized)))
+                    return fail(e, 500, "address_format_failed", "Cannot format the IPv4 address.");
+            } else if (!nat_policy_cidr(text, normalized)) {
+                return invalid(e, "IP groups require IPv4 addresses, CIDRs, or ranges.");
+            }
+            if (strcmp(normalized, text) && !json_object_set_string(address, normalized))
+                return fail(e, 500, "out_of_memory", "Cannot normalize IP group addresses.");
+        }
+    }
+    return true;
+}
+
+static bool nat_policy_validate(json_object *body, struct uci_context *ctx, struct api_error *e)
+{
+    static const char *const keys[] = {"groups", "rules", NULL};
+    static const char *const rule_keys[] = {
+        "name", "enabled", "action", "ingress", "egress", "source", "destination",
+        "source_group", "destination_group", "source_invert", "destination_invert", "translation",
+        "time_group", NULL
+    };
+    json_object *groups = jget(body, "groups"), *rules = jget(body, "rules");
+    const char *lan_ip = NULL, *lan_mask = NULL;
+    struct uci_package *network = NULL;
+    if (!object_keys(body, keys, e) || !nat_policy_validate_groups(groups, e)) return false;
+    if (!nat_policy_array(rules, MAX_NAT_POLICIES))
+        return invalid(e, "Supply an array of at most 16 NAT rules.");
+    for (size_t i = 0; i < json_object_array_length(rules); i++) {
+        json_object *rule = json_object_array_get_idx(rules, i);
+        const char *name, *action, *ingress, *egress, *translation, *time_group;
+        bool enabled, dnat, filter;
+        if (!object_keys(rule, rule_keys, e) ||
+            !string_field(rule, "name", NULL, &name, e) ||
+            !string_field(rule, "action", NULL, &action, e) ||
+            !string_field(rule, "ingress", NULL, &ingress, e) ||
+            !string_field(rule, "egress", NULL, &egress, e) ||
+            !string_field(rule, "translation", NULL, &translation, e) ||
+            !string_field(rule, "time_group", "", &time_group, e) ||
+            !bool_field(rule, "enabled", false, &enabled, e)) return false;
+        if (!nat_policy_name(name) || nat_policy_name_index(rules, name) != (int)i)
+            return invalid(e, "NAT rule names must be unique and use 1 to 48 bytes.");
+        if (!action || !translation || !has_key(rule, "enabled") ||
+            !nat_policy_interface(ingress) || !nat_policy_interface(egress))
+            return invalid(e, "Invalid or missing NAT rule fields.");
+        /* Reads check syntax only; a group save must be able to restore a
+         * missing group while inspecting the stored rules under the lock. */
+        if (*time_group) {
+            if (ctx) {
+                if (!time_group_ref_valid(rule, e)) return false;
+            } else if (!nat_policy_name(time_group))
+                return invalid(e, "Invalid time group name.");
+        }
+        dnat = !strcmp(action, "dnat");
+        filter = !strcmp(action, "filter");
+        if ((!dnat && !filter && strcmp(action, "snat")) ||
+            (dnat ? ((strcmp(ingress, "wan") && strcmp(ingress, "wan2")) || *egress) : !*egress) ||
+            (filter ? *translation != 0 : !ipv4_unicast(translation)))
+            return invalid(e, "Invalid NAT action, interface selection, or translation address.");
+        if (ctx && (!strcmp(ingress, "wan2") || !strcmp(egress, "wan2"))) {
+            if (!network) network = load_package(ctx, "network", e);
+            if (!network) return false;
+            if (!*wan2_port(ctx, network))
+                return invalid(e, "Enable multi-WAN before selecting WAN2 in a NAT rule.");
+        }
+        if (!nat_policy_match(rule, groups, "source", "source_group", "source_invert", false, ctx != NULL, e) ||
+            !nat_policy_match(rule, groups, "destination", "destination_group", "destination_invert", dnat, ctx != NULL, e))
+            return false;
+        if (dnat && enabled && ctx) {
+            if (!lan_ip) {
+                if (!network) network = load_package(ctx, "network", e);
+                if (!network || !lan_address(ctx, network, &lan_ip, &lan_mask, e)) return false;
+            }
+            if (!host_ip_valid(translation, lan_ip, lan_mask))
+                return invalid(e, "An enabled DNAT translation must be a usable host on the primary LAN.");
+        }
+    }
+    return true;
+}
+
+static bool nat_policy_supported(void)
+{
+    char source[32768];
+    return access(NAT_POLICY_TEMPLATE, R_OK) == 0 &&
+           access("/sbin/fw4", X_OK) == 0 &&
+           read_text(FW4_RULESET_TEMPLATE, source, sizeof(source)) && strstr(source, "r3g-nat.uc");
+}
+
+/* The caller holds global_lock for a read or read-modify-write. */
+static json_object *read_nat_policies(struct api_error *e)
+{
+    json_object *out = NULL;
+    if (path_exists(NAT_POLICY_FILE)) {
+        char source[R3G_MAX_BODY + 1];
+        struct api_error validation = {0};
+        if (read_text(NAT_POLICY_FILE, source, sizeof(source))) out = parse_json_request(source, strlen(source));
+        if (!out || !nat_policy_validate(out, NULL, &validation)) {
+            if (out) json_object_put(out);
+            fail(e, 500, "nat_policy_invalid_file", "The stored NAT policy file is unreadable or invalid.");
+            return NULL;
+        }
+    } else {
+        out = json_object_new_object();
+        json_object_object_add(out, "groups", json_object_new_array());
+        json_object_object_add(out, "rules", json_object_new_array());
+    }
+    return out;
+}
+
+static json_object *get_nat_policies(struct uci_context *ctx, struct api_error *e)
+{
+    struct uci_package *network = load_package(ctx, "network", e);
+    if (!network) return NULL;
+    bool wan2_enabled = *wan2_port(ctx, network) != '\0';
+    bool available = nat_policy_supported();
+    json_object *out = read_nat_policies(e), *interfaces;
+    if (!out) return NULL;
+    add_bool(out, "available", available);
+    add_string(out, "reason", available ? "" : "This firmware does not have the NAT policy firewall hooks.");
+    interfaces = json_object_new_array();
+    for (size_t i = 0; nat_policy_interfaces[i]; i++) {
+        if (!wan2_enabled && !strcmp(nat_policy_interfaces[i], "wan2")) continue;
+        json_object_array_add(interfaces, json_object_new_string(nat_policy_interfaces[i]));
+    }
+    json_object_object_add(out, "interfaces", interfaces);
+    return out;
+}
+
+static json_object *apply_nat_policies(json_object *body, bool apply_firewall, struct api_error *e)
+{
+    const char *const enabled[] = {"/etc/init.d/firewall", "enabled", NULL};
+    const char *const check[] = {"/bin/sh", "-c", "R3G_NAT_CANDIDATE=1 exec /sbin/fw4 check", NULL};
+    const char *const reload[] = {"/sbin/fw4", "reload", NULL};
+    const char *data;
+    size_t length;
+    json_object *out;
+    if (apply_firewall && run_command(enabled, NULL, 0, 3) != 0) {
+        fail(e, 409, "nat_firewall_disabled", "The firewall service must be enabled.");
+        return NULL;
+    }
+    data = json_object_to_json_string_ext(body, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
+    if (!data || (length = strlen(data)) > R3G_MAX_BODY) {
+        fail(e, 400, "invalid_config", "The normalized NAT policy document exceeds the size limit.");
+        return NULL;
+    }
+    if (apply_firewall) {
+        if (!runtime_directory() || !write_atomic(NAT_POLICY_CANDIDATE, data, length, 0600)) {
+            fail(e, 500, "nat_policy_stage_failed", "Cannot stage NAT policies for firewall validation.");
+            return NULL;
+        }
+        int checked = run_command(check, NULL, 0, RELOAD_TIMEOUT);
+        int removed = unlink(NAT_POLICY_CANDIDATE);
+        if (checked != 0 || removed != 0) {
+            fail(e, 500, "nat_policy_check_failed", "Firewall validation failed; saved NAT policies were not changed.");
+            return NULL;
+        }
+    }
+    if (!private_directory("/etc/r3g-ui", "/etc")) {
+        fail(e, 500, "nat_policy_stage_failed", "Cannot prepare the persistent NAT policy directory.");
+        return NULL;
+    }
+    if (!write_atomic(NAT_POLICY_FILE, data, length, 0600)) {
+        fail(e, 500, "commit_failed_may_be_applied", "Cannot confirm that NAT policies were committed.");
+        return NULL;
+    }
+    if (apply_firewall && run_command(reload, NULL, 0, RELOAD_TIMEOUT) != 0) {
+        fail(e, 500, "reload_failed_committed", "NAT policies were saved, but firewall reload failed. The active rules may differ.");
+        return NULL;
+    }
+    out = json_object_new_object();
+    add_bool(out, "applied", true);
+    return out;
+}
+
+static const char *const group_document_keys[] = {"groups", NULL};
+
+/* Attach a borrowed value while keeping its original owner responsible for it. */
+static bool add_policy_member(json_object *document, const char *key, json_object *value,
+                              struct api_error *e)
+{
+    if (!document || json_object_object_add(document, key, json_object_get(value)) != 0) {
+        if (document) json_object_put(value);
+        return fail(e, 500, "out_of_memory", "Cannot assemble group or NAT configuration.");
+    }
+    return true;
+}
+
+static json_object *get_ip_groups(struct api_error *e)
+{
+    json_object *policy = read_nat_policies(e), *out;
+    if (!policy) return NULL;
+    out = json_object_new_object();
+    if (!add_policy_member(out, "groups", jget(policy, "groups"), e)) {
+        json_object_put(out);
+        out = NULL;
+    }
+    json_object_put(policy);
+    return out;
+}
+
+static bool cl_keep_refs(const char *kind, json_object *groups, bool *reload, struct api_error *e);
+enum cl_document { CL_RULES, CL_MAC_GROUPS, CL_IPV6_GROUPS };
+static json_object *cl_apply_document(json_object *body, enum cl_document document, struct api_error *e);
+
+static json_object *set_ip_groups(struct uci_context *ctx, json_object *body, struct api_error *e)
+{
+    json_object *policy, *rules, *groups = jget(body, "groups"), *out = NULL;
+    if (!object_keys(body, group_document_keys, e) || !nat_policy_validate_groups(groups, e))
+        return NULL;
+    policy = read_nat_policies(e);
+    if (!policy) return NULL;
+    rules = jget(policy, "rules");
+    for (size_t i = 0; i < json_object_array_length(rules); i++) {
+        json_object *rule = json_object_array_get_idx(rules, i);
+        const char *source = jstr(rule, "source_group"), *destination = jstr(rule, "destination_group");
+        if ((*source && nat_policy_name_index(groups, source) < 0) ||
+            (*destination && nat_policy_name_index(groups, destination) < 0)) {
+            fail(e, 409, "ip_group_in_use", "An IP group is still referenced by a saved NAT rule.");
+            goto done;
+        }
+    }
+    if (!upnp_groups_valid(groups, jget(policy, "groups"), e) || !add_policy_member(policy, "groups", groups, e) ||
+        !nat_policy_validate(policy, ctx, e)) goto done;
+    /* A referenced IP group can affect the live firewall even without NAT rules. */
+    bool apply_firewall = json_object_array_length(rules) != 0;
+    if (!cl_keep_refs("ipv4", groups, &apply_firewall, e)) goto done;
+    if (apply_firewall && !nat_policy_supported()) {
+        fail(e, 409, "nat_policy_unavailable", "The NAT policy firewall hooks are unavailable.");
+        goto done;
+    }
+    out = apply_nat_policies(policy, apply_firewall, e);
+done:
+    json_object_put(policy);
+    return out;
+}
+
+static bool mac_groups_validate(json_object *groups, struct api_error *e)
+{
+    static const char *const keys[] = {"name", "addresses", NULL};
+    if (!nat_policy_array(groups, MAX_MAC_GROUPS))
+        return invalid(e, "Supply an array of at most 8 MAC groups.");
+    for (size_t i = 0; i < json_object_array_length(groups); i++) {
+        json_object *entry = json_object_array_get_idx(groups, i);
+        json_object *addresses = jget(entry, "addresses");
+        const char *name;
+        if (!object_keys(entry, keys, e) || !string_field(entry, "name", NULL, &name, e)) return false;
+        if (!v_clean_string(name, 1, MAX_MAC_GROUP_NAME) || name[0] == ' ' ||
+            name[strlen(name) - 1] == ' ' || nat_policy_name_index(groups, name) != (int)i)
+            return invalid(e, "MAC group names must be unique and use 1 to 48 bytes.");
+        if (!nat_policy_array(addresses, MAX_MAC_GROUP_ADDRESSES))
+            return invalid(e, "Each MAC group must contain at most 16 MAC addresses.");
+        for (size_t j = 0; j < json_object_array_length(addresses); j++) {
+            json_object *address = json_object_array_get_idx(addresses, j);
+            const char *text;
+            char normalized[18];
+            if (!string_value(address, &text, e)) return false;
+            if (!v_mac(text)) return invalid(e, "MAC groups require nonzero unicast MAC addresses.");
+            for (size_t k = 0; k < sizeof(normalized); k++)
+                normalized[k] = (char)toupper((unsigned char)text[k]);
+            for (size_t k = 0; k < j; k++)
+                if (!strcmp(normalized, json_object_get_string(json_object_array_get_idx(addresses, k))))
+                    return invalid(e, "Duplicate MAC address within a group.");
+            if (strcmp(text, normalized) && !json_object_set_string(address, normalized))
+                return fail(e, 500, "out_of_memory", "Cannot normalize MAC addresses.");
+        }
+    }
+    return true;
+}
+
+/* The caller holds global_lock; the reader returns a {groups} document. */
+static json_object *read_mac_groups(struct api_error *e)
+{
+    struct stat st;
+    json_object *out = NULL;
+    if (lstat(MAC_GROUP_FILE, &st) == 0) {
+        char source[R3G_MAX_BODY + 1];
+        struct api_error validation = {0};
+        if (S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_nlink == 1 &&
+            (st.st_mode & 07777) == 0600 && safe_fixed_directory("/etc/r3g-ui") &&
+            read_text(MAC_GROUP_FILE, source, sizeof(source)))
+            out = parse_json_request(source, strlen(source));
+        if (out && object_keys(out, group_document_keys, &validation) &&
+            mac_groups_validate(jget(out, "groups"), &validation)) return out;
+        json_object_put(out);
+    } else if (errno == ENOENT) {
+        json_object *groups = json_object_new_array();
+        out = json_object_new_object();
+        if (groups && add_policy_member(out, "groups", groups, e)) {
+            json_object_put(groups);
+            return out;
+        }
+        json_object_put(groups);
+        json_object_put(out);
+        fail(e, 500, "out_of_memory", "Cannot allocate MAC groups.");
+        return NULL;
+    }
+    fail(e, 500, "mac_groups_invalid_file", "The stored MAC group file is unreadable or invalid.");
+    return NULL;
+}
+
+static json_object *set_mac_groups(json_object *body, struct api_error *e)
+{
+    json_object *out;
+    bool reload = false;
+    if (!object_keys(body, group_document_keys, e) || !mac_groups_validate(jget(body, "groups"), e))
+        return NULL;
+    if (!cl_keep_refs("mac", jget(body, "groups"), &reload, e)) return NULL;
+    if (reload) return cl_apply_document(body, CL_MAC_GROUPS, e);
+    if (!private_directory("/etc/r3g-ui", "/etc")) {
+        fail(e, 500, "mac_groups_stage_failed", "Cannot prepare the persistent MAC group directory.");
+        return NULL;
+    }
+    if (!save_json(MAC_GROUP_FILE, "/etc/r3g-ui", body)) {
+        fail(e, 500, "commit_failed_may_be_applied", "Cannot confirm that MAC groups were committed.");
+        return NULL;
+    }
+    out = json_object_new_object();
+    add_bool(out, "applied", true);
+    return out;
+}
+
+static bool ipv6_group_literal(const char *text, size_t length, struct in6_addr *address)
+{
+    char literal[INET6_ADDRSTRLEN];
+    if (!length || length >= sizeof(literal) || !memchr(text, ':', length) ||
+        memchr(text, '%', length)) return false;
+    memcpy(literal, text, length);
+    literal[length] = 0;
+    return inet_pton(AF_INET6, literal, address) == 1;
+}
+
+static bool ipv6_selector_address(json_object *item, bool allow_range, struct api_error *e)
+{
+    struct in6_addr first, last;
+    char normalized[2 * INET6_ADDRSTRLEN];
+    const char *text, *dash, *slash, *end;
+    unsigned prefix = 128;
+    if (!string_value(item, &text, e)) return false;
+    dash = strchr(text, '-');
+    slash = strchr(text, '/');
+    end = dash ? dash : slash ? slash : text + strlen(text);
+    if (dash && !allow_range)
+        return invalid(e, "Supply an IPv6 address or CIDR as the direct source.");
+    if ((dash && slash) || !ipv6_group_literal(text, (size_t)(end - text), &first))
+        return invalid(e, allow_range ? "IPv6 groups require IPv6 literals, CIDRs, or ranges without zone identifiers." :
+                       "Supply an IPv6 address or CIDR without a zone identifier.");
+    if (dash && (!ipv6_group_literal(dash + 1, strlen(dash + 1), &last) ||
+                 memcmp(first.s6_addr, last.s6_addr, sizeof(first.s6_addr)) > 0))
+        return invalid(e, "IPv6 ranges require IPv6 literals with ordered endpoints.");
+    if (slash) {
+        const char *digits = slash + 1;
+        size_t length = strlen(digits);
+        if (!length || length > 3 || (length > 1 && digits[0] == '0'))
+            return invalid(e, "IPv6 prefixes must be decimal integers from 0 to 128.");
+        prefix = 0;
+        for (size_t i = 0; i < length; i++) {
+            if (digits[i] < '0' || digits[i] > '9')
+                return invalid(e, "IPv6 prefixes must be decimal integers from 0 to 128.");
+            prefix = prefix * 10 + (unsigned)(digits[i] - '0');
+        }
+        if (prefix > 128)
+            return invalid(e, "IPv6 prefixes must be decimal integers from 0 to 128.");
+        size_t byte = prefix / 8;
+        unsigned bits = prefix % 8;
+        if (bits) {
+            first.s6_addr[byte] &= (unsigned char)(0xffU << (8 - bits));
+            byte++;
+        }
+        memset(first.s6_addr + byte, 0, sizeof(first.s6_addr) - byte);
+    }
+    if (!inet_ntop(AF_INET6, &first, normalized, INET6_ADDRSTRLEN))
+        return fail(e, 500, "address_format_failed", "Cannot format the IPv6 address.");
+    size_t length = strlen(normalized);
+    if (dash && memcmp(first.s6_addr, last.s6_addr, sizeof(first.s6_addr)) != 0) {
+        normalized[length++] = '-';
+        if (!inet_ntop(AF_INET6, &last, normalized + length, sizeof(normalized) - length))
+            return fail(e, 500, "address_format_failed", "Cannot format the IPv6 range endpoint.");
+    } else if (prefix != 128) {
+        snprintf(normalized + length, sizeof(normalized) - length, "/%u", prefix);
+    }
+    if (strcmp(text, normalized) && !json_object_set_string(item, normalized))
+        return fail(e, 500, "out_of_memory", "Cannot normalize the IPv6 address selector.");
+    return true;
+}
+
+static bool ipv6_groups_validate(json_object *body, struct api_error *e)
+{
+    static const char *const keys[] = {"name", "addresses", NULL};
+    json_object *groups = jget(body, "groups");
+    if (!object_keys(body, group_document_keys, e)) return false;
+    if (!nat_policy_array(groups, MAX_IPV6_GROUPS))
+        return invalid(e, "Supply an array of at most 8 IPv6 groups.");
+    for (size_t i = 0; i < json_object_array_length(groups); i++) {
+        json_object *entry = json_object_array_get_idx(groups, i);
+        json_object *addresses = jget(entry, "addresses");
+        const char *name;
+        if (!object_keys(entry, keys, e) || !string_field(entry, "name", NULL, &name, e)) return false;
+        if (!v_clean_string(name, 1, MAX_IPV6_GROUP_NAME) || name[0] == ' ' ||
+            name[strlen(name) - 1] == ' ' || nat_policy_name_index(groups, name) != (int)i)
+            return invalid(e, "IPv6 group names must be unique and use 1 to 48 bytes.");
+        if (!nat_policy_array(addresses, MAX_IPV6_GROUP_ADDRESSES))
+            return invalid(e, "Each IPv6 group must contain at most 16 IPv6 addresses, CIDRs, or ranges.");
+        for (size_t j = 0; j < json_object_array_length(addresses); j++) {
+            json_object *address = json_object_array_get_idx(addresses, j);
+            if (!ipv6_selector_address(address, true, e)) return false;
+            const char *normalized = json_object_get_string(address);
+            for (size_t k = 0; k < j; k++)
+                if (!strcmp(normalized, json_object_get_string(json_object_array_get_idx(addresses, k))))
+                    return invalid(e, "Duplicate IPv6 address, CIDR, or range within a group.");
+        }
+    }
+    return true;
+}
+
+/* These standalone groups are never read by NAT or UPnP. The caller holds global_lock. */
+static json_object *read_ipv6_groups(struct api_error *e)
+{
+    struct stat st;
+    json_object *out = NULL;
+    if (lstat(IPV6_GROUP_FILE, &st) == 0) {
+        char source[R3G_MAX_BODY + 1];
+        struct api_error validation = {0};
+        if (S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_nlink == 1 &&
+            (st.st_mode & 07777) == 0600 && safe_fixed_directory("/etc/r3g-ui") &&
+            read_text(IPV6_GROUP_FILE, source, sizeof(source)))
+            out = parse_json_request(source, strlen(source));
+        if (out && ipv6_groups_validate(out, &validation)) return out;
+        json_object_put(out);
+    } else if (errno == ENOENT) {
+        json_object *groups = json_object_new_array();
+        out = json_object_new_object();
+        if (out && groups && json_object_object_add(out, "groups", groups) == 0) return out;
+        json_object_put(groups);
+        json_object_put(out);
+        fail(e, 500, "out_of_memory", "Cannot allocate IPv6 groups.");
+        return NULL;
+    }
+    fail(e, 500, "ipv6_groups_invalid_file", "The stored IPv6 group file is unreadable or invalid.");
+    return NULL;
+}
+
+static json_object *set_ipv6_groups(json_object *body, struct api_error *e)
+{
+    json_object *out;
+    bool reload = false;
+    if (!ipv6_groups_validate(body, e)) return NULL;
+    if (!cl_keep_refs("ipv6", jget(body, "groups"), &reload, e)) return NULL;
+    if (reload) return cl_apply_document(body, CL_IPV6_GROUPS, e);
+    if (!private_directory("/etc/r3g-ui", "/etc")) {
+        fail(e, 500, "ipv6_groups_stage_failed", "Cannot prepare the persistent IPv6 group directory.");
+        return NULL;
+    }
+    if (!save_json(IPV6_GROUP_FILE, "/etc/r3g-ui", body)) {
+        fail(e, 500, "commit_failed_may_be_applied", "Cannot confirm that IPv6 groups were committed.");
+        return NULL;
+    }
+    out = json_object_new_object();
+    add_bool(out, "applied", true);
+    return out;
+}
+
+static bool vpn_check_dnat_policies(json_object *next, json_object *previous, struct api_error *e);
+
+static json_object *set_nat_policies(struct uci_context *ctx, json_object *body, struct api_error *e)
+{
+    static const char *const keys[] = {"groups", "rules", NULL};
+    json_object *previous, *policy = NULL, *out = NULL;
+    bool has_groups;
+    if (!nat_policy_supported()) {
+        fail(e, 409, "nat_policy_unavailable", "The NAT policy firewall hooks are unavailable.");
+        return NULL;
+    }
+    if (!object_keys(body, keys, e)) return NULL;
+    has_groups = has_key(body, "groups");
+    /* A full replacement may repair an unreadable file. Treat its rules as
+     * new because no previous policy can be used to establish equivalence. */
+    struct api_error previous_error = {0};
+    previous = read_nat_policies(has_groups ? &previous_error : e);
+    if (!previous && !has_groups) return NULL;
+    policy = has_groups ? json_object_get(body) : json_object_new_object();
+    if (!policy) {
+        fail(e, 500, "out_of_memory", "Cannot allocate NAT policy settings.");
+        goto done;
+    }
+    if ((!has_groups && (!add_policy_member(policy, "groups", jget(previous, "groups"), e) ||
+                         !add_policy_member(policy, "rules", jget(body, "rules"), e))) ||
+        !nat_policy_validate(policy, ctx, e) || !vpn_check_dnat_policies(policy, previous, e) ||
+        (has_groups && (!upnp_groups_valid(jget(policy, "groups"), jget(previous, "groups"), e) ||
+                        !cl_keep_refs("ipv4", jget(policy, "groups"), NULL, e)))) goto done;
+    out = apply_nat_policies(policy, true, e);
+done:
+    json_object_put(policy);
+    json_object_put(previous);
+    return out;
+}
+
+#include "upnp.inc"
+static bool mac_access_keep_time_refs(json_object *groups, bool *reload, struct api_error *e);
+#include "time_groups.inc"
+#include "connection_limits.inc"
+#include "mac_access_schedule.inc"
+#include "vpn.inc"
 
 static bool dns_unavailable(struct api_error *e, const char *message)
 {
@@ -8445,9 +9730,91 @@ static bool smartdns_add_server(struct uci_context *ctx, struct uci_package *p,
            set_option(ctx, server, "enabled", "1", e) &&
            set_option(ctx, server, "ip", ip, e) &&
            set_option(ctx, server, "type", type, e) &&
+           set_option(ctx, server, "set_mark", DNS_UPSTREAM_MARK, e) &&
            set_option(ctx, server, "server_group", group, e) &&
            set_option(ctx, server, "exclude_default_group", "0", e) &&
            set_option(ctx, server, "use_proxy", proxy ? "1" : "0", e);
+}
+
+static bool dns_smartdns_require(struct uci_context *ctx, struct uci_package *network,
+                                 struct api_error *e)
+{
+    bool dual = *wan2_port(ctx, network) != '\0';
+    return (smartdns_installed(dual) && regular_config(R3G_SMARTDNS_CONFIG)) ||
+           dns_unavailable(e, dual ? "With WAN2 enabled, SmartDNS requires the pinned package with set_mark support." :
+                          "This DNS mode requires the pinned SmartDNS package and UCI configuration.");
+}
+
+/* A multi-WAN save stages dhcp and network together. Validate only the
+ * local forwarding path and upstreams needed for provider-DNS exclusion. */
+static bool dns_prepare_multiwan(struct uci_context *ctx, const struct changes *ch,
+                                 struct api_error *e)
+{
+    struct uci_package *network = NULL, *dhcp = NULL;
+    struct uci_section *dnsmasq;
+    const char *primary, *secondary;
+    char first[INET6_ADDRSTRLEN + 16], second[INET6_ADDRSTRLEN + 16];
+    json_object *upstreams;
+    bool native;
+    bool multiwan = false;
+    for (size_t i = 0; i < ch->count; i++) {
+        struct uci_package *p = ch->packages[i];
+        if (!strcmp(p->e.name, "mwan3")) multiwan = true;
+        if (!strcmp(p->e.name, "network")) network = p;
+        if (!strcmp(p->e.name, "dhcp")) dhcp = p;
+    }
+    if (!multiwan || !network || !dhcp) return true;
+    dnsmasq = first_section(dhcp, "dnsmasq");
+    if (!dnsmasq) return true;
+    bool managed = uci_lookup_option(ctx, dnsmasq, "r3g_dns_enabled") != NULL;
+    if (!managed && !uci_lookup_option(ctx, dnsmasq, "server")) return true;
+    if (managed && !option_bool(ctx, dnsmasq, "r3g_dns_enabled", false) &&
+        !list_has(ctx, dnsmasq, "server", "127.0.0.1#6053")) return true;
+    if (!dnsmasq_main_section(dhcp, e)) return false;
+    if (list_has(ctx, dnsmasq, "server", "127.0.0.1#6053")) {
+        struct uci_package *smartdns;
+        struct uci_section *main;
+        struct uci_element *el;
+        bool enabled, marked = false;
+        if (!*wan2_port(ctx, network)) return true;
+        struct uci_option *forward = uci_lookup_option(ctx, dnsmasq, "server");
+        if (!option_bool(ctx, dnsmasq, "noresolv", false) || !forward ||
+            (forward->type == UCI_TYPE_STRING ? strcmp(forward->v.string, "127.0.0.1#6053") != 0 :
+             forward->type != UCI_TYPE_LIST || forward->v.list.next != forward->v.list.prev))
+            return dns_unavailable(e, "Save SmartDNS with a single local forwarder before enabling WAN2.");
+        if (!dns_smartdns_require(ctx, network, e)) return false;
+        smartdns = load_optional_package(ctx, "smartdns");
+        if (!smartdns) return dns_unavailable(e, "The SmartDNS UCI configuration cannot be loaded.");
+        main = smartdns_main_section(ctx, smartdns, e);
+        if (!main || !dns_option_bool(ctx, main, "enabled", false, &enabled, e)) return false;
+        if (!enabled) return dns_unavailable(e, "Restore or disable the saved SmartDNS forwarding before enabling WAN2.");
+        uci_foreach_element(&smartdns->sections, el) {
+            struct uci_section *server = uci_to_section(el);
+            if (strcmp(server->type, "server")) continue;
+            if (!dns_option_bool(ctx, server, "enabled", true, &enabled, e)) return false;
+            if (!enabled) continue;
+            if (strcmp(option(ctx, server, "r3g_managed", ""), "1") ||
+                strcmp(option(ctx, server, "set_mark", ""), DNS_UPSTREAM_MARK))
+                return dns_unavailable(e, "Save the SmartDNS settings again or disable them before enabling WAN2.");
+            marked = true;
+        }
+        return marked || dns_unavailable(e, "SmartDNS has no marked upstream; save or disable its settings before enabling WAN2.");
+    }
+    if (!managed) {
+        /* Do not claim an external dnsmasq list or rewrite its noresolv. */
+        return !*wan2_port(ctx, network) || dns_unavailable(e,
+            "Review and save the existing DNS forwarding settings before enabling WAN2.");
+    }
+    upstreams = json_object_new_array();
+    if (!upstreams) return fail(e, 500, "out_of_memory", "Cannot read dnsmasq upstream servers.");
+    if (!dnsmasq_server_values(ctx, dnsmasq, &primary, &secondary, first, sizeof(first),
+                               second, sizeof(second), upstreams, e)) {
+        json_object_put(upstreams);
+        return false;
+    }
+    native = *primary != '\0';
+    json_object_put(upstreams);
+    return !native || set_option(ctx, dnsmasq, "noresolv", *wan2_port(ctx, network) ? "1" : "0", e);
 }
 
 static bool prepare_dns(struct uci_context *ctx, json_object *body,
@@ -8612,10 +9979,9 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         return dns_unavailable(e, "Forced client DNS requires an active SmartDNS mode.");
     }
     intercept = intercept && advanced;
-    if (advanced &&
-        (!smartdns_installed() || !regular_config(R3G_SMARTDNS_CONFIG))) {
+    if (advanced && !dns_smartdns_require(ctx, network, e)) {
         json_object_put(current);
-        return dns_unavailable(e, "This DNS mode requires the pinned SmartDNS package and UCI configuration.");
+        return false;
     }
     if (advanced && (force_proxy != !strcmp(mode, "proxy")) && strcmp(mode, "doh")) {
         json_object_put(current);
@@ -8779,7 +10145,10 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
             json_object_put(current);
             return false;
         }
-        ch->dns_rules_set = advanced;
+        /* A deletion can be submitted while SmartDNS is stopped. Preserve
+         * an omitted/unchanged file, including its generated directives. */
+        ch->dns_rules_set = advanced || (rules_present &&
+            !json_object_equal(rules, jget(current, "rules")));
         if (advanced && (!delete_option(ctx, main, "conf_files", e) ||
                         !add_list(ctx, main, "conf_files", R3G_SMARTDNS_RULES, e))) {
             json_object_put(current);
@@ -8850,7 +10219,7 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
             (*primary && !add_list(ctx, dnsmasq, "server", primary, e)) ||
             (*secondary && !add_list(ctx, dnsmasq, "server", secondary, e)) ||
             !set_option(ctx, dnsmasq, "allservers", *secondary ? "1" : "0", e) ||
-             !set_option(ctx, dnsmasq, "noresolv", "0", e)) {
+            !set_option(ctx, dnsmasq, "noresolv", enabled && *wan2_port(ctx, network) ? "1" : "0", e)) {
             json_object_put(current);
             return false;
         }
@@ -8892,7 +10261,7 @@ static bool prepare_firewall(struct uci_context *ctx, json_object *body,
     if (!object_keys(body, keys, e)) return false;
     if (json_object_object_get_ex(body, "connection_limits", &connection_limits))
         return fail(e, 409, "connection_limits_unavailable",
-                    "The pinned kernel connlimit/conncount mappings and required packages are unavailable. Connection-limit writes are disabled; no packet-rate substitute is applied.");
+                    "Use the connection.limits action to configure connection limits separately.");
     if (!(p = load_package(ctx, "firewall", e))) return false;
     s = first_section(p, "defaults");
     if (!s) return fail(e, 409, "unsupported_firewall", "An existing firewall defaults section is required.");
@@ -9068,7 +10437,7 @@ static bool arp_vlan_port_values(struct uci_context *ctx, struct uci_package *ne
     struct uci_section *logical, *vlan, *bridge;
     bool ambiguous;
     char device[64], expected_device[32];
-    size_t index = !strcmp(id, "lan1") ? 0 : 1;
+    size_t index = !strcmp(id, "lan1") && strcmp(wan2_port(ctx, network), "lan1") ? 0 : 1;
     if (!port || !jbool(port, "enabled", false) ||
         !v_lan_pair(jstr(port, "ipaddr"), jstr(port, "netmask")) ||
         !(vid = jget(port, "vid")) || !json_object_is_type(vid, json_type_int) ||
@@ -9138,12 +10507,13 @@ static bool arp_vlan_interfaces(struct uci_context *ctx, struct uci_package *net
                     local.message[0] ? local.message :
                     "The verified R3G v1 VLAN topology is unavailable.");
     }
+    if (jbool(lan1, "wan2", false)) lan1 = arp_vlan_port(ports, "lan2");
     if (!arp_vlan_port_values(ctx, network, lan1, "lan1", &interfaces[(*count)++], e)) {
         json_object_put(vlan);
         return false;
     }
     lan2 = arp_vlan_port(ports, "lan2");
-    if (lan2 && jbool(lan2, "enabled", false)) {
+    if (lan2 && lan2 != lan1 && jbool(lan2, "enabled", false)) {
         json_object *lan1_vid = jget(lan1, "vid"), *lan2_vid = jget(lan2, "vid");
         if (!lan1_vid || !lan2_vid || !json_object_is_type(lan1_vid, json_type_int) ||
             !json_object_is_type(lan2_vid, json_type_int)) {
@@ -9584,14 +10954,22 @@ static bool save_marker(const struct snapshot *snap)
         if (files) json_object_put(files);
         return false;
     }
-    add_int(o, "version", 3);
+    add_int(o, "version", 4);
     add_int(o, "created", snap->created);
     add_string(o, "kind", snap->kind);
     add_bool(o, "confirmed", snap->confirmed);
-    for (size_t i = 0; i < sizeof(snapshot_files) / sizeof(snapshot_files[0]); i++)
+    ok = json_object_is_type(json_object_object_get(o, "version"), json_type_int) &&
+         json_object_is_type(json_object_object_get(o, "created"), json_type_int) &&
+         json_object_is_type(json_object_object_get(o, "kind"), json_type_string) &&
+         json_object_is_type(json_object_object_get(o, "confirmed"), json_type_boolean);
+    for (size_t i = 0; ok && i < sizeof(snapshot_files) / sizeof(snapshot_files[0]); i++) {
         add_bool(files, snapshot_files[i].name, snap->present[i]);
-    json_object_object_add(o, "files", files);
-    ok = save_json(SNAP_MARKER, R3G_ROLLBACK, o);
+        ok = json_object_is_type(json_object_object_get(files, snapshot_files[i].name), json_type_boolean);
+    }
+    if (!ok || json_object_object_add(o, "files", files) != 0) {
+        json_object_put(files);
+        ok = false;
+    } else ok = save_json(SNAP_MARKER, R3G_ROLLBACK, o);
     json_object_put(o);
     return ok;
 }
@@ -9607,7 +10985,7 @@ static bool load_marker(struct snapshot *snap)
     if (!o) return false;
     if (!json_object_object_get_ex(o, "version", &v) ||
         !json_object_is_type(v, json_type_int) ||
-        ((version = json_object_get_int(v)) != 1 && version != 2 && version != 3) ||
+        ((version = json_object_get_int(v)) != 1 && version != 2 && version != 3 && version != 4) ||
         !json_object_object_get_ex(o, "kind", &v) || !json_object_is_type(v, json_type_string)) goto done;
     kind = json_object_get_string(v);
     if ((version == 1 && strcmp(kind, "network") && strcmp(kind, "wifi")) ||
@@ -9615,7 +10993,7 @@ static bool load_marker(struct snapshot *snap)
         (version >= 2 && strcmp(kind, "network") && strcmp(kind, "wifi") &&
          strcmp(kind, "vlan") && strcmp(kind, "ipv6") && strcmp(kind, "routes") &&
          strcmp(kind, "dhcp") && strcmp(kind, "dns") &&
-         strcmp(kind, "nat"))) goto done;
+         strcmp(kind, "nat") && (version < 4 || strcmp(kind, "multiwan")))) goto done;
     snprintf(snap->kind, sizeof(snap->kind), "%s", kind);
     if (!json_object_object_get_ex(o, "created", &v) || !json_object_is_type(v, json_type_int) ||
         (snap->created = json_object_get_int64(v)) < 0) goto done;
@@ -9624,7 +11002,7 @@ static bool load_marker(struct snapshot *snap)
         if (!json_object_is_type(v, json_type_boolean)) goto done;
         snap->confirmed = json_object_get_boolean(v);
     }
-    file_count = version == 1 ? 3 : version == 2 ? 5 :
+    file_count = version == 1 ? 3 : version == 2 ? 5 : version == 3 ? 7 :
                  sizeof(snapshot_files) / sizeof(snapshot_files[0]);
     if (!json_object_object_get_ex(o, "files", &files) || !json_object_is_type(files, json_type_object) ||
         json_object_object_length(files) != (int)file_count) goto done;
@@ -9719,7 +11097,7 @@ static bool load_pending(struct pending *p)
         (strcmp(p->kind, "network") && strcmp(p->kind, "wifi") &&
          strcmp(p->kind, "vlan") && strcmp(p->kind, "ipv6") &&
          strcmp(p->kind, "routes") && strcmp(p->kind, "dhcp") &&
-         strcmp(p->kind, "dns") && strcmp(p->kind, "nat")) ||
+         strcmp(p->kind, "dns") && strcmp(p->kind, "nat") && strcmp(p->kind, "multiwan")) ||
         !metadata_string(o, "phase", p->phase, sizeof(p->phase)) ||
         !metadata_string(o, "lan_ip", p->lan_ip, sizeof(p->lan_ip)) ||
         !metadata_string(o, "error", p->error, sizeof(p->error)) ||
@@ -9762,7 +11140,7 @@ static bool restore_snapshot(void)
 
 /* The marker is retired durably before any backup is removed. Thus a power
  * failure can never leave a live marker pointing at a partially removed set.
- * Only these four known snapshot filenames are ever unlinked. */
+ * Only the fixed snapshot filenames are ever unlinked. */
 static bool finish_snapshot(void)
 {
     if (!unlink_known(SNAP_MARKER) || !sync_directory(R3G_ROLLBACK)) return false;
@@ -9782,7 +11160,7 @@ static bool finish_restored(struct pending *p)
 
 /* Regenerate ephemeral fw4 input from committed UCI. A failed render must not
  * leave a stale capture rule active on the next firewall load. */
-static bool prepare_dns_interception(bool *reload)
+static bool prepare_dns_interception_bounded(bool *reload, unsigned timeout)
 {
     const char *const render[] = { DNS_INTERCEPT_SCRIPT, NULL };
     bool active = false, ok = true;
@@ -9797,10 +11175,20 @@ static bool prepare_dns_interception(bool *reload)
     *reload = active || path_exists(DNS_INTERCEPT_RULES);
     if (!*reload) return ok;
     if (active && access(DNS_INTERCEPT_SCRIPT, X_OK) == 0 &&
-        run_command(render, NULL, 0, 8) == 0) return true;
+        run_command(render, NULL, 0, timeout) == 0) return true;
+    /* Losing the fragment does not remove a redirect already loaded in nft.
+     * Keep evidence across a failed reload until an explicit DNS save succeeds. */
+    if (!write_atomic(DNS_RELOAD_DUE, "1\n", 2, 0600)) ok = false;
     if (unlink(DNS_INTERCEPT_RULES) != 0 && errno != ENOENT) ok = false;
     return ok && !active;
 }
+
+static bool prepare_dns_interception(bool *reload)
+{
+    return prepare_dns_interception_bounded(reload, 8);
+}
+
+static bool reload_multiwan(void);
 
 static bool reload_pending(const char *kind)
 {
@@ -9815,6 +11203,7 @@ static bool reload_pending(const char *kind)
     const char *const ntp[] = { "/etc/init.d/sysntpd", "reload", NULL };
     const char *const system[] = { "/etc/init.d/system", "reload", NULL };
     bool ok, intercept_reload;
+    if (!strcmp(kind, "multiwan")) return reload_multiwan();
     if (!strcmp(kind, "ddns"))
         return run_command(ddns, NULL, 0, RELOAD_TIMEOUT) == 0;
     if (!strcmp(kind, "system"))
@@ -9829,7 +11218,9 @@ static bool reload_pending(const char *kind)
             run_command(smartdns, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
         if (run_command(dhcp, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
         if (!prepare_dns_interception(&intercept_reload)) ok = false;
-        if (intercept_reload && run_command(firewall, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
+        if (intercept_reload || path_exists(DNS_RELOAD_DUE)) {
+            if (run_command(firewall, NULL, 0, RELOAD_TIMEOUT) != 0 || !unlink_known(DNS_RELOAD_DUE)) ok = false;
+        }
         return ok;
     }
     if (!strcmp(kind, "ntp"))
@@ -9846,7 +11237,7 @@ static bool reload_pending(const char *kind)
         run_command(dhcp, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
     if (!strcmp(kind, "ipv6") && run_command(odhcpd, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
     if (!prepare_dns_interception(&intercept_reload)) ok = false;
-    if ((intercept_reload || !strcmp(kind, "dhcp") || !strcmp(kind, "vlan")) &&
+    if ((intercept_reload || !strcmp(kind, "dhcp") || !strcmp(kind, "vlan") || !strcmp(kind, "ipv6")) &&
         run_command(firewall, NULL, 0, RELOAD_TIMEOUT) != 0) ok = false;
     /* Always attempt the LAN-only HTTPS listener restart, even after a network
      * reload error. Its failure is not silently accepted either. */
@@ -9877,8 +11268,28 @@ done:
     return ok;
 }
 
+/* Only a Multi-WAN transaction stages mwan3 together with network. Clear
+ * the second schedule in that same export (and rollback) on detach or
+ * protocol change so a later PPPoE profile cannot inherit an old timer. */
+static bool clear_detached_redial(struct uci_context *ctx, const struct changes *ch, struct api_error *e)
+{
+    struct uci_package *network = NULL;
+    bool multiwan = false;
+    for (size_t i = 0; i < ch->count; i++) {
+        if (!strcmp(ch->packages[i]->e.name, "network")) network = ch->packages[i];
+        if (!strcmp(ch->packages[i]->e.name, "mwan3")) multiwan = true;
+    }
+    if (!multiwan || !network) return true;
+    struct uci_section *second = named_section(ctx, network, "wan2", "interface");
+    if (!strcmp(option(ctx, second, "proto", ""), "pppoe")) return true;
+    struct uci_section *wan = named_section(ctx, network, "wan", "interface");
+    if (!wan) return fail(e, 409, "unsupported_network", "Missing WAN for PPPoE schedule cleanup.");
+    return delete_option(ctx, wan, "r3g_wan2_redial", e) && delete_option(ctx, wan, "r3g_wan2_redial_time", e);
+}
+
 static bool commit_changes(struct uci_context *ctx, struct changes *ch, struct api_error *e)
 {
+    if (!clear_detached_redial(ctx, ch, e)) return false;
     if (ch->dns_rules_set && !safe_fixed_directory("/etc/smartdns/conf.d"))
         return fail(e, 409, "unsupported_dns_rules",
                     "The fixed SmartDNS rules directory is not safe for writes.");
@@ -9964,6 +11375,23 @@ bool apply_is_pending(void)
     return path_exists(SNAP_MARKER) || path_exists(APPLY_FILE);
 }
 
+#include "wan2_switch.inc"
+#include "multiwan.inc"
+#include "multiwan_apply.inc"
+
+/* Use the same switch ownership and mwan3 policy checks as Multi-WAN.
+ * A missing/foreign second uplink must not prevent primary WAN edits. */
+static bool wan2_redial_available(struct uci_context *ctx, struct uci_package *network)
+{
+    struct mw_profile m;
+    struct api_error ignored = {0};
+    struct uci_package *pkg;
+    struct uci_section *second = named_section(ctx, network, "wan2", "interface");
+    if (strcmp(option(ctx, second, "proto", ""), "pppoe")) return false;
+    pkg = load_optional_package(ctx, "mwan3");
+    return pkg && mw_read(ctx, network, pkg, &m, &ignored) && m.enabled;
+}
+
 json_object *config_get(const char *action, struct api_error *e)
 {
     struct uci_context *ctx;
@@ -9977,19 +11405,45 @@ json_object *config_get(const char *action, struct api_error *e)
     if (!ctx) fail(e, 500, "out_of_memory", "Cannot allocate configuration context.");
     else {
         if (action && !strcmp(action, "network")) o = get_network(ctx, e);
+        else if (action && !strcmp(action, "multiwan")) o = get_multiwan(ctx, e);
         else if (action && !strcmp(action, "wifi")) o = get_wifi(ctx, e);
         else if (action && !strcmp(action, "dhcp")) o = get_dhcp(ctx, e);
         else if (action && !strcmp(action, "firewall")) o = get_firewall(ctx, e);
+        else if (action && !strcmp(action, "mac.access")) o = get_mac_access(e);
         else if (action && !strcmp(action, "system")) o = get_system(ctx, e);
         else if (action && !strcmp(action, "vlan")) o = get_vlan(ctx, e);
         else if (action && !strcmp(action, "ipv6")) o = get_ipv6(ctx, e);
         else if (action && !strcmp(action, "routes")) o = get_routes(ctx, e);
-        else if (action && !strcmp(action, "dns")) o = get_dns(ctx, e);
+        else if (action && !strcmp(action, "dns")) {
+            o = get_dns(ctx, e);
+            if (o) dns_routing_snapshot(ctx, o);
+        }
         else if (action && !strcmp(action, "nat")) o = get_nat(ctx, e);
+        else if (action && !strcmp(action, "nat.policies")) o = get_nat_policies(ctx, e);
+        else if (action && !strcmp(action, "ip.groups")) o = get_ip_groups(e);
+        else if (action && !strcmp(action, "ipv6.groups")) o = read_ipv6_groups(e);
+        else if (action && !strcmp(action, "mac.groups")) o = read_mac_groups(e);
+        else if (action && !strcmp(action, "time.groups")) o = read_time_groups(e);
+        else if (action && !strcmp(action, "connection.limits")) o = get_connection_limits(e);
+        else if (action && !strncmp(action, "vpn.", 4)) o = get_vpn(action, e);
+        else if (action && !strcmp(action, "upnp")) o = get_upnp(ctx, e);
+        else if (action && !strcmp(action, "upnp.status")) o = get_upnp_status(e);
         else if (action && !strcmp(action, "ddns")) o = get_ddns(ctx, e);
         else if (action && !strcmp(action, "ntp")) o = get_ntp(ctx, e);
         else if (action && !strcmp(action, "arp")) o = get_arp(ctx, e);
         else fail(e, 404, "unknown_config", "Unknown configuration category.");
+        /* Attach the choice list to the same locked snapshot as its consumers. */
+        if (o && (!strcmp(action, "nat.policies") || !strcmp(action, "upnp") || !strcmp(action, "dhcp"))) {
+            struct api_error time_error = {0};
+            json_object *document = read_time_groups(&time_error), *groups = jget(document, "groups");
+            if (groups && json_object_array_length(groups)) {
+                json_object *names = json_object_new_array();
+                for (size_t i = 0; i < json_object_array_length(groups); i++)
+                    json_object_array_add(names, json_object_get(jget(json_object_array_get_idx(groups, i), "name")));
+                json_object_object_add(o, "time_group_names", names);
+            }
+            json_object_put(document);
+        }
         uci_free_context(ctx);
     }
     global_unlock(lock);
@@ -10026,6 +11480,50 @@ json_object *config_set(const char *action, json_object *body,
     ctx = uci_alloc_context();
     if (!ctx) {
         fail(e, 500, "out_of_memory", "Cannot allocate configuration context.");
+        goto done;
+    }
+    if (!strcmp(action, "multiwan")) {
+        out = set_multiwan(ctx, body, e);
+        goto done;
+    }
+    if (!strcmp(action, "nat.policies")) {
+        out = set_nat_policies(ctx, body, e);
+        goto done;
+    }
+    if (!strcmp(action, "mac.access")) {
+        out = set_mac_access(body, e);
+        goto done;
+    }
+    if (!strcmp(action, "ip.groups")) {
+        out = set_ip_groups(ctx, body, e);
+        goto done;
+    }
+    if (!strcmp(action, "ipv6.groups")) {
+        out = set_ipv6_groups(body, e);
+        goto done;
+    }
+    if (!strcmp(action, "mac.groups")) {
+        out = set_mac_groups(body, e);
+        goto done;
+    }
+    if (!strcmp(action, "time.groups")) {
+        out = set_time_groups(ctx, body, e);
+        goto done;
+    }
+    if (!strcmp(action, "connection.limits")) {
+        out = set_connection_limits(body, e);
+        goto done;
+    }
+    if (!strncmp(action, "vpn.", 4)) {
+        out = set_vpn(action, body, e);
+        goto done;
+    }
+    if (!strcmp(action, "upnp")) {
+        out = set_upnp(ctx, body, e);
+        goto done;
+    }
+    if (!strcmp(action, "upnp.delete") || !strcmp(action, "upnp.cleanup")) {
+        out = change_upnp_mapping(action, body, e);
         goto done;
     }
     if (!strcmp(action, "network")) prepared = prepare_network(ctx, body, &ch, e);
@@ -10571,3 +12069,5 @@ done:
     if (!ok) syslog(LOG_ERR, "r3g-ui: boot recovery failed; rollback files and marker retained");
     return ok ? 0 : 1;
 }
+
+#include "schedule_tick.inc"

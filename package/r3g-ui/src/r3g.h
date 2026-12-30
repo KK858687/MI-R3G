@@ -22,7 +22,7 @@
 #define R3G_SMARTDNS_RULES "/etc/smartdns/conf.d/r3g-ui.conf"
 #define R3G_DNS_REFRESH_TIMEOUT 75
 #define R3G_MAX_BODY 16384
-#define R3G_MAX_JSON_KEYS 512
+#define R3G_MAX_JSON_KEYS 1024 /* leases and both DHCP blacklists share one request */
 #define R3G_SESSION_IDLE 900
 #define R3G_SESSION_MAX 28800
 #define R3G_APPLY_SECONDS 90
@@ -98,6 +98,8 @@ json_object *apply_revert(json_object *body, const struct session *s, struct api
 bool apply_is_pending(void);
 int apply_watchdog(void);
 int apply_boot_restore(void);
+int upnp_tick(void);
+int schedule_tick(void);
 
 /* status.c: bounded, read-only device telemetry. */
 json_object *status_get(struct api_error *e);

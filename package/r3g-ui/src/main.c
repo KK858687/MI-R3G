@@ -114,13 +114,23 @@ static json_object *read_body(struct api_error *e)
     return result;
 }
 
+static bool upnp_mapping_action(const char *s)
+{
+    return !strcmp(s, "upnp.delete") || !strcmp(s, "upnp.cleanup");
+}
+
 static bool config_action(const char *s)
 {
     return !strcmp(s, "network") || !strcmp(s, "wifi") || !strcmp(s, "dhcp") ||
-           !strcmp(s, "firewall") || !strcmp(s, "system") ||
-           !strcmp(s, "vlan") || !strcmp(s, "ipv6") || !strcmp(s, "routes") ||
-           !strcmp(s, "dns") || !strcmp(s, "nat") || !strcmp(s, "ddns") ||
-           !strcmp(s, "ntp") || !strcmp(s, "arp");
+           !strcmp(s, "firewall") || !strcmp(s, "mac.access") || !strcmp(s, "system") ||
+           !strcmp(s, "vlan") || !strcmp(s, "multiwan") || !strcmp(s, "ipv6") || !strcmp(s, "routes") ||
+           !strcmp(s, "dns") || !strcmp(s, "nat") || !strcmp(s, "nat.policies") ||
+           !strcmp(s, "ip.groups") || !strcmp(s, "ipv6.groups") || !strcmp(s, "mac.groups") ||
+           !strcmp(s, "time.groups") || !strcmp(s, "connection.limits") ||
+           !strcmp(s, "vpn.frp") || !strcmp(s, "vpn.pptp") || !strcmp(s, "vpn.l2tp") || !strcmp(s, "vpn.ikev2") ||
+           !strcmp(s, "vpn.wireguard") || !strcmp(s, "vpn.ipsec") ||
+           !strcmp(s, "upnp") || !strcmp(s, "upnp.status") || upnp_mapping_action(s) ||
+           !strcmp(s, "ddns") || !strcmp(s, "ntp") || !strcmp(s, "arp");
 }
 
 static bool keys_only(json_object *body, const char *const allowed[], struct api_error *e)
@@ -193,6 +203,8 @@ int main(int argc, char **argv)
     if (!ensure_private_dir(R3G_RUNTIME) || !ensure_private_dir(R3G_SESSIONS)) return 1;
     if (argc == 2 && !strcmp(argv[1], "--recover")) return apply_boot_restore();
     if (argc == 2 && !strcmp(argv[1], "--watchdog")) return watchdog_loop();
+    if (argc == 2 && !strcmp(argv[1], "--upnp-tick")) return upnp_tick();
+    if (argc == 2 && !strcmp(argv[1], "--schedule-tick")) return schedule_tick();
     if (argc != 1) return 2;
     alarm(30);
     struct api_error error = {0};
@@ -275,9 +287,22 @@ int main(int argc, char **argv)
             data = ntp_sync(body, &error);
     }
     else if (config_action(action)) {
-        /* Offline DNS apply and interception each have an 8 s limit, plus
-         * up to three 4 s service reloads and bounded configuration writes. */
-        if (post && !strcmp(action, "dns")) alarm(50);
+        bool upnp_status = !strcmp(action, "upnp.status");
+        bool upnp_mapping = upnp_mapping_action(action);
+        if ((post && upnp_status) || (!post && upnp_mapping)) {
+            set_error(&error, 405, "METHOD", "此操作不支持该请求方法。");
+            goto done;
+        }
+        /* Leave time for the global lock, service checks and reloads. DNS
+         * additionally applies filtering and interception before reloading. */
+        if (post && (!strcmp(action, "dns") || !strcmp(action, "nat.policies") ||
+                     !strcmp(action, "ip.groups") || !strcmp(action, "time.groups"))) alarm(50);
+        if (post && (!strcmp(action, "mac.access") || !strcmp(action, "connection.limits") || !strcmp(action, "mac.groups"))) alarm(50);
+        if (post && (!strcmp(action, "ipv6.groups") || !strcmp(action, "network") ||
+                     !strcmp(action, "ipv6") || !strcmp(action, "vlan") || !strcmp(action, "dhcp"))) alarm(50);
+        if (upnp_status || upnp_mapping || !strcmp(action, "upnp")) alarm(50);
+        if (post && !strncmp(action, "vpn.", 4)) alarm(50);
+        if (post && !strcmp(action, "multiwan")) alarm(116);
         data = post ? config_set(action, body, &session, &error) : config_get(action, &error);
     }
     else set_error(&error, 404, "NOT_FOUND", "操作不存在或不支持此方法。");

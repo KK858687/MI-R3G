@@ -280,11 +280,96 @@ static bool wol_devices_add(struct wol_devices *devices, const char *mac,
     return true;
 }
 
+/* Only the reservation writer's option-6 and forced option-1 tags are
+ * metadata. Neither tag supplies a wake address or changes the LAN binding. */
+static bool wol_lease_tag(struct uci_context *ctx, struct uci_section *host,
+                          const char *id, bool mask)
+{
+    const char *kind = mask ? "r3g_lease_mask" : "r3g_lease_dns";
+    struct uci_section *tag = uci_lookup_section(ctx, host->package, id);
+    struct uci_element *el;
+    const char *owner, *managed, *force, *value = NULL;
+    if (!tag || strcmp(tag->type, "tag")) return false;
+    owner = wol_uci_string(ctx, tag, "r3g_host");
+    managed = wol_uci_string(ctx, tag, kind);
+    force = wol_uci_string(ctx, tag, "force");
+    if (!owner || strcmp(owner, host->e.name) || !managed || strcmp(managed, "1") ||
+        (mask && (!force || strcmp(force, "1")))) return false;
+    uci_foreach_element(&tag->options, el) {
+        if (strcmp(el->name, kind) && strcmp(el->name, "r3g_host") &&
+            strcmp(el->name, "dhcp_option") && (!mask || strcmp(el->name, "force")))
+            return false;
+    }
+    struct uci_option *options = uci_lookup_option(ctx, tag, "dhcp_option");
+    if (!options) return false;
+    if (options->type == UCI_TYPE_STRING) value = options->v.string;
+    else if (options->type == UCI_TYPE_LIST) {
+        uci_foreach_element(&options->v.list, el) {
+            if (value) return false;
+            value = el->name;
+        }
+    }
+    if (!value || strncmp(value, mask ? "1," : "6,", 2)) return false;
+    if (mask) return v_netmask(value + 2);
+    /* Include the default 0.0.0.0 and legacy dual-stack DNS lists. */
+    const char *p = value + 2;
+    for (unsigned i = 0; i < 3; i++) {
+        char address[INET6_ADDRSTRLEN];
+        size_t n = strcspn(p, ",");
+        if (!n || n >= sizeof(address)) return false;
+        memcpy(address, p, n);
+        address[n] = 0;
+        if (!v_dns(address)) return false;
+        if (!p[n]) return true;
+        p += n + 1;
+    }
+    return false;
+}
+
+static bool wol_host_tags(struct uci_context *ctx, struct uci_section *host, bool managed)
+{
+    struct uci_option *tags = uci_lookup_option(ctx, host, "tag");
+    struct uci_option *dns = uci_lookup_option(ctx, host, "r3g_dns_tag");
+    struct uci_option *mask = uci_lookup_option(ctx, host, "r3g_mask_tag");
+    struct uci_element *el;
+    const char *ids[2];
+    char text[128]; /* Two 63-byte UCI identifiers and a separator. */
+    size_t count = 0;
+    if (!tags) return !dns && !mask;
+    if (!managed || (!dns && !mask)) return false;
+    if (tags->type == UCI_TYPE_LIST) {
+        uci_foreach_element(&tags->v.list, el) {
+            if (count == 2) return false;
+            ids[count++] = el->name;
+        }
+    } else if (tags->type == UCI_TYPE_STRING) {
+        char *save = NULL;
+        if (!wol_copy(text, sizeof(text), tags->v.string)) return false;
+        for (char *id = strtok_r(text, " \t\r\n", &save); id;
+             id = strtok_r(NULL, " \t\r\n", &save)) {
+            if (count == 2) return false;
+            ids[count++] = id;
+        }
+    } else return false;
+    /* Consume each marker exactly once, in either order. */
+    for (size_t i = 0; i < count; i++) {
+        if (!v_identifier(ids[i])) return false;
+        if (dns && dns->type == UCI_TYPE_STRING && !strcmp(dns->v.string, ids[i])) {
+            if (!wol_lease_tag(ctx, host, ids[i], false)) return false;
+            dns = NULL;
+        } else if (mask && mask->type == UCI_TYPE_STRING && !strcmp(mask->v.string, ids[i])) {
+            if (!wol_lease_tag(ctx, host, ids[i], true)) return false;
+            mask = NULL;
+        } else return false;
+    }
+    return !dns && !mask;
+}
+
 static bool wol_host_simple(struct uci_context *context, struct uci_section *host)
 {
     static const char *const allowed[] = {
         "name", "mac", "ip", "network", "interface", "enable", "disabled",
-        "r3g_managed", NULL
+        "r3g_managed", "tag", "r3g_dns_tag", "r3g_mask_tag", NULL
     };
     struct uci_element *element;
     struct uci_option *managed;
@@ -295,8 +380,9 @@ static bool wol_host_simple(struct uci_context *context, struct uci_section *hos
         if (!found) return false;
     }
     managed = uci_lookup_option(context, host, "r3g_managed");
-    return !managed || (managed->type == UCI_TYPE_STRING &&
-                        !strcmp(managed->v.string, "1"));
+    if (managed && (managed->type != UCI_TYPE_STRING || strcmp(managed->v.string, "1")))
+        return false;
+    return wol_host_tags(context, host, managed != NULL);
 }
 
 static bool wol_host_add(struct wol_devices *devices, struct uci_context *context,
@@ -523,7 +609,8 @@ static void wol_online_scan(struct wol_devices *devices,
     for (size_t i = 0; i < devices->count; i++) {
         struct wol_device *item = &devices->items[i];
         bool arp = presence.arp_match[i] && !presence.arp_conflict[i];
-        bool conntrack = presence.conntrack_match[i];
+        /* An IP-only flow cannot resolve a conflicting LAN MAC. */
+        bool conntrack = presence.conntrack_match[i] && !presence.arp_conflict[i];
         bool source_available;
         item->online = arp || conntrack;
         /*
