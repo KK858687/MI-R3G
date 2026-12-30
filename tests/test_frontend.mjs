@@ -8,6 +8,9 @@ import vm from 'node:vm';
 
 const html = fs.readFileSync(new URL('../package/r3g-ui/files/www/index.html', import.meta.url), 'utf8');
 const source = fs.readFileSync(new URL('../package/r3g-ui/files/www/assets/app.js', import.meta.url), 'utf8');
+const adminScript = new vm.Script(fs.readFileSync(new URL('../package/r3g-ui/files/www/assets/admin-pages.js', import.meta.url), 'utf8'),
+  { filename: 'assets/admin-pages.js' });
+let frontendScript;
 const copy = value => JSON.parse(JSON.stringify(value));
 const event = () => ({ preventDefault() {} });
 const turn = () => new Promise(resolve => setImmediate(resolve));
@@ -150,7 +153,17 @@ function documentOf(source) {
   document.createElement = name => new Node(name, document);
   document.createElementNS = (_, name) => document.createElement(name);
   document.createTextNode = value => { const node = document.createElement('#text'); node.textContent = value; return node; };
-  document.getElementById = id => document.querySelectorAll('[id]').find(node => node.id === id) || null;
+  // Traverse the live tree without parsing a selector on every ID lookup.
+  // Do not cache nodes: row editors move, disappear and reuse generated IDs.
+  const findId = (root, id) => {
+    for (const child of root.children) {
+      if (child.id === id) return child;
+      const found = findId(child, id);
+      if (found) return found;
+    }
+    return null;
+  };
+  document.getElementById = id => findId(document, id);
   const stack = [document], voids = new Set(['meta', 'link', 'input', 'br', 'hr', 'img']);
   for (const [token] of source.matchAll(/<!--[\s\S]*?-->|<![^>]*>|<\/?[^>]+>|[^<]+/g)) {
     if (token.startsWith('<!')) continue;
@@ -204,7 +217,9 @@ function harness({ demo = false, fetchImpl, modal = false, dns = false } = {}) {
     'reboot', 'demoData', 'finishDialog'];
   const startup = '  createCharts();\n  bindEvents();\n  void bootstrap();';
   assert(source.includes(startup), 'Update the test-only bootstrap boundary if startup changes');
-  vm.runInContext(source.replace(startup, '  globalThis.frontend = { ' + names.join(', ') + ' };'), context, { timeout: 1000, filename: 'assets/app.js' });
+  frontendScript ||= new vm.Script(source.replace(startup, '  globalThis.frontend = { ' + names.join(', ') + ' };'), { filename: 'assets/app.js' });
+  adminScript.runInContext(context, { timeout: 1000 });
+  frontendScript.runInContext(context, { timeout: 1000 });
   const f = context.frontend, $ = id => { const node = document.getElementById(id); assert(node, 'Missing DOM fixture #' + id); return node; };
   f.bindEvents();
   f.state.session = { authenticated: true, csrf: 'test-old-csrf', timeout: 900 };
@@ -699,7 +714,7 @@ test('DNS confirmed removal of a saved forward rule or override keeps other draf
 
 test('lease icon buttons retain action names and editing reuses the selected row', async () => {
   const h = harness(); ready(h, 'dhcp-static');
-  const { row, name } = h.f.state.leaseRows[0];
+  const { row, name, displayName } = h.f.state.leaseRows[0];
   const original = name.value;
   const buttons = row.querySelectorAll('button');
   const [toggle, ...icons] = buttons;
@@ -716,7 +731,7 @@ test('lease icon buttons retain action names and editing reuses the selected row
     assert.ok((button.getAttribute('aria-label') || button.textContent).includes(button.dataset.rowIcon));
   }
   await buttons[1].emit('click');
-  assert.ok(row.querySelector('input') === name);
+  assert.ok(row.querySelector('input') === displayName, 'The separate editable Chinese name is the first input; hostname is retained separately.');
   name.value = 'cancelled';
   await row.querySelectorAll('button').find(button => button.textContent === '取消').emit('click');
   assert.equal(name.value, original);
@@ -738,7 +753,7 @@ test('DHCP lease limits, duration, and hostname validation match the CGI contrac
   const data = ready(h, 'dhcp-static');
   const { row } = h.f.state.leaseRows[0];
   await row.querySelector('[data-row-icon="编辑"]').emit('click');
-  row.querySelector('input').value = '中文名称';
+  h.f.state.leaseRows[0].name.value = '中文名称';
   await row.querySelector('[data-row-icon="更新条目"]').emit('click');
   assert.match(h.$('notice-text').textContent, /英文字母/);
   await row.querySelector('[data-row-icon="取消"]').emit('click');

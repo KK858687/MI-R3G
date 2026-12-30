@@ -4,10 +4,10 @@ import { readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const directory = new URL('./', import.meta.url);
-const tests = readdirSync(directory, { withFileTypes: true })
+const directories = [new URL('./', import.meta.url), new URL('../package/r3g-ui/tests/', import.meta.url)];
+const tests = directories.flatMap(directory => readdirSync(directory, { withFileTypes: true })
   .filter(entry => entry.isFile() && /^test[^/]*\.mjs$/.test(entry.name))
-  .map(entry => fileURLToPath(new URL(entry.name, directory)))
+  .map(entry => fileURLToPath(new URL(entry.name, directory))))
   .sort();
 if (!tests.length) throw new Error('No Node regression tests were found.');
 const result = spawnSync(process.execPath, ['--test', ...tests], { stdio: 'inherit' });

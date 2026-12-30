@@ -219,7 +219,8 @@ test('demo multiwan enables and removes the second status and counter without ch
   assert($('status-wan2').hidden && $('traffic-wan2').hidden);
   const settings = { enabled: true, port: 'lan2', mode: 'failover', primary: 'wan2', weight1: 1, weight2: 1 };
   for (const fields of [{ proto: 'dhcp' }, { proto: 'pppoe', username: 'sample', password: 'demo-only' },
-    { proto: 'static', ipaddr: '203.0.113.19', netmask: '255.255.255.0', gateway: '203.0.113.1' }]) {
+    { proto: 'static', ipaddr: '203.0.113.19', netmask: '255.255.255.0', gateway: '203.0.113.1',
+      peerdns: false, dns: ['223.5.5.5', '1.1.1.1'] }]) {
     await api('multiwan', { method: 'POST', body: { ...settings, ...fields } });
     const data = await api('status');
     tick(data);
@@ -232,6 +233,11 @@ test('demo multiwan enables and removes the second status and counter without ch
     assert.equal($('status-wan2-ipv4').textContent, fields.ipaddr || '198.51.100.14');
     assert.equal(data.interfaces.filter(item => item.name === expected).length, 1);
     assert(!JSON.stringify(data.wan2).includes('demo-only'));
+    if (fields.proto === 'static') {
+      const saved = await api('multiwan');
+      assert.equal(saved.peerdns, false);
+      assert.deepEqual([...saved.dns], fields.dns);
+    }
   }
   await api('multiwan', { method: 'POST', body: { enabled: false } });
   const last = await api('status');

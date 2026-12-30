@@ -55,7 +55,8 @@ ${definitions('config.c', 'fail invalid object_keys string_value string_field bo
 ${definitions('time_groups.inc', 'time_group_minutes time_group_days')}
 
 static const char *rules, *expected_staged;
-static char stored[R3G_MAX_BODY + 1], staged[R3G_MAX_BODY + 1], saved_rules[R3G_MAX_BODY + 1];
+static char stored[R3G_MAX_BODY + 1], staged[R3G_MAX_CONNECTION_LIMIT_BODY + 1];
+static char saved_rules[R3G_MAX_CONNECTION_LIMIT_BODY + 1];
 static unsigned probes, checks, commits, reloads;
 static bool setting_rules, reject_stage, reject_check, reject_reload, reject_probe;
 static bool sync_directory(const char *path) { return !strcmp(path, "/etc/r3g-ui"); }
@@ -101,7 +102,7 @@ bool read_text(const char *file, char *text, size_t size) {
     return true;
 }
 bool write_atomic(const char *file, const char *text, size_t size, unsigned mode) {
-    assert(size == strlen(text) && size <= R3G_MAX_BODY && mode == 0600);
+    assert(size == strlen(text) && size <= (setting_rules ? R3G_MAX_CONNECTION_LIMIT_BODY : R3G_MAX_BODY) && mode == 0600);
     if (!strcmp(file, setting_rules ? CL_CANDIDATE : CL_IPV6_CANDIDATE)) {
         assert(probes == 1 && !*staged && !checks && !commits && !reloads);
         if (reject_stage) return false;
@@ -158,12 +159,14 @@ static json_object *parse(const char *text) {
     assert(doc);
     return doc;
 }
-/* Exercise structural validation and group lookup separately from the POST's legacy rule check. */
+/* Exercise the same selectors/references accepted by POST, without staging. */
 static void validate(const char *text, const char *normalized, const char *code) {
     struct api_error err = {0};
     json_object *doc = json_tokener_parse(text);
     assert(doc);
-    bool ok = cl_validate(doc, false, &err) && cl_check_refs(doc, &err);
+    bool ok = cl_validate(doc, false, &err) && cl_keep_legacy_selectors(doc, &err) && cl_check_refs(doc, &err);
+    if (ok != !*code || strcmp(err.code, code))
+        fprintf(stderr, "Expected %s, got %s: %s for %s\n", code, err.code, err.message, text);
     assert(ok == !*code && !strcmp(err.code, code));
     if (ok && normalized) {
         json_object *rule = json_object_array_get_idx(jget(doc, "rules"), 0);
@@ -187,9 +190,9 @@ static void edit(const char *text, const char *candidate, int status, const char
     json_object_put(doc);
 }
 
-static void round_trip(const char *outlet) {
+static void round_trip(const char *outlet, bool grouped) {
     struct api_error err = {0};
-    json_object *doc = parse(IPV6("\"2001:0DB8:1::123/64\"", "local"));
+    json_object *doc = parse(grouped ? IPV6("", "local") : IPV6("\"2001:0DB8:1::123/64\"", ""));
     json_object *rule = json_object_array_get_idx(jget(doc, "rules"), 0);
     add_string(rule, "outlet", outlet);
     char expected[25];
@@ -206,8 +209,9 @@ static void round_trip(const char *outlet) {
     assert(result && jbool(result, "available", false) && probes == 1 && !err.status);
     rule = json_object_array_get_idx(jget(result, "rules"), 0);
     assert(!strcmp(jstr(rule, "outlet"), outlet) && !strcmp(jstr(rule, "source_type"), "ipv6"));
-    assert(!strcmp(jstr(rule, "group"), "local") && json_object_equal(jget(result, "rules"), jget(doc, "rules")));
-    assert(!strcmp(json_object_get_string(json_object_array_get_idx(jget(rule, "addresses"), 0)), "2001:db8:1::/64"));
+    assert(!strcmp(jstr(rule, "group"), grouped ? "local" : "") && json_object_equal(jget(result, "rules"), jget(doc, "rules")));
+    if (grouped) assert(!json_object_array_length(jget(rule, "addresses")));
+    else assert(!strcmp(json_object_get_string(json_object_array_get_idx(jget(rule, "addresses"), 0)), "2001:db8:1::/64"));
     json_object_put(result);
     json_object_put(doc);
     expected_staged = NULL;
@@ -221,7 +225,9 @@ int main(void) {
     validate(IPV6("\"2001:db8::1/0\"", ""), "::/0", "");
     validate(IPV6("\"::FFFF:192.0.2.1\"", ""), NULL, "");
     validate(IPV6("\"2001:db8::1\",\"2001:db8::2\"", ""), NULL, "invalid_config");
-    validate(IPV6("\"2001:db8::1-2001:db8::2\"", ""), NULL, "invalid_config");
+    validate(IPV6("\"2001:0DB8::1-2001:db8::2\"", ""), "2001:db8::1-2001:db8::2", "");
+    validate(IPV6("\"2001:db8::2-2001:db8::1\"", ""), NULL, "invalid_config");
+    validate(IPV6("\"2001:DB8::1-2001:db8::1\"", ""), "2001:db8::1", "");
     validate(IPV6("\"fe80::1%eth0\"", ""), NULL, "invalid_config");
     validate(IPV6("\"2001:db8:::1\"", ""), NULL, "invalid_config");
     validate(IPV6("\"2001:db8::1/064\"", ""), NULL, "invalid_config");
@@ -231,13 +237,14 @@ int main(void) {
     validate(IPV6("\"192.0.2.1\"", ""), NULL, "invalid_config");
     validate(IPV6("", ""), NULL, "invalid_config");
     validate(IPV6("", "local"), NULL, "invalid_config"); /* Same name exists in another family. */
-    validate(RULE("ipv4", "\"192.0.2.4\",\"192.0.2.5\"", "local", "true", "1", "1"), "192.0.2.4", "");
-    validate(RULE("mac", "\"02:aa:00:00:00:01\",\"02:aa:00:00:00:02\"", "", "true", "1", "1"), "02:AA:00:00:00:01", "");
+    validate(RULE("ipv4", "\"192.0.2.4\"", "", "true", "1", "1"), "192.0.2.4", "");
+    validate(RULE("mac", "\"02:aa:00:00:00:01\"", "", "true", "1", "1"), "02:AA:00:00:00:01", "");
+    validate(RULE("ipv4", "\"192.0.2.4\",\"192.0.2.5\"", "", "true", "1", "1"), NULL, "invalid_config");
+    validate(RULE("mac", "\"02:aa:00:00:00:01\",\"02:aa:00:00:00:02\"", "", "true", "1", "1"), NULL, "invalid_config");
 
     edit(GROUPS("\"2001:DB8::A-2001:db8::D\",\"2001:db8::1/128\""), NULL, 0, "", 0, 0, 1, 0);
     assert(strstr(stored, "2001:db8::a-2001:db8::d") && strstr(stored, "\"2001:db8::1\""));
     validate(IPV6("", "local"), NULL, "");
-    validate(IPV6("\"2001:db8::1\"", "local"), "2001:db8::1", "");
 
     rules = RULE("ipv6", "", "local", "false", "8", "9");
     edit("{\"groups\":[]}", NULL, 409, "ipv6_group_in_use", 0, 0, 0, 0);
@@ -277,9 +284,11 @@ int main(void) {
     assert(probes == 2 && !checks && !commits && !reloads);
     json_object_put(doc);
     reject_probe = false;
-    round_trip("all");
-    round_trip("wan");
-    round_trip("wan2");
+    for (unsigned grouped = 0; grouped < 2; grouped++) {
+        round_trip("all", grouped != 0);
+        round_trip("wan", grouped != 0);
+        round_trip("wan2", grouped != 0);
+    }
     return 0;
 }`;
 

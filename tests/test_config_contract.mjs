@@ -82,14 +82,14 @@ test('DNS overrides are bounded marked dnsmasq domain sections and preserve exte
 
   assert.match(get, /strcmp\(section->type,\s*"domain"\)[\s\S]*?"r3g_managed",\s*""\),\s*"1"\)\)\s*continue/);
   assert.match(get, /count\s*>=\s*MAX_DNS_OVERRIDES/);
-  assert.match(get, /managed_keys\[\]\s*=\s*\{\s*"r3g_managed",\s*"name",\s*"ip",\s*NULL\s*\}/);
+  assert.match(get, /managed_keys\[\]\s*=\s*\{\s*"r3g_managed",\s*"name",\s*"ip",\s*"r3g_name",\s*NULL\s*\}/);
   assert.match(get, /add_string\(item,\s*"domain",\s*name->v\.string\)/);
   assert.match(get, /add_string\(item,\s*"ip",\s*ip->v\.string\)/);
   assert.match(getDns, /json_object_object_add\(root,\s*"overrides",\s*overrides\)/);
   assert.match(get, /!strcasecmp\(values\[i\]\.domain,\s*name->v\.string\)/);
   assert.match(get, /dns_override_conflict/);
 
-  assert.match(prepare, /keys\[\]\s*=\s*\{\s*"domain",\s*"ip",\s*NULL\s*\}/);
+  assert.match(prepare, /keys\[\]\s*=\s*\{\s*"domain",\s*"ip",\s*"name",\s*NULL\s*\}/);
   assert.match(prepare, /json_object_array_length\(array\)\s*>\s*MAX_DNS_OVERRIDES/);
   assert.match(prepare, /dns_rule_domain\(domain\)\s*\|\|\s*!dns_override_address_valid\(ip\)/);
   assert.match(prepare, /dns_domains_overlap\(values\[j\]\.domain,\s*domain\)/);
@@ -103,8 +103,8 @@ test('DNS overrides are bounded marked dnsmasq domain sections and preserve exte
   assert.match(replace, /strcmp\(section->type,\s*"domain"\)[\s\S]*?"r3g_managed",\s*""\),\s*"1"\)\)\s*continue/);
   assert.match(replace, /uci_add_section\(ctx,\s*dhcp,\s*"domain"/);
   assert.deepEqual([...replace.matchAll(/set_option\(ctx,\s*section,\s*"([^"]+)"/g)].map(match => match[1]),
-    ['r3g_managed', 'name', 'ip'],
-    'Managed overrides must use only the marker, domain name and IP native dnsmasq options.');
+    ['r3g_managed', 'name', 'ip', 'r3g_name'],
+    'Managed overrides keep the marker/display metadata separate from native domain/IP dnsmasq options.');
   assert.doesNotMatch(replace, /delete_option|uci_delete_section/,
     'Replacing managed overrides must not mutate unmarked dnsmasq sections.');
 
@@ -1011,9 +1011,9 @@ ${struct('changes')}
 struct uci_package { unsigned revision; };
 struct uci_context { struct uci_package package; };
 static struct {
-    bool held, pending, reboot, reload_ok, partial_commit;
+    bool held, pending, reboot, reload_ok, partial_commit, maintenance, maintenance_on_lock;
     unsigned locks, unlocks, fail_lock, allocations, frees, active, fail_allocate;
-    unsigned prepares, fail_prepare, revision, pending_checks, reboot_checks;
+    unsigned prepares, fail_prepare, revision, pending_checks, reboot_checks, maintenance_checks;
     unsigned commits, commit_failure, reloads;
     const char *action;
     char trace[64];
@@ -1044,6 +1044,7 @@ int global_lock(void)
     step('L');
     if (++state.locks == state.fail_lock) return -1;
     state.held = true;
+    if (state.maintenance_on_lock) state.maintenance = true;
     return 17;
 }
 void global_unlock(int fd)
@@ -1055,6 +1056,7 @@ void global_unlock(int fd)
     state.unlocks++;
 }
 bool apply_is_pending(void) { CHECK(state.held); state.pending_checks++; return state.pending; }
+bool maintenance_is_pending(void) { CHECK(state.held); state.maintenance_checks++; return state.maintenance; }
 static bool path_exists(const char *p)
 {
     CHECK(state.held && !strcmp(p, R3G_RUNTIME "/reboot"));
@@ -1089,7 +1091,7 @@ static bool prepare_fixture(const char *action, struct uci_context *ctx, json_ob
     CHECK(state.held && ctx && body && ch->count == 0);
     CHECK(!memcmp(ch, &empty, sizeof(empty)));
     CHECK(state.action && !strcmp(state.action, action));
-    CHECK(state.pending_checks == 1 && state.reboot_checks == 1);
+    CHECK(state.pending_checks == 1 && state.reboot_checks == 1 && state.maintenance_checks == 1);
     step('P');
     if (++state.prepares == state.fail_prepare)
         return fail(e, 400, "invalid_config", "Fixture validation failed.");
@@ -1133,7 +1135,7 @@ void add_bool(json_object *o, const char *key, bool value)
 
 static json_object *set_nat_policies(struct uci_context *ctx, json_object *body, struct api_error *e)
 {
-    CHECK(state.held && ctx && body && state.pending_checks == 1 && state.reboot_checks == 1);
+    CHECK(state.held && ctx && body && state.pending_checks == 1 && state.reboot_checks == 1 && state.maintenance_checks == 1);
     CHECK(!state.commits && !state.reloads && !state.prepares);
     CHECK(!strcmp(state.action, "nat.policies"));
     fail(e, 409, "nat_policy_unavailable", "Fixture: independent policy handler.");
@@ -1141,7 +1143,7 @@ static json_object *set_nat_policies(struct uci_context *ctx, json_object *body,
 }
 static json_object *independent_fixture(const char *action, json_object *body, struct api_error *e)
 {
-    CHECK(state.held && body && state.pending_checks == 1 && state.reboot_checks == 1);
+    CHECK(state.held && body && state.pending_checks == 1 && state.reboot_checks == 1 && state.maintenance_checks == 1);
     CHECK(!state.commits && !state.reloads && !state.prepares && state.active == 1);
     CHECK(!strcmp(state.action, action));
     step('I');
@@ -1228,6 +1230,16 @@ static void unchanged(void)
 {
     CHECK(!state.commits && !state.reloads && !state.partial_commit);
 }
+static void maintenance_race(const char *action, const struct session *s)
+{
+    reset();
+    CHECK(!state.maintenance); /* Entry guard observed no maintenance operation. */
+    state.maintenance_on_lock = true;
+    request(action, s, 409, "maintenance_pending");
+    unchanged();
+    CHECK(state.maintenance && state.maintenance_checks == 1 && !state.prepares && !state.allocations);
+    CHECK(!state.pending_checks && !state.reboot_checks && !strcmp(state.trace, "LU"));
+}
 int main(void)
 {
     struct session s = {0}, bad = {0};
@@ -1241,10 +1253,12 @@ int main(void)
     reset(); request("ntp.sync", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
     reset(); request("upnp.status", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
     reset(); request("nat.policies", &s, 409, "nat_policy_unavailable"); unchanged(); CHECK(!state.prepares);
+    maintenance_race("nat.policies", &s);
     reset(); state.fail_lock = 1; request("network", &s, 503, "busy"); unchanged(); CHECK(!state.allocations);
     const char *independent[] = {"multiwan", "ip.groups", "ipv6.groups", "mac.groups", "time.groups", "mac.access", "connection.limits", "upnp", "upnp.delete", "upnp.cleanup"};
     for (size_t i = 0; i < sizeof(independent) / sizeof(independent[0]); i++) {
         reset(); request(independent[i], NULL, 401, "auth_required"); unchanged(); CHECK(!state.locks);
+        maintenance_race(independent[i], &s);
         reset(); state.pending = true; request(independent[i], &s, 409, "apply_pending"); unchanged();
         CHECK(!state.allocations && !strcmp(state.trace, "LU"));
         reset(); state.reboot = true; request(independent[i], &s, 409, "apply_pending"); unchanged();
@@ -1260,6 +1274,7 @@ int main(void)
         CHECK(!state.locks && !state.prepares);
         reset(); state.fail_lock = 1; request(actions[i], &s, 503, "busy"); unchanged();
         CHECK(!state.allocations && !state.prepares && !strcmp(state.trace, "L"));
+        maintenance_race(actions[i], &s);
         reset(); state.pending = true; request(actions[i], &s, 409, "apply_pending"); unchanged();
         CHECK(!state.allocations && !state.prepares && state.pending_checks == 1);
         reset(); state.reboot = true; request(actions[i], &s, 409, "apply_pending"); unchanged();
@@ -1303,10 +1318,31 @@ int main(void)
   t.diagnostic(output.trim());
 });
 
-test('UI declares swconfig and keeps only user SmartDNS rules across upgrades', () => {
+test('UI runtime dependencies are ordinary, explicitly seeded, and keep only user SmartDNS rules across upgrades', () => {
   const pkg = path.join(ROOT, 'package/r3g-ui');
   const recipe = fs.readFileSync(path.join(pkg, 'Makefile'), 'utf8').replace(/\\\r?\n/g, ' ');
-  assert.match(recipe, /^\s*DEPENDS:=.*\s\+swconfig(?:\s|$)/m);
+  const dependencies = /^\s*DEPENDS:=([^\r\n]+)$/m.exec(recipe)?.[1].trim().split(/\s+/);
+  const expected = ['uhttpd', 'libustream-openssl', 'openssl-util', 'libuci', 'libjson-c', 'ubus', 'uci',
+    'netifd', 'swconfig', 'dnsmasq', 'firewall4', 'odhcpd-ipv6only', 'procd', 'ddns-scripts',
+    'ddns-scripts-services', 'ddns-scripts-cloudflare', 'ddns-scripts-dnspod', 'smartdns', 'curl',
+    'ca-bundle', 'miniupnpd-nftables', 'jsonfilter', 'resolveip', 'ip-full', 'coreutils-stat', 'r3g-mwan3',
+    'frpc', 'frps', 'pptpd', 'xl2tpd', 'ppp', 'ppp-mod-pptp', 'ppp-mod-pppol2tp', 'wireguard-tools',
+    'kmod-wireguard', 'kmod-nft-xfrm', 'kmod-crypto-gcm', 'kmod-crypto-seqiv', 'strongswan',
+    'strongswan-charon', 'strongswan-swanctl', 'strongswan-mod-openssl', 'strongswan-mod-vici',
+    'strongswan-mod-kdf', 'strongswan-mod-random', 'strongswan-mod-kernel-netlink', 'strongswan-mod-socket-default'];
+  assert.equal(expected.length, 47);
+  assert.deepEqual(dependencies?.slice().sort(), expected.slice().sort(),
+    'Keep the full reviewed runtime dependency set without Kconfig select (+) edges.');
+  const seed = fs.readFileSync(path.join(ROOT, 'config/r3g.config'), 'utf8');
+  for (const dependency of expected) assert(seed.split(/\r?\n/).includes(`CONFIG_PACKAGE_${dependency}=y`),
+    `Ordinary runtime dependency ${dependency} must remain explicitly enabled in the seed.`);
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'config/sources.lock.json'), 'utf8'));
+  assert.equal(lock.lede.url, 'https://github.com/coolsnowwolf/lede.git');
+  assert.equal(lock.lede.commit, '02072f4752abbdcea6276c79f284fc016b529fc6');
+  assert.deepEqual(lock.feeds.map(({ name, type, url, commit, enabled }) => ({ name, type, url, commit, enabled })),
+    [{ name: 'packages', type: 'src-git', url: 'https://github.com/coolsnowwolf/packages.git',
+      commit: '96f770111db45309b676bfb672a780ec95ef7091', enabled: true }]);
+  assert.equal(lock.feed_syntax, 'src-git packages https://github.com/coolsnowwolf/packages.git^96f770111db45309b676bfb672a780ec95ef7091');
   const keep = fs.readFileSync(path.join(pkg, 'files/lib/upgrade/keep.d/r3g-ui'), 'utf8').split(/\r?\n/);
   assert.deepEqual(keep.filter(line => line.startsWith('/etc/smartdns')), ['/etc/smartdns/conf.d/r3g-ui.conf']);
 });

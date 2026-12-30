@@ -11,13 +11,15 @@ const css = fs.readFileSync(new URL('../package/r3g-ui/files/www/assets/app.css'
 const html = fs.readFileSync(new URL('../package/r3g-ui/files/www/index.html', import.meta.url), 'utf8');
 const copy = value => JSON.parse(JSON.stringify(value));
 const dnsListFields = app.match(/^  const DNS_LIST_FIELDS = \[[\s\S]*?^  \];/m)?.[0];
-const definitions = [...app.matchAll(/^  const (?:DNS_LISTS|SVG_NS|MAX_ROUTES|MAX_LEASES|validIPv4|validIPv6|validInterfaceName|validMac) = .*;$/gm)]
+const definitions = [...app.matchAll(/^  const (?:DNS_LISTS|SVG_NS|MAX_ROUTES|MAX_LEASES|validIPv4|validIPv6|validInterfaceName|validMac|validRecordName|isSecurityPage) = .*;$/gm)]
   .map(match => match[0]).join('\n');
 const unicastValidator = app.match(/^  const validUnicastIPv6 = [\s\S]*?^  };/m)?.[0];
 const deviceNameSegments = app.match(/^  const deviceNameSegments = .*;$/m)?.[0];
+const recordColumnKeys = app.match(/^  const RECORD_COLUMN_KEYS = \{[\s\S]*?^  \};/m)?.[0];
 assert(dnsListFields, 'Extract the production DNS list definitions for baseline payloads.');
 assert(unicastValidator, 'Extract the production IPv6 gateway and DNS address validator.');
 assert(deviceNameSegments, 'Extract the production grapheme segmenter for device names.');
+assert(recordColumnKeys, 'Extract the actual semantic header map, including sequence and independent names.');
 
 function productionFunction(name) {
   const match = new RegExp(`^  (?:async )?function ${name}\\(`, 'm').exec(app);
@@ -168,7 +170,7 @@ function harness({ view = 'static-routes', natSubview = view === 'nat' ? 'ports'
     },
     str: value => value === null || value === undefined ? '' : String(value),
     clone: copy, bytesOf: value => Buffer.byteLength(value, 'utf8'), MAX_BODY: 16384,
-    MAX_DDNS_SERVICES: 8, MAX_DNS_SUBSCRIPTIONS: 4, MAX_INTERFACE_DNS: 4, INTERFACE_DNS_FIELDS: {},
+    MAX_DDNS_SERVICES: 8, MAX_DNS_SUBSCRIPTIONS: 15, MAX_INTERFACE_DNS: 4, INTERFACE_DNS_FIELDS: {},
     modeText: device => device, secureTransport: () => true, online: () => true,
     all: (selector, root) => root.querySelectorAll(selector),
     optionalId: id => $(id),
@@ -207,6 +209,9 @@ function harness({ view = 'static-routes', natSubview = view === 'nat' ? 'ports'
       state.dialogOpen = true;
       return new Promise(resolve => { resolveDialog = resolve; });
     },
+    // Table numbering/column decoration is outside these extracted action
+    // units; the real helper exists in app.js and does not change write state.
+    syncRecordTable() {}, syncRecordTables() {},
     syncWriteAccess() {}, updateDirty: key => calls.dirty.push(key), scheduleStatus() {}, updateConnection() {},
     loadConfiguration: async key => { calls.reloads.push(key); },
     flash: (...values) => calls.flashes.push(values),
@@ -224,7 +229,7 @@ function harness({ view = 'static-routes', natSubview = view === 'nat' ? 'ports'
     renderDdnsEditor() {}, renderDdns() {}, syncDdnsControls() {}, syncNatPolicyControls() {},
     renderDdnsTable: () => { state.ddnsRows = []; }
   };
-  const names = ['element', 'cell', 'displayDeviceName', 'deviceNameCell', 'blacklistDeviceName', 'updateBlacklistDisplayNames',
+  const names = ['element', 'cell', 'recordNameInput', 'displayDeviceName', 'deviceNameCell', 'blacklistDeviceName', 'updateBlacklistDisplayNames',
     'makeStatusToggle', 'setStatusToggle', 'makeInput', 'makeCheck',
     'nodeParent', 'dnsField', 'dnsAddressList', 'dnsAddressInputs', 'updateDnsAddressList', 'renderDnsAddressList', 'addDnsAddressInput',
     'svgNode', 'setRowIcon', 'inlineAction', 'hasInlineEditor', 'canOpenInlineEditor', 'openConfigRowEditor',
@@ -242,7 +247,7 @@ function harness({ view = 'static-routes', natSubview = view === 'nat' ? 'ports'
     'arpInterfaceLabel', 'appendArpRow', 'updateArpRow', 'removeArpRow', 'arpEditorControl',
     'populateArpInterfaces', 'editArpRow', 'clearArpEditor', 'bindArpControls', 'stageArpEntry', 'validArpName', 'arpHostIPValid',
     'dnsJoinActions', 'dnsSubscriptionControl', 'openDnsSubscriptionEditor', 'closeDnsSubscriptionEditor'];
-  vm.runInNewContext([definitions, unicastValidator, dnsListFields, deviceNameSegments, ...names.map(productionFunction)].join('\n') +
+  vm.runInNewContext([definitions, unicastValidator, dnsListFields, deviceNameSegments, recordColumnKeys, ...names.map(productionFunction)].join('\n') +
     `\nglobalThis.extracted = { ${names.join(', ')} };`, context, { timeout: 1000 });
   return { $, state, calls, f: context.extracted,
     confirm(value) { assert(resolveDialog, 'A confirmation must be requested first.'); state.dialogOpen = false; resolveDialog(value); },
@@ -260,12 +265,14 @@ function dhcpFixture() {
         gateway: '', dns: ['2606:4700:4700::1111'], start: 20, limit: 50, leasetime: '6h', disabled: true }
     ],
     leases: [
-      { id: 'host_a', name: 'device-a', mac: '02:00:00:00:00:11', ip: '192.168.8.11', dns: ['1.1.1.1'], disabled: false },
-      { id: 'host_b', name: 'device-b', mac: '02:00:00:00:00:12', ip: '192.168.8.12', dns: [], disabled: true }
+      { id: 'host_a', display_name: '设备甲', name: 'device-a', mac: '02:00:00:00:00:11', ip: '192.168.8.11',
+        netmask: '', dns: ['1.1.1.1'], disabled: false },
+      { id: 'host_b', display_name: '设备乙', name: 'device-b', mac: '02:00:00:00:00:12', ip: '192.168.8.12',
+        netmask: '', dns: [], disabled: true }
     ],
     blacklist: {
-      ipv4: [{ mac: '02:00:00:00:01:11', disabled: false }, { mac: '02:00:00:00:01:12', disabled: true }],
-      ipv6: [{ mac: '02:00:00:00:02:11', disabled: false }, { mac: '02:00:00:00:02:12', disabled: true }]
+      ipv4: [{ name: 'IPv4甲', mac: '02:00:00:00:01:11', disabled: false }, { name: 'IPv4乙', mac: '02:00:00:00:01:12', disabled: true }],
+      ipv6: [{ name: 'IPv6甲', mac: '02:00:00:00:02:11', disabled: false }, { name: 'IPv6乙', mac: '02:00:00:00:02:12', disabled: true }]
     }
   };
 }
@@ -273,9 +280,9 @@ function routeFixture() {
   return {
     ipv4: [], ipv6: [],
     routes: [
-      { id: 'route_a', family: 'ipv4', target: '198.51.100.0', mask: '255.255.255.0',
+      { id: 'route_a', name: '远端网络', family: 'ipv4', target: '198.51.100.0', mask: '255.255.255.0',
         gateway: '192.0.2.1', metric: 2, interface: 'wan', enabled: true },
-      { id: 'route_b', family: 'ipv6', target: '2001:db8:1::', mask: '64',
+      { id: 'route_b', name: 'IPv6网段', family: 'ipv6', target: '2001:db8:1::', mask: '64',
         gateway: 'fe80::1', metric: 7, interface: 'lan', enabled: false }
     ]
   };
@@ -311,12 +318,12 @@ const dnsFixture = () => ({
     count: 12, updated_at: 1700000000 }],
   whitelist_urls: ['https://lists.example.org/allow.txt'], whitelist_domains: ['news.example.org'],
   rules: [
-    { domain: 'example.org', mode: 'forward', target: 'default' },
-    { domain: 'keep.example.org', mode: 'forward', target: 'primary' }
+    { name: '默认转发', domain: 'example.org', mode: 'forward', target: 'default' },
+    { name: '首选转发', domain: 'keep.example.org', mode: 'forward', target: 'primary' }
   ],
   overrides: [
-    { domain: 'example.net', ip: '192.168.8.20' },
-    { domain: 'keep.example.com', ip: '192.168.8.21' }
+    { name: '内网地址', domain: 'example.net', ip: '192.168.8.20' },
+    { name: '备用地址', domain: 'keep.example.com', ip: '192.168.8.21' }
   ],
   upstreams: ['1.1.1.1', '9.9.9.9', '8.8.8.8', '8.8.4.4']
 });
@@ -555,7 +562,8 @@ test('NAT cancels a first draft without leaving a row in the payload', async () 
   draft.name.value = 'discarded';
   await natButton(draft.tr, '取消').click();
   assert.equal(body.children.length, 1);
-  assert.equal(body.children[0].children[0].colSpan, 7);
+  assert.equal(body.children[0].children[0].colSpan, 7,
+    'This unit excludes the presentation-only sequence-column decorator.');
   assert.deepEqual(copy(h.f.collectNat()).rules, []);
   assert.equal(h.state.dirty.has('nat'), false);
   assert.equal(h.calls.posts.length, 0);
@@ -1141,26 +1149,28 @@ for (const view of ['static-routes', 'dhcp-static']) {
       h.f.renderStaticRoutes(copy(baseline));
       const columns = h.$('routes-editor').querySelectorAll('th');
       assert(columns.every(th => th.scope === 'col'));
-      assert.deepEqual(columns.map(th => th.textContent), ['地址族', '目标地址', '子网掩码 / 前缀长度', '网关', '优先级', '接口', '操作']);
+      assert.deepEqual(columns.map(th => th.textContent), ['序号', '名称', '地址族', '目标地址', '子网掩码 / 前缀长度', '网关', '优先级', '接口', '操作']);
+      assert.deepEqual(columns.map(th => th.className), ['col-sequence', 'col-name', 'col-family', 'col-target',
+        'col-mask', 'col-gateway', 'col-metric', 'col-interface', 'col-actions']);
     } else {
-      assert.deepEqual(headers('leases-body'), ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
+      assert.deepEqual(headers('leases-body'), ['序号', '名称', '主机名', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
       copy(baseline.leases).forEach(item => h.f.appendLease(item));
     }
     const [entry, other] = h.state[rows];
     const { row } = entry;
     const body = row.parent;
     const edit = row.querySelector('.table-edit-toggle');
-    assert.equal(row.children.length, 7);
+    assert.equal(row.children.length, 8, 'The extracted row contains data/action cells; sequence decoration is isolated above.');
     assert.equal(row.querySelectorAll('input,select').length, 0);
-    assert.deepEqual(row.children[6].querySelectorAll('button').map(button => button.textContent), ['停用', '编辑', '删除']);
+    assert.deepEqual(row.children[7].querySelectorAll('button').map(button => button.textContent), ['停用', '编辑', '删除']);
     checkIcon(edit, '编辑');
     await edit.activateKey('Enter');
     assert.equal(body.children[0], row);
     assert.equal(h.state.inlineEditors[view], entry);
-    assert.equal(entry[field].focused, true);
-    assert.equal(row.children.length, 7);
+    assert.equal(entry[route ? 'name' : 'displayName'].focused, true);
+    assert.equal(row.children.length, 8);
     const controls = row.querySelectorAll('input,select');
-    assert.equal(controls.length, 6);
+    assert.equal(controls.length, 7);
     assert(controls.every(control => control.getAttribute('aria-label') && control.getAttribute('data-inline-field') === ''));
     const [update, cancel] = row.querySelectorAll('button');
     checkEditorIcons(row, '更新条目');
@@ -1187,7 +1197,7 @@ for (const view of ['static-routes', 'dhcp-static']) {
     await row.querySelector('.table-edit-toggle').click();
     assert.equal(h.state.inlineEditors[view], undefined, JSON.stringify(h.calls.flashes));
     assert.equal(body.children[0], row);
-    assert.equal(row.children[route ? 1 : 0].textContent, draft);
+    assert.equal(row.children[route ? 2 : 1].textContent, draft);
     assert.equal(h.state.dirty.has(view), true);
     assert.equal(h.calls.posts.length, 0);
     assert.deepEqual(h.state.config[view], baseline);
@@ -1233,9 +1243,9 @@ for (const view of ['static-routes', 'dhcp-static']) {
   });
 }
 
-test('DHCP blacklist rows show the derived name first and edit MAC and time group through the row editor', async () => {
+test('DHCP blacklist rows preserve custom names and edit name, MAC and time group through the row editor', async () => {
   for (const family of ['ipv4', 'ipv6']) {
-    assert.deepEqual(headers(`blacklist-${family}-body`), ['设备名称', 'MAC 地址', '时间分组', '操作']);
+    assert.deepEqual(headers(`blacklist-${family}-body`), ['序号', '名称', 'MAC 地址', '时间分组', '操作']);
     const h = harness({ view: 'dhcp-blacklist' });
     const baseline = dhcpFixture();
     h.state.config['dhcp-blacklist'] = copy(baseline);
@@ -1243,35 +1253,39 @@ test('DHCP blacklist rows show the derived name first and edit MAC and time grou
     h.state.dhcpClientNames.set(saved.mac, 'actual-client');
     const row = h.f.appendBlacklistRow(family, saved);
     assert.equal(row.row.children.length, 4, 'A standalone 状态 column must not be generated.');
-    assert.equal(row.row.children[0].children[0], row.name);
+    assert.equal(row.row.children[0].children[0].textContent, saved.name);
     assert.equal(row.row.children[1].textContent, saved.mac);
     assert.equal(row.row.children[2].textContent, '全天');
     assert.equal(row.row.querySelector('input,select'), null);
-    assert.equal(row.name.textContent, 'actual-client');
+    assert.equal(row.name.value, saved.name, 'Observed client names must not replace the persisted display label.');
     const actions = row.row.children[3];
     const edit = actions.querySelector('.table-edit-toggle');
     assert.equal(actions.querySelector('.table-status-toggle'), row.enabled);
     assert(actions.querySelector('.table-delete-toggle'));
     await edit.click();
+    assert.equal(row.row.children[0].querySelector('input'), row.name);
     assert.equal(row.row.children[1].querySelector('input'), row.mac);
     assert.equal(row.row.children[2].querySelector('select'), row.timeGroup);
-    assert.deepEqual(row.timeGroup.options.map(item => item.textContent), ['全天', '夜间', '新建分组']);
+    assert.deepEqual(row.timeGroup.options.map(item => item.textContent), ['全天', '夜间', '新建…']);
+    assert.equal(row.timeGroup.options.at(-1).value, '\u0001create', 'The create option is not a saved time-group name.');
     row.timeGroup.value = '夜间';
-    assert.equal(row.mac.focused, true);
+    assert.equal(row.name.focused, true);
+    row.name.value = '草稿名称';
     row.mac.value = '02:00:00:00:00:99';
     await row.mac.emit('input');
-    assert.equal(row.name.textContent, '—');
+    assert.equal(row.name.value, '草稿名称', 'Editing the identity must not erase a custom name draft.');
     await row.row.querySelector('[data-row-icon="取消"]').click();
     assert.equal(row.row.querySelector('input,select'), null);
     assert.equal(row.row.children[1].textContent, saved.mac);
     assert.equal(row.row.children[2].textContent, '全天');
     assert.equal(row.timeGroup.value, '');
-    assert.equal(row.name.textContent, 'actual-client');
+    assert.equal(row.name.value, saved.name);
+    assert.equal(row.row.children[0].textContent, saved.name);
     assert.deepEqual(h.calls.posts, []);
     assert.equal(h.state.dirty.has('dhcp-blacklist'), false);
   }
   assert.match(productionFunction('renderDhcpBlacklist'),
-    /replaceTableHeader\(table,\s*\['设备名称',\s*'MAC 地址',\s*'时间分组',\s*'操作'\]\)/);
+    /replaceTableHeader\(table,\s*\['序号',\s*'名称',\s*'MAC 地址',\s*'时间分组',\s*'操作'\]\)/);
 });
 
 test('device-name cells truncate at grapheme boundaries and clear full-name metadata on update', () => {
@@ -1309,7 +1323,7 @@ for (const family of ['ipv4', 'ipv6']) {
     await assertDraftGuard(h, saved, true);
     assert.deepEqual(body.children, [draft.row, saved.row, sibling.row]);
     assert.equal(h.state.inlineEditors[view], draft);
-    assert.equal(draft.mac.focused, true);
+    assert.equal(draft.name.focused, true);
     assert.deepEqual(activeButtons.map(button => button.textContent), ['加入列表', '取消']);
     assert.deepEqual(h.state.blacklistRows[family], [saved, sibling]);
     await activeButtons[0].click();
@@ -1333,7 +1347,7 @@ for (const family of ['ipv4', 'ipv6']) {
     assert.equal(h.state.dirty.has(view), true);
     assert.equal(h.calls.posts.length, 0);
     const payload = copy(baseline);
-    payload.blacklist[family].push({ mac: next.mac.value, disabled: false });
+    payload.blacklist[family].push({ name: '', mac: next.mac.value, disabled: false });
     await save();
     assert.deepEqual(h.calls.posts, [{ action: 'dhcp', method: 'POST', body: expectedDhcpWrite(payload) }]);
     assert.deepEqual(h.calls.reloads, [view]);
@@ -1413,7 +1427,7 @@ for (const view of ['dhcp-static', 'dhcp-blacklist']) {
       if (isLease) {
         expected.leases.find(item => item.id === draft.id).name = staged;
         expected.leases.forEach(item => { item.netmask = ''; });
-      } else expected.blacklist.ipv6.push({ mac: staged, disabled: false });
+      } else expected.blacklist.ipv6.push({ name: '', mac: staged, disabled: false });
       await h.f.saveConfiguration({ preventDefault() {} }, view);
       assert.equal(h.calls.posts.length, 2);
       assert.deepEqual(h.calls.posts[1], { action: 'dhcp', method: 'POST', body: expectedDhcpWrite(expected) });
@@ -1479,7 +1493,7 @@ test('non-status protocol, address-family, DHCP interface and DNS mode controls 
     assert.match(html, new RegExp(`<select\\b[^>]*id="${actual}"`), actual);
   }
   const arp = h.f.appendArpRow(arpEntry());
-  assert.deepEqual(headers('arp-bindings-body'), ['设备名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作']);
+  assert.deepEqual(headers('arp-bindings-body'), ['序号', '名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作']);
   assert.equal(arp.tr.children.length, 6, 'ARP must not add a standalone status column.');
   const actions = arp.tr.children[5].children[0];
   assert.deepEqual(actions.children.map(node => node.textContent), ['停用', '编辑', '删除'],

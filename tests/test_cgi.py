@@ -1416,7 +1416,7 @@ def exercise_smartdns(h, session):
             {'blacklist_domains': ['a' * 64 + '.example']},
             {'whitelist_domains': [max_domain + 'd']},
             {'whitelist_domains': ['Allowed.Example', 'allowed.example']},
-            *({key: [f'https://lists.example.com/{i}' for i in range(5)]}
+            *({key: [f'https://lists.example.com/{i}' for i in range(16)]}
               for key in DNS_FILTER_KEYS if key.endswith('_urls')),
             *({key: [f'd{i}.example' for i in range(65)]}
               for key in DNS_FILTER_KEYS if key.endswith('_domains')),
@@ -1460,7 +1460,7 @@ def exercise_smartdns(h, session):
                     f'Omitted {key} failed to persist in API and committed UCI.')
 
         max_lists = {key: [f'https://lists.example.com/{i}' if key.endswith('_urls') else f'd{i}.example'
-                           for i in range(4 if key.endswith('_urls') else 64)]
+                           for i in range(15 if key.endswith('_urls') else 64)]
                      for key in DNS_FILTER_KEYS}
         max_lists['blacklist_urls'][0] = max_url
         max_lists['blacklist_domains'][0] = max_domain
@@ -1634,7 +1634,7 @@ def exercise_smartdns(h, session):
                 'Removing the DNS reservation left stale UCI or changed the interception rules.')
 
     with h.case('Disabling SmartDNS withdraws interception and restores native forwarding'):
-        rule = {'domain': 'saved.example', 'mode': 'forward', 'target': 'primary'}
+        rule = {'name': '保留转发', 'domain': 'saved.example', 'mode': 'forward', 'target': 'primary'}
         save_dns({'rules': [rule]}, managed_calls)
         save_dns({'enabled': False}, (*service_calls, firewall_call))
         verify_interception_off()
@@ -1977,6 +1977,7 @@ def exercise_multiwan(h, session):
     def enabled(port):
         data = get('multiwan')
         require(data['available'] is True and data['enabled'] is True and data['port'] == port and
+                type(data.get('peerdns')) is bool and len(data) == 21 and
                 data['status'] == {'wan': 'unknown', 'wan2': 'unknown'},
                 'Multi-WAN misreported its saved port or invented tracker health.')
         return data
@@ -1984,6 +1985,7 @@ def exercise_multiwan(h, session):
     def disabled():
         data = get('multiwan')
         require(data['available'] is True and data['enabled'] is False and data['port'] == '' and
+                data.get('peerdns') is True and data.get('dns') == [] and
                 data['status'] == {'wan': 'unknown', 'wan2': 'unknown'} and 'wan2' not in get('status'),
                 'Disabled Multi-WAN exposed a selected port, tracker health, or WAN2 telemetry.')
 
@@ -1994,6 +1996,11 @@ def exercise_multiwan(h, session):
             reject('multiwan', dict(off, available=True), 400, 'invalid_config')
             reject('multiwan', dict(profile, status={}), 400, 'invalid_config')
             reject('multiwan', dict(profile, port='wan'), 400, 'invalid_config')
+            for value in (None, 0, 1, '', 'false', 'true', [], {}):
+                reject('multiwan', dict(profile, peerdns=value, dns=['1.1.1.1']), 400, 'invalid_config')
+            reject('multiwan', dict(profile, peerdns=False), 400, 'invalid_config')
+            reject('multiwan', dict(profile, peerdns=False, dns=[]), 400, 'invalid_config')
+            reject('multiwan', dict(off, peerdns=True), 400, 'invalid_config')
             reject('nat', {'wan2_available': True}, 400, 'invalid_config')
             reject('nat', {'rules': None}, 400, 'invalid_config')
             # Reserved device bindings count even when their interface is disabled.
@@ -2025,13 +2032,13 @@ def exercise_multiwan(h, session):
             original_vlan = get('vlan')['ports']
             reject('multiwan', dict(profile, dns=['192.0.2.54']), 400, 'invalid_config')
             addresses = ['10.0.0.54', '10.0.0.55', '10.0.0.56', '10.0.0.57']
-            h.save('multiwan', session, dict(profile, dns=addresses), changed=changed)
+            h.save('multiwan', session, dict(profile, peerdns=False, dns=addresses), changed=changed)
             data = enabled('lan1')
             wan2_section = uci_section(parse_uci_export(h.snapshot()['network']), 'interface', 'wan2')
             require(data['dns'] == addresses == wan2_section['lists'].get('r3g_dns') and
-                    'dns' not in wan2_section['lists'] and 'dns' not in wan2_section['options'] and
-                    wan2_section['options'].get('peerdns') == '0',
-                    'WAN2 DNS order changed or the addresses were published to netifd.')
+                    addresses == wan2_section['lists'].get('dns') and 'dns' not in wan2_section['options'] and
+                    data['peerdns'] is False and wan2_section['options'].get('peerdns') == '0',
+                    'WAN2 manual DNS method or ordered metadata/native netifd lists did not round-trip.')
             require(all(data[key] == value for key, value in profile.items()),
                     'Multi-WAN mode, priority, protocol and weights did not round-trip.')
             for outcome in (b'wan2-missing\n', b'wan2-no-default\n'):
@@ -2047,9 +2054,18 @@ def exercise_multiwan(h, session):
             finally:
                 h.rewrite_fixture(MULTIWAN_OUTCOME, b'ok\n')
             h.save('multiwan', session, profile, changed=changed)
-            require(enabled('lan1')['dns'] == addresses, 'A policy-only save erased WAN2 DNS.')
-            h.save('multiwan', session, dict(profile, dns=[]), changed=changed)
-            require(enabled('lan1')['dns'] == [], 'An explicit empty WAN2 DNS list did not clear the addresses.')
+            data = enabled('lan1')
+            require(data['dns'] == addresses and data['peerdns'] is False,
+                    'A policy-only save changed WAN2 DNS or its method.')
+            reject('multiwan', dict(profile, dns=[]), 400, 'invalid_config')
+            h.save('multiwan', session, dict(profile, peerdns=True, dns=[]), changed=changed)
+            data = enabled('lan1')
+            wan2_section = uci_section(parse_uci_export(h.snapshot()['network']), 'interface', 'wan2')
+            require(data['dns'] == [] and data['peerdns'] is True and
+                    'r3g_dns' not in wan2_section['lists'] and 'dns' not in wan2_section['lists'] and
+                    'r3g_dns' not in wan2_section['options'] and 'dns' not in wan2_section['options'] and
+                    wan2_section['options'].get('peerdns') == '1',
+                    'Restoring automatic WAN2 DNS did not clear both explicitly emptied manual DNS lists.')
             vlan = get('vlan')['ports']
             require(vlan[0] == dict(original_vlan[0], enabled=False, vid=3, ipaddr='', netmask='', wan2=True) and
                     vlan[1:] == original_vlan[1:] and
@@ -2072,9 +2088,9 @@ def exercise_multiwan(h, session):
                     'Saving the LAN DHCP pool removed the WAN2 guard.')
             dns = get('dns')
             require(dns['upstreams'] == custom_dns['upstreams'] and dns['routing']['enabled'] is True and
-                    dns['routing']['wan2_peer_dns'] is False and dns['routing']['smartdns_policy'] is True and
+                    dns['routing']['wan2_peer_dns'] is True and dns['routing']['smartdns_policy'] is True and
                     b"option noresolv '1'" in h.snapshot()['dhcp'],
-                    'Native DNS did not retain its explicit upstream and exclude provider DNS after attaching WAN2.')
+                    'Native DNS lost its explicit upstream/noresolv policy or misreported WAN2 peer-DNS negotiation.')
             status = get('status')
             wan2 = status['wan2']
             require(wan2['up'] is True and wan2['device'] == 'eth0.3' and wan2['proto'] == 'dhcp' and
@@ -2181,7 +2197,7 @@ def exercise_multiwan(h, session):
             h.save('multiwan', session, pppoe, changed=changed)
             data = enabled('lan2')
             h.no_secrets(data)
-            require(data['password_set'] is True and 'password' not in data and
+            require(data['password_set'] is True and 'password' not in data and data['peerdns'] is True and
                     options('network', 'switch_vlan', 'fixture_lan_vlan')['ports'] == '3 6t' and
                     options('network', 'switch_vlan', 'r3g_wan2_vlan')['ports'] == '2 6t',
                     'LAN2 selection did not preserve LAN1 or returned a PPPoE credential.')
@@ -2892,9 +2908,9 @@ def run(h):
         h.no_pending(session)
 
         route_specs = [
-            {'id': '', 'family': 'ipv4', 'target': '198.51.100.0', 'mask': '255.255.255.0',
+            {'id': '', 'name': '外部 IPv4 网段', 'family': 'ipv4', 'target': '198.51.100.0', 'mask': '255.255.255.0',
              'gateway': '203.0.113.1', 'metric': 25, 'interface': 'wan', 'enabled': True},
-            {'id': '', 'family': 'ipv6', 'target': '2001:db8:2::', 'mask': '64',
+            {'id': '', 'name': '外部 IPv6 网段', 'family': 'ipv6', 'target': '2001:db8:2::', 'mask': '64',
              'gateway': '2001:db8::1', 'metric': 30, 'interface': 'wan', 'enabled': False},
         ]
 
@@ -2907,7 +2923,7 @@ def run(h):
                            route.get('target') == expected['target']]
                 require(len(matches) == 1, f'Missing or duplicate managed route: {expected!r}')
                 route = matches[0]
-                for key in ('family', 'target', 'mask', 'gateway', 'metric', 'interface', 'enabled'):
+                for key in ('name', 'family', 'target', 'mask', 'gateway', 'metric', 'interface', 'enabled'):
                     require(route.get(key) == expected[key],
                             f'Route {expected["family"]} field {key} did not round-trip.')
                 require(route.get('protocol') == 'static' and route.get('distance') == '—' and
@@ -2948,8 +2964,8 @@ def run(h):
                 initial_dhcp['servers'][0]['interface'] == 'lan' and
                 all(server['interface'] != 'r3g_legacy' for server in initial_dhcp['servers']) and
                 initial_dhcp['blacklist'] == {
-                    'ipv4': [{'mac': '02:00:00:00:00:31', 'disabled': False}],
-                    'ipv6': [{'mac': '02:00:00:00:00:32', 'disabled': False}]},
+                    'ipv4': [{'name': '', 'mac': '02:00:00:00:00:31', 'disabled': False}],
+                    'ipv6': [{'name': '', 'mac': '02:00:00:00:00:32', 'disabled': False}]},
                 'The pre-existing unmanaged DHCP pool was incorrectly exposed as managed.')
         multi_payload = {
             'start': 100, 'limit': 50, 'leasetime': '12h', 'disabled': False,
@@ -2962,8 +2978,8 @@ def run(h):
                  'netmask': '255.255.255.0', 'gateway': '192.168.9.1',
                  'dns': ['9.9.9.9'], 'start': 100, 'limit': 50, 'leasetime': '6h', 'disabled': False},
             ],
-            'blacklist': {'ipv4': [{'mac': '02:00:00:00:00:31', 'disabled': True}],
-                          'ipv6': [{'mac': '02:00:00:00:00:32', 'disabled': True}]},
+            'blacklist': {'ipv4': [{'name': 'IPv4 黑名单甲', 'mac': '02:00:00:00:00:31', 'disabled': True}],
+                          'ipv6': [{'name': 'IPv6 黑名单乙', 'mac': '02:00:00:00:00:32', 'disabled': True}]},
         }
         h.start_watchdog()
         dhcp_calls = len(h.calls())
@@ -3019,8 +3035,8 @@ def run(h):
                     'leasetime': '6h', 'disabled': False} and
                 dhcp['leases'] == initial_dhcp['leases'] and
                 dhcp['blacklist'] == {
-                    'ipv4': [{'mac': '02:00:00:00:00:31', 'disabled': True}],
-                    'ipv6': [{'mac': '02:00:00:00:00:32', 'disabled': True}]},
+                    'ipv4': [{'name': 'IPv4 黑名单甲', 'mac': '02:00:00:00:00:31', 'disabled': True}],
+                    'ipv6': [{'name': 'IPv6 黑名单乙', 'mac': '02:00:00:00:00:32', 'disabled': True}]},
                 'DHCP server fields, preserved reservations or IPv4/IPv6 MAC blacklists did not round-trip.')
         h.no_pending(session)
 
@@ -3050,8 +3066,8 @@ def run(h):
         h.unchanged(before_reenable, changed=('firewall',))
         dhcp_reenabled = h.cgi('dhcp', session=session).data
         require(dhcp_reenabled['blacklist'] == {
-            'ipv4': [{'mac': '02:00:00:00:00:31', 'disabled': False}],
-            'ipv6': [{'mac': '02:00:00:00:00:32', 'disabled': False}]},
+            'ipv4': [{'name': 'IPv4 黑名单甲', 'mac': '02:00:00:00:00:31', 'disabled': False}],
+            'ipv6': [{'name': 'IPv6 黑名单乙', 'mac': '02:00:00:00:00:32', 'disabled': False}]},
             'Reenabled IPv4/IPv6 blacklist entries did not round-trip as active.')
         h.no_pending(session)
 

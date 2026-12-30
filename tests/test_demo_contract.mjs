@@ -221,7 +221,7 @@ test('DHCP writes strip read-only choices and distinguish inherited schedules fr
   const group = { name: '周末', days: ['6', '0'], start: '00:00', end: '24:00' };
   await app.api('time.groups', { method: 'POST', body: { groups: [group] } });
   const dhcp = copy(await app.api('dhcp'));
-  const entry = { mac: '02:11:22:33:44:AA', disabled: false };
+  const entry = { mac: '02:11:22:33:44:AA', disabled: false, name: '' };
   const save = rule => app.api('dhcp', { method: 'POST', body: { ...dhcp, blacklist: { ipv4: [rule], ipv6: [rule] } } });
   await save({ ...entry, time_group: group.name });
   await save({ ...entry, mac: entry.mac.toLowerCase(), disabled: true });
@@ -247,18 +247,26 @@ test('demo security rules enforce schedule shapes, per-page caps, capability and
   const mac = '02:11:22:33:44:AA';
   const limit = { source_type: 'ipv4', addresses: ['192.168.8.10'], group: '', tcp_limit: 4096, udp_limit: 0 };
   for (const [action, cap, fields, invalid] of [
-    ['connection.limits', 8, limit, [{ tcp_limit: -1 }, { udp_limit: 4097 }, { tcp_limit: 1.5 }, { udp_limit: '0' },
-      { protocol: 'tcp', limit: 1 }, { addresses: [] }, { source_type: 'mac' }]],
-    ['mac.access', 32, { mac, terminal: '示例' }, [{ mac: 'FF:FF:FF:FF:FF:FF' }, { terminal: '字'.repeat(22) }, { limit: 1 }]]
+    ['connection.limits', 60, limit, [{ tcp_limit: -1 }, { udp_limit: 4097 }, { tcp_limit: 1.5 }, { udp_limit: '0' },
+       { protocol: 'tcp', limit: 1 }, { addresses: [] }, { source_type: 'mac' }]],
+    ['mac.access', 32, { mac, group: '', terminal: '示例' }, [{ mac: 'FF:FF:FF:FF:FF:FF' }, { terminal: '字'.repeat(22) }, { limit: 1 }]]
   ]) {
-    const rules = Array.from({ length: cap }, (_, i) => ({ ...fields, name: `规则${i}`, enabled: i % 2 === 0, outlet: 'all',
-      schedule: [weekly, period, allDay][i % 3] }));
+    const families = [['ipv4', '192.168.8.10'], ['ipv6', '2001:db8::10'], ['mac', mac]];
+    const rules = Array.from({ length: cap }, (_, i) => {
+      const [source_type, address] = families[Math.floor(i / 20)];
+      return { ...fields, ...(action === 'connection.limits' ? { source_type, addresses: [address] } : {}),
+        name: `规则${i}`, enabled: i % 2 === 0, outlet: 'all', schedule: [weekly, period, allDay][i % 3] };
+    });
     await post(action, { rules });
     const saved = copy(await app.api(action));
     assert.deepEqual(saved.rules, rules);
     const reject = body => assert.rejects(post(action, body), { code: 'DEMO_INVALID_RULES' });
     await reject(saved);
     await reject({ rules: [...rules, { ...rules[0], name: '超限', enabled: false }] });
+    if (action === 'connection.limits') for (const [source_type, address] of families) {
+      await reject({ rules: Array.from({ length: 21 }, (_, i) => ({ ...rules[0], source_type,
+        addresses: [address], enabled: false, name: `超额${i}` })) });
+    }
     await reject({ rules: [rules[0], rules[0]] });
     for (const change of [...invalid, { schedule: { ...weekly, days: ['1', '1'] } },
       { schedule: { ...period, start: '2027-02-29T08:00' } }, { schedule: { ...period, end: period.start } },
@@ -281,6 +289,33 @@ test('demo security rules enforce schedule shapes, per-page caps, capability and
     await post('connection.limits', { rules: [] });
     await post(action, { groups: [] });
   }
+  assert.equal(fetchCalls(), 0);
+});
+
+test('demo MAC groups retain enabled and disabled rule references without accepting dangling or mixed selectors', async () => {
+  const { app, fetchCalls } = demoHarness();
+  const post = (action, body) => app.api(action, { method: 'POST', body });
+  const mac = '02:11:22:33:44:AA';
+  const macGroup = { name: '不在线也保留引用', addresses: [mac] };
+  await post('mac.groups', { groups: [macGroup] });
+  const groupedMac = { name: '分组MAC限制', enabled: false, outlet: 'all', terminal: '', mac: '',
+    group: macGroup.name, schedule: { mode: 'group', name: '' } };
+  for (const enabled of [false, true]) {
+    const rule = { ...groupedMac, enabled };
+    await post('mac.access', { rules: [rule] });
+    assert.deepEqual(copy((await app.api('mac.access')).rules), [rule]);
+    for (const groups of [[], [{ ...macGroup, addresses: [] }]]) {
+      await assert.rejects(post('mac.groups', { groups }), { code: 'DEMO_GROUP_IN_USE' },
+        `MAC group references remain nonempty when the referring rule is enabled=${enabled}.`);
+      assert.deepEqual(copy(await app.api('mac.groups')), { groups: [macGroup] }, 'Rejected group edits must not alter Demo memory.');
+      assert.deepEqual(copy((await app.api('mac.access')).rules), [rule]);
+    }
+    await assert.rejects(post('mac.access', { rules: [{ ...rule, mac }] }), { code: 'DEMO_INVALID_RULES' });
+    assert.deepEqual(copy((await app.api('mac.access')).rules), [rule], 'Mixed direct/group selectors must not overwrite the saved rule.');
+  }
+  await post('mac.access', { rules: [] });
+  await post('mac.groups', { groups: [] });
+  await assert.rejects(post('mac.access', { rules: [groupedMac] }), { code: 'DEMO_INVALID_RULES' });
   assert.equal(fetchCalls(), 0);
 });
 
@@ -371,7 +406,11 @@ test('page-read actions resolve locally and do not fall through to the generic d
     ['dhcp-clients', ['dhcp', 'status', 'arp', 'vlan']],
     ['firewall', ['firewall']],
     ['connection-limits', ['connection.limits', 'time.groups', 'ip.groups', 'mac.groups']],
-    ['mac-access', ['mac.access', 'time.groups']],
+    ['mac-access', ['mac.access', 'time.groups', 'mac.groups']],
+    // These pages are owned by admin-pages.js, not the generic config loader.
+    // Their demo branches deliberately disable the feature without any API call.
+    ['vpn-accounts', []],
+    ['maintenance', []],
     ...['frp', 'pptp', 'l2tp', 'ikev2', 'wireguard', 'ipsec'].map(name => ['vpn-' + name, ['vpn.' + name]]),
     ['nat', ['nat', 'nat.policies', 'ip.groups', 'upnp', 'upnp.status']],
     ['ip-groups', ['ip.groups', 'ipv6.groups']],
@@ -384,6 +423,10 @@ test('page-read actions resolve locally and do not fall through to the generic d
     if (view === 'reboot') continue; // Reboot is an explicit action, not a page read.
     const actions = readActions.get(view);
     assert(actions, `Navigation page ${view} needs an explicit local read-action contract.`);
+    if (['maintenance', 'vpn-accounts'].includes(view)) {
+      assert(!app.CONFIG_VIEWS.includes(view), `${view} must not acquire a generic config loader.`);
+      assert.equal(actions.length, 0, `${view} must remain unavailable in demo rather than fake a successful device read.`);
+    }
     for (const action of actions) {
       try {
         await app.api(action);

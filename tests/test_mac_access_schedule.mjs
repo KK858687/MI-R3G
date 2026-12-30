@@ -24,7 +24,7 @@ const row = { name: '晚间', mac: '02:aa:bb:cc:dd:ee', enabled: true, schedule:
 const weekly = { mode: 'weekly', days: ['6', '0'], start: '22:30', end: '02:30' };
 const period = { mode: 'period', start: '2028-02-29T01:00', end: '2028-03-01T12:00' };
 const named = { ...row, schedule: { mode: 'group', name: 'night' } };
-const array = n => Array.from({ length: n }, (_, i) => ({ ...row, name: `r${i}`, schedule: weekly }));
+const array = n => Array.from({ length: n }, (_, i) => ({ ...row, name: `r${i}` }));
 const literal = value => JSON.stringify(JSON.stringify(value));
 const doc = (...rules) => literal({ rules });
 const rejects = [
@@ -32,6 +32,8 @@ const rejects = [
   ...[{ name: '' }, { name: ' name' }, { name: 'x'.repeat(49) }, { terminal: null },
     { terminal: 't\n' }, { terminal: '甲'.repeat(22) }, { enabled: 0 }, { enabled: undefined },
     { mac: '00:00:00:00:00:00' }, { mac: '01:AA:BB:CC:DD:EE' }, { mac: 'AA:BB:CC:DD:EE' },
+    { group: 'devices' }, { mac: '', group: '' }, { mac: '', group: 'empty' },
+    { mac: '', group: 'missing', enabled: false }, { mac: '', group: null },
     { direction: 'WAN' }, { outlet: 'WAN' }, { outlet: 'wan6' }, { outlet: '' },
     { outlet: 'all ' }, { outlet: null }, { outlet: false }, { outlet: 2 }, { outlet: ['wan'] },
     { enabled: false, outlet: 'lan' },
@@ -72,8 +74,9 @@ ${definitions('connection_limits.inc', 'cl_local_epoch cl_schedule')}
 static struct api_error err;
 static char saved[R3G_MAX_BODY + 1], staged[R3G_MAX_BODY + 1], before[R3G_MAX_BODY + 1];
 static int checks, writes, reloads, disabled, reject_check, fail_commit, fail_reload, fail_restore;
-static json_object *stored_groups;
+static json_object *stored_groups, *stored_mac_groups;
 static json_object *read_time_groups(struct api_error *e) { (void)e; return json_object_get(stored_groups); }
+static json_object *read_mac_groups(struct api_error *e) { (void)e; return json_object_get(stored_mac_groups); }
 static bool safe_fixed_directory(const char *s) { return !strcmp(s, "/etc/r3g-ui"); }
 static bool private_directory(const char *s, const char *parent) {
     return safe_fixed_directory(s) && !strcmp(parent, "/etc");
@@ -134,6 +137,8 @@ static void submit(const char *data, int status, const char *code) {
     assert(body && !*staged);
     checks = writes = reloads = 0; memset(&err, 0, sizeof(err)); strcpy(before, saved);
     json_object *result = set_mac_access(body, &err);
+    if (err.status != status || strcmp(err.code, code))
+        fprintf(stderr, "Expected %d %s, got %d %s: %s for %s\n", status, code, err.status, err.code, err.message, data);
     assert(!*staged && err.status == status && !strcmp(err.code, code));
     if (!status) assert(result && jbool(result, "applied", false) && writes == 1 && reloads == 1);
     else assert(!result);
@@ -144,6 +149,10 @@ int main(void) {
     const char *with_nul = ${doc({ ...row, outlet: 'wan\u0000' })};
     assert(!parse_json_request(with_nul, strlen(with_nul)));
     stored_groups = json_tokener_parse(${literal({ groups: [{ name: 'night', ...weekly }] })});
+    stored_mac_groups = json_tokener_parse(${literal({ groups: [
+      { name: 'devices', addresses: ['02:AA:BB:CC:DD:EE'] }, { name: 'empty', addresses: [] }
+    ] })});
+    assert(stored_groups && stored_mac_groups);
     json_object *out = get_mac_access(&err);
     assert(jbool(out, "available", false) && !*jstr(out, "reason") && !json_object_array_length(jget(out, "rules")));
     json_object_put(out);
@@ -167,7 +176,13 @@ int main(void) {
     json_object_put(out);
     submit(${doc(...array(32))}, 0, "");
     out = get_mac_access(&err); assert(json_object_array_length(jget(out, "rules")) == 32); json_object_put(out);
-    submit(${doc(row, { ...row, name: 'date', schedule: period })}, 0, "");
+    /* Only unchanged persisted weekly/date schedules retain compatibility. */
+    ${[weekly, period].map(schedule => `
+    submit(${doc({ ...row, schedule })}, 400, "invalid_config");
+    strcpy(saved, ${doc({ ...row, mac: row.mac.toUpperCase(), terminal: '', schedule })});
+    out = get_mac_access(&err); assert(out && jbool(out, "available", false)); json_object_put(out);
+    submit(${doc({ ...row, schedule, enabled: false, outlet: 'wan2' })}, 0, "");
+    submit(${doc({ ...row, schedule: { ...schedule, end: schedule.mode === 'weekly' ? '03:00' : '2028-03-02T12:00' }, enabled: false })}, 400, "invalid_config");`).join('\n    ')}
     submit(${doc({ ...named, enabled: false })}, 0, "");
     json_object *none = json_object_new_array(), *changed = json_tokener_parse(${literal([{ name: 'night', ...weekly, end: '03:00' }])});
     bool reload = false;
@@ -179,6 +194,23 @@ int main(void) {
     assert(mac_access_keep_time_refs(changed, &reload, &err) && reload);
     stored_groups = previous;
     json_object_put(none); json_object_put(changed);
+    submit(${doc({ ...named, mac: '', group: 'devices', enabled: false })}, 0, "");
+    out = get_mac_access(&err);
+    rule = json_object_array_get_idx(jget(out, "rules"), 0);
+    assert(out && jbool(out, "available", false) && !*jstr(rule, "mac") && !strcmp(jstr(rule, "group"), "devices"));
+    json_object_put(out);
+    none = json_object_new_array();
+    json_object *empty_group = json_tokener_parse(${literal([{ name: 'devices', addresses: [] }])});
+    reload = false; memset(&err, 0, sizeof(err));
+    assert(!mac_access_keep_mac_refs(none, &reload, &err) && !strcmp(err.code, "mac_group_in_use") && !reload);
+    memset(&err, 0, sizeof(err));
+    assert(!mac_access_keep_mac_refs(empty_group, &reload, &err) && !strcmp(err.code, "mac_group_in_use") && !reload);
+    memset(&err, 0, sizeof(err));
+    assert(mac_access_keep_mac_refs(jget(stored_mac_groups, "groups"), &reload, &err) && !reload);
+    submit(${doc({ ...named, mac: '', group: 'devices' })}, 0, "");
+    assert(mac_access_keep_mac_refs(jget(stored_mac_groups, "groups"), &reload, &err) && reload);
+    json_object_put(none); json_object_put(empty_group);
+    submit(${doc(named)}, 0, "");
     strcat(saved, " \n"); /* preserve even nonessential bytes when rolling back */
     reject_check = 1; submit(${doc()}, 500, "mac_access_check_failed");
     assert(!writes && !reloads && !strcmp(before, saved)); reject_check = 0;
@@ -195,10 +227,10 @@ int main(void) {
     assert(!writes && !checks && !strcmp(before, saved));
     strcpy(saved, "{bad"); submit(${doc()}, 500, "mac_access_invalid_file");
     assert(!writes && !checks && !strcmp(before, saved));
-    json_object_put(stored_groups);
+    json_object_put(stored_groups); json_object_put(stored_mac_groups);
     return 0;
 }`;
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'r3g-mac-access-'));
+  const cwd = fs.mkdtempSync(path.join(win ? path.dirname(tools) : os.tmpdir(), 'r3g-mac-access-'));
   const file = path.join(cwd, 'unit.c'), exe = path.join(cwd, win ? 'unit.exe' : 'unit');
   const run = (cmd, args) => {
     const result = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 90000, windowsHide: true,

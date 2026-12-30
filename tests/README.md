@@ -16,6 +16,9 @@ bash tests/host.sh
 The manually dispatched `Tests` workflow (`.github/workflows/test.yml`) uses
 Ubuntu 24.04, Node 22 and Python 3.12 (unit tests require Python 3.11+). Its `host`
 job runs the checks above and then the fixed-root CGI integration described below.
+`tests/run.mjs` discovers `test*.mjs` in both `tests/` and
+`package/r3g-ui/tests/`, including the shared app/admin lifecycle and table-name
+regressions. Importing a fixture does not bootstrap the UI or run production CGI.
 No npm packages, OpenWrt SDK, Lua, Docker, or
 system-wide installation of OpenWrt libraries is needed. `CC` may name another
 C compiler executable, and `JOBS` controls CMake parallelism (default: 2).

@@ -105,6 +105,10 @@ test('VPN demo: WAN2 is optional, limited to eligible servers and retained when 
     post({ role: 'server', enabled: false });
     assert(validate(get()));
     assert.equal(get().server.inlet, 'wan2');
+    assert(post({ ...profile, enabled: false, allow_wan: false, secret: undefined }).applied,
+      'A stopped profile can be saved while its selected WAN2 is offline.');
+    assert.equal(get().server.enabled, false);
+    assert.equal(get().server.allow_wan, true, 'Full server saves normalize WAN access before runtime checks.');
     const { running, has_secret, ...fields } = get().server;
     post({ ...fields, role: 'server', inlet: 'wan' });
     assert.deepEqual({ ...get().server }, { ...saved.server, inlet: 'wan', enabled: false });
@@ -131,7 +135,7 @@ function scenarios() {
     submit(${literal({ ...s, secret: undefined })}, 409, "vpn_unavailable");
     missing_helper = 0;
     submit(${literal({ ...s, secret: undefined })}, 0, "");
-    inspect(0, true, true, false);
+    inspect(0, true, true, true);
     submit(${literal({ role: 'server', enabled: false })}, 0, "");
     submit(${literal(c)}, 0, "");
     inspect(1, true, true, false);
@@ -140,7 +144,14 @@ function scenarios() {
     assert(strstr(saved[1], "another.example"));
     submit(${literal({ role: 'client', enabled: false })}, 0, "");
     inspect(1, false, true, false);
-    assert(strstr(saved[1], "another.example"));`;
+    assert(strstr(saved[1], "another.example"));
+    /* A legacy server stays unexposed when only stopping it, even without its helper. */
+    strcpy(saved[0], ${literal({ ...s, role: undefined, allow_wan: false })});
+    missing_helper = 1;
+    inspect(0, true, true, false);
+    submit(${literal({ role: 'server', enabled: false })}, 0, "");
+    inspect(0, false, true, false);
+    missing_helper = 0;`;
   }).join('\n    ');
 }
 
@@ -179,9 +190,13 @@ function inletScenarios() {
     submit(${literal(secondary)}, 409, "vpn_wan2_unavailable");
     wan2_marker = "0"; inspect_inlet(false, "");
     wan2_marker = "1"; wan2_disabled = "1"; inspect_inlet(false, "");
-    submit(${literal({ ...secondary, enabled: false })}, 409, "vpn_wan2_unavailable");
-    wan2_disabled = "invalid"; inspect_inlet(false, "");
-    wan2_disabled = NULL; inspect_inlet(true, "");
+    submit(${literal({ ...secondary, enabled: false })}, 0, "");
+    inspect_inlet(false, "wan2"); inspect(0, false, true, true);
+    submit(${literal(secondary)}, 409, "vpn_wan2_unavailable");
+    submit(${literal({ role: 'server', enabled: false })}, 0, "");
+    submit(${literal(primary)}, 0, "");
+    wan2_disabled = "invalid"; inspect_inlet(false, "wan");
+    wan2_disabled = NULL; inspect_inlet(true, "wan");
     submit(${literal(s)}, 0, "");
     assert(!strstr(saved[0], "inlet") && !vpn_uses_wan2());
     submit(${literal(secondary)}, 0, "");
@@ -195,7 +210,7 @@ function inletScenarios() {
     inspect_inlet(false, "wan"); assert(!vpn_uses_wan2());
     wan2_disabled = "0";
     submit(${literal({ ...secondary, allow_wan: false, enabled: false })}, 0, "");
-    inspect(0, false, true, false); assert(vpn_uses_wan2());
+    inspect(0, false, true, true); assert(vpn_uses_wan2());
     strcpy(saved[0], "{bad"); assert(vpn_uses_wan2());
     wan2_marker = wan2_disabled = NULL;`;
   }).join('\n');
@@ -258,7 +273,8 @@ function portScenarios() {
       start(name);
       cases.push(`mapping = (struct uci_section){.el.name="old", .type="redirect", .kind="nat-rule", .protocol="tcp udp", .ports="${mapped.src_port}", .inlet=${secondary ? '"wan2"' : 'NULL'}, .dest="192.168.1.2"}; firewall_config.sections = &mapping.el;`);
       submit(listener, 'vpn_nat_port_conflict');
-      submit({ ...listener, allow_wan: false });
+      submit({ ...listener, allow_wan: false }, 'vpn_nat_port_conflict');
+      submit({ ...listener, enabled: false });
       nat([mapped]);
       cases.push(`mapping.protocol = "${different}";`); submit(listener);
       cases.push(`mapping.protocol = "${transport}"; mapping.inlet = "${other}";`); submit(listener);
@@ -331,7 +347,7 @@ function ingressScenarios() {
   dmz({ enabled: true, host: '192.168.1.45' });
   dmz2({ enabled: true, host }, 'vpn_dmz_conflict');
   dmz2({ enabled: false, host });
-  vpn({ ...exposed, allow_wan: false });
+  vpn({ ...exposed, allow_wan: false }, 'vpn_dmz_conflict');
   add('mapping.enabled = "0";'); vpn(exposed);
   add('firewall_config.sections = NULL;');
 
@@ -347,7 +363,7 @@ function ingressScenarios() {
   policy({ rules: [{ ...rule, enabled: false }, other] });
   policy({ rules: [] });
   vpn(exposed, 'vpn_dnat_conflict'); vpn(secondary, 'vpn_dnat_conflict');
-  vpn({ ...exposed, allow_wan: false });
+  vpn({ ...exposed, allow_wan: false }, 'vpn_dnat_conflict');
   vpn(stop);
   savePolicy([other]); vpn(exposed); vpn(secondary, 'vpn_dnat_conflict');
   savePolicy([{ ...rule, enabled: false }]); vpn(exposed);
@@ -410,7 +426,10 @@ function ingressScenarios() {
   saveUpnp(true); vpn(secondary); upnp(settings(true));
   add('begin_protocol("wireguard");');
   const wire = { ...pairs.wireguard[0], port: 5000 };
-  vpn(wire); upnp(settings(true)); // UDP 5000 does not contend for the TCP service socket.
+  vpn({ ...wire, enabled: false });
+  add(`strcpy(saved[0], ${literal({ ...wire, role: undefined, allow_wan: false })});`);
+  upnp(settings(true)); // A legacy unexposed UDP 5000 listener does not own the TCP service socket.
+  vpn({ ...wire, allow_wan: false }, dynamicConflict); // Full saves normalize exposure before checking.
   vpn({ ...wire, allow_wan: true }, dynamicConflict);
   saveUpnp(true, ['5000']); vpn({ ...wire, allow_wan: true });
   add('begin_protocol("ikev2");');
@@ -843,6 +862,8 @@ static void inspect_inlet(bool available, const char *inlet) {
     struct api_error err = {0};
     json_object *out = get_vpn(test_action, &err);
     assert(out && !err.status && jbool(out, "wan2_available", !available) == available);
+    if (strcmp(jstr(jget(out, "server"), "inlet"), inlet))
+        fprintf(stderr, "%s: expected inlet %s, got %s\n", proto, inlet, jstr(jget(out, "server"), "inlet"));
     assert(!strcmp(jstr(jget(out, "server"), "inlet"), inlet) && !has_key(jget(out, "client"), "inlet"));
     json_object_put(out);
 }
@@ -858,7 +879,7 @@ static void begin_protocol(const char *name) {
         snprintf(paths[3], sizeof(paths[3]), "/etc/r3g-ui/vpn-%s-client.json", shared);
     }
     snprintf(service_json, sizeof(service_json), "{\"r3g-vpn\":{\"instances\":{\"%s-server\":{\"running\":true},\"%s-client\":{\"running\":false}}}}", name, name);
-    inspect(0, false, false, false); inspect(1, false, false, false);
+    inspect(0, false, false, true); inspect(1, false, false, false);
 }
 static void submit(const char *text, int status, const char *code) {
     struct api_error err = {0};
@@ -874,6 +895,15 @@ static void submit(const char *text, int status, const char *code) {
         assert(jbool(out, "applied", false) && json_object_object_length(out) == 1 && reloads == 1);
         assert(checks == (int)jbool(body, "enabled", false));
         assert(wg_calls == (!strcmp(proto, "wireguard") && checks));
+        if (json_object_object_length(body) == 2 && *before[expected_role]) {
+            json_object *old = parse_json_request(before[expected_role], strlen(before[expected_role]));
+            json_object *current = parse_json_request(saved[expected_role], strlen(saved[expected_role]));
+            assert(old && current);
+            add_bool(old, "enabled", jbool(body, "enabled", false));
+            if (!expected_role && jbool(body, "enabled", false)) add_bool(old, "allow_wan", true);
+            assert(json_object_equal(old, current));
+            json_object_put(old); json_object_put(current);
+        }
     } else {
         assert(!out);
         if (status < 500) assert(!writes && !reloads && checks == reject_check);
@@ -895,13 +925,13 @@ int main(void) {
     wg_error = 1; submit(wireguard, 409, "vpn_check_failed"); assert(wg_calls == 1); wg_error = 0;
     own_public_key = 1; submit(wireguard, 409, "vpn_check_failed"); assert(wg_calls == 1); own_public_key = 0;
     submit(wireguard, 0, "");
-    missing_wg = 1; inspect(0, true, true, false);
+    missing_wg = 1; inspect(0, true, true, true);
     submit(${literal({ role: 'server', enabled: false })}, 0, "");
     submit(wireguard, 409, "vpn_unavailable"); assert(!wg_calls); missing_wg = 0;
     fail_reload = 1; submit(wireguard, 500, "vpn_reload_rolled_back"); assert(reloads == 2); fail_reload = 0;
-    inspect(0, false, true, false);
+    inspect(0, false, true, true);
     begin_protocol("frp");
-    status_error = 1; inspect(0, false, false, false); status_error = 0;
+    status_error = 1; inspect(0, false, false, true); status_error = 0;
     struct api_error err = {0};
     assert(!get_vpn("vpn.unknown", &err) && err.status == 404);
     const char *valid = ${literal(pairs.frp[0])};

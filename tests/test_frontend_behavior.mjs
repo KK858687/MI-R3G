@@ -9,6 +9,7 @@ import vm from 'node:vm';
 
 const html = fs.readFileSync(new URL('../package/r3g-ui/files/www/index.html', import.meta.url), 'utf8');
 const source = fs.readFileSync(new URL('../package/r3g-ui/files/www/assets/app.js', import.meta.url), 'utf8');
+const adminSource = fs.readFileSync(new URL('../package/r3g-ui/files/www/assets/admin-pages.js', import.meta.url), 'utf8');
 const css = fs.readFileSync(new URL('../package/r3g-ui/files/www/assets/app.css', import.meta.url), 'utf8');
 const configSource = fs.readFileSync(new URL('../package/r3g-ui/src/config.c', import.meta.url), 'utf8');
 const startup = /\r?\n  createCharts\(\);\r?\n  bindEvents\(\);\r?\n  void bootstrap\(\);(?=\r?\n\}\)\(\);)/;
@@ -24,9 +25,16 @@ const isolated = source.replace(startup, `
      renderWifi, collectWifi, collectNetwork, validConfig, sampleTraffic, createCharts, renderLogs,
          renderDdns, collectDdns, appendDdnsRow,
           renderDns, collectDns, validDnsListUrl, validDnsListDomain, renderNat, collectNat, collectNtp, collectArp,
-        renderArp, renderWol,
-    demoData, hasDemoStore: () => Boolean(demoStore) };`);
+        renderArp, renderWol, syncRecordTables,
+     demoData, hasDemoStore: () => Boolean(demoStore) };`);
+// Compile the isolated closure once, then run it in fresh realms. Recompiling
+// the large app for every case wastes V8 compiler memory without adding isolation.
+const isolatedScript = new vm.Script(isolated, { filename: 'isolated-app.js' });
+const adminScript = new vm.Script(adminSource, { filename: 'assets/admin-pages.js' });
 const copy = value => JSON.parse(JSON.stringify(value));
+// Content assertions ignore only the presentation sequence, never a data or
+// action column. Numbering itself has a separate whole-table regression below.
+const recordCells = row => row.children.filter(node => node.tagName === 'td' && !node.classList.contains('col-sequence'));
 const escapedCSS = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function cSourceFunction(name) {
   const declarations = [...configSource.matchAll(new RegExp(
@@ -128,6 +136,7 @@ function parseSelector(selector) {
 }
 
 class Node extends Events {
+  [Symbol.for('nodejs.util.inspect.custom')]() { return `<${this.tagName}${this.id ? '#' + this.id : ''}>`; }
   constructor(tagName, owner) {
     super();
     this.tagName = tagName;
@@ -184,6 +193,10 @@ class Node extends Events {
     else if (['id', 'type'].includes(name)) this[name] = '';
   }
   get textContent() { return this.tagName === '#text' ? this.value : this.children.map(node => node.textContent).join(''); }
+  get value() { return this._value ?? ''; }
+  set value(value) { this._value = String(value); }
+  get colSpan() { return Number(this.attributes.get('colspan') || 1); }
+  set colSpan(value) { this.attributes.set('colspan', String(value)); }
   set textContent(value) {
     if (this.tagName === '#text') this.value = String(value);
     else this.replaceChildren(this.owner.createTextNode(String(value)));
@@ -330,17 +343,17 @@ const DEVICE = {
     ipv4: [{ protocol: 'static', target: '192.168.20.0', mask: '255.255.255.0',
       distance: '1', metric: '0', gateway: '192.168.8.2', interface: 'lan' }],
     ipv6: [],
-    routes: [{ id: 'route_lan', family: 'ipv4', protocol: 'static', target: '192.168.20.0',
+    routes: [{ id: 'route_lan', name: '', family: 'ipv4', protocol: 'static', target: '192.168.20.0',
       mask: '255.255.255.0', distance: '—', metric: 0, gateway: '192.168.8.2', interface: 'lan', enabled: true }]
   },
   dhcp: { start: 100, limit: 100, leasetime: '12h', disabled: false,
-    leases: [{ id: 'nas', name: 'Fixture-NAS', mac: '02:11:22:33:44:54', ip: '192.168.8.20',
+    leases: [{ id: 'nas', name: 'Fixture-NAS', display_name: '', mac: '02:11:22:33:44:54', ip: '192.168.8.20',
       netmask: '', disabled: false, dns: [] }],
     servers: [{ id: 'lan_server', interface: 'lan', ipaddr: '192.168.8.1', netmask: '255.255.255.0',
       gateway: '192.168.8.1', dns: ['192.168.8.1'], start: 100, limit: 100, leasetime: '12h', disabled: false }],
     blacklist: {
-      ipv4: [{ mac: '02:11:22:33:44:62', disabled: false }],
-      ipv6: [{ mac: '02:11:22:33:44:63', disabled: true }]
+      ipv4: [{ name: '', mac: '02:11:22:33:44:62', disabled: false }],
+      ipv6: [{ name: '', mac: '02:11:22:33:44:63', disabled: true }]
     } },
   wifi: { radios: [{ id: 'radio0', band: '2.4 GHz', channel: '6', htmode: 'HT20', country: 'CN', disabled: false,
     interfaces: [{ id: 'ap0', ssid: 'Fixture-WiFi', encryption: 'psk2', key_set: true, disabled: false,
@@ -351,11 +364,11 @@ const DEVICE = {
 const DHCP_STATIC_DNS_DEVICE = {
   ...copy(DEVICE.dhcp),
   leases: [
-    { id: 'dns_three', name: 'Dns-Three', mac: '02:11:22:33:44:70', ip: '192.168.8.20', netmask: '',
+    { id: 'dns_three', name: 'Dns-Three', display_name: '', mac: '02:11:22:33:44:70', ip: '192.168.8.20', netmask: '',
       disabled: false, dns: ['1.1.1.1', '8.8.8.8', '2001:4860:4860::8888'] },
-    { id: 'dns_one', name: 'Dns-One', mac: '02:11:22:33:44:71', ip: '192.168.8.21', netmask: '255.255.255.128',
+    { id: 'dns_one', name: 'Dns-One', display_name: '', mac: '02:11:22:33:44:71', ip: '192.168.8.21', netmask: '255.255.255.128',
       disabled: false, dns: ['223.5.5.5'] },
-    { id: 'dns_empty', name: 'Dns-Empty', mac: '02:11:22:33:44:72', ip: '192.168.8.22', netmask: '',
+    { id: 'dns_empty', name: 'Dns-Empty', display_name: '', mac: '02:11:22:33:44:72', ip: '192.168.8.22', netmask: '',
       disabled: false, dns: [] }
   ]
 };
@@ -519,7 +532,8 @@ function harness({ demo = true, fetchImpl, fallbackConfirm = false } = {}) {
       if (fetchImpl) return fetchImpl(action, options, requests);
       throw new Error('No real network is permitted by the test');
     } });
-  vm.runInContext(isolated, context, { filename: 'isolated-app.js', timeout: 1000 });
+  adminScript.runInContext(context, { timeout: 1000 });
+  isolatedScript.runInContext(context, { timeout: 1000 });
   const app = context.app;
   app.bindEvents();
   app.state.session = { authenticated: true, csrf: 'initial-test-csrf', timeout: 900 };
@@ -625,7 +639,7 @@ const natPolicyErrorResponse = code => ({
 const natControl = (h, field) => h.$('nat-policy-' + field);
 function natPolicyRowAction(h, kind, name, action) {
   const row = natControl(h, `${kind}s-body`).querySelectorAll('[data-nat-policy-row]')
-    .find(item => item.children[0].textContent === name);
+    .find(item => recordCells(item)[0].textContent === name);
   assert(row, `Missing NAT ${kind} row: ${name}`);
   const button = row.querySelector(`.table-${action}-toggle`);
   assert(button, `Missing ${action} action on NAT ${kind} row: ${name}`);
@@ -663,7 +677,7 @@ const wifiRemovalHarness = fixture => {
 // cannot accidentally submit only the fields visible in the client table.
 const CLIENT_DHCP = copy(DEVICE.dhcp);
 CLIENT_DHCP.leases[0].dns = ['9.9.9.9', '2001:4860:4860::8888'];
-CLIENT_DHCP.leases.push({ id: 'offline_reservation', name: 'Reserved-Only', mac: '02:11:22:33:44:56',
+CLIENT_DHCP.leases.push({ id: 'offline_reservation', name: 'Reserved-Only', display_name: '', mac: '02:11:22:33:44:56',
   ip: '192.168.8.22', netmask: '', disabled: false, dns: ['1.1.1.1'] });
 CLIENT_DHCP.servers.push({ ...copy(DEVICE.dhcp.servers[0]), id: 'lan2_server', interface: 'r3g_lan2',
   ipaddr: '192.168.9.1', gateway: '192.168.9.1', dns: ['8.8.8.8', '1.0.0.1'], start: 20, limit: 40 });
@@ -676,8 +690,8 @@ const CLIENT_STATUS = {
   ]
 };
 const CLIENT_TOGGLE_DHCP = copy(CLIENT_DHCP);
-CLIENT_TOGGLE_DHCP.blacklist.ipv4.push({ mac: '02:11:22:33:44:55', disabled: false });
-CLIENT_TOGGLE_DHCP.blacklist.ipv4.push({ mac: '02:11:22:33:44:57', disabled: true });
+CLIENT_TOGGLE_DHCP.blacklist.ipv4.push({ name: '', mac: '02:11:22:33:44:55', disabled: false });
+CLIENT_TOGGLE_DHCP.blacklist.ipv4.push({ name: '', mac: '02:11:22:33:44:57', disabled: true });
 const clientFetch = (action, options) => {
   if (options.method === 'GET' && action === 'dhcp') return jsonResponse(copy(CLIENT_DHCP));
   if (options.method === 'GET' && action === 'status') return jsonResponse(copy(CLIENT_STATUS));
@@ -741,9 +755,9 @@ const wifiRemoveButton = (radio, iface) => {
   return button;
 };
 const staticLeaseDnsInputs = row => {
-  assert.equal(row.row.children.length, 7, 'DHCP static rows must match the seven visible table columns.');
-  const preferred = row.row.children[4].querySelector('input');
-  const alternate = row.row.children[5].querySelector('input');
+  assert.equal(row.row.children.length, 9, 'DHCP static rows have sequence, separate name/hostname and the six remaining columns.');
+  const preferred = row.row.children[6].querySelector('input');
+  const alternate = row.row.children[7].querySelector('input');
   assert(preferred, 'Preferred DNS must have a dedicated input cell.');
   assert(alternate, 'Alternate DNS must have a separate input cell.');
   assert.equal(row.dnsPrimary, preferred, 'The row model exposes its preferred DNS input as dnsPrimary.');
@@ -751,7 +765,7 @@ const staticLeaseDnsInputs = row => {
   return { preferred, alternate };
 };
 const staticLeaseMask = row => {
-  const mask = row.row.children[3].querySelector('input');
+  const mask = row.row.children[5].querySelector('input');
   assert(mask, 'Each DHCP static row must have a dedicated subnet-mask input.');
   assert.equal(row.netmask, mask, 'The row model exposes its subnet mask input as netmask.');
   return mask;
@@ -774,7 +788,7 @@ const expectSameRows = (table, savedRows) => {
   assert.equal(visible.length, savedRows.length);
   savedRows.forEach((row, i) => assert(visible[i] === row, `Row ${i + 1} must retain its original tr and position`));
 };
-const rowDataText = row => row.children.filter(node => node.tagName === 'td').slice(0, -1)
+const rowDataText = row => recordCells(row).slice(0, -1)
   .map(node => node.textContent);
 const expectReadOnlyRow = row => {
   assert.equal(row.tagName, 'tr');
@@ -793,8 +807,8 @@ const openTopAddRow = async (button, table, savedRows) => {
   return editor;
 };
 const arpRowControls = row => {
-  assert.equal(row.tr.children.length, 6, 'ARP bindings have five data cells and one action cell.');
-  const actions = row.tr.children[5].querySelector('.arp-row-actions');
+  assert.equal(row.tr.children.length, 7, 'ARP bindings have sequence, five data cells and one action cell.');
+  const actions = row.tr.children[6].querySelector('.arp-row-actions');
   assert(actions, 'The final ARP cell must contain the shared row-action group.');
   const toggle = actions.querySelector('.table-status-toggle');
   const edit = actions.querySelector('[data-arp-action="edit"]');
@@ -807,7 +821,7 @@ const arpRowControls = row => {
     'The action cell order is config toggle, edit, then delete.');
   assert.equal(row.tr.querySelectorAll('button').length, 3,
     'No ARP toggle may remain in a separate data/status cell.');
-  assert(row.tr.children.slice(0, 5).every(cell => cell.querySelectorAll('button').length === 0));
+  assert(row.tr.children.slice(0, 6).every(cell => cell.querySelectorAll('button').length === 0));
   for (const button of [toggle, edit, remove]) assert.equal(button.type, 'button');
   return { toggle, edit, remove };
 };
@@ -829,6 +843,92 @@ test('demo-only static guidance changes in memory, leaving device guidance intac
   assert.equal(demo.requests.length + device.requests.length, 0);
 });
 
+test('independent admin Demo pages disable accounts and every maintenance operation without fetching', async () => {
+  const h = harness();
+  for (const view of ['maintenance', 'vpn-accounts']) {
+    await h.app.navigate(view);
+    assert.equal(h.app.state.view, view);
+    assert.equal(h.$('view-' + view).hidden, false);
+    assert.match(h.$(view === 'maintenance' ? 'maintenance-status' : 'vpn-accounts-status').textContent, /本地演示.*不可用/);
+    const controls = h.$('view-' + view).querySelectorAll('input,button')
+      .filter(control => control.id !== 'maintenance-reconnect');
+    assert(controls.length > 0);
+    assert(controls.every(control => control.disabled), `${view} must not pretend a demo device operation is available.`);
+    for (const control of controls.filter(node => node.tagName === 'button')) await control.click();
+    for (const form of h.$('view-' + view).querySelectorAll('form')) await form.emit('submit');
+    assert.equal(h.app.state.writing, false);
+    assert.equal(h.app.state.dialogOpen, false);
+  }
+  assert.deepEqual(h.requests, [], 'Admin Demo cannot call the real fetch, including forced form submits.');
+});
+
+test('record sequence decoration is idempotent, preserves real columns and never edits key/value detail tables', async () => {
+  const h = harness();
+  for (const view of ['overview', 'traffic', 'routes', 'static-routes', 'dhcp-static', 'dhcp-blacklist',
+    'dhcp-clients', 'arp', 'wol', 'dns', 'ddns', 'nat', 'connection-limits', 'mac-access', 'ip-groups', 'time-groups']) {
+    await h.app.navigate(view);
+    const root = h.$('view-' + view);
+    const tables = root.querySelectorAll('table.data-table');
+    assert(tables.length > 0, `${view} must exercise a real record table.`);
+    h.app.syncRecordTables(root);
+    h.app.syncRecordTables(root);
+    for (const table of tables) {
+      const headings = table.querySelector('thead').querySelectorAll('th');
+      assert.equal(headings[0].textContent, '序号', view);
+      assert.equal(headings.filter(th => th.textContent === '序号').length, 1, view + ' has exactly one sequence column.');
+      for (const body of table.querySelectorAll('tbody').filter(body => !body.hidden)) {
+        let number = 0;
+        for (const row of body.children.filter(node => node.tagName === 'tr' && !node.hidden)) {
+          const cells = row.children.filter(node => node.tagName === 'td');
+          if (!cells.length) continue;
+          if (cells.length === 1 && (cells[0].colSpan > 1 || cells[0].classList.contains('table-empty'))) {
+            assert.equal(cells[0].colSpan, headings.length, `${view} empty colspan matches its real headers.`);
+          } else {
+            assert.equal(cells.length, headings.length, `${view} data cells match all real headers.`);
+            assert.equal(cells[0].textContent, String(++number), view);
+            assert(cells[0].classList.contains('col-sequence'), view);
+          }
+        }
+      }
+    }
+    for (const table of root.querySelectorAll('table.detail-table')) {
+      assert.equal(table.querySelectorAll('.col-sequence').length, 0, 'Detail key/value tables must not acquire sequence or editable-name columns.');
+    }
+  }
+  assert.deepEqual(h.requests, []);
+});
+
+test('independent display names accept bounded Chinese text without replacing DHCP hostname or route/DNS identities', async () => {
+  const h = harness();
+  const limitName = '名'.repeat(21) + 'A'; // 64 UTF-8 bytes, not 64 Unicode characters.
+  const invalidNames = [null, false, 1, {}, [], '名'.repeat(22), '换\n行', '\u0000', '\u0085', '\ud800'];
+  for (const [key, fixture, field] of [
+    ['dhcp-static', DEVICE.dhcp, data => [data.leases[0], 'display_name']],
+    ['dhcp-blacklist', DEVICE.dhcp, data => [data.blacklist.ipv4[0], 'name']],
+    ['static-routes', DEVICE.routes, data => [data.routes[0], 'name']],
+    ['dns', { ...DNS_DEVICE, rules: [{ domain: 'forward.example.test', mode: 'forward', target: 'default' }] }, data => [data.rules[0], 'name']],
+    ['dns', { ...DNS_DEVICE, overrides: [{ domain: 'nas.example.test', ip: '192.168.8.20' }] }, data => [data.overrides[0], 'name']]
+  ]) {
+    for (const value of ['', '中文独立名称', limitName, ...invalidNames]) {
+      const data = copy(fixture), [item, nameKey] = field(data);
+      item[nameKey] = value;
+      assert.equal(h.app.validConfig(key, data), !invalidNames.includes(value), `${key} name ${JSON.stringify(value)}`);
+    }
+  }
+  h.app.demoData().dhcp = copy(DEVICE.dhcp);
+  await load(h, 'dhcp-static');
+  const row = h.app.state.leaseRows[0], hostname = row.name.value;
+  await rowButton(row.row, '编辑').click();
+  row.displayName.value = '我的中文存储';
+  await rowButton(row.row, '更新条目').click();
+  assert.equal(h.app.collectDhcpStatic().leases[0].name, hostname);
+  assert.equal(h.app.collectDhcpStatic().leases[0].display_name, '我的中文存储');
+  await h.app.saveConfiguration(event(), 'dhcp-static');
+  assert.equal((await h.app.api('dhcp')).leases[0].display_name, '我的中文存储');
+  assert.equal((await h.app.api('dhcp')).leases[0].name, hostname, 'The independent label must not become a DNS hostname.');
+  assert.deepEqual(h.requests, []);
+});
+
 test('demo DHCP add/save is immediate, local-only, and reports only page-memory changes', async () => {
   const h = harness();
   await load(h, 'dhcp-static');
@@ -836,7 +936,8 @@ test('demo DHCP add/save is immediate, local-only, and reports only page-memory 
   const savedRows = visibleTableRows(table);
   const before = h.app.collectDhcpStatic().leases.length;
   const editor = await openTopAddRow(h.$('add-lease'), table, savedRows);
-  const [name, mac, ip] = editor.querySelectorAll('input');
+  const [displayName, name, mac, ip] = editor.querySelectorAll('input');
+  displayName.value = '测试存储';
   name.value = 'Test-NAS'; mac.value = '02:11:22:33:44:55'; ip.value = '192.168.8.20';
   await rowButton(editor, '加入列表').emit('click');
   assert(h.app.state.dirty.has('dhcp-static'));
@@ -1029,12 +1130,12 @@ test('UPNP状态 displays six Demo mappings and confirms cleanup and deletion in
   assert.equal(body.children.length, 6);
   for (const row of body.children) {
     assert.equal(row.tagName, 'tr');
-    assert.equal(row.children.length, 8);
+    assert.equal(row.children.length, 9);
     assert(row.children.every(cell => cell.tagName === 'td' && cell.textContent.trim()));
   }
   const statuses = async () => copy((await h.app.api('upnp.status')).mappings);
   const mappings = await statuses();
-  assert.deepEqual(body.children.map(row => row.children[4].textContent === '未知'), mappings.map(row => row.created === null));
+  assert.deepEqual(body.children.map(row => recordCells(row)[4].textContent === '未知'), mappings.map(row => row.created === null));
   assert(mappings.some(row => row.created === null));
   assert(mappings.some(row => row.created !== null));
   assert(mappings.some(row => row.description.length >= 28));
@@ -1054,7 +1155,7 @@ test('UPNP状态 displays six Demo mappings and confirms cleanup and deletion in
   assert(remaining.length >= 2 && remaining.length < mappings.length);
   assert.deepEqual(await statuses(), remaining);
   assert.equal(body.children.length, remaining.length);
-  assert.equal(body.children[0].children[6].textContent, 'WAN1');
+  assert.equal(recordCells(body.children[0])[6].textContent, 'WAN1');
   await confirm(h, body.children[0].querySelector('[data-upnp-delete]').click());
   await settle();
   assert.deepEqual(await statuses(), remaining.slice(1));
@@ -1084,7 +1185,7 @@ test('UPNP状态 and UPNP设置 show device unavailability and send no writes', 
   assert.match(h.$('nat-upnp-status-notice').textContent, /miniupnpd.*不可用/);
   const body = h.$('nat-upnp-mappings-body');
   assert.equal(body.children.length, 1);
-  assert.equal(body.children[0].children[0].colSpan, 8);
+  assert.equal(body.children[0].children[0].colSpan, 9);
   assert.equal(body.querySelectorAll('[data-upnp-delete]').length, 0);
   assert.equal(h.$('nat-upnp-cleanup').disabled, true);
   await click('nat-upnp-cleanup');
@@ -1461,7 +1562,7 @@ test('IP 分组 tabs manage IPv6 independently and protect drafts when switching
   assert.deepEqual(await read('ip.groups'), v4);
   assert.deepEqual((await read('nat.policies')).groups, v4.groups);
 
-  const row = name => field('body').children.find(item => item.children[0].textContent === name);
+  const row = name => field('body').children.find(item => recordCells(item)[0].textContent === name);
   await rowButton(row('IPv6 clients'), '编辑').click();
   assert.equal(field('addresses').value, addresses.join('\n'));
   field('name').value = 'IPv6 renamed';
@@ -1489,7 +1590,7 @@ test('UPNP设置 stages Demo policies using saved IP groups shared with NAT rule
   const savedGroups = async () => copy((await h.app.api('ip.groups')).groups);
   const savedPolicies = async () => copy((await h.app.api('upnp')).settings.policies);
   const choices = () => field('policy-group').querySelectorAll('option').map(option => option.value);
-  const draftRows = () => field('policy-body').children.filter(row => row.querySelectorAll('td').length === 7);
+  const draftRows = () => field('policy-body').children.filter(row => row.querySelectorAll('td').length === 8);
   const baselineGroups = await savedGroups();
   const baselinePolicies = await savedPolicies();
   const entry = { name: 'Lab clients', addresses: ['192.168.8.0/24', '192.168.9.100', '192.168.9.101-192.168.9.111'] };
@@ -1545,10 +1646,10 @@ test('UPNP设置 stages Demo policies using saved IP groups shared with NAT rule
   field('address-single').value = addresses[0];
   await field('policy-stage').click();
   assert.equal(field('policy-editor').hidden, true);
-  const policyRow = draftRows().find(row => row.children[0].textContent === 'Lab mapping');
+  const policyRow = draftRows().find(row => recordCells(row)[0].textContent === 'Lab mapping');
   assert(policyRow);
-  assert.equal(policyRow.children[1].textContent, addresses.join('、'));
-  assert.equal(policyRow.children[2].textContent, entry.name);
+  assert.equal(recordCells(policyRow)[1].textContent, addresses.join('、'));
+  assert.equal(recordCells(policyRow)[2].textContent, entry.name);
   assert.deepEqual(await savedPolicies(), baselinePolicies);
   await field('settings-form').emit('submit');
   assert.deepEqual(await savedPolicies(), [...baselinePolicies, {
@@ -1557,7 +1658,7 @@ test('UPNP设置 stages Demo policies using saved IP groups shared with NAT rule
   assert.deepEqual(copy(await h.app.api('nat.policies')), natBefore);
 
   await click('groups-nav-toggle');
-  const groupRow = group('body').children.find(row => row.children[0].textContent === entry.name);
+  const groupRow = group('body').children.find(row => recordCells(row)[0].textContent === entry.name);
   assert(groupRow);
   await rowButton(groupRow, '编辑').click();
   group('name').value = 'Renamed clients';
@@ -1570,7 +1671,7 @@ test('UPNP设置 stages Demo policies using saved IP groups shared with NAT rule
   await click('nat-nav-upnp');
   await click('nat-nav-upnp-settings');
   await click('upnp-settings-tab-policy');
-  const savedRow = draftRows().find(row => row.children[0].textContent === 'Lab mapping');
+  const savedRow = draftRows().find(row => recordCells(row)[0].textContent === 'Lab mapping');
   assert(savedRow);
   const editIndex = draftRows().indexOf(savedRow), count = draftRows().length;
   await rowButton(savedRow, '编辑').click();
@@ -1580,7 +1681,7 @@ test('UPNP设置 stages Demo policies using saved IP groups shared with NAT rule
   assert.equal(field('policy-group').value, entry.name);
   field('policy-remark').value = 'Changed draft';
   await field('policy-cancel').click();
-  const remove = draftRows().find(row => row.children[0].textContent === 'Lab mapping').querySelector('.table-delete-toggle');
+  const remove = draftRows().find(row => recordCells(row)[0].textContent === 'Lab mapping').querySelector('.table-delete-toggle');
   const cancellation = remove.click();
   assert.equal(h.app.state.dialogOpen, true);
   h.app.finishDialog(false);
@@ -1590,7 +1691,7 @@ test('UPNP设置 stages Demo policies using saved IP groups shared with NAT rule
   await confirm(h, remove.click());
   await settle();
   assert.equal((await savedPolicies()).at(-1).remark, 'Demo only');
-  assert(!draftRows().some(row => row.children[0].textContent === 'Lab mapping'));
+  assert(!draftRows().some(row => recordCells(row)[0].textContent === 'Lab mapping'));
   await field('settings-form').emit('submit');
   assert.deepEqual(await savedPolicies(), baselinePolicies);
   assert.deepEqual(await savedGroups(), [...baselineGroups, entry]);
@@ -1606,7 +1707,7 @@ test('UPNP设置 stages Demo policies using saved IP groups shared with NAT rule
   assert.equal(natAfter.rules[0].source_group, entry.name);
   assert.equal(natAfter.rules[0].source_invert, true);
   await click('groups-nav-toggle');
-  const referencedGroup = group('body').children.find(row => row.children[0].textContent === entry.name);
+  const referencedGroup = group('body').children.find(row => recordCells(row)[0].textContent === entry.name);
   assert(referencedGroup);
   await rowButton(referencedGroup, '编辑').click();
   group('addresses').value = '';
@@ -1695,9 +1796,9 @@ const navGroups = [
   ['nat', 'nat', 'nat'],
   ['groups', 'ip-groups', 'mac-groups'],
   ['security', 'firewall', 'arp'],
-  ['vpn', 'vpn-frp', 'vpn-pptp'],
+  ['vpn', 'vpn-accounts', 'vpn-frp'],
   ['apps', 'dns', 'ddns'],
-  ['system', 'system', 'logs']
+  ['system', 'system', 'maintenance']
 ];
 
 function expectNavGroup(h, group, expanded) {
@@ -1799,7 +1900,7 @@ test('Demo NAT policies can be changed in memory and device NAT renders only the
   await demo.$('nat-nav-toggle').click();
   assert.equal(demo.$('nat-rules-panel').hidden, false);
   const demoRules = demo.$('nat-policy-rules-body');
-  assert.deepEqual(demoRules.children.map(row => row.children[1].textContent),
+  assert.deepEqual(demoRules.children.map(row => recordCells(row)[1].textContent),
     ['源地址 NAT', '目的地址 NAT']);
   assert.equal(demo.$('nat-policy-save').disabled, false);
   assert.equal(demo.$('nat-save-bar').hidden, true);
@@ -1816,14 +1917,14 @@ test('Demo NAT policies can be changed in memory and device NAT renders only the
   assert.deepEqual(demo.requests, []);
 
   await device.$('nat-nav-toggle').click();
-  assert.equal(device.$('nat-policy-rules-body').children[0].children[0].colSpan, 9);
+  assert.equal(device.$('nat-policy-rules-body').children[0].children[0].colSpan, 10);
   assert.equal(device.$('nat-policy-add-rule').disabled, false);
   assert.deepEqual(device.requests.map(({ action, method }) => [action, method]), [['nat.policies', 'GET']]);
 });
 
 async function openGroupDialog(h, select, key) {
   const option = select.options.at(-1);
-  assert.equal(option.textContent, '新建分组');
+  assert.equal(option.textContent, '新建…');
   const previous = select.value, view = h.app.state.view, epoch = h.app.state.viewEpoch;
   select.value = option.value;
   await select.emit('input');
@@ -1952,7 +2053,7 @@ test('Time groups: weekly editor, overnight and midnight, NAT and UPnP saved ref
   await h.app.navigate('nat', { natSubview: 'rules' });
   await natPolicyRowAction(h, 'rule', '内网出站', 'edit').click();
   const select = natControl(h, 'rule-time-group');
-  assert.deepEqual(select.options.map(item => item.textContent), ['全天', '夜间', '新建分组']);
+  assert.deepEqual(select.options.map(item => item.textContent), ['全天', '夜间', '新建…']);
   select.value = '夜间';
   await natControl(h, 'rule-stage').click();
   await h.$('nat-policy-form').emit('submit');
@@ -1981,7 +2082,7 @@ test('NAT rule add, edit, toggle, and confirmed deletion stay in the draft until
   const rule = field => natControl(h, 'rule-' + field);
   const action = (name, kind) => natPolicyRowAction(h, 'rule', name, kind);
   const names = () => natControl(h, 'rules-body').querySelectorAll('[data-nat-policy-row]')
-    .map(row => row.children[0].textContent);
+    .map(row => recordCells(row)[0].textContent);
   await h.app.navigate('nat');
 
   await natControl(h, 'add-rule').click();
@@ -2059,8 +2160,8 @@ test('NAT normalizes IPv4 match lists and saves group references with inversion 
   rule('destination').value = '198.51.100.98/25\n203.0.113.10/32';
   await rule('stage').click();
   assert.equal(rule('editor').hidden, true);
-  assert.match(natControl(h, 'rules-body').children[0].children[4].textContent, /反向.*分组：Lab hosts/);
-  assert.match(natControl(h, 'rules-body').children[0].children[5].textContent, /反向.*198\.51\.100\.0\/25.*分组：Lab hosts/);
+  assert.match(recordCells(natControl(h, 'rules-body').children[0])[4].textContent, /反向.*分组：Lab hosts/);
+  assert.match(recordCells(natControl(h, 'rules-body').children[0])[5].textContent, /反向.*198\.51\.100\.0\/25.*分组：Lab hosts/);
 
   await natPolicyRowAction(h, 'rule', 'Scoped SNAT', 'edit').click();
   assert.equal(rule('source-group').value, 'Lab hosts');
@@ -2109,7 +2210,7 @@ test('NAT DNAT locks WAN ingress, clears hidden egress and requires a scoped ori
   rule('destination').value = '203.0.113.10';
   await rule('stage').click();
   assert.equal(rule('editor').hidden, true);
-  assert.equal(natControl(h, 'rules-body').children[0].children[3].textContent, '—');
+  assert.equal(recordCells(natControl(h, 'rules-body').children[0])[3].textContent, '—');
   await natPolicyRowAction(h, 'rule', 'DNAT rule', 'edit').click();
   assert.equal(rule('egress-field').hidden, true);
   assert.equal(rule('translation').value, '192.168.8.20');
@@ -2259,7 +2360,7 @@ test('NAT policy saves and DMZ saves stay separate from port mappings and both U
   assert.deepEqual(h.legacyNatState(), legacy);
 
   await h.app.navigate('nat', { natSubview: 'ports' });
-  assert.equal(h.$('nat-rules-body').children[0].children[0].textContent, mapping.name);
+  assert.equal(recordCells(h.$('nat-rules-body').children[0])[0].textContent, mapping.name);
   await h.app.navigate('nat', { natSubview: 'dmz' });
   assert.equal(h.$('nat-dmz-host').value, dmz.host);
   const newDmz = { ...dmz, host: '192.168.8.22' };
@@ -2588,8 +2689,8 @@ test('DNS mode changes immediately enable only the controls supported by the sel
 
 for (const [type, body] of [['rule', 'rules'], ['override', 'overrides']]) {
   test(`DNS new ${type} offers join and cancel and preserves saved entries`, async () => {
-    const old = type === 'rule' ? { domain: 'old.example', mode: 'forward', target: 'default' } :
-      { domain: 'old.example', ip: '192.0.2.1' };
+    const old = type === 'rule' ? { name: '', domain: 'old.example', mode: 'forward', target: 'default' } :
+      { name: '', domain: 'old.example', ip: '192.0.2.1' };
     const h = dnsHarness({ ...DNS_DEVICE, [body]: [old] });
     await load(h, 'dns');
     const table = h.$(`dns-${body}-body`);
@@ -2607,7 +2708,8 @@ for (const [type, body] of [['rule', 'rules'], ['override', 'overrides']]) {
     assert.equal(h.app.state.dirty.has('dns'), false);
     await add.emit('click');
     const next = table.children[1];
-    const [domain, ip] = next.querySelectorAll('input');
+    const [name, domain, ip] = next.querySelectorAll('input');
+    name.value = '新增记录';
     domain.value = 'new.example';
     if (ip) ip.value = '192.0.2.2';
     await h.app.saveConfiguration(event(), 'dns');
@@ -2616,11 +2718,11 @@ for (const [type, body] of [['rule', 'rules'], ['override', 'overrides']]) {
     assert.equal(h.app.state.dirty.has('dns'), true);
     assert.equal(posts(h).length, 0);
     await h.app.saveConfiguration(event(), 'dns');
-    assert.deepEqual(posts(h)[0].body[body], [old, { ...old, domain: 'new.example', ...(ip ? { ip: ip.value } : {}) }]);
+    assert.deepEqual(posts(h)[0].body[body], [old, { ...old, name: '新增记录', domain: 'new.example', ...(ip ? { ip: ip.value } : {}) }]);
   });
 }
 
-test('DNS domain overrides validate and submit the current {domain,ip} API shape without inventing lookup results', async () => {
+test('DNS domain overrides validate independent name and {domain,ip} fields without inventing lookup results', async () => {
   const h = dnsHarness(DNS_DEVICE);
   await load(h, 'dns');
   const add = h.$('dns-add-override');
@@ -2628,10 +2730,11 @@ test('DNS domain overrides validate and submit the current {domain,ip} API shape
   const row = h.$('dns-overrides-body').children.find(item => item.tagName === 'tr' &&
     item.querySelectorAll('input').length >= 2);
   assert(row, 'Adding a DNS override must create editable domain and address fields.');
-  const [domain, address] = row.querySelectorAll('input');
+  const [name, domain, address] = row.querySelectorAll('input');
+  name.value = '存储解析';
   domain.value = 'nas.example.test';
   address.value = '192.168.8.20';
-  const expectedOverride = { domain: 'nas.example.test', ip: '192.168.8.20' };
+  const expectedOverride = { name: '存储解析', domain: 'nas.example.test', ip: '192.168.8.20' };
   assert.deepEqual(copy(h.app.collectDns().overrides), [expectedOverride]);
 
   for (const invalid of [
@@ -2653,8 +2756,8 @@ test('DNS domain overrides validate and submit the current {domain,ip} API shape
   assert.equal(posts(h)[0].action, 'dns');
   assert.deepEqual(copy(posts(h)[0].body), expected);
   assert.deepEqual(copy(posts(h)[0].body.overrides), [expectedOverride]);
-  assert.deepEqual(Object.keys(posts(h)[0].body.overrides[0]).sort(), ['domain', 'ip'],
-    'The current frontend/backend contract uses ip; address remains an unresolved request/schema mismatch.');
+  assert.deepEqual(Object.keys(posts(h)[0].body.overrides[0]).sort(), ['domain', 'ip', 'name'],
+    'The editable name is metadata; ip remains the actual configured address field.');
   assert.doesNotMatch(h.$('notice-text').textContent, /解析结果|查询成功|响应地址/,
     'Saving a static mapping must not claim a fabricated DNS lookup or client response.');
   assert.equal(h.requests.filter(request => request.method === 'GET' && request.action === 'dns').length, 2);
@@ -2807,7 +2910,7 @@ test('DNS subscription forms immediately save each add, rename, disable and conf
   assert.equal(Object.hasOwn(body, 'whitelist_urls'), false);
 });
 
-test('DNS subscription editor rejects duplicate and invalid URLs and caps each list at four entries', async () => {
+test('DNS subscription editor rejects duplicate and invalid URLs and caps each list independently at fifteen entries', async () => {
   const saved = dnsSubscription('Block', 'Block.txt');
   const h = dnsHarness({ ...DNS_SUBSCRIPTION_DEVICE, blacklist_subscriptions: [saved] });
   await load(h, 'dns');
@@ -2820,11 +2923,11 @@ test('DNS subscription editor rejects duplicate and invalid URLs and caps each l
     await h.$('dns-blacklist-subscription-cancel').emit('click');
     assert.deepEqual(copy(h.app.collectDns().blacklist_subscriptions), [dnsSubscriptionPayload(saved)]);
   }
-  for (const i of [2, 3, 4]) await stageDnsSubscription(h, 'blacklist', dnsSubscription(`Block ${i}`, `${i}.txt`));
-  assert.equal(h.app.collectDns().blacklist_subscriptions.length, 4);
+  for (let i = 2; i <= 15; i++) await stageDnsSubscription(h, 'blacklist', dnsSubscription(`Block ${i}`, `${i}.txt`));
+  assert.equal(h.app.collectDns().blacklist_subscriptions.length, 15);
   assert.equal(h.$('dns-add-blacklist-subscription').disabled, true);
   assert.equal(h.$('dns-add-whitelist-subscription').disabled, false);
-  assert.equal(posts(h).length, 3);
+  assert.equal(posts(h).length, 14);
 });
 
 test('DNS refresh updates saved subscription metadata while preserving unsaved DNS fields and rows', async () => {
@@ -3047,7 +3150,7 @@ test('DDNS +添加DDNS opens a local draft and stops at the service limit', asyn
   assert.deepEqual(h.requests.map(request => [request.action, request.method]), [['ddns', 'GET']]);
 });
 
-test('WOL omits IPv4 while retaining online tri-state and one real wake action in five-column rows', () => {
+test('WOL omits IPv4 while retaining online tri-state and one real wake action in six numbered columns', () => {
   const h = harness({ demo: false });
   h.app.state.view = 'wol';
   h.app.state.wolReady = true;
@@ -3057,16 +3160,16 @@ test('WOL omits IPv4 while retaining online tri-state and one real wake action i
     { id: 'unknown', name: 'Unknown-Host', ip: '192.168.8.22', mac: '02:11:22:33:44:56', interface: 'lan', online: null }
   ] });
   assert.deepEqual(h.$('wol-devices-table').querySelectorAll('thead th').map(node => node.textContent),
-    ['设备名称', 'MAC 地址', '接口', '在线状态', '操作']);
+    ['序号', '设备名称', 'MAC 地址', '接口', '在线状态', '操作']);
   const rows = h.$('wol-devices-body').children;
   assert.equal(rows.length, 3);
-  assert.deepEqual(rows.map(row => row.children[3].textContent), ['在线', '离线', '未知']);
+  assert.deepEqual(rows.map(row => recordCells(row)[3].textContent), ['在线', '离线', '未知']);
   for (const row of rows) {
-    assert.equal(row.children.length, 5);
-    assert.equal(row.children[2].textContent, '主 LAN（lan）');
-    assert.equal(row.children[4].querySelectorAll('button').length, 1,
+    assert.equal(row.children.length, 6);
+    assert.equal(recordCells(row)[2].textContent, '主 LAN（lan）');
+    assert.equal(recordCells(row)[4].querySelectorAll('button').length, 1,
       'Each static target must retain an actual wake button in its action cell.');
-    assert.equal(row.children[4].querySelector('button').disabled, false);
+    assert.equal(recordCells(row)[4].querySelector('button').disabled, false);
     assert(!row.children.some(cell => cell.textContent.includes('192.168.8.')),
       'IPv4 may remain in the API but must not be shown as a WOL table column or cell.');
   }
@@ -3074,7 +3177,7 @@ test('WOL omits IPv4 while retaining online tri-state and one real wake action i
   assert.equal(h.requests.length, 0, 'Rendering observations must not send a wake request.');
   h.app.renderWol({ available: true, devices: [] });
   assert.equal(h.$('wol-devices-body').children.length, 1);
-  assert.equal(h.$('wol-devices-body').children[0].children[0].colSpan, 5,
+  assert.equal(h.$('wol-devices-body').children[0].children[0].colSpan, 6,
     'The empty WOL state spans the five visible columns after IPv4 removal.');
 });
 
@@ -3215,26 +3318,26 @@ for (const [view, tab, bodyId, failed] of [
   });
 }
 
-test('ARP rows use only VLAN-derived LAN interfaces and keep six columns with all binding actions together', async () => {
+test('ARP rows use only VLAN-derived LAN interfaces and keep seven numbered columns with all binding actions together', async () => {
   const h = harness({ demo: false, fetchImpl: (action, options) => {
     if (action === 'arp') return jsonResponse(copy(ARP_DEVICE));
     if (action === 'vlan') return jsonResponse(copy(DEVICE.vlan));
     return defaultDeviceFetch(action, options);
   } });
   const headers = () => h.$('arp-bindings-table').querySelectorAll('thead th').map(node => node.textContent);
-  assert.deepEqual(headers(), ['设备名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作']);
-  assert.equal(h.$('arp-bindings-body').getAttribute('data-empty-colspan'), '6');
-  assert.equal(h.$('arp-bindings-body').children[0].children[0].getAttribute('colspan'), '6');
+  assert.deepEqual(headers(), ['序号', '名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作']);
+  assert.equal(h.$('arp-bindings-body').getAttribute('data-empty-colspan'), '7');
+  assert.equal(h.$('arp-bindings-body').children[0].children[0].getAttribute('colspan'), '7');
   await h.app.navigate('arp');
   assert.deepEqual(copy(h.app.state.arpInterfaces), ['lan', 'r3g_lan2']);
   assert.equal(h.app.state.arpAvailable, true);
   assert.deepEqual(copy(h.$('arp-entry-interface').options.map(option => option.value)), ['lan', 'r3g_lan2']);
-  assert.deepEqual(headers(), ['设备名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作']);
+  assert.deepEqual(headers(), ['序号', '名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作']);
   assert(!headers().includes('状态') && !headers().includes('在线状态'),
     'An ARP enable flag is configuration, not an online-status column.');
   assert.equal(h.app.state.arpRows.length, 1);
   const row = arpEntryRow(h);
-  assert.deepEqual(row.tr.children.slice(0, 5).map(cell => cell.textContent),
+  assert.deepEqual(recordCells(row.tr).slice(0, 5).map(cell => cell.textContent),
     ['Fixture-NAS', '192.168.8.20', '02:11:22:33:44:54', '主 LAN（lan）', '普通']);
   const { toggle, edit, remove } = arpRowControls(row);
   assert.equal(toggle.textContent, '停用',
@@ -3246,9 +3349,9 @@ test('ARP rows use only VLAN-derived LAN interfaces and keep six columns with al
   assert.equal(remove.textContent, '删除');
   assert.deepEqual(copy(h.app.collectArp()), { entries: copy(ARP_DEVICE.entries) });
   h.app.renderArp({ ...copy(ARP_DEVICE), entries: [] });
-  assert.equal(h.$('arp-bindings-body').children[0].children[0].colSpan, 6);
+  assert.equal(h.$('arp-bindings-body').children[0].children[0].colSpan, 7);
   h.app.renderArp({ available: false, reason: 'Synthetic unavailable capability.', interfaces: [], entries: [] });
-  assert.equal(h.$('arp-bindings-body').children[0].children[0].colSpan, 6);
+  assert.equal(h.$('arp-bindings-body').children[0].children[0].colSpan, 7);
   assert.equal(h.$('arp-bindings-body').querySelectorAll('button').length, 0);
   assert.equal(posts(h).length, 0, 'Moving the toggle and rendering empty states must never write configuration.');
 });
@@ -3502,8 +3605,8 @@ test('ARP confirmed row delete immediately saves the exact baseline without leak
   h.app.finishDialog(true);
   await settle();
   assert.equal(h.app.state.arpRows.length, 0);
-  assert.equal(h.$('arp-bindings-body').children[0].children[0].colSpan, 6,
-    'Removing the final binding must use the same six-column empty state.');
+  assert.equal(h.$('arp-bindings-body').children[0].children[0].colSpan, 7,
+    'Removing the final binding must use the same seven-column numbered empty state.');
   assert.deepEqual(copy(h.app.collectArp()), { entries: [] });
   assert.equal(posts(h).length, 3, 'Confirming deletion of the last row immediately saves the empty binding list.');
   assert.deepEqual(copy(posts(h)[2].body), { entries: [] });
@@ -3766,7 +3869,7 @@ test('WAN1 and WAN2 DNS editors render two rows for empty and single-address val
     assert.equal(wanInputs().length, 1, 'The second default WAN1 row is removable.');
     assert.equal(wanHarness.$('wan-dns').closest('[data-dns-address-list]').querySelector('[data-dns-remove]'), null);
 
-    const { h: wan2Harness } = savedMultiwanHarness({ ...demoMultiwanDevice(), ...multiwanBody, dns: copy(addresses) });
+    const { h: wan2Harness } = savedMultiwanHarness({ ...demoMultiwanDevice(), ...multiwanBody, peerdns: false, dns: copy(addresses) });
     await multiwanEditor(wan2Harness).open();
     await wan2Harness.$('tab-wan2').click();
     const wan2Inputs = () => wan2Harness.$('multiwan-dns').closest('[data-dns-address-list]').querySelectorAll('input');
@@ -4058,20 +4161,20 @@ test('route GET rows become family-explicit static POST rows without GET-only fi
   let payload = h.app.collectRoutes();
   assert.deepEqual(Object.keys(payload), ['routes']);
   assert.deepEqual(Object.keys(payload.routes[0]).filter(key => key !== 'id').sort(),
-    ['enabled', 'family', 'gateway', 'interface', 'mask', 'metric', 'target']);
+    ['enabled', 'family', 'gateway', 'interface', 'mask', 'metric', 'name', 'target']);
   assert.equal(payload.routes[0].id, 'route_lan', 'Existing managed routes retain their stable editor identifier.');
   assert.equal(payload.routes[0].family, 'ipv4');
   const routeRow = h.app.state.routeRows[0];
   expectReadOnlyRow(routeRow.row);
-  assert.equal(routeRow.row.children.length, 7, 'Static routes have six data fields plus 操作.');
-  const routeActions = routeRow.row.children[6];
+  assert.equal(routeRow.row.children.length, 9, 'Static routes have sequence, an independent name, six route fields and 操作.');
+  const routeActions = routeRow.row.children[8];
   const routeDelete = routeActions.querySelector('.table-delete-toggle');
   assert.deepEqual(routeActions.querySelectorAll('button'), [routeRow.enabled, rowButton(routeActions, '编辑'), routeDelete],
     'The static-route enabled toggle, edit and delete share the final 操作 cell.');
   assert.equal(routeRow.row.children.slice(0, 6).some(cell =>
     cell.querySelectorAll('.table-status-toggle').length > 0), false);
   await rowButton(routeRow.row, '编辑').emit('click');
-  const interfaceSelect = routeRow.row.children[5].querySelector('select');
+  const interfaceSelect = routeRow.row.children[7].querySelector('select');
   assert(interfaceSelect);
   assert.equal(interfaceSelect.tagName, 'select', 'Static route interface must be a VLAN-backed selector.');
   assert.deepEqual(copy(interfaceSelect.options.map(option => [option.value, option.textContent])), [
@@ -4084,7 +4187,8 @@ test('route GET rows become family-explicit static POST rows without GET-only fi
   const table = h.$('routes-editor').querySelector('table');
   const editor = await openTopAddRow(h.$('add-route'), table, [routeRow.row]);
   const [family, iface] = editor.querySelectorAll('select');
-  const [target, mask, gateway, metric] = editor.querySelectorAll('input');
+  const [name, target, mask, gateway, metric] = editor.querySelectorAll('input');
+  name.value = '测试路由';
   family.value = 'ipv6'; iface.value = 'wan'; target.value = '2001:db8:1::';
   mask.value = '64'; gateway.value = '2001:db8::1'; metric.value = '10';
   await rowButton(editor, '加入列表').emit('click');
@@ -4093,7 +4197,7 @@ test('route GET rows become family-explicit static POST rows without GET-only fi
   assert.equal(added?.family, 'ipv6');
   assert.equal(added.enabled, true);
   assert.deepEqual(Object.keys(added).sort(),
-    ['enabled', 'family', 'gateway', 'interface', 'mask', 'metric', 'target']);
+    ['enabled', 'family', 'gateway', 'interface', 'mask', 'metric', 'name', 'target']);
   assert.equal(posts(h).length, 0);
   await h.app.saveConfiguration(event(), 'static-routes');
   assert.equal(h.app.state.dialogOpen, false);
@@ -4116,13 +4220,13 @@ test('saved static-route actions protect drafts and write only the loaded baseli
   h.app.state.dirty.add('network');
   const original = copy(DEVICE.routes.routes[0]);
   const expectedRow = {
-    id: original.id, family: original.family, target: original.target, mask: original.mask,
+    id: original.id, name: original.name, family: original.family, target: original.target, mask: original.mask,
     gateway: original.gateway, metric: original.metric, interface: original.interface, enabled: false
   };
   const stageMetric = async value => {
     const { row } = h.app.state.routeRows[0];
     await rowButton(row, '编辑').emit('click');
-    row.children[4].querySelector('input').value = value;
+    row.children[6].querySelector('input').value = value;
     await rowButton(row, '更新条目').emit('click');
     assert.equal(h.app.collectRoutes().routes[0].metric, Number(value));
   };
@@ -4163,14 +4267,14 @@ test('saved static-route actions protect drafts and write only the loaded baseli
   assert.equal(posts(h).length, 2, 'Confirmed route deletion immediately POSTs without bottom Save.');
   assert.deepEqual(copy(posts(h)[1].body), { routes: [] });
   assert.deepEqual(current.routes, []);
-  assert.equal(h.$('routes-editor').querySelector('.route-empty').children[0].colSpan, 7);
+  assert.equal(h.$('routes-editor').querySelector('.route-empty').children[0].colSpan, 9);
   assert.equal(h.app.state.dirty.has('network'), true);
   assert.equal(posts(h).some(request => request.action === 'network'), false);
   assertNoApplyUI(h);
 });
 
 test('static route Edit stays on the second row and preserves IPv6 and LAN2 across cancel, update and Save', async () => {
-  const ipv6Route = { id: 'route_ipv6', family: 'ipv6', target: '2001:db8:1::', mask: '64',
+  const ipv6Route = { id: 'route_ipv6', name: '', family: 'ipv6', target: '2001:db8:1::', mask: '64',
     gateway: '2001:db8::1', metric: 20, interface: 'r3g_lan2', enabled: true };
   const device = { ...copy(DEVICE.routes), routes: [...copy(DEVICE.routes.routes), ipv6Route] };
   const h = harness({ demo: false, fetchImpl: (action, options) =>
@@ -4186,7 +4290,7 @@ test('static route Edit stays on the second row and preserves IPv6 and LAN2 acro
   assert.deepEqual(baseline.routes[1], ipv6Route);
 
   const add = await openTopAddRow(h.$('add-route'), table, savedRows);
-  add.children[1].querySelector('input').value = '192.0.2.0';
+  add.children[3].querySelector('input').value = '192.0.2.0';
   await rowButton(add, '取消').emit('click');
   expectSameRows(table, savedRows);
   assert.deepEqual(copy(h.app.collectRoutes()), baseline);
@@ -4194,9 +4298,9 @@ test('static route Edit stays on the second row and preserves IPv6 and LAN2 acro
   const edit = async () => {
     await rowButton(second, '编辑').emit('click');
     expectSameRows(table, savedRows);
-    assert.equal(second.children[0].querySelector('select').value, 'ipv6');
-    assert.equal(second.children[5].querySelector('select').value, 'r3g_lan2');
-    return second.children[4].querySelector('input');
+    assert.equal(second.children[2].querySelector('select').value, 'ipv6');
+    assert.equal(second.children[7].querySelector('select').value, 'r3g_lan2');
+    return second.children[6].querySelector('input');
   };
   (await edit()).value = '30';
   await rowButton(second, '取消').emit('click');
@@ -4235,10 +4339,10 @@ test('Port mapping groups three actions in the final cell and stages reflection 
   };
   h.app.renderNat(copy(data));
   assert.deepEqual(h.$('nat-rules-body').parent.querySelectorAll('thead th').map(node => node.textContent),
-    ['名称', '协议', 'WAN 端口', 'LAN IPv4 地址', 'LAN 端口', '回环', '操作']);
+    ['序号', '名称', '协议', 'WAN 端口', 'LAN IPv4 地址', 'LAN 端口', '回环', '操作']);
   const row = h.app.state.natRows[0];
-  assert.equal(row.tr.children.length, 7);
-  const operation = row.tr.children[6];
+  assert.equal(row.tr.children.length, 8);
+  const operation = row.tr.children[7];
   const edit = operation.querySelector('.table-edit-toggle');
   const remove = operation.querySelector('.table-delete-toggle');
   const buttons = operation.querySelectorAll('button');
@@ -4246,23 +4350,23 @@ test('Port mapping groups three actions in the final cell and stages reflection 
   assert(buttons[0] === row.status && buttons[1] === edit && buttons[2] === remove);
   assert.equal(row.tr.children.slice(0, 6).some(cell =>
     cell.querySelectorAll('.table-status-toggle').length > 0), false);
-  assert.equal(row.tr.children[5].textContent, '停用');
+  assert.equal(recordCells(row.tr)[5].textContent, '停用');
   await edit.emit('click');
-  assert.equal(row.tr.children.length, 7);
-  assert(row.tr.children[5].children[0] === row.reflection);
+  assert.equal(row.tr.children.length, 8);
+  assert(recordCells(row.tr)[5].children[0] === row.reflection);
   assert.equal(row.reflection.type, 'checkbox');
   assert.equal(row.reflection.getAttribute('aria-label'), '启用回环');
   row.reflection.checked = true;
-  await row.tr.children[6].querySelectorAll('button')[1].emit('click');
+  await recordCells(row.tr)[6].querySelectorAll('button')[1].emit('click');
   assert.deepEqual(copy(h.app.collectNat().rules[0]), rule);
   await edit.emit('click');
   assert.equal(row.reflection.checked, false);
   row.reflection.checked = true;
-  await row.tr.children[6].querySelector('.table-edit-toggle').emit('click');
-  assert.equal(row.tr.children[5].textContent, '启用');
+  await recordCells(row.tr)[6].querySelector('.table-edit-toggle').emit('click');
+  assert.equal(recordCells(row.tr)[5].textContent, '启用');
   assert.deepEqual(copy(h.app.collectNat().rules[0]), { ...rule, reflection: true });
   h.app.renderNat({ ...copy(data), rules: [] });
-  assert.equal(h.$('nat-rules-body').children[0].children[0].colSpan, 7,
+  assert.equal(h.$('nat-rules-body').children[0].children[0].colSpan, 8,
     'The empty port-mapping row spans the same seven visible columns.');
   assert.equal(posts(h).length, 0);
 });
@@ -4281,11 +4385,11 @@ test('Port mapping enables a per-rule inlet with WAN2, restores canceled edits a
   h.app.demoData().multiwan.enabled = true;
   await h.app.navigate('nat', { natSubview: 'ports' });
   const body = h.$('nat-rules-body');
-  assert.equal(body.children[0].children[0].colSpan, 8);
+  assert.equal(body.children[0].children[0].colSpan, 9);
   await h.$('nat-add-rule').emit('click');
   assert.equal(h.app.state.inlineEditors.nat.inlet.value, 'wan');
   await body.querySelector('[data-row-icon="取消"]').emit('click');
-  assert.equal(body.children[0].children[0].colSpan, 8);
+  assert.equal(body.children[0].children[0].colSpan, 9);
   await assert.rejects(post([rule, { ...rule, inlet: 'wan' }]), { code: 'INVALID_NAT' });
   await post([rule, { ...rule, name: 'Web 2', inlet: 'wan2' }]);
   const legacy = copy((await h.app.api('nat')).rules);
@@ -4297,14 +4401,14 @@ test('Port mapping enables a per-rule inlet with WAN2, restores canceled edits a
   await assert.rejects(disable(), { code: 'wan2_in_use' });
   await h.app.loadConfiguration('nat');
   assert.deepEqual(h.$('nat-rule-head').querySelectorAll('th').map(node => node.textContent),
-    ['名称', '协议', '进接口', 'WAN 端口', 'LAN IPv4 地址', 'LAN 端口', '回环', '操作']);
+    ['序号', '名称', '协议', '进接口', 'WAN 端口', 'LAN IPv4 地址', 'LAN 端口', '回环', '操作']);
   const [first, second] = h.app.state.natRows;
-  assert.equal(first.tr.children[2].textContent, 'WAN1');
-  assert.equal(second.tr.children[2].textContent, 'WAN2');
-  assert.equal(second.tr.children[6].textContent, '启用');
+  assert.equal(recordCells(first.tr)[2].textContent, 'WAN1');
+  assert.equal(recordCells(second.tr)[2].textContent, 'WAN2');
+  assert.equal(recordCells(second.tr)[6].textContent, '启用');
   const edit = () => second.tr.querySelector('.table-edit-toggle').emit('click');
   await edit();
-  assert.equal(second.tr.children[2].children[0], second.inlet);
+  assert(recordCells(second.tr)[2].children[0] === second.inlet);
   second.inlet.value = 'wan';
   await second.tr.querySelector('[data-row-icon="取消"]').emit('click');
   assert.equal(second.inlet.value, 'wan2');
@@ -4325,7 +4429,7 @@ test('Port mapping enables a per-rule inlet with WAN2, restores canceled edits a
   }
   await disable();
   await h.app.loadConfiguration('nat');
-  assert.equal(h.$('nat-rule-head').querySelectorAll('th').length, 7);
+  assert.equal(h.$('nat-rule-head').querySelectorAll('th').length, 8);
   assert.equal(h.app.state.natRows[0].inlet, null);
   assert.equal(posts(h).length, 0);
 });
@@ -4514,7 +4618,7 @@ test('Dual DMZ Demo validates LAN hosts and VPN inlet references and stays entir
   await post('vpn.frp', { ...server, inlet: 'wan2' });
   await assert.rejects(post('nat', { dmz: cleared, dmz_wan2: wan2 }), { code: 'vpn_dmz_conflict' });
   assert.deepEqual(copy((await h.app.api('nat')).dmz), wan1, 'A failed dual save leaves WAN1 unchanged.');
-  await post('vpn.frp', { ...server, inlet: 'wan2', allow_wan: false });
+  await post('vpn.frp', { ...server, inlet: 'wan2', enabled: false });
   await post('nat', { dmz_wan2: wan2 });
   await assert.rejects(post('vpn.frp', { ...server, inlet: 'wan2' }), { code: 'vpn_dmz_conflict' });
   await post('vpn.frp', { ...server, enabled: false, inlet: 'wan' });
@@ -4549,17 +4653,17 @@ test('readonly route tables separate target/mask for IPv4 and target/prefix for 
   const original = copy(data);
   h.app.renderRouteTables(data);
   for (const [family, headings] of [
-    ['ipv4', ['协议', '目标地址', '子网掩码', '距离', '优先级', '网关', '接口']],
-    ['ipv6', ['协议', '目标地址', '前缀长度', '距离', '优先级', '网关', '接口']]
+    ['ipv4', ['序号', '协议', '目标地址', '子网掩码', '距离', '优先级', '网关', '接口']],
+    ['ipv6', ['序号', '协议', '目标地址', '前缀长度', '距离', '优先级', '网关', '接口']]
   ]) {
     const body = h.$('routes-' + family + '-body');
     assert.deepEqual(body.parent.querySelectorAll('thead th').map(node => node.textContent), headings);
     const row = body.children[0];
-    assert.equal(row.children.length, 7);
-    assert.deepEqual(row.children.map(node => node.textContent),
+    assert.equal(row.children.length, 8);
+    assert.deepEqual(recordCells(row).map(node => node.textContent),
       ['protocol', 'target', 'mask', 'distance', 'metric', 'gateway', 'interface'].map(key => data[family][0][key]));
-    assert.equal(row.children[1].textContent, data[family][0].target);
-    assert.equal(row.children[2].textContent, data[family][0].mask);
+    assert.equal(recordCells(row)[1].textContent, data[family][0].target);
+    assert.equal(recordCells(row)[2].textContent, data[family][0].mask);
     assert.equal(row.querySelectorAll('input,select,button').length, 0, 'Runtime tables remain read-only.');
   }
   assert.deepEqual(copy(data), original, 'Presentation changes must not rename or mutate API target/mask fields.');
@@ -4567,7 +4671,7 @@ test('readonly route tables separate target/mask for IPv4 and target/prefix for 
   for (const family of ['ipv4', 'ipv6']) {
     const [row] = h.$('routes-' + family + '-body').children;
     assert.equal(row.children.length, 1);
-    assert.equal(row.children[0].colSpan, 7);
+    assert.equal(row.children[0].colSpan, 8);
     assert.match(row.textContent, new RegExp(family === 'ipv4' ? 'IPv4' : 'IPv6'));
   }
   assert.equal(h.requests.length, 0);
@@ -4576,10 +4680,10 @@ test('readonly route tables separate target/mask for IPv4 and target/prefix for 
 test('DHCP service navigation groups exactly four working children with real static and dynamic header cells', async () => {
   const initial = documentFixture();
   const expectedHeaders = [
-    ['view-dhcp-static', ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']],
-    ['dhcp-blacklist-ipv4-panel', ['设备名称', 'MAC 地址', '时间分组', '操作']],
-    ['dhcp-blacklist-ipv6-panel', ['设备名称', 'MAC 地址', '时间分组', '操作']],
-    ['view-dhcp-clients', ['分配类型', '设备名称', 'IPv4 地址', 'MAC 地址', '剩余租期', '接口', '操作']]
+    ['view-dhcp-static', ['序号', '名称', '主机名', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']],
+    ['dhcp-blacklist-ipv4-panel', ['序号', '名称', 'MAC 地址', '时间分组', '操作']],
+    ['dhcp-blacklist-ipv6-panel', ['序号', '名称', 'MAC 地址', '时间分组', '操作']],
+    ['view-dhcp-clients', ['序号', '分配类型', '设备名称', 'IPv4 地址', 'MAC 地址', '剩余租期', '接口', '操作']]
   ];
   for (const [id, labels] of expectedHeaders) {
     assert.deepEqual(initial.getElementById(id).querySelectorAll('thead th').map(node => node.textContent), labels,
@@ -4621,15 +4725,15 @@ test('DHCP client table uses returned status, expiry and interface with static, 
   const activeStatic = clientEntry(h, '192.168.8.20');
   const reserved = clientEntry(h, '192.168.8.22');
   const unknown = clientEntry(h, '192.168.8.23');
-  assert.deepEqual(dynamic.row.children.slice(0, 6).map(cell => cell.textContent),
+  assert.deepEqual(recordCells(dynamic.row).slice(0, 6).map(cell => cell.textContent),
     ['动态', 'Dynamic-Client', '192.168.8.21', '02:11:22:33:44:55', '1 时 0 分', 'lan']);
-  assert.equal(activeStatic.row.children[0].textContent, '静态');
-  assert.equal(activeStatic.row.children[4].textContent, '2 时 0 分', 'An active static lease retains runtime expiry.');
-  assert.equal(reserved.row.children[0].textContent, '静态');
-  assert.equal(reserved.row.children[4].textContent, '—', 'Reservation-only rows are not permanent or online leases.');
-  assert.equal(unknown.row.children[5].textContent, '—', 'An absent interface must never be inferred from the address.');
+  assert.equal(recordCells(activeStatic.row)[0].textContent, '静态');
+  assert.equal(recordCells(activeStatic.row)[4].textContent, '2 时 0 分', 'An active static lease retains runtime expiry.');
+  assert.equal(recordCells(reserved.row)[0].textContent, '静态');
+  assert.equal(recordCells(reserved.row)[4].textContent, '—', 'Reservation-only rows are not permanent or online leases.');
+  assert.equal(recordCells(unknown.row)[5].textContent, '—', 'An absent interface must never be inferred from the address.');
   for (const entry of h.app.state.dhcpClientRows) {
-    assert.equal(entry.row.children.length, 7);
+    assert.equal(entry.row.children.length, 8);
     assert.equal(entry.row.querySelectorAll('button').length, 3);
     assert.equal(entry.staticButton.type, 'button');
     assert.equal(entry.blacklistButton.type, 'button');
@@ -4669,8 +4773,9 @@ test('DHCP client action trio stays in one non-wrapping row and all table action
   assert.deepEqual(controls.querySelectorAll('button'), [
     entry.staticButton, entry.blacklistButton, entry.arpButton
   ]);
-  assert.match(css, /\.client-quick-actions\s*\{[^}]*display\s*:\s*grid[^}]*grid-template-columns\s*:\s*84px\s+74px\s+88px[^}]*gap\s*:\s*7px[^}]*white-space\s*:\s*nowrap/i);
-  assert.match(css, /\.dhcp-clients-table[^{}]*(?:client-actions-column|client-actions)[^{}]*\{[^}]*width\s*:\s*280px/i);
+  assert.match(css, /\.client-quick-actions\s*\{[^}]*display\s*:\s*grid[^}]*grid-template-columns\s*:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)[^}]*white-space\s*:\s*nowrap/i);
+  assert.match(css, /\.dhcp-clients-table\s*\{[^}]*--col-actions\s*:\s*\d+(?:\.\d+)?%/i,
+    'The three quick actions share a semantic percentage column, not a fixed viewport width.');
   assert.match(css, /\.client-quick-actions \.table-action-button\s*\{[^}]*white-space\s*:\s*nowrap/i);
 
   const geometry = /\.table-action-button,\s*\.table-status-toggle,\s*\.table-delete-toggle\s*\{([^}]*)\}/g;
@@ -4956,7 +5061,7 @@ test('external static clients retain static/remove wording but cannot invent an 
   await load(h, 'dhcp-clients');
   const entry = clientEntry(h, '192.168.8.40');
   const original = copy(h.app.collectDhcpClients());
-  assert.equal(entry.row.children[0].textContent, '静态');
+  assert.equal(recordCells(entry.row)[0].textContent, '静态');
   assert.equal(entry.staticButton.textContent, '移除静态分配');
   assert.equal(entry.staticButton.disabled, true);
   assert.match(entry.staticButton.title, /外部|未受.*管理|不支持|复杂|当前配置中没有/);
@@ -5073,8 +5178,8 @@ test('DHCP client status refresh preserves saved configuration and a failed read
   refreshed.clients[0].expires = 1800001800;
   await h.app.refreshStatus();
   assert.deepEqual(copy(h.app.collectDhcpClients()), saved);
-  assert.equal(clientEntry(h).row.children[4].textContent, '30 分 0 秒');
-  assert.equal(clientEntry(h).row.children[0].textContent, '动态');
+  assert.equal(recordCells(clientEntry(h).row)[4].textContent, '30 分 0 秒');
+  assert.equal(recordCells(clientEntry(h).row)[0].textContent, '动态');
   assert.doesNotMatch(clientEntry(h).row.textContent, /草稿/);
   assert.equal(h.app.state.dirty.has('dhcp-clients'), false);
   const lastGood = copy(h.app.state.status);
@@ -5115,7 +5220,7 @@ test('DHCP client initial reads fail closed for incomplete DHCP or invalid statu
   }
 });
 
-test('DHCP client table bounds display to 256 rows, renders unknown expiry safely and retains seven-column empty state', async () => {
+test('DHCP client table bounds display to 256 rows, renders unknown expiry safely and retains eight-column empty state', async () => {
   const h = harness({ demo: false, fetchImpl: clientFetch });
   await load(h, 'dhcp-clients');
   const clients = Array.from({ length: 257 }, (_, index) => ({
@@ -5126,25 +5231,25 @@ test('DHCP client table bounds display to 256 rows, renders unknown expiry safel
   assert.equal(h.app.state.dhcpClientRows.length, 256);
   assert.equal(h.$('dhcp-clients-count').textContent, '前 256 / 257');
   assert.equal(h.$('dhcp-clients-body').querySelectorAll('img,script').length, 0);
-  const [deviceName] = h.app.state.dhcpClientRows[0].row.children[1].children;
+  const [deviceName] = recordCells(h.app.state.dhcpClientRows[0].row)[1].children;
   assert.equal(deviceName.tagName, 'span');
   assert.equal(deviceName.classList.contains('table-device-name'), true);
   assert.equal(deviceName.textContent, clients[0].name.slice(0, 19) + '…');
   assert.equal(deviceName.title, clients[0].name);
   assert.equal(deviceName.getAttribute('aria-label'), clients[0].name);
-  assert.equal(h.app.state.dhcpClientRows[0].row.children[5].textContent, clients[0].interface);
-  assert.equal(h.app.state.dhcpClientRows[1].row.children[4].textContent, '—');
-  assert.equal(h.app.state.dhcpClientRows[1].row.children[5].textContent, '—');
+  assert.equal(recordCells(h.app.state.dhcpClientRows[0].row)[5].textContent, clients[0].interface);
+  assert.equal(recordCells(h.app.state.dhcpClientRows[1].row)[4].textContent, '—');
+  assert.equal(recordCells(h.app.state.dhcpClientRows[1].row)[5].textContent, '—');
   for (const expires of ['invalid-expiry', Infinity]) {
     h.app.renderDhcpClients({ clients: [{ ...CLIENT_STATUS.clients[0], expires }] });
     assert.equal(h.app.state.dhcpClientRows.length, 0, 'Invalid expiry must reject the telemetry, not produce a plausible row.');
     assert.equal(h.$('dhcp-clients-count').textContent, '—');
-    assert.equal(h.$('dhcp-clients-body').children[0].children[0].colSpan, 7);
+    assert.equal(h.$('dhcp-clients-body').children[0].children[0].colSpan, 8);
   }
   h.app.renderDhcpClients({ clients: [] });
   const [empty] = h.$('dhcp-clients-body').children;
   assert.equal(empty.children.length, 1);
-  assert.equal(empty.children[0].colSpan, 7);
+  assert.equal(empty.children[0].colSpan, 8);
   assert.equal(h.$('dhcp-clients-count').textContent, '0');
   assert.equal(posts(h).length, 0);
 });
@@ -5221,7 +5326,7 @@ test('DHCP client rejects an unconfirmed apply without switching the action labe
   assert.equal(posts(h).length, 1);
   assert.deepEqual(copy(h.app.collectDhcpClients()), CLIENT_DHCP);
   assert.equal(clientEntry(h).staticButton.textContent, '加入静态分配');
-  assert.equal(clientEntry(h).row.children[0].textContent, '动态');
+  assert.equal(recordCells(clientEntry(h).row)[0].textContent, '动态');
   assert.match(h.$('notice-text').textContent, /无法核实配置已保存/);
 });
 
@@ -5445,7 +5550,7 @@ test('shared LAN1/LAN2 VID exposes only one DHCP and route logical interface', a
   const route = h.app.state.routeRows[0];
   assert.equal(h.app.collectRoutes().routes[0].interface, 'lan');
   await rowButton(route.row, '编辑').emit('click');
-  assert.deepEqual(copy(route.row.children[5].querySelector('select').options.map(option => option.value)), ['wan', 'lan']);
+  assert.deepEqual(copy(route.row.children[7].querySelector('select').options.map(option => option.value)), ['wan', 'lan']);
 });
 
 test('Management LAN labels keep the logical lan interface when LAN 1 is WAN2', async () => {
@@ -5476,14 +5581,14 @@ test('separate DHCP static page reads and directly saves through dhcp without a 
   assert.equal(h.$('dhcp-static-form').getAttribute('data-config'), 'dhcp');
   assert.equal(h.requests.find(request => request.method !== 'POST')?.action, 'dhcp');
   assert.deepEqual(h.$('leases-body').parent.querySelectorAll('thead th').map(cell => cell.textContent),
-    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
+    ['序号', '名称', '主机名', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
   h.app.renderDhcpStatic({ ...copy(DEVICE.dhcp), leases: [] });
-  assert.equal(h.$('leases-body').children[0].children[0].colSpan, 7,
-    'The empty static table spans all seven columns after adding the per-lease subnet mask.');
+  assert.equal(h.$('leases-body').children[0].children[0].colSpan, 9,
+    'The empty static table spans all nine columns including sequence, independent label and hostname.');
   h.app.renderDhcpStatic(copy(DEVICE.dhcp));
   const originalRow = h.app.state.leaseRows[0];
   expectReadOnlyRow(originalRow.row);
-  const actionCell = originalRow.row.children[6];
+  const actionCell = originalRow.row.children[8];
   const toggle = actionCell.querySelector('.table-status-toggle');
   const remove = actionCell.querySelector('.table-delete-toggle');
   assert(toggle && remove, 'The per-lease enable toggle and confirmed delete must share 操作.');
@@ -5501,7 +5606,8 @@ test('separate DHCP static page reads and directly saves through dhcp without a 
     'Static lease page must retain blacklist families in the full payload.');
   const table = h.$('leases-body').parent;
   const editor = await openTopAddRow(h.$('add-lease'), table, [originalRow.row]);
-  const [name, mac, ip] = editor.querySelectorAll('input');
+  const [displayName, name, mac, ip] = editor.querySelectorAll('input');
+  displayName.value = '新设备';
   name.value = 'Test-NAS'; mac.value = '02:11:22:33:44:55'; ip.value = '192.168.8.21';
   await rowButton(editor, '加入列表').emit('click');
   assert.equal(h.app.collectDhcpStatic().leases.length, before.leases.length + 1);
@@ -5519,7 +5625,7 @@ test('DHCP static DNS fields accept one IPv4 address each and require correction
       ? jsonResponse(copy(DHCP_STATIC_DNS_DEVICE)) : defaultDeviceFetch(action, options) });
   await h.app.navigate('dhcp-static');
   assert.deepEqual(h.$('leases-body').parent.querySelectorAll('thead th').map(cell => cell.textContent),
-    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
+    ['序号', '名称', '主机名', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
   const edit = async id => {
     const lease = staticLeaseRow(h, id);
     await rowButton(lease.row, '编辑').emit('click');
@@ -5535,7 +5641,7 @@ test('DHCP static DNS fields accept one IPv4 address each and require correction
   const legacy = staticLeaseRow(h, 'dns_three');
   expectReadOnlyRow(legacy.row);
   for (const value of DHCP_STATIC_DNS_DEVICE.leases[0].dns) {
-    assert(legacy.row.children.slice(4, 6).some(cell => cell.textContent.includes(value)), `Missing old DNS ${value}.`);
+    assert(legacy.row.children.slice(6, 8).some(cell => cell.textContent.includes(value)), `Missing old DNS ${value}.`);
   }
   await setFields('dns_one', ['223.5.5.5', '', '255.255.255.128'], ['', '', '255.255.255.128']);
   await setFields('dns_empty', ['', '', ''], ['223.5.5.5', '', '']);
@@ -5556,7 +5662,7 @@ test('DHCP static DNS fields accept one IPv4 address each and require correction
   const tryUpdate = () => rowButton(three.row, '更新条目').emit('click');
   const rejectsUpdate = async message => {
     await tryUpdate();
-    assert.equal(three.row.children[4].querySelector('input'), threePrimary, message);
+    assert(three.row.children[6].querySelector('input') === threePrimary, message);
     assert.equal(posts(h).length, 0);
   };
   three.name.value = 'Dns-Three-Renamed';
@@ -5617,7 +5723,7 @@ test('DHCP static legacy DNS stays on cancel and can be explicitly cleared', asy
   let { preferred, alternate } = staticLeaseDnsInputs(legacy);
   preferred.value = alternate.value = '';
   await rowButton(legacy.row, '取消').emit('click');
-  assert.match(legacy.row.children[4].textContent, /2001:4860:4860::8888/);
+  assert.match(legacy.row.children[6].textContent, /2001:4860:4860::8888/);
   assert.deepEqual(copy(h.app.collectDhcpStatic()), initial);
   assert.equal(h.app.state.dirty.has('dhcp-static'), false);
 
@@ -5651,7 +5757,7 @@ test('DHCP static saved status changes preserve both legacy DNS and a staged sib
   await rowButton(sibling.row, '更新条目').emit('click');
   assert.equal(h.app.collectDhcpStatic().leases[1].name, 'Dns-One-Renamed');
   assert.equal(posts(h).length, 0);
-  const actionCell = target.row.children[6];
+  const actionCell = target.row.children[8];
   assert.equal(actionCell.querySelector('.table-status-toggle'), target.enabled);
   assert.equal(actionCell.querySelectorAll('.table-status-toggle').length, 1);
   assert.equal(target.row.children[0].querySelectorAll('button').length, 0);
@@ -5740,7 +5846,7 @@ test('DHCP static confirmed deletion keeps a staged sibling mask edit for the ne
   staticLeaseMask(sibling).value = '';
   await rowButton(sibling.row, '更新条目').emit('click');
   assert.equal(h.app.collectDhcpStatic().leases.find(lease => lease.id === 'dns_one').netmask, '');
-  await removed.row.children[6].querySelector('.table-delete-toggle').emit('click');
+  await removed.row.children[8].querySelector('.table-delete-toggle').emit('click');
   assert(h.app.state.dialogOpen);
   assert.equal(posts(h).length, 0);
   h.app.finishDialog(true);
@@ -5807,7 +5913,7 @@ test('DHCP static Edit stays on the second row and preserves its mask and DNS ac
   await rowButton(second.row, '更新条目').emit('click');
   expectSameRows(table, savedRows);
   expectReadOnlyRow(second.row);
-  assert.deepEqual(rowDataText(second.row), ['Second-Renamed', ...originalCells.slice(1)]);
+  assert.deepEqual(rowDataText(second.row), [originalCells[0], 'Second-Renamed', ...originalCells.slice(2)]);
   const draft = copy(baseline);
   draft.leases[1].name = 'Second-Renamed';
   assert.deepEqual(copy(h.app.collectDhcpStatic()), draft);
@@ -5850,9 +5956,9 @@ test('separate DHCP blacklist tabs immediately save only the selected rule statu
   const ipv4Rule = h.app.state.blacklistRows.ipv4[0];
   const ipv6Rule = h.app.state.blacklistRows.ipv6[0];
   for (const [rule, enabled] of [[ipv4Rule, true], [ipv6Rule, false]]) {
-    assert.equal(rule.row.children.length, 4, 'Each blacklist row has name, MAC, time group and operation cells.');
-    assert.equal(rule.row.children[2].textContent, '全天');
-    const buttons = rule.row.children[3].querySelectorAll('button');
+    assert.equal(rule.row.children.length, 5, 'Each blacklist row has sequence, editable name, MAC, time group and operation cells.');
+    assert.equal(recordCells(rule.row)[2].textContent, '全天');
+    const buttons = recordCells(rule.row)[3].querySelectorAll('button');
     assert.equal(buttons.length, 3);
     for (const action of [rule.enabled, rowButton(rule.row, '编辑'), rowButton(rule.row, '删除')])
       assert(buttons.includes(action), 'The blacklist config toggle, edit and delete all belong in 操作.');
@@ -5897,10 +6003,10 @@ test('separate DHCP blacklist tabs immediately save only the selected rule statu
   assert.deepEqual(copy(posts(h)[0].body.servers), DEVICE.dhcp.servers);
   assert.deepEqual(copy(posts(h)[0].body.leases), DEVICE.dhcp.leases);
   assert.deepEqual(copy(posts(h)[0].body.blacklist.ipv4),
-    [{ mac: '02:11:22:33:44:62', disabled: true }],
+    [{ name: '', mac: '02:11:22:33:44:62', disabled: true }],
     'A disabled rule remains in the full payload instead of being deleted.');
   assert.deepEqual(copy(posts(h)[1].body.blacklist.ipv6),
-    [{ mac: '02:11:22:33:44:63', disabled: false }]);
+    [{ name: '', mac: '02:11:22:33:44:63', disabled: false }]);
   assert.equal(h.app.state.dirty.has('network'), true);
   assert.equal(posts(h).some(request => request.action === 'network'), false);
 });
@@ -5937,13 +6043,13 @@ test('DHCP blacklist additions use two top-row icons, wait for Save, and survive
     return { editor, add, cancel };
   };
   const first = await open();
-  first.editor.querySelector('input').value = '02:11:22:33:44:55';
+  first.editor.querySelectorAll('input')[1].value = '02:11:22:33:44:55';
   await first.cancel.emit('click');
   expectSameRows(table, originalRows);
   assert.equal(h.app.state.dirty.has('dhcp-blacklist'), false);
 
   const second = await open();
-  const mac = second.editor.querySelector('input');
+  const mac = second.editor.querySelectorAll('input')[1];
   for (const value of ['01:11:22:33:44:55', DEVICE.dhcp.blacklist.ipv6[0].mac]) {
     mac.value = value;
     await second.add.emit('click');
@@ -5952,7 +6058,7 @@ test('DHCP blacklist additions use two top-row icons, wait for Save, and survive
   }
   mac.value = '02:11:22:33:44:55';
   await second.add.emit('click');
-  const staged = { mac: mac.value, disabled: false };
+  const staged = { name: '', mac: mac.value, disabled: false };
   assert.equal(posts(h).length, 0);
   assert.equal(h.app.state.dirty.has('dhcp-blacklist'), true);
   assert.deepEqual(copy(h.app.collectDhcpBlacklist().blacklist.ipv6), [...DEVICE.dhcp.blacklist.ipv6, staged]);
@@ -5979,13 +6085,13 @@ test('DHCP blacklist additions use two top-row icons, wait for Save, and survive
   assert.equal(tab.getAttribute('aria-selected'), 'true');
 });
 
-test('DHCP blacklist derives names from status, preserves legacy all-day payloads and spans four columns when empty', async () => {
+test('DHCP blacklist editable names remain independent of status and MAC edits and empty rows span five columns', async () => {
   const h = harness({ demo: false, fetchImpl: clientFetch });
   await h.app.navigate('dhcp-blacklist');
   const data = copy(CLIENT_DHCP);
   data.blacklist.ipv4 = [
-    { mac: '02:11:22:33:44:55', disabled: false },
-    { mac: '02:11:22:33:44:62', disabled: false }
+    { name: '我的设备', mac: '02:11:22:33:44:55', disabled: false },
+    { name: '', mac: '02:11:22:33:44:62', disabled: false }
   ];
   h.app.state.status = copy(CLIENT_STATUS);
   // The actual status renderer owns the production name map; invoke it rather
@@ -5993,33 +6099,34 @@ test('DHCP blacklist derives names from status, preserves legacy all-day payload
   h.app.renderStatus(h.app.state.status);
   h.app.renderDhcpBlacklist(data);
   for (const [id, labels] of [
-    ['dhcp-blacklist-ipv4-panel', ['设备名称', 'MAC 地址', '时间分组', '操作']],
-    ['dhcp-blacklist-ipv6-panel', ['设备名称', 'MAC 地址', '时间分组', '操作']]
+    ['dhcp-blacklist-ipv4-panel', ['序号', '名称', 'MAC 地址', '时间分组', '操作']],
+    ['dhcp-blacklist-ipv6-panel', ['序号', '名称', 'MAC 地址', '时间分组', '操作']]
   ]) assert.deepEqual(h.$(id).querySelectorAll('thead th').map(node => node.textContent), labels);
   const table = h.$('dhcp-blacklist-ipv4-panel').querySelector('table');
   const [known, unknown] = visibleTableRows(table);
   for (const row of [known, unknown]) expectReadOnlyRow(row);
-  assert.deepEqual(rowDataText(known), ['Dynamic-Client', '02:11:22:33:44:55', '全天']);
+  assert.deepEqual(rowDataText(known), ['我的设备', '02:11:22:33:44:55', '全天']);
   assert.deepEqual(rowDataText(unknown), ['—', '02:11:22:33:44:62', '全天']);
   const edit = async () => {
     await rowButton(known, '编辑').emit('click');
     const [editor, unchanged] = visibleTableRows(table);
     assert.equal(unchanged, unknown, 'Editing must leave the other row in place.');
     const inputs = editor.querySelectorAll('input');
-    assert.equal(inputs.length, 1, 'The device name remains derived while editing the MAC.');
-    assert.equal(editor.children[2].querySelector('select').value, '');
-    assert.equal(inputs[0].value, '02:11:22:33:44:55');
-    inputs[0].value = '02:11:22:33:44:57';
-    await inputs[0].emit('input');
+    assert.equal(inputs.length, 2, 'Editable name and MAC are independent fields.');
+    assert.equal(recordCells(editor)[2].querySelector('select').value, '');
+    assert.equal(inputs[0].value, '我的设备');
+    assert.equal(inputs[1].value, '02:11:22:33:44:55');
+    inputs[1].value = '02:11:22:33:44:57';
+    await inputs[1].emit('input');
     return editor;
   };
   await rowButton(await edit(), '取消').emit('click');
   expectSameRows(table, [known, unknown]);
   expectReadOnlyRow(known);
-  assert.deepEqual(rowDataText(known), ['Dynamic-Client', '02:11:22:33:44:55', '全天']);
+  assert.deepEqual(rowDataText(known), ['我的设备', '02:11:22:33:44:55', '全天']);
   assert.equal(h.app.state.dirty.has('dhcp-blacklist'), false);
   const editor = await edit();
-  const editedMac = editor.querySelector('input');
+  const editedMac = editor.querySelectorAll('input')[1];
   const update = rowButton(editor, '更新条目');
   editedMac.value = data.blacklist.ipv4[1].mac;
   await update.emit('click');
@@ -6029,18 +6136,18 @@ test('DHCP blacklist derives names from status, preserves legacy all-day payload
   await update.emit('click');
   const [updated] = visibleTableRows(table);
   expectReadOnlyRow(updated);
-  assert.deepEqual(rowDataText(updated), ['Unknown-Interface', '02:11:22:33:44:57', '全天']);
+  assert.deepEqual(rowDataText(updated), ['我的设备', '02:11:22:33:44:57', '全天'], 'A different MAC cannot replace the saved name with a runtime client hostname.');
   assert.equal(h.app.state.dirty.has('dhcp-blacklist'), true);
   const payload = h.app.collectDhcpBlacklist();
   assert.deepEqual(copy(payload.servers), CLIENT_DHCP.servers);
   assert.deepEqual(copy(payload.leases), CLIENT_DHCP.leases);
   assert.deepEqual(copy(payload.blacklist.ipv4), [
-    { mac: '02:11:22:33:44:57', disabled: false }, data.blacklist.ipv4[1]
+    { name: '我的设备', mac: '02:11:22:33:44:57', disabled: false }, data.blacklist.ipv4[1]
   ]);
   for (const family of ['ipv4', 'ipv6']) {
     for (const entry of payload.blacklist[family])
-      assert.deepEqual(Object.keys(entry).sort(), ['disabled', 'mac'],
-        'Device names are presentation-only and cannot be sent to the CGI.');
+      assert.deepEqual(Object.keys(entry).sort(), ['disabled', 'mac', 'name'],
+        'Only explicit validated names, not runtime hostname inference, are serialized.');
   }
   const empty = copy(data);
   empty.blacklist.ipv4 = [];
@@ -6048,7 +6155,7 @@ test('DHCP blacklist derives names from status, preserves legacy all-day payload
   h.app.renderDhcpBlacklist(empty);
   for (const family of ['ipv4', 'ipv6']) {
     const [row] = h.$('blacklist-' + family + '-body').children;
-    assert.equal(row.children[0].colSpan, 4);
+    assert.equal(row.children[0].colSpan, 5);
   }
   assert.equal(posts(h).length, 0);
 });
@@ -6112,7 +6219,7 @@ test('DHCP client blacklist removal saves after confirmation and reactivation sa
   await clientEntry(h, '192.168.8.23').blacklistButton.emit('click');
   const saved = copy(h.app.collectDhcpClients());
   assert.deepEqual(saved.blacklist.ipv4.find(rule => rule.mac === '02:11:22:33:44:57'),
-    { mac: '02:11:22:33:44:57', disabled: false },
+    { name: '', mac: '02:11:22:33:44:57', disabled: false },
     'Adding a disabled existing rule reenables it without duplicating the MAC.');
   assert.deepEqual(saved.servers, expected.servers);
   assert.deepEqual(saved.leases, expected.leases);
@@ -6955,7 +7062,7 @@ test('IPv4 and IPv6 device-traffic tabs switch only to their matching family pan
     assert.equal(body.id, `traffic-${family}-body`);
     assert.equal(h.$(`traffic-${family}-count`).textContent, '当前在线设备:1个');
     assert.deepEqual(table.querySelectorAll('thead th').map(node => node.textContent), [
-      '设备名称', family === 'ipv4' ? 'IPv4 地址' : 'IPv6 地址', 'MAC 地址', '上行速率',
+      '序号', '设备名称', family === 'ipv4' ? 'IPv4 地址' : 'IPv6 地址', 'MAC 地址', '上行速率',
       '下行速率', 'TCP/UDP 连接数', '今日流量', '在线时长'
     ]);
     const rows = body.children;
@@ -6995,7 +7102,7 @@ test('IPv6 traffic renderer distinguishes unavailable identity and rejects lease
   assert.equal(h.$('traffic-ipv6-count').textContent, '—',
     'An unavailable local identity source must not masquerade as an empty online-device count.');
   assert.match(h.$('traffic-ipv6-body').textContent, /DHCPv6|本地 IPv6|安全|远端/i);
-  assert.equal(h.$('traffic-ipv6-body').children[0].children[0].colSpan, 8);
+  assert.equal(h.$('traffic-ipv6-body').children[0].children[0].colSpan, 9);
 
   h.app.renderIPv6Traffic({
     device_traffic_ipv6_available: true,
@@ -7061,19 +7168,19 @@ test('DHCP blacklist time groups: staged additions, cancel, edit and explicit al
     await h.$('dhcp-blacklist-tab-' + family).emit('click');
     const body = h.$('blacklist-' + family + '-body');
     assert.deepEqual(body.closest('table').querySelectorAll('thead th').map(th => th.textContent),
-      ['设备名称', 'MAC 地址', '时间分组', '操作']);
-    assert.equal(body.children[0].children[2].textContent, '全天');
+      ['序号', '名称', 'MAC 地址', '时间分组', '操作']);
+    assert.equal(recordCells(body.children[0])[2].textContent, '全天');
     await h.$('add-blacklist-' + family).emit('click');
     const editor = body.children[0];
     const select = editor.querySelector('select');
-    assert.deepEqual(select.options.map(item => item.textContent), ['全天', '工作日', '夜间', '新建分组']);
+    assert.deepEqual(select.options.map(item => item.textContent), ['全天', '工作日', '夜间', '新建…']);
     assert.equal(select.value, '');
     const mac = '02:11:22:33:44:58';
-    editor.querySelector('input').value = mac;
+    editor.querySelectorAll('input')[1].value = mac;
     select.value = '夜间';
     await rowButton(editor, '加入列表').emit('click');
-    expected.blacklist[family].push({ mac, disabled: false, time_group: '夜间' });
-    assert.equal(editor.children[2].textContent, '夜间');
+    expected.blacklist[family].push({ name: '', mac, disabled: false, time_group: '夜间' });
+    assert.equal(recordCells(editor)[2].textContent, '夜间');
     assert.deepEqual(copy(h.app.collectDhcpBlacklist()), expected);
   }
   assert.equal(posts(h).length, 0);
@@ -7084,7 +7191,7 @@ test('DHCP blacklist time groups: staged additions, cancel, edit and explicit al
   assert.equal(row.querySelector('select').value, '夜间');
   row.querySelector('select').value = '工作日';
   await rowButton(row, '取消').emit('click');
-  assert.equal(row.children[2].textContent, '夜间');
+  assert.equal(recordCells(row)[2].textContent, '夜间');
   await rowButton(row, '编辑').emit('click');
   row.querySelector('select').value = '';
   await rowButton(row, '更新条目').emit('click');
@@ -7125,7 +7232,7 @@ test('DHCP blacklist time groups: missing references remain visible until explic
   for (const family of ['ipv4', 'ipv6']) {
     await h.$('dhcp-blacklist-tab-' + family).emit('click');
     const row = h.$('blacklist-' + family + '-body').children[0];
-    assert.equal(row.children[2].textContent, '已删除（已失效）');
+    assert.equal(recordCells(row)[2].textContent, '已删除（已失效）');
     assert.throws(() => h.app.collectDhcpBlacklist(), /时间分组/);
     await rowButton(row, '编辑').emit('click');
     const select = row.querySelector('select');
@@ -7134,7 +7241,7 @@ test('DHCP blacklist time groups: missing references remain visible until explic
     assert.equal(row.querySelector('select'), select);
     select.value = '工作日';
     await rowButton(row, '更新条目').emit('click');
-    assert.equal(row.children[2].textContent, '工作日');
+    assert.equal(recordCells(row)[2].textContent, '工作日');
     saved.blacklist[family][0].time_group = '工作日';
   }
   assert.equal(posts(h).length, 0);
@@ -7189,9 +7296,10 @@ const securityControl = (h, key) => field => h.$(`${key}-${field}`);
 const connectionInputs = (c, index = 0) => {
   const row = c('body').querySelectorAll('tr')[index];
   const cells = row.querySelectorAll('td');
-  assert.equal(cells.length, 8);
-  assert.equal(row.querySelectorAll('input').length, 2);
-  return [cells[3].querySelector('input'), cells[4].querySelector('input')];
+  assert.equal(cells.length, 9, 'A sequence, name, source, group, two limits, outlet, schedule and actions are real cells.');
+  const inputs = [cells[4].querySelector('input'), cells[5].querySelector('input')];
+  assert(inputs.every(Boolean), 'TCP and UDP each retain their dedicated editable input cell.');
+  return inputs;
 };
 
 test('Security pages: source families retain separate drafts, staged edits save rules only and saved row actions re-read', async () => {
@@ -7213,30 +7321,33 @@ test('Security pages: source families retain separate drafts, staged edits save 
   c('name').value = '限额';
   assert.equal(c('outlet').value, 'all');
   c('outlet').value = 'wan2';
-  assert.deepEqual(c('form').querySelectorAll('th').slice(3, 5).map(th => th.textContent), ['TCP上限', 'UDP上限']);
-  assert.equal(c('editor').querySelectorAll('input[type="number"]').length, 0);
+  assert.deepEqual(c('form').querySelectorAll('th').slice(4, 6).map(th => th.textContent), ['TCP上限', 'UDP上限']);
+  assert.equal(c('editor').tagName, 'tr');
+  assert.equal(c('editor').closest('tbody'), c('body'), 'Add uses the live record table, never a modal rule editor.');
+  assert.equal(c('editor').closest('dialog'), null);
   const [tcp, udp] = connectionInputs(c);
   for (const [input, caption] of [[tcp, 'TCP上限'], [udp, 'UDP上限']]) {
-    assert.deepEqual([input.type, input.min, input.max, input.step, input.required, input.value, input.disabled],
-      ['number', '0', '4096', '1', true, '0', false]);
-    assert.ok(input.getAttribute('aria-label').includes(caption));
+    assert.deepEqual([input.type, input.getAttribute('inputmode'), input.getAttribute('pattern'), input.required, input.value, input.disabled],
+      ['text', 'numeric', '[0-9]+', true, '0', false]);
+    assert.ok(input.getAttribute('aria-label')?.includes(caption), 'The compact inline input remains accessibly named.');
     assert.match(h.$(input.getAttribute('aria-describedby')).textContent, /0 表示该协议不限/);
   }
   tcp.value = '4097';
   assert.equal(c('group').dataset.groupKey, 'ip-groups');
-  assert.equal(c('group').options.at(-1).textContent, '新建分组');
+  assert.equal(c('group').options.at(-1).textContent, '新建…');
   assert.equal(c('time-group').dataset.groupKey, 'time-groups');
-  assert.equal(c('time-group').options.at(-1).textContent, '新建分组');
+  assert.equal(c('time-group').options.at(-1).textContent, '新建…');
   c('group').value = '工作区';
   c('addresses').value = '192.168.8.5-192.168.8.8, 192.168.9.100/24';
   const tab = family => h.$('limit-tab-' + family);
-  assert.equal((await tab('ipv4').emit('keydown', { key: 'ArrowRight' })).defaultPrevented, true);
-  assert.equal(h.document.activeElement, tab('ipv6'));
-  assert.equal(c('panel').getAttribute('aria-labelledby'), 'limit-tab-ipv6');
-  assert.equal(c('editor').hidden, true);
+  assert.equal(tab('ipv4').disabled, true, 'Family tabs are disabled while the source row is incomplete.');
+  await tab('ipv4').emit('keydown', { key: 'ArrowRight' });
+  assert.equal(tab('ipv4').getAttribute('aria-selected'), 'true', 'An unfinished inline row blocks changing its source family.');
+  assert.equal(c('panel').getAttribute('aria-labelledby'), 'limit-tab-ipv4');
+  assert.equal(c('editor').hidden, false);
   assert.equal(c('add').disabled, true);
   await tab('mac').click();
-  assert.equal(tab('mac').getAttribute('aria-selected'), 'true');
+  assert.equal(tab('mac').getAttribute('aria-selected'), 'false');
   await tab('ipv4').click();
   assert.equal(c('editor').hidden, false);
   assert.equal(connectionInputs(c)[0], tcp);
@@ -7251,6 +7362,7 @@ test('Security pages: source families retain separate drafts, staged edits save 
   await c('stage').emit('click');
   assert.equal(c('addresses').getAttribute('aria-invalid'), 'true');
   c('addresses').value = '192.168.9.100/24';
+  c('group').value = '';
   await c('addresses').emit('input');
   await c('stage').emit('click');
   assert.equal(c('editor').hidden, false);
@@ -7265,15 +7377,15 @@ test('Security pages: source families retain separate drafts, staged edits save 
   assert.equal(posts(h).length, 0);
   await c('form').emit('submit');
   assert.deepEqual(posts(h)[0].body, { rules: [{ name: '限额', enabled: true, outlet: 'wan2', source_type: 'ipv4',
-    addresses: ['192.168.9.0/24'], group: '工作区', tcp_limit: 4096, udp_limit: 0,
+    addresses: ['192.168.9.0/24'], group: '', tcp_limit: 4096, udp_limit: 0,
     schedule: { mode: 'group', name: '晚间' } }] });
   const click = action => c('body').querySelector('.table-' + action + '-toggle').emit('click');
-  assert.equal(c('body').querySelectorAll('td')[5].textContent, 'WAN2');
+  assert.equal(c('body').querySelectorAll('td')[6].textContent, 'WAN2');
   await click('edit');
   assert.equal(c('outlet').value, 'wan2');
   c('outlet').value = 'wan';
   await c('cancel').emit('click');
-  assert.equal(c('body').querySelectorAll('td')[5].textContent, 'WAN2');
+  assert.equal(c('body').querySelectorAll('td')[6].textContent, 'WAN2');
   const prior = connectionInputs(c)[0];
   prior.value = '4095'; await prior.emit('input');
   for (const [family, group, address] of [['mac', '手机', '02:11:22:33:44:AA'], ['ipv6', '工作区', '2001:db8:1::beef/64']]) {
@@ -7285,7 +7397,9 @@ test('Security pages: source families retain separate drafts, staged edits save 
     c('addresses').value = address + ' ' + address;
     await c('stage').click();
     assert.equal(c('addresses').getAttribute('aria-invalid'), 'true');
-    c('addresses').value = address;
+    // An address and a group are mutually exclusive for newly edited rules.
+    // Select the existing group after checking that the direct multi-value draft fails.
+    c('addresses').value = '';
     connectionInputs(c)[0].value = '1';
     connectionInputs(c)[1].value = '256';
     await c('stage').click();
@@ -7300,7 +7414,7 @@ test('Security pages: source families retain separate drafts, staged edits save 
   assert.equal(saved.rules[0].tcp_limit, 4095);
   assert.deepEqual(saved.rules.slice(1).map(({ source_type, addresses, group, tcp_limit, udp_limit }) =>
     [source_type, addresses, group, tcp_limit, udp_limit]), [
-    ['mac', ['02:11:22:33:44:AA'], '手机', 1, 256], ['ipv6', ['2001:db8:1::/64'], '工作区', 1, 256]
+    ['mac', [], '手机', 1, 256], ['ipv6', [], '工作区', 1, 256]
   ]);
   await click('status');
   assert.equal(saved.rules[0].enabled, false);
@@ -7415,7 +7529,7 @@ test('Security pages: direct edits preserve other drafts, block immediate writes
   assert.deepEqual(connectionInputs(c).map(input => input.value), ['123', '4096']);
   await c('cancel').emit('click');
   assert.deepEqual(connectionInputs(c).map(input => input.value), ['0', '4096']);
-  assert.equal(c('body').querySelectorAll('td')[5].textContent, '全部');
+  assert.equal(c('body').querySelectorAll('td')[6].textContent, '全部');
   assert.equal(action('delete').disabled, true);
   await c('add').emit('click');
   assert.equal(connectionInputs(c)[0].disabled, true);
@@ -7438,54 +7552,55 @@ test('Security pages: direct edits preserve other drafts, block immediate writes
   assert.equal(h.requests.length, 0);
 });
 
-test('Security pages: demo MAC batches, weekly midnight, overnight and local date periods round-trip without fetch', async () => {
+test('Security pages: inline MAC selection is single-or-group and preserves legacy weekly and dated schedules until explicitly replaced', async () => {
   const h = harness(), key = 'mac-access', c = securityControl(h, key);
   h.app.demoData()['time.groups'] = copy(securityTimes);
+  const legacy = [
+    { name: '夜间', terminal: '旧设备', mac: '02:11:22:33:44:AA', group: '', enabled: true, outlet: 'wan',
+      schedule: { mode: 'weekly', days: ['0'], start: '21:00', end: '05:30' } },
+    { name: '日期', terminal: '', mac: '02:11:22:33:44:BB', group: '', enabled: false, outlet: 'wan2',
+      schedule: { mode: 'period', start: '2027-02-28T09:30', end: '2027-03-01T09:30' } }
+  ];
+  await h.app.api('mac.access', { method: 'POST', body: { rules: legacy } });
   await load(h, key);
+  const getRules = async () => copy((await h.app.api('mac.access')).rules);
   await c('add').emit('click');
+  assert.equal(c('editor').tagName, 'tr');
+  assert.equal(c('editor').closest('dialog'), null);
   assert.equal(c('time-group').dataset.groupKey, 'time-groups');
-  assert.equal(c('time-group').options.at(-1).textContent, '新建分组');
+  assert.equal(c('time-group').options.at(-1).textContent, '新建…');
   c('mac').value = '02:11:22:33:44:aa\n02:11:22:33:44:bb';
   c('terminal').value = '夜间设备';
   c('outlet').value = 'wan';
   c('name').value = '时'.repeat(16);
-  c('mode').value = 'weekly';
-  await c('mode').emit('change');
-  c('start').value = '21:00';
-  c('end-midnight').checked = true;
-  await c('end-midnight').emit('change');
-  c('day-0').checked = true;
   await c('stage').emit('click');
-  assert.equal(c('editor').hidden, false, 'batch suffix must fit the UTF-8 name limit');
-  c('name').value = '夜间';
+  assert.equal(c('editor').hidden, false, 'A new MAC rule cannot expand a multi-value selector into batches.');
+  assert.equal(c('mac').getAttribute('aria-invalid'), 'true');
+  c('mac').value = '02:11:22:33:44:cc';
+  c('time-group').value = '晚间';
   await c('stage').emit('click');
   await c('form').emit('submit');
-  const getRules = async () => copy((await h.app.api('mac.access')).rules);
-  assert.deepEqual(await getRules(), ['AA', 'BB'].map((last, index) => ({ name: '夜间-' + (index + 1),
-    mac: '02:11:22:33:44:' + last, enabled: true, outlet: 'wan', terminal: '夜间设备',
-    schedule: { mode: 'weekly', days: ['0'], start: '21:00', end: '24:00' } })));
+  const single = { name: '时'.repeat(16), mac: '02:11:22:33:44:CC', group: '', enabled: true, outlet: 'wan',
+    terminal: '夜间设备', schedule: { mode: 'group', name: '晚间' } };
+  assert.deepEqual(await getRules(), [...legacy, single], 'An unrelated row save preserves legacy midnight/overnight/period schedules.');
   const edit = index => c('body').querySelectorAll('.table-edit-toggle')[index].emit('click');
   await edit(0);
   assert.equal(c('outlet').value, 'wan');
-  c('end-midnight').checked = false;
-  await c('end-midnight').emit('change');
-  c('end').value = '05:30';
+  assert.equal(c('time-group').value, '\u0001legacy');
+  assert.match(c('schedule-help').textContent, /原计划.*次日 05:30/);
+  c('name').value = '修改旧名称';
   await c('stage').emit('click');
-  await edit(1);
-  c('outlet').value = 'wan2';
-  c('mode').value = 'period';
-  await c('mode').emit('change');
-  c('period-start').value = '2027-02-29T09:30';
-  c('period-end').value = '2027-03-01T09:30';
-  await c('stage').emit('click');
-  assert.equal(c('editor').hidden, false);
-  c('period-start').value = '2027-02-28T09:30';
+  assert.equal(c('editor').hidden, false, 'Updating a legacy plan requires explicitly selecting its replacement.');
+  assert.equal(c('time-group').getAttribute('aria-invalid'), 'true');
+  await c('cancel').emit('click');
+  assert.deepEqual(await getRules(), [...legacy, single]);
+  await edit(0);
+  c('time-group').value = '';
   await c('stage').emit('click');
   await c('form').emit('submit');
   const saved = await getRules();
-  assert.equal(saved[0].schedule.end, '05:30');
-  assert.deepEqual(saved.map(rule => rule.outlet), ['wan', 'wan2']);
-  assert.deepEqual(saved[1].schedule, { mode: 'period', start: '2027-02-28T09:30', end: '2027-03-01T09:30' });
+  assert.deepEqual(saved[0], { ...legacy[0], schedule: { mode: 'group', name: '' } });
+  assert.deepEqual(saved[1], legacy[1], 'The other row retains its explicit local date period and WAN2 outlet.');
   assert.equal(h.requests.length, 0);
 });
 
@@ -7536,7 +7651,7 @@ test('Security pages: demo checks schedule and family references, name bytes, ro
   const limit = { ...common, source_type: 'mac', group: group.name, addresses: [], tcp_limit: 0, udp_limit: 100 };
   const mac = { ...common, mac: group.addresses[0] };
   for (const [action, item, max, invalid] of [
-    ['connection.limits', limit, 8, [{ group: '' }, { source_type: 'ipv4' }, { limit: 1 }, { protocol: 'tcp' }, { addresses: ['192.168.1.1'] },
+    ['connection.limits', limit, 20, [{ group: '' }, { source_type: 'ipv4' }, { limit: 1 }, { protocol: 'tcp' }, { addresses: ['192.168.1.1'] },
       ...['tcp_limit', 'udp_limit'].flatMap(field => [undefined, null, false, '1', -1, 1.5, 4097].map(value => ({ [field]: value })))]],
     ['mac.access', mac, 32, [{ terminal: '时'.repeat(22) }, { terminal: 10 }, { mac: '01:11:22:33:44:AA' }]]
   ]) {
@@ -7557,6 +7672,8 @@ test('Security pages: demo checks schedule and family references, name bytes, ro
   await assert.rejects(save('time.groups', { groups: [] }));
   await assert.rejects(save('mac.groups', { groups: [] }));
   await h.app.navigate('connection-limits');
+  assert.equal(h.$('connection-limits-add').disabled, false, 'Twenty MAC rules do not exhaust the separate IPv4 budget.');
+  await h.$('limit-tab-mac').click();
   assert.equal(h.$('connection-limits-add').disabled, true);
   await h.app.navigate('mac-access');
   assert.equal(h.$('mac-access-add').disabled, true);
@@ -7570,7 +7687,7 @@ const vpnTestPrivate = Buffer.alloc(32, 5).toString('base64');
 const vpnTestPublic = Buffer.alloc(32, 251).toString('base64');
 const vpnProfile = (fields = {}) => ({ enabled: false, has_secret: false, running: false, ...fields });
 const vpnFrpDevice = () => ({ available: true, reason: '',
-  server: vpnProfile({ port: 7000, remote_port: 6000, allow_wan: false }),
+   server: vpnProfile({ port: 7000, remote_port: 6000, allow_wan: true }),
   client: vpnProfile({ host: '', port: 7000, remote_port: 6000, local_ip: '', local_port: 80 }) });
 function vpnEditor(h, protocol, role) {
   const prefix = `vpn-${protocol}-${role}`;
@@ -7579,7 +7696,16 @@ function vpnEditor(h, protocol, role) {
     field,
     submit: () => field('form').emit('submit'),
     save: () => field('form').querySelector('button[type="submit"]'),
-    stop: () => field('form').querySelector('.vpn-stop').click(),
+    setEnabled: async enabled => {
+      field('enabled').checked = enabled;
+      await field('enabled').emit('change');
+      await field('form').emit('change', { target: field('enabled') });
+    },
+    stop: async () => {
+      field('enabled').checked = false;
+      await field('enabled').emit('change');
+      return field('form').emit('submit');
+    },
     fill: fields => {
       for (const [key, value] of Object.entries(fields)) {
         if (typeof value === 'boolean') field(key).checked = value;
@@ -7589,19 +7715,19 @@ function vpnEditor(h, protocol, role) {
   };
 }
 
-test('VPN navigation opens FRP and exposes horizontal, keyboard-accessible server and client tabs; switching clears secrets', async () => {
+test('VPN navigation includes independent accounts and horizontal, keyboard-accessible protocol roles; switching clears secrets', async () => {
   const h = harness();
   expectNavGroup(h, 'vpn', false);
   await h.$('vpn-nav-toggle').click();
   expectNavGroup(h, 'vpn', true);
-  assert.equal(h.app.state.view, 'vpn-frp');
+  assert.equal(h.app.state.view, 'vpn-accounts');
   const pages = h.$('vpn-nav-items').querySelectorAll('[data-view]');
-  assert.deepEqual(pages.map(button => button.dataset.view), ['vpn-frp', 'vpn-pptp', 'vpn-l2tp', 'vpn-ikev2', 'vpn-wireguard', 'vpn-ipsec']);
+  assert.deepEqual(pages.map(button => button.dataset.view), ['vpn-accounts', 'vpn-frp', 'vpn-pptp', 'vpn-l2tp', 'vpn-ikev2', 'vpn-wireguard', 'vpn-ipsec']);
   assert.match(h.$('view-vpn-frp').textContent, /TLS.*不验证服务端身份/);
   assert.match(h.$('view-vpn-wireguard').textContent, /一个对端.*不设置默认路由.*不开放局域网访问.*wg genkey.*wg pubkey/);
   for (const mode of ['ikev2', 'ipsec']) assert.match(h.$('view-vpn-' + mode).textContent, /两种模式不能同时启用/);
   let lastSecret;
-  for (const [index, button] of pages.entries()) {
+  for (const [index, button] of pages.filter(button => button.dataset.view !== 'vpn-accounts').entries()) {
     await button.click();
     await settle();
     if (lastSecret) assert.equal(lastSecret.value, '');
@@ -7611,7 +7737,20 @@ test('VPN navigation opens FRP and exposes horizontal, keyboard-accessible serve
     assert.equal(h.$('view-' + view).querySelector('[role="tablist"]').getAttribute('aria-orientation'), 'horizontal');
     const server = h.$(view + '-tab-server'), client = h.$(view + '-tab-client');
     assert.equal(server.getAttribute('aria-selected'), 'true');
-    assert.equal(h.$(view + '-server-allow_wan').checked, false);
+    assert.equal(h.document.querySelector(`[id="${view}-server-allow_wan"]`), null,
+      'WAN exposure is fixed by the server contract, not an editable opt-out.');
+    const enabled = h.$(view + '-server-enabled');
+    assert.equal(enabled.type, 'checkbox');
+    assert.equal(enabled.getAttribute('role'), 'switch');
+    assert.equal(enabled.checked, false);
+    const form = h.$(view + '-server-form');
+    assert.equal(form.querySelector('input'), enabled, 'The draft switch precedes the editable VPN parameters.');
+    assert.equal(form.querySelectorAll('button[type="submit"]').length, 1);
+    assert.equal(form.querySelector('.vpn-stop'), null, 'Enable and disable share the bottom Save.');
+    enabled.checked = true;
+    await enabled.emit('change');
+    assert.equal((await h.app.api('vpn.' + view.slice(4))).server.enabled, false,
+      'Changing the draft switch must not enable even the local demo profile.');
     const secret = h.$(view + '-server-secret');
     assert.equal(secret.type, 'password');
     assert(secret.hasAttribute('data-secret'));
@@ -7659,15 +7798,16 @@ test('VPN Demo validates and saves both roles per protocol locally, keeps only s
     const secret = protocol === 'wireguard' ? vpnTestPrivate : vpnTestSecret;
     const edit = vpnEditor(h, protocol, 'server');
     edit.fill({ ...server, secret });
-    await edit.submit();
+    await edit.setEnabled(true);
+    await confirm(h, edit.submit());
     assert.match(h.$('notice-text').textContent, /本页内存/);
     const saved = await h.app.api(action);
-    assert.deepEqual(copy(saved.server), vpnProfile({ ...server, enabled: true, has_secret: true, allow_wan: false }));
+    assert.deepEqual(copy(saved.server), vpnProfile({ ...server, enabled: true, has_secret: true, allow_wan: true }));
     assert.equal(edit.field('secret').value, '');
     assert.equal(JSON.stringify(h.app.demoData()).includes(secret), false);
     await h.$(view + '-tab-client').click();
     const clientEdit = vpnEditor(h, protocol, 'client');
-    assert.equal(clientEdit.save().disabled, true);
+    assert.equal(clientEdit.field('enabled').disabled, true, 'The conflicting role cannot be enabled.');
     const fields = { ...client, host: 'vpn.example.org', secret };
     await assert.rejects(h.app.api(action, { method: 'POST', body: { ...fields, role: 'client', enabled: true } }), /先停用/);
     await h.$(view + '-tab-server').click();
@@ -7675,6 +7815,7 @@ test('VPN Demo validates and saves both roles per protocol locally, keeps only s
     assert.deepEqual(copy((await h.app.api(action)).server), { ...copy(saved.server), enabled: false });
     await h.$(view + '-tab-client').click();
     clientEdit.fill(fields);
+    await clientEdit.setEnabled(true);
     await clientEdit.submit();
     assert.deepEqual(copy((await h.app.api(action)).client), vpnProfile({ ...client,
       ...(protocol === 'wireguard' ? { outlet: 'auto' } : {}), host: fields.host, enabled: true, has_secret: true }));
@@ -7711,10 +7852,11 @@ test('VPN rejects invalid credentials, addresses, ports, identities and noncanon
     await h.app.navigate(view);
     await h.$(view + '-tab-' + role).click();
     const edit = vpnEditor(h, protocol, role);
-    const { enabled, running, has_secret, ...defaults } = (await h.app.api('vpn.' + protocol))[role];
+     const { enabled, running, has_secret, allow_wan, ...defaults } = (await h.app.api('vpn.' + protocol))[role];
     for (const change of changes) {
       const field = Object.keys(change)[0];
-      edit.fill({ ...defaults, ...fields, secret: protocol === 'wireguard' ? vpnTestPrivate : vpnTestSecret, ...change });
+       edit.fill({ ...defaults, ...fields, secret: protocol === 'wireguard' ? vpnTestPrivate : vpnTestSecret, ...change });
+       await edit.setEnabled(true);
       await edit.submit();
       assert.equal(h.document.activeElement?.id, edit.field(field).id, protocol + ' ' + JSON.stringify(change));
       assert.equal((await h.app.api('vpn.' + protocol))[role].enabled, false);
@@ -7723,7 +7865,7 @@ test('VPN rejects invalid credentials, addresses, ports, identities and noncanon
   assert.equal(h.requests.length, 0);
 });
 
-test('VPN device flow confirms WAN access, rereads status, omits unchanged secrets and disables without drafts', async () => {
+test('VPN device flow drafts enabled, confirms WAN access, rereads status and saves full settings when disabling', async () => {
   const data = vpnFrpDevice();
   const h = harness({ demo: false, fetchImpl: (action, options) => {
     if (options.method === 'GET') return jsonResponse(data);
@@ -7733,7 +7875,10 @@ test('VPN device flow confirms WAN access, rereads status, omits unchanged secre
   } });
   await h.app.navigate('vpn-frp');
   const edit = vpnEditor(h, 'frp', 'server');
-  edit.fill({ allow_wan: true, secret: vpnTestSecret });
+  edit.fill({ secret: vpnTestSecret });
+  await edit.setEnabled(true);
+  assert.equal(posts(h).length, 0, 'A draft enabled switch does not write.');
+  assert.equal(data.server.enabled, false);
   const cancel = edit.submit();
   assert.match(h.$('dialog-title').textContent, /WAN.*FRP/);
   assert.match(h.$('dialog-warning').textContent, /不验证服务端身份/);
@@ -7752,13 +7897,17 @@ test('VPN device flow confirms WAN access, rereads status, omits unchanged secre
   await h.$('vpn-frp-server').querySelector('.vpn-reload').click();
   assert.match(h.$('vpn-frp-server').querySelector('.vpn-status').textContent, /已启用.*进程运行中/);
   assert.doesNotMatch(h.$('vpn-frp-server').querySelector('.vpn-status').textContent, /已连接/);
-  edit.fill({ allow_wan: false, port: 7001 });
-  await edit.submit();
-  assert.deepEqual(posts(h)[1].body, { role: 'server', enabled: true, allow_wan: false, port: 7001, remote_port: 6000 });
-  edit.fill({ allow_wan: true, port: 0, secret: 'unsaved' });
+  edit.fill({ port: 7001 });
+  await confirm(h, edit.submit());
+  assert.deepEqual(posts(h)[1].body, { role: 'server', enabled: true, allow_wan: true, port: 7001, remote_port: 6000 });
+  edit.fill({ port: 0, secret: 'unsaved' });
   await edit.stop();
-  assert.deepEqual(posts(h)[2].body, { role: 'server', enabled: false });
-  assert.equal(edit.field('port').value, '7001');
+  assert.equal(posts(h).length, 2, 'Disabling does not bypass validation or silently discard parameter drafts.');
+  assert.equal(data.server.enabled, true);
+  edit.fill({ port: 7002, secret: '' });
+  await edit.stop();
+  assert.deepEqual(posts(h)[2].body, { role: 'server', enabled: false, allow_wan: true, port: 7002, remote_port: 6000 });
+  assert.equal(edit.field('port').value, '7002');
   assert.equal(edit.field('secret').value, '');
   assert.deepEqual(h.requests.map(r => r.method), ['GET', 'POST', 'GET', 'GET', 'POST', 'GET', 'POST', 'GET']);
   for (const request of h.requests) {
@@ -7792,7 +7941,8 @@ test('VPN unavailable, malformed and failed device responses cannot trigger auto
   delete data.client.secret;
   await panel.querySelector('.vpn-reload').click();
   edit.fill({ secret: vpnTestSecret });
-  await edit.submit();
+  await edit.setEnabled(true);
+  await confirm(h, edit.submit());
   assert.equal(posts(h).length, 1);
   assert.equal(h.requests.at(-1).method, 'GET');
   assert.equal(edit.field('secret').value, '');
@@ -7821,6 +7971,7 @@ test('VPN cancels stale reads and clears the form and secret if the session expi
   const edit = vpnEditor(h, 'l2tp', 'client');
   const secret = edit.field('secret');
   edit.fill({ host: 'vpn.example.org', username: 'user', secret: vpnTestSecret });
+  await edit.setEnabled(true);
   await edit.submit();
   assert.equal(h.app.state.session.authenticated, false);
   assert.equal(secret.value, '');
@@ -7862,18 +8013,19 @@ test('VPN WireGuard submits a manual key over the authenticated API, confirms UD
   } });
   await h.app.navigate('vpn-wireguard');
   const edit = vpnEditor(h, 'wireguard', 'server');
-  const fields = { local_ip: '10.5.0.1', peer_ip: '10.5.0.2', allow_wan: true, peer_key: vpnTestPublic };
+  const fields = { local_ip: '10.5.0.1', peer_ip: '10.5.0.2', peer_key: vpnTestPublic };
   edit.fill({ ...fields, secret: vpnTestPrivate });
+  await edit.setEnabled(true);
   const operation = edit.submit();
   assert.match(h.$('dialog-summary').textContent, /UDP.*51820/);
   assert.equal(h.$('action-dialog').textContent.includes(vpnTestPrivate), false);
   await confirm(h, operation);
-  assert.deepEqual(posts(h)[0].body, { role: 'server', enabled: true, ...fields, port: 51820, secret: vpnTestPrivate });
+  assert.deepEqual(posts(h)[0].body, { role: 'server', enabled: true, allow_wan: true, ...fields, port: 51820, secret: vpnTestPrivate });
   assert.equal(edit.field('secret').value, '');
   assert.equal(edit.field('peer_key').value, vpnTestPublic);
-  edit.fill({ allow_wan: false, port: 1024 });
-  await edit.submit();
-  assert.deepEqual(posts(h)[1].body, { role: 'server', enabled: true, ...fields, allow_wan: false, port: 1024 });
+  edit.fill({ port: 1024 });
+  await confirm(h, edit.submit());
+  assert.deepEqual(posts(h)[1].body, { role: 'server', enabled: true, ...fields, allow_wan: true, port: 1024 });
   assert(h.requests.every(request => request.action === 'vpn.wireguard' && request.headers['X-CSRF-Token'] === 'initial-test-csrf'));
 });
 
@@ -7889,6 +8041,7 @@ test('VPN remote-access IPsec client submits only its target subnet and explains
   const edit = vpnEditor(h, 'ipsec', 'client');
   const fields = { host: '203.0.113.7', local_id: 'user.example.org', remote_id: 'office.example.org', remote_subnet: '10.0.0.1/32', secret: vpnTestSecret };
   edit.fill(fields);
+  await edit.setEnabled(true);
   await edit.submit();
   assert.deepEqual(posts(h).map(request => request.body), [{ role: 'client', enabled: true, ...fields }]);
   assert.deepEqual(h.requests.map(request => request.action), ['vpn.ipsec', 'vpn.ipsec', 'vpn.ipsec']);
@@ -7900,7 +8053,7 @@ const multiwanDevice = () => ({ available: true, reason: '', enabled: false, por
   ipaddr: '', netmask: '', gateway: '', mode: 'failover', primary: 'wan', weight1: 1, weight2: 1,
   status: { wan: 'unknown', wan2: 'unknown' } });
 const multiwanBody = { enabled: true, port: 'lan2', proto: 'dhcp', mode: 'failover', primary: 'wan', weight1: 1, weight2: 1 };
-const demoMultiwanDevice = () => ({ ...multiwanDevice(), mtu: '', macaddr: '', dns: [], failover_wan: true, failover_wan2: true });
+const demoMultiwanDevice = () => ({ ...multiwanDevice(), mtu: '', macaddr: '', dns: [], peerdns: true, failover_wan: true, failover_wan2: true });
 function multiwanEditor(h) {
   const field = name => h.$('multiwan-' + name);
   const form = h.$('network-form');
@@ -8358,6 +8511,10 @@ test('MultiWAN validation rejects invalid weights and static routes; Demo stores
   await change('proto', 'pppoe');
   await change('username', 'test');
   await change('password', 'demo-pass-only');
+  // Static mode selects manual DNS. Returning to a dynamic mode must retain
+  // that draft rather than silently switch back to upstream DNS.
+  assert.equal(field('peerdns').checked, false);
+  await change('dns', '1.1.1.1');
   await confirm(h, submit());
   assert.equal(field('password').value, '');
   assert.equal(JSON.stringify(h.app.demoData()).includes('demo-pass-only'), false);
@@ -8371,7 +8528,7 @@ test('MultiWAN validation rejects invalid weights and static routes; Demo stores
     await change(key, 1);
   }
   await confirm(h, savePolicy());
-  assert.deepEqual(copy(await h.app.api('multiwan')), { ...demoMultiwanDevice(), ...multiwanBody, mode: 'balance', proto: 'pppoe', username: 'test', password_set: true });
+  assert.deepEqual(copy(await h.app.api('multiwan')), { ...demoMultiwanDevice(), ...multiwanBody, mode: 'balance', proto: 'pppoe', username: 'test', password_set: true, peerdns: false, dns: ['1.1.1.1'] });
   assert.equal((await h.app.api('multiwan')).password_set, true);
   await open();
   await toggle(false);

@@ -148,8 +148,10 @@ class DnsFilterTests(unittest.TestCase):
             source = source.replace(name, f'"{root / "bin"}"/{name}')
         # The local resolver mock starts a Python interpreter. Leave room for
         # that startup on loaded CI runners; keep the production ceiling fixed.
-        self.assertEqual(source.count("timeout -k 1 5 "), 1)
-        source = source.replace("timeout -k 1 5 ", "timeout -k 1 30 ")
+        self.assertEqual(source.count("    lookup_seconds=5\n"), 1)
+        self.assertIn('timeout -k 1 "$lookup_seconds" ', source)
+        self.assertIn('[ "$remaining" -ge "$lookup_seconds" ] || lookup_seconds=$remaining', source)
+        source = source.replace("    lookup_seconds=5\n", "    lookup_seconds=30\n")
         self.script = root / "helper"
         self.script.write_text(source, encoding="utf-8")
         self.config = root / "smartdns/r3g-filter.conf"
@@ -198,7 +200,7 @@ class DnsFilterTests(unittest.TestCase):
             self.assertIn(category, ("blacklist", "whitelist"))
             self.assertNotIn((category, url), rows)
             rows[category, url] = (int(count), int(epoch))
-        self.assertLessEqual(len(rows), 8)
+        self.assertLessEqual(len(rows), 30)
         return rows
 
     def test_offline_empty_and_manual_suffix_precedence(self):
@@ -455,8 +457,8 @@ class DnsFilterTests(unittest.TestCase):
                     old + f"# r3g-meta {key} 1 123\n" + "#" * (4194304 + 1)):
             self.run_helper("status", uci=uci, old=bad, ok=False, code=1)
 
-    def test_status_eight_rows_and_combined_list_limit(self):
-        urls = [f"https://example.org/{i}" for i in range(4)]
+    def test_status_thirty_rows_and_combined_list_limit(self):
+        urls = [f"https://example.org/{i}" for i in range(15)]
         self.config.write_text("".join(f"# r3g-meta {hashlib.sha256(url.encode()).hexdigest()} 0 123\n"
                                        for url in urls))
         uci = self.uci(black_urls=urls[:2], black_disabled=urls[2:], white_disabled=urls)
@@ -521,7 +523,7 @@ class DnsFilterTests(unittest.TestCase):
                      "https://example.org./a", "https://ex..org/a", "https://example.org/a[%20]",
                      "https://example.org/a%Z1", "https://example.org/a,b", "https://example.org\\evil",
                      "https://example.org/" + "a" * 500, "https://example.org/a' 'x"]
-        for uci in [*(self.uci(black_urls=[url]) for url in url_cases), self.uci(black_urls=[T] * 5),
+        for uci in [*(self.uci(black_urls=[url]) for url in url_cases), self.uci(black_urls=[T] * 16),
                      self.uci(black_urls=[T], force_aaaa="invalid"),
                      self.uci(white=["x.org"] * 65), self.uci(black=["example.org/conf-file"]),
                      self.uci(black=["1.2.3.4"]), self.uci(black=["example.org."])]:

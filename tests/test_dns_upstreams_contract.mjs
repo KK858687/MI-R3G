@@ -88,7 +88,7 @@ test('SmartDNS GET requires a fixed numeric port, typed settings and bounded leg
   assert.equal(accepts({ mode: 'udp', intercept: false }), true);
   for (const kind of ['blacklist', 'whitelist']) {
     for (const [field, max, item, bad] of [
-      ['urls', 4, i => `https://lists.example.org/${i}.txt`, 'http://lists.example.org/file'],
+      ['urls', 15, i => `https://lists.example.org/${i}.txt`, 'http://lists.example.org/file'],
       ['domains', 64, i => `host${i}.example.org`, '*.example.org']
     ]) {
       const key = `${kind}_${field}`;
@@ -111,10 +111,13 @@ test('SmartDNS GET accepts bounded subscription records with typed metadata', ()
   for (const list of ['blacklist', 'whitelist']) {
     const key = `${list}_subscriptions`;
     const accepts = items => h.app.validConfig('dns', { ...response, [key]: items });
-    const entries = Array.from({ length: 4 }, (_, i) => ({ name: `List ${i}`,
-      url: `https://lists.example.org/${i}.txt`, enabled: i !== 3, count: i, updated_at: 1800000000 }));
+    const entries = Array.from({ length: 15 }, (_, i) => ({ name: `List ${i}`,
+      url: `https://lists.example.org/${i}.txt`, enabled: i !== 14, count: i, updated_at: 1800000000 }));
     assert.equal(accepts(entries), true, key);
     assert.equal(accepts([...entries, { ...entries[0], url: 'https://lists.example.org/overflow.txt' }]), false, key);
+    assert.equal(accepts(entries.map(entry => ({ ...entry, enabled: false }))), true, key);
+    assert.equal(accepts([...entries, { ...entries[14], url: 'https://lists.example.org/disabled-overflow.txt' }]), false,
+      `${key}: disabled entries count toward the same maximum`);
     assert.equal(accepts([entries[0], { ...entries[1], url: entries[0].url }]), false, key);
     for (const patch of [{ name: 1 }, { url: 'http://lists.example.org/0.txt' }, { enabled: 1 },
       { count: '1' }, { count: -1 }, { updated_at: '1800000000' }]) {

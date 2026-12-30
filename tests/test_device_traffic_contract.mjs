@@ -157,7 +157,7 @@ function selectedField(source, aliases, label) {
   return field;
 }
 
-test('IPv4 traffic is the first active horizontal tab with an eight-column stable panel', () => {
+test('IPv4 traffic is the first active horizontal tab with a numbered nine-column stable panel', () => {
   const navigation = tags(html, 'button').find(item => item.attrs['data-view'] === 'traffic');
   assert(navigation, 'The primary sidebar must keep the realtime-traffic destination.');
   assert.match(openingText(html, 'button', navigation), /实时流量/,
@@ -199,9 +199,11 @@ test('IPv4 traffic is the first active horizontal tab with an eight-column stabl
     return after.slice(0, after.toLowerCase().indexOf('</th>')).replace(/<[^>]*>/g, '')
       .replace(/\s+/g, ' ').trim();
   });
-  assert.deepEqual(headings, ['设备名称', 'IPv4 地址', 'MAC 地址', '上行速率', '下行速率',
+  assert.deepEqual(headings, ['序号', '设备名称', 'IPv4 地址', 'MAC 地址', '上行速率', '下行速率',
     'TCP/UDP 连接数', '今日流量', '在线时长'],
-  'IPv4 traffic columns must keep the screenshot order and exact eight-column contract.');
+  'IPv4 traffic adds only a sequence column before the existing eight telemetry columns.');
+  assert.doesNotMatch(tableBlock, /<(?:input|select|textarea)\b/i,
+    'Read-only traffic observations must not become editable configuration names.');
   const bodies = tags(tableBlock, 'tbody');
   assert.equal(bodies.length, 1, 'Device traffic must have exactly one stable tbody.');
   assert.equal(bodies[0].attrs.id, 'traffic-ipv4-body',
@@ -218,7 +220,7 @@ test('IPv4 traffic is the first active horizontal tab with an eight-column stabl
   assert.doesNotMatch(panel, /id=["'](?:clients|dhcp-clients)-body["']/,
     'Device traffic must have its own tbody, not reuse the DHCP lease tbody.');
   const emptyCells = [...tableBlock.matchAll(/<td\b[^>]*\bcolspan=["']?(\d+)/gi)].map(match => Number(match[1]));
-  assert(emptyCells.every(value => value === 8), 'Empty device traffic rows must span all eight columns.');
+  assert(emptyCells.length && emptyCells.every(value => value === 9), 'Empty device traffic rows must span all nine columns.');
 
   for (const tab of tabTags) {
     assert(tab.attrs.id && tab.attrs['aria-controls'], 'Every traffic tab needs stable ARIA ids.');
@@ -265,9 +267,12 @@ test('IPv4 and IPv6 traffic tabs identify their family and provide family-specif
             ? attrs['aria-label'] === familyTable.attrs['aria-label']
             : true);
     const headings = tags(table, 'th').map((_item, index) => tagText(table, 'th', index));
-    assert.deepEqual(headings, ['设备名称', family === 'ipv4' ? 'IPv4 地址' : 'IPv6 地址',
+    assert.deepEqual(headings, ['序号', '设备名称', family === 'ipv4' ? 'IPv4 地址' : 'IPv6 地址',
       'MAC 地址', '上行速率', '下行速率', 'TCP/UDP 连接数', '今日流量', '在线时长'],
-    `${family.toUpperCase()} table must retain its exact address-family-specific eight-column contract.`);
+    `${family.toUpperCase()} table must retain its sequence plus eight address-family-specific telemetry columns.`);
+    assert.deepEqual(tags(table, 'th').map(item => item.attrs.class),
+      ['col-sequence', 'col-name', 'col-address', 'col-mac', 'col-tx-rate', 'col-rx-rate',
+        'col-connections', 'col-daily', 'col-duration']);
     const body = tags(table, 'tbody')[0];
     assert(body, `${family.toUpperCase()} traffic needs a real tbody.`);
     const headerCount = headings.length;
@@ -282,25 +287,31 @@ test('interface traffic keeps totals and rates in separate receive and transmit 
   const table = elementBlock(html, 'table', attrs => attrs.class?.split(/\s+/).includes('interfaces-table'));
   assert(table);
   assert.deepEqual(tags(table, 'th').map((_, index) => tagText(table, 'th', index)),
-    ['接口', '接收总量', '发送总量', '接收速率', '发送速率']);
+    ['序号', '接口', '接收总量', '发送总量', '接收速率', '发送速率']);
   assert.equal(tags(table, 'tbody')[0].attrs.id, 'interfaces-body');
 });
 
 test('IPv6 traffic address column is wider than IPv4 and narrow screens retain horizontal table scrolling', () => {
   const columnWidth = family => {
-    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-    const widths = rules.flatMap(([_, selector, declarations]) => {
-      const scoped = selector.toLowerCase().includes('traffic') &&
-        (selector.toLowerCase().includes(family) ||
-          selector.toLowerCase().includes('traffic-family-table')) &&
-        /:nth-(?:child|of-type)\(\s*2\s*\)/i.test(selector);
-      const width = /(?:^|;)\s*width\s*:\s*([\d.]+)(px|%)(?:\s*!important)?\s*(?:;|$)/i.exec(declarations);
-      return scoped && width ? [{ value: Number(width[1]), unit: width[2].toLowerCase() }] : [];
-    });
-    assert(widths.length, `Missing a family-specific ${family.toUpperCase()} address-column width rule.`);
-    const units = new Set(widths.map(item => item.unit));
-    assert.equal(units.size, 1, 'Family address-column widths must use comparable CSS units.');
-    return widths.at(-1);
+    // Source-only cascade for the two literal traffic-table profile selectors,
+    // not a browser geometry calculation. Width variables must stay percentages.
+    const selectors = ['.traffic-family-table', `.traffic-family-table[data-traffic-table="${family}"]`];
+    const columns = new Map();
+    for (const [, selector, declarations] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!selector.split(',').some(value => selectors.includes(value.trim()))) continue;
+      for (const [, key, value] of declarations.matchAll(/(?:^|;)\s*--col-([\w-]+)\s*:\s*([^;]+)/g)) {
+        assert.match(value.trim(), /^\d+(?:\.\d+)?%$/, `${family} col-${key} must use a percentage.`);
+        columns.set(key, parseFloat(value));
+      }
+    }
+    const roles = ['sequence', 'name', 'address', 'mac', 'tx-rate', 'rx-rate', 'connections', 'daily', 'duration'];
+    assert(roles.every(role => columns.has(role)), `Missing semantic ${family.toUpperCase()} traffic profile.`);
+    assert.equal(roles.reduce((sum, role) => sum + columns.get(role), 0), 100,
+      'Sequence and all eight telemetry columns must share exactly 100%.');
+    assert(columns.get('address') > columns.get('sequence'));
+    assert.match(css, /\.data-table\s+\.col-address\s*\{\s*width\s*:\s*var\(--col-address,\s*[\d.]+%\)/,
+      'The address share must actually size the semantic address cells.');
+    return { value: columns.get('address'), unit: '%' };
   };
   const ipv4 = columnWidth('ipv4');
   const ipv6 = columnWidth('ipv6');
@@ -315,6 +326,8 @@ test('IPv6 traffic address column is wider than IPv4 and narrow screens retain h
 
 test('frontend renders the backend device-traffic fields and fails closed on null values', () => {
   const render = jsFunction('renderTrafficFamily');
+  assert.match(render, /syncRecordTable\(body\)/,
+    'Rendered observations and empty rows must receive the shared sequence/semantic-column pass.');
   const statusRenderer = jsFunction('renderStatus');
   const producer = cFunction('device_traffic');
   const renderHelpers = ['trafficDeviceLabel', 'trafficRateLabel', 'trafficConnectionValue',

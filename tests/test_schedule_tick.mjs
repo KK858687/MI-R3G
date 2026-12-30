@@ -42,10 +42,15 @@ ${config.match(/^static bool decimal\([^;{}]*\)\s*\{[\s\S]*?^\}/m)[0]}
 static const char *marker, *zone_now = "+0800";
 static char saved_attempt[64];
 static time_t wall_now, boot_now, zone_at;
-static bool busy, locked, pending, reboot, disabled, fail_write, fail_reload, hotplug, clock_error;
+static bool busy, locked, maintenance, appear_on_lock, pending, reboot, disabled, fail_write, fail_reload, hotplug, clock_error;
 static int locks, probes, writes, reloads, logs;
-static int global_lock(void) { assert(!locked); locks++; locked = !busy; return busy ? -1 : 7; }
+static int global_lock(void) {
+    assert(!locked); locks++; locked = !busy;
+    if (locked && appear_on_lock) maintenance = true;
+    return busy ? -1 : 7;
+}
 static void global_unlock(int fd) { assert(locked && fd == 7); locked = false; }
+static bool maintenance_is_pending(void) { assert(locked); return maintenance; }
 static bool apply_is_pending(void) { assert(locked); return pending; }
 static bool path_exists(const char *file) {
     if (!strcmp(file, "/var/run/r3g-schedule.state")) return marker != NULL;
@@ -68,7 +73,7 @@ static bool write_atomic(const char *file, const char *s, size_t size, unsigned 
     strcpy(saved_attempt, s); return true;
 }
 static int run_command(const char *const argv[], char *out, size_t capacity, unsigned timeout) {
-    assert(locked && !pending && !reboot && !out && !capacity && !argv[2]);
+    assert(locked && !maintenance && !pending && !reboot && !out && !capacity && !argv[2]);
     if (!strcmp(argv[0], "/etc/init.d/firewall")) {
         assert(!strcmp(argv[1], "enabled") && timeout == 3); probes++;
         if (hotplug) marker = NULL;
@@ -101,6 +106,8 @@ int main(void) {
     wall_now = 10; boot_now = 15; tick(0, 0);
     wall_now = 1704067200; busy = true; tick(1, 0); busy = false;
     pending = true; tick(0, 0); pending = false; reboot = true; tick(0, 0); reboot = false;
+    maintenance = true; tick(0, 0); maintenance = false;
+    appear_on_lock = true; tick(0, 0); assert(maintenance); appear_on_lock = false; maintenance = false;
     assert(!probes && !writes);
     disabled = true; tick(0, 0); disabled = false; assert(!writes);
     fail_write = true; tick(1, 0); fail_write = false;

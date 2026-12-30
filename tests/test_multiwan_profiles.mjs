@@ -22,7 +22,9 @@ function definitions(file, names) {
 const dhcp = { enabled: true, port: 'lan1', proto: 'dhcp', mode: 'failover', primary: 'wan', weight1: 1, weight2: 100 };
 const dhcpWan2 = { ...dhcp, primary: 'wan2' };
 const ppp = { ...dhcp, proto: 'pppoe', primary: 'wan2', username: 'acct@isp', password: 'private-password' };
-const fixed = { ...dhcp, proto: 'static', mode: 'balance', ipaddr: '10.23.4.2', netmask: '255.255.255.0', gateway: '10.23.4.1' };
+const fixed = { ...dhcp, proto: 'static', mode: 'balance', ipaddr: '10.23.4.2', netmask: '255.255.255.0', gateway: '10.23.4.1',
+  peerdns: false, dns: ['223.5.5.5'] };
+const fixedPolicy = { ...fixed, peerdns: undefined, dns: undefined };
 const off = { enabled: false };
 const wan2Mac = '02:12:34:AB:CD:EF';
 const wan2Dns = ['223.5.5.5', '10.0.0.53', '172.16.0.53', '192.168.0.53'];
@@ -47,10 +49,13 @@ const routingCases = [
 ].map(([mode, primary, members]) => ({ request: { ...dhcp, mode, primary, failover_wan, failover_wan2 }, members })));
 const badFailover = ['failover_wan', 'failover_wan2'].flatMap(key => [null, 0, 1, '', 'false', 'true', [], {}]
   .map(value => ({ ...dhcp, [key]: value })));
+const badPeerdns = [null, 0, 1, '', 'false', 'true', [], {}]
+  .map(peerdns => ({ ...dhcp, peerdns, dns: wan2Dns }));
 const duplicatePrimary = JSON.stringify(dhcp).replace('"primary":"wan"', '"primary":"wan","primary":"wan2"');
 const bad = [ {}, { enabled: 0 }, { ...off, port: '' }, { ...off, username: '' },
   { ...off, mtu: '' }, { ...off, macaddr: '' }, { ...off, dns: [] },
-  { ...off, failover_wan: true }, { ...off, failover_wan2: false }, ...badFailover,
+  { ...off, failover_wan: true }, { ...off, failover_wan2: false },
+  { ...off, peerdns: true }, { ...off, peerdns: false }, ...badFailover, ...badPeerdns,
   ...[{ port: '' }, { port: 'wan' }, { port: 'LAN1' }, { weight1: 0 }, { weight2: 101 }, { weight2: 1.5 },
     { weight1: '2' }, { mode: 'both' }, { primary: 'wan6' }, { primary: 'both' }, { primary: 'wan,wan2' },
     { primary: ['wan', 'wan2'] }, { primary: { wan: true, wan2: true } }, { primary: true }, { primary: null },
@@ -60,14 +65,15 @@ const bad = [ {}, { enabled: 0 }, { ...off, port: '' }, { ...off, username: '' }
     { mtu: ' 1400' }, { mtu: '+1400' }, { mtu: '1400.0' },
     { macaddr: null }, { macaddr: 1 }, { macaddr: [] }, { macaddr: '00:00:00:00:00:00' },
     { macaddr: 'ff:ff:ff:ff:ff:ff' }, { macaddr: '03:11:22:33:44:55' }, { macaddr: '02-11-22-33-44-55' },
-    { r3g_dns: ['223.5.5.5'] }, { peerdns: true }, ...badDns.map(dns => ({ dns })),
+    { r3g_dns: ['223.5.5.5'] }, { peerdns: false }, { peerdns: false, dns: [] }, ...badDns.map(dns => ({ dns })),
     ...Object.keys(dhcp).map(key => ({ [key]: undefined }))].map(change => ({ ...dhcp, ...change })),
   ...[{ password: '' }, { password: null }, { password: undefined }, { username: '' }, { username: '   ' },
     { username: 'x\n' }, { password: 'x'.repeat(129) }, { username: 'x'.repeat(129) }, { ipaddr: fixed.ipaddr }, { mtu: '1493' }]
     .map(change => ({ ...ppp, ...change })),
   ...[{ ipaddr: '10.23.4.0' }, { ipaddr: '10.23.4.255' }, { netmask: '255.255.1.0' }, { gateway: '10.23.4.255' },
     { gateway: '10.23.4.2' }, { gateway: '10.23.3.1' }, { gateway: undefined }, { password: 'x' },
-    { ipaddr: '192.168.1.7', gateway: '192.168.1.8' }, { ipaddr: '192.168.2.7', gateway: '192.168.2.8', netmask: '255.255.0.0' }]
+    { ipaddr: '192.168.1.7', gateway: '192.168.1.8' }, { ipaddr: '192.168.2.7', gateway: '192.168.2.8', netmask: '255.255.0.0' },
+    { peerdns: true }, { dns: [] }, { dns: undefined }, { peerdns: undefined, dns: undefined }]
     .map(change => ({ ...fixed, ...change })),
 ];
 
@@ -223,13 +229,15 @@ static void check_probes(const char *expected) {
 }
 static void inspect(bool available, const char *port, const char *proto, const char *line1, const char *line2) {
     json_object *o = get_multiwan(&context, &error), *status = jget(o, "status");
-    assert(o && json_object_object_length(o) == 20 && !has_key(o, "password"));
+    assert(o && json_object_object_length(o) == 21 && !has_key(o, "password"));
     assert(json_object_is_type(jget(o, "mtu"), json_type_string) && json_object_is_type(jget(o, "macaddr"), json_type_string));
     assert(json_object_is_type(jget(o, "dns"), json_type_array));
+    assert(json_object_is_type(jget(o, "peerdns"), json_type_boolean));
     assert(json_object_is_type(jget(o, "failover_wan"), json_type_boolean));
     assert(json_object_is_type(jget(o, "failover_wan2"), json_type_boolean));
     if (!*port) {
         assert(!json_object_array_length(jget(o, "dns")));
+        assert(jbool(o, "peerdns", false));
         assert(jbool(o, "failover_wan", false) && jbool(o, "failover_wan2", false));
     }
     assert(!strstr(json_object_to_json_string(o), "private-password"));
@@ -310,7 +318,7 @@ static void check_legacy_schema(struct uci_section *wan) {
     set(smartdns, "fwmark", "0x20000000"); reject_schema(configs[0]);
     assert(!strcmp(get(engine, "r3g_smartdns", "fwmark"), "0x20000000"));
     set(smartdns, "fwmark", "0x10000000");
-    submit(configs[0], 0); check_schema("0");
+    submit(configs[0], 0); check_schema("1");
     wan2 = lookup(net, "wan2");
     legacy_schema();
     set(wan2, "peerdns", "1"); reject_schema(configs[0]); /* mixed versions in the other direction */
@@ -435,30 +443,35 @@ static void check_link_schema(void) {
     assert(delete_section(&context, dev, &error));
     check_link_options("", "", false);
 }
-static void check_dns(const char *const *expected, size_t count) {
+static void check_dns_list(struct uci_option *list, const char *const *expected, size_t count) {
+    if (!count) { assert(!list); return; }
+    struct uci_element *el;
+    size_t i = 0;
+    assert(list && list->type == UCI_TYPE_LIST);
+    uci_foreach_element(&list->v.list, el) {
+        assert(i < count && !strcmp(el->name, expected[i]));
+        ++i;
+    }
+    assert(i == count);
+}
+static void check_dns(const char *const *expected, size_t count, bool peer, bool native) {
     struct uci_section *second = uci_lookup_section(&context, net, "wan2");
     struct uci_option *stored = second ? uci_lookup_option(&context, second, "r3g_dns") : NULL;
     json_object *out = get_multiwan(&context, &error), *dns = jget(out, "dns");
     assert(out && jbool(out, "available", false) && json_object_is_type(dns, json_type_array));
+    assert(json_object_is_type(jget(out, "peerdns"), json_type_boolean) && jbool(out, "peerdns", !peer) == peer);
     assert(json_object_array_length(dns) == count);
     assert(!uci_lookup_option(&context, lookup(net, "wan"), "r3g_dns"));
     assert(!strcmp(get(net, "wan", "dns"), "9.9.9.9"));
     if (second) {
-        assert(!uci_lookup_option(&context, second, "dns") && !strcmp(get(net, "wan2", "peerdns"), "0"));
+        assert(!strcmp(get(net, "wan2", "peerdns"), peer ? "1" : "0"));
+        check_dns_list(uci_lookup_option(&context, second, "dns"), expected, native ? count : 0);
         assert(!uci_lookup_option(&context, lookup(net, "r3g_wan2_device"), "r3g_dns"));
     }
-    if (!count) assert(!stored);
-    else {
-        struct uci_element *el;
-        size_t i = 0;
-        assert(stored && stored->type == UCI_TYPE_LIST);
-        uci_foreach_element(&stored->v.list, el) {
-            assert(i < count && !strcmp(el->name, expected[i]));
-            json_object *entry = json_object_array_get_idx(dns, i);
-            assert(json_object_is_type(entry, json_type_string) && !strcmp(json_object_get_string(entry), expected[i]));
-            ++i;
-        }
-        assert(i == count);
+    check_dns_list(stored, expected, count);
+    for (size_t i = 0; i < count; ++i) {
+        json_object *entry = json_object_array_get_idx(dns, i);
+        assert(json_object_is_type(entry, json_type_string) && !strcmp(json_object_get_string(entry), expected[i]));
     }
     json_object_put(out);
 }
@@ -466,38 +479,42 @@ static void check_dns_schema(struct uci_section *wan) {
     const char *const initial[] = {${wan2Dns.map(addr => JSON.stringify(addr)).join(', ')}};
     const char *const next[] = {"1.1.1.1"};
     const char *const last[] = {"8.8.8.8", "119.29.29.29"};
-    const char *enable = ${literal({ ...dhcp, dns: wan2Dns })};
-    const char *clear = ${literal({ ...fixed, dns: [] })};
+    const char *enable = ${literal({ ...dhcp, peerdns: false, dns: wan2Dns })};
+    const char *clear = ${literal({ ...dhcp, peerdns: true, dns: [] })};
     const char *malformed = ${literal({ ...dhcp, dns: ['1.1.1.1\u0000x'] })};
     struct uci_section *second;
     struct uci_option *stored;
     set(wan, "dns", "9.9.9.9");
-    check_dns(NULL, 0);
+    check_dns(NULL, 0, true, true);
     assert(!parse_json_request(malformed, strlen(malformed)));
 
     submit(${literal(dhcp)}, 0);
     second = lookup(net, "wan2");
-    set(second, "peerdns", "1"); /* Existing DHCP profile migrates on the first custom save. */
-    submit(enable, 0); check_dns(initial, 4);
+    check_dns(NULL, 0, true, true); /* A fresh dynamic profile negotiates peer DNS. */
+    submit(${literal({ ...dhcp, peerdns: false })}, 400); check_dns(NULL, 0, true, true);
+    submit(enable, 0); check_dns(initial, 4, false, true);
     stored = uci_lookup_option(&context, second, "r3g_dns");
     missing = true;
     json_object *unavailable = get_multiwan(&context, &error);
     assert(unavailable && !jbool(unavailable, "available", true) && jbool(unavailable, "enabled", false));
     assert(json_object_array_length(jget(unavailable, "dns")) == 4);
+    assert(json_object_is_type(jget(unavailable, "peerdns"), json_type_boolean) && !jbool(unavailable, "peerdns", true));
     json_object_put(unavailable);
     missing = false;
-    submit(${literal(dhcp)}, 0); check_dns(initial, 4);
+    submit(${literal(dhcp)}, 0); check_dns(initial, 4, false, true);
     submit(${literal({ ...dhcpWan2, mode: 'balance', failover_wan: false, failover_wan2: false })}, 0);
-    check_dns(initial, 4);
-    submit(${literal(ppp)}, 0); check_dns(initial, 4);
-    submit(${literal(fixed)}, 0); check_dns(initial, 4);
+    check_dns(initial, 4, false, true);
+    submit(${literal(ppp)}, 0); check_dns(initial, 4, false, true);
+    submit(${literal(fixedPolicy)}, 0); check_dns(initial, 4, false, true);
     assert(stored == uci_lookup_option(&context, second, "r3g_dns"));
-    submit(${literal({ ...ppp, dns: ['1.1.1.1'] })}, 0); check_dns(next, 1);
+    submit(${literal({ ...ppp, dns: ['1.1.1.1'] })}, 0); check_dns(next, 1, false, true);
     assert(!strcmp(get(net, "wan2", "password"), "private-password"));
-    submit(${literal({ ...ppp, password: undefined, dns: ['1.1.1.1', '1.1.1.1'] })}, 400); check_dns(next, 1);
-    submit(${literal({ ...fixed, dns: ['fe80::53'] })}, 400); check_dns(next, 1);
-    submit(${literal({ ...fixed, dns: ['8.8.8.8', '119.29.29.29'] })}, 0); check_dns(last, 2);
-    submit(clear, 0); check_dns(NULL, 0);
+    submit(${literal({ ...ppp, password: undefined, dns: ['1.1.1.1', '1.1.1.1'] })}, 400); check_dns(next, 1, false, true);
+    submit(${literal({ ...fixed, dns: ['fe80::53'] })}, 400); check_dns(next, 1, false, true);
+    submit(${literal({ ...fixed, dns: ['8.8.8.8', '119.29.29.29'] })}, 0); check_dns(last, 2, false, true);
+    submit(${literal({ ...fixed, dns: [] })}, 400); check_dns(last, 2, false, true);
+    submit(${literal({ ...fixed, peerdns: true })}, 400); check_dns(last, 2, false, true);
+    submit(clear, 0); check_dns(NULL, 0, true, true);
 
     set(second, "r3g_dns", "1.1.1.1"); reject_schema(clear);
     assert(!strcmp(get(net, "wan2", "r3g_dns"), "1.1.1.1"));
@@ -510,16 +527,29 @@ static void check_dns_schema(struct uci_section *wan) {
     submit(enable, 0);
     assert(add_list(&context, second, "r3g_dns", "8.8.8.8", &error)); reject_schema(clear);
     assert(delete_option(&context, second, "r3g_dns", &error));
+    reject_schema(enable); /* Never adopt a native-only DNS list. */
+    assert(delete_option(&context, second, "dns", &error));
     assert(add_list(&context, second, "dns", "1.1.1.1", &error)); reject_schema(enable);
     assert(uci_lookup_option(&context, second, "dns"));
     assert(delete_option(&context, second, "dns", &error));
-    submit(enable, 0); check_dns(initial, 4);
-    set(second, "peerdns", "1"); reject_schema(enable);
+    submit(enable, 0); check_dns(initial, 4, false, true);
+    set(second, "dns", "223.5.5.5"); reject_schema(enable);
+    assert(!strcmp(get(net, "wan2", "dns"), "223.5.5.5"));
+    assert(delete_option(&context, second, "dns", &error));
+    assert(add_list(&context, second, "dns", "1.1.1.1", &error)); reject_schema(enable);
+    assert(delete_option(&context, second, "dns", &error));
+    check_dns(initial, 4, false, false); /* Legacy metadata-only profiles stay inert on unrelated saves. */
+    submit(${literal(dhcp)}, 0); check_dns(initial, 4, false, false);
+    set(second, "peerdns", "1"); reject_schema(enable); /* Metadata-only auto DNS is not an owned profile. */
     assert(!strcmp(get(net, "wan2", "peerdns"), "1"));
-    set(second, "peerdns", "0"); check_dns(initial, 4);
-    submit(${literal(off)}, 0); check_dns(NULL, 0);
-    submit(${literal(dhcp)}, 0); check_dns(NULL, 0);
-    submit(${literal(off)}, 0); check_dns(NULL, 0);
+    set(second, "peerdns", "0"); check_dns(initial, 4, false, false);
+    submit(${literal({ ...dhcp, peerdns: false })}, 0); check_dns(initial, 4, false, true);
+    submit(${literal({ ...dhcp, peerdns: true })}, 0); check_dns(initial, 4, true, true);
+    submit(${literal(dhcp)}, 0); check_dns(initial, 4, true, true);
+    submit(${literal(fixedPolicy)}, 400); check_dns(initial, 4, true, true);
+    submit(${literal(off)}, 0); check_dns(NULL, 0, true, true);
+    submit(${literal(dhcp)}, 0); check_dns(NULL, 0, true, true);
+    submit(${literal(off)}, 0); check_dns(NULL, 0, true, true);
     assert(delete_option(&context, wan, "dns", &error));
 }
 static void check_failover_response(const char *mode, const char *primary, bool first, bool second) {
@@ -533,7 +563,7 @@ static void check_failover_response(const char *mode, const char *primary, bool 
 static void check_main_metrics(const char *first, const char *second) {
     assert(!strcmp(get(net, "wan", "metric"), first) && !strcmp(get(net, "wan2", "metric"), second));
 }
-static void check_failover_policy(const char *mode, const char *primary, bool first, bool second, const char *members) {
+static void check_failover_policy(const char *mode, const char *primary, bool first, bool second, const char *members, bool peer) {
     struct uci_section *policy = lookup(engine, "r3g_both");
     struct uci_section *fixed_policy = lookup(engine, "r3g_primary");
     struct uci_option *list = uci_lookup_option(&context, policy, "use_member");
@@ -551,7 +581,7 @@ static void check_failover_policy(const char *mode, const char *primary, bool fi
     check_main_metrics(wan_primary ? "10" : "20", wan_primary ? "20" : "10");
     assert(!uci_lookup_option(&context, lookup(net, "wan"), "defaultroute"));
     assert(!uci_lookup_option(&context, lookup(net, "wan2"), "defaultroute"));
-    check_schema("0");
+    check_schema(peer ? "1" : "0");
     assert(w2_words(&context, fixed_policy, "use_member", words, sizeof(words)) && !strcmp(words, "r3g_m1"));
     assert(!strcmp(get(engine, "r3g_ike", "use_policy"), "r3g_primary"));
     assert(!strcmp(get(engine, "r3g_esp", "use_policy"), "r3g_primary"));
@@ -566,21 +596,21 @@ static void check_failover_schema(struct uci_section *wan) {
 
     set(wan, "metric", "73");
     ${routingCases.map(({ request, members }) => `submit(${literal(request)}, 0);
-    check_failover_policy("${request.mode}", "${request.primary}", ${request.failover_wan}, ${request.failover_wan2}, "${members}");`).join('\n    ')}
-    submit(wan1, 0); check_failover_policy("failover", "wan", true, true, both);
+    check_failover_policy("${request.mode}", "${request.primary}", ${request.failover_wan}, ${request.failover_wan2}, "${members}", true);`).join('\n    ')}
+    submit(wan1, 0); check_failover_policy("failover", "wan", true, true, both, true);
     submit(${literal({ ...dhcp, failover_wan: false })}, 0);
-    check_failover_policy("failover", "wan", false, true, "r3g_m1");
-    submit(wan2, 0); check_failover_policy("failover", "wan2", false, true, both);
+    check_failover_policy("failover", "wan", false, true, "r3g_m1", true);
+    submit(wan2, 0); check_failover_policy("failover", "wan2", false, true, both, true);
     submit(${literal({ ...dhcpWan2, failover_wan2: false })}, 0);
-    check_failover_policy("failover", "wan2", false, false, "r3g_m2");
+    check_failover_policy("failover", "wan2", false, false, "r3g_m2", true);
     submit(${literal({ ...dhcpWan2, failover_wan: true })}, 0);
-    check_failover_policy("failover", "wan2", true, false, "r3g_m2");
-    submit(wan1, 0); check_failover_policy("failover", "wan", true, false, both);
-    submit(wan2, 0); check_failover_policy("failover", "wan2", true, false, "r3g_m2");
+    check_failover_policy("failover", "wan2", true, false, "r3g_m2", true);
+    submit(wan1, 0); check_failover_policy("failover", "wan", true, false, both, true);
+    submit(wan2, 0); check_failover_policy("failover", "wan2", true, false, "r3g_m2", true);
     submit(${literal({ ...fixed, primary: 'wan2', failover_wan: false, failover_wan2: false })}, 0);
-    check_failover_policy("balance", "wan2", false, false, both);
-    submit(${literal(fixed)}, 0); check_failover_policy("balance", "wan", false, false, both);
-    submit(wan1, 0); check_failover_policy("failover", "wan", false, false, "r3g_m1");
+    check_failover_policy("balance", "wan2", false, false, both, false);
+    submit(${literal(fixed)}, 0); check_failover_policy("balance", "wan", false, false, both, false);
+    submit(wan1, 0); check_failover_policy("failover", "wan", false, false, "r3g_m1", false);
 
     /* Both saved flags must be scalar UCI strings, and their policy must match. */
     struct uci_section *globals = lookup(engine, "globals");
@@ -596,10 +626,10 @@ static void check_failover_schema(struct uci_section *wan) {
     assert(add_list(&context, policy, "use_member", "r3g_m2", &error)); reject_schema(wan1);
     struct uci_ptr extra = option_ptr(&context, policy, "use_member", "r3g_m2");
     assert(uci_del_list(&context, &extra) == UCI_OK);
-    check_failover_policy("failover", "wan", false, false, "r3g_m1");
+    check_failover_policy("failover", "wan", false, false, "r3g_m1", false);
 
     submit(${literal({ ...ppp, failover_wan: true, failover_wan2: true })}, 0);
-    check_failover_policy("failover", "wan2", true, true, both);
+    check_failover_policy("failover", "wan2", true, true, both, false);
     /* The fixed metric pair is only valid for WAN2 primary with the old schema. */
     set(wan, "metric", "10"); set(lookup(net, "wan2"), "metric", "20");
     reject_schema(wan2); check_main_metrics("10", "20");
@@ -609,7 +639,7 @@ static void check_failover_schema(struct uci_section *wan) {
     assert(!uci_lookup_option(&context, lookup(engine, "globals"), flags[0]));
     assert(!uci_lookup_option(&context, lookup(engine, "globals"), flags[1]));
     submit(${literal({ ...ppp, password: undefined })}, 0);
-    check_failover_policy("failover", "wan2", true, true, both);
+    check_failover_policy("failover", "wan2", true, true, both, false);
     assert(!strcmp(get(engine, "globals", "r3g_saved_metric"), "73"));
     assert(!strcmp(get(net, "wan2", "password"), "private-password"));
     submit(${literal(off)}, 0);
@@ -621,14 +651,14 @@ static void check_failover_schema(struct uci_section *wan) {
     submit(balance_wan2, 0);
     legacy_failover_schema(); check_failover_response("balance", "wan2", true, true);
     check_main_metrics("10", "20");
-    submit(balance_wan2, 0); check_failover_policy("balance", "wan2", true, true, both);
+    submit(balance_wan2, 0); check_failover_policy("balance", "wan2", true, true, both, false);
     submit(${literal(off)}, 0);
     assert(!strcmp(get(net, "wan", "metric"), "0") && !uci_lookup_section(&context, net, "wan2"));
     assert(delete_option(&context, wan, "metric", &error));
 
     /* A fresh enable defaults each omitted flag, and old profiles can detach without a save. */
     submit(${literal({ ...dhcpWan2, failover_wan: false })}, 0);
-    check_failover_policy("failover", "wan2", false, true, both);
+    check_failover_policy("failover", "wan2", false, true, both, true);
     submit(${literal({ ...dhcpWan2, failover_wan: true })}, 0);
     legacy_failover_schema();
     submit(${literal(off)}, 0);
@@ -695,7 +725,7 @@ int main(void) {
     check_probes("223.5.5.5 119.29.29.29");
     assert(!strcmp(get(engine, "globals", "enabled"), "1") && !strcmp(get(engine, "globals", "r3g_saved_metric"), "42"));
     assert(!strcmp(get(net, "wan", "metric"), "10") && !strcmp(get(net, "wan2", "metric"), "20"));
-    assert(!strcmp(get(net, "wan2", "ipv6"), "0") && !strcmp(get(net, "wan2", "peerdns"), "0"));
+    assert(!strcmp(get(net, "wan2", "ipv6"), "0") && !strcmp(get(net, "wan2", "peerdns"), "1"));
     assert(!strcmp(get(fw, "outside", "network"), "wan wan6 wan2") && !strcmp(get(pools, "wan2", "ignore"), "1"));
     assert(!strcmp(get(net, "v1", "ports"), "2 6t") && !strcmp(get(net, "r3g_wan2_vlan", "ports"), "3 6t"));
     assert(!strcmp(get(engine, "wan", "track_method"), "ping") && !strcmp(get(engine, "wan2", "family"), "ipv4"));
@@ -741,7 +771,7 @@ int main(void) {
     submit(${literal(ppp)}, 409); assert(!strcmp(error.code, "multiwan_policy_conflict"));
     assert(!strcmp(get(net, "wan2", "proto"), "dhcp")); set(s, "disabled", "1");
     submit(${literal(ppp)}, 0); submit(${literal({ ...ppp, password: undefined })}, 0);
-    assert(!strcmp(get(net, "wan2", "peerdns"), "0"));
+    assert(!strcmp(get(net, "wan2", "peerdns"), "1"));
     inspect(true, "lan1", "pppoe", "online", "offline"); assert(!strcmp(get(net, "wan2", "password"), "private-password"));
     assert(!strcmp(get(engine, "r3g_m1", "metric"), "2") && !strcmp(get(engine, "r3g_m2", "metric"), "1"));
     char members[64]; s = uci_lookup_section(&context, engine, "r3g_primary");

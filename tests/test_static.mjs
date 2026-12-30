@@ -532,10 +532,16 @@ test('routes and DHCP use separate Tomato-style subpages while retaining the exi
 });
 
 test('IPv6 route protocol and interface columns leave room for centered text', () => {
-  const declarations = /#routes-ipv6-panel \.route-status-table :is\(th,\s*td\):is\(:first-child,\s*:last-child\):not\(\[colspan\]\)\s*\{([^}]*)\}/.exec(css)?.[1];
-  assert(declarations, 'The IPv6 rule must cover the first and last header and data cells.');
-  assert.match(declarations, /\btext-align\s*:\s*center\b/);
-  assert.match(declarations, /\bmin-width\s*:\s*64px\b/);
+  const centered = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].some(([, selectors, body]) =>
+    selectors.split(',').map(value => value.trim()).includes('.data-table thead th') && /text-align\s*:\s*center/.test(body));
+  assert(centered, 'The shared record headers retain centered text.');
+  const declarations = [...css.matchAll(/#routes-ipv6-panel \.route-status-table\s*\{([^}]*)\}/g)].at(-1)?.[1];
+  assert(declarations, 'The IPv6 route table must have source-verifiable semantic width budgets.');
+  const width = Number(/min-width\s*:\s*(\d+)px/.exec(declarations)?.[1]);
+  for (const column of ['protocol', 'interface']) {
+    const share = Number(new RegExp(`--col-${column}\\s*:\\s*(\\d+)%`).exec(declarations)?.[1]);
+    assert(width * share / 100 >= 64, `${column} retains at least 64px after adding sequence numbers.`);
+  }
 });
 
 test('data tables have named, keyboard-focusable scroll regions, including the generated route table', () => {
@@ -568,7 +574,7 @@ test('traffic keeps 实时流量 in navigation and labels family tabs and addres
   for (const family of ['ipv4', 'ipv6']) {
     const header = h.$('header-' + family);
     h.trafficHeader({ querySelector: selector => selector === 'thead tr' ? header : null }, family);
-    assert.deepEqual(header.children.map(th => th.textContent), ['设备名称',
+    assert.deepEqual(header.children.map(th => th.textContent), ['序号', '设备名称',
       family === 'ipv4' ? 'IPv4 地址' : 'IPv6 地址', 'MAC 地址', '上行速率', '下行速率',
       'TCP/UDP 连接数', '今日流量', '在线时长']);
     assert(header.children.every(th => th.tagName === 'th' && th.scope === 'col'));
@@ -602,8 +608,9 @@ test('traffic keeps 实时流量 in navigation and labels family tabs and addres
     const table = htmlWithoutComments.match(new RegExp(`<table\\b(?=[^>]*data-traffic-table="${family}")[^>]*>[\\s\\S]*?<\\/table>`))?.[0];
     assert(table, `Missing ${family} traffic table.`);
     const headers = [...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]);
-    assert.equal(headers.length, 8, `${family} traffic table must retain eight actual columns.`);
-    assert.equal(headers[1], address,
+    assert.equal(headers.length, 9, `${family} traffic table retains eight observed fields plus its sequence.`);
+    assert.equal(headers[0], '序号');
+    assert.equal(headers[2], address,
       `${family} address header casing must remain exact.`);
     for (const id of [`traffic-${family}-table`, `traffic-${family}-body`]) {
       assert.equal(tags.filter(tag => tag.attrs.get('id') === id).length, 1,
@@ -620,23 +627,21 @@ test('traffic keeps 实时流量 in navigation and labels family tabs and addres
 test('IPv6 traffic address CSS is wider than IPv4 and remains readable in a scroller', () => {
   const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .map(match => ({ selector: match[1].trim(), declarations: match[2] }));
-  const base = rules.find(item => item.selector.includes('.traffic-family-table th:nth-child(2)') &&
-    item.selector.includes('.traffic-family-table td:nth-child(2)') &&
-    /(?:^|;)\s*width\s*:/.test(item.declarations));
-  const ipv6 = rules.find(item => item.selector.includes('[data-device-traffic-table="ipv6"] th:nth-child(2)') &&
-    item.selector.includes('[data-device-traffic-table="ipv6"] td:nth-child(2)') &&
-    /(?:^|;)\s*width\s*:/.test(item.declarations));
+  const base = rules.find(item => item.selector.split(',').map(value => value.trim()).includes('.traffic-family-table') && /--col-address\s*:/.test(item.declarations));
+  const ipv6 = rules.find(item => item.selector.includes('.device-traffic-table[data-device-traffic-table="ipv6"]') &&
+    /--col-address\s*:/.test(item.declarations));
   assert(base && ipv6, 'Missing separate base IPv4 and IPv6 address-column width rules.');
-  const ipv4Width = /(?:^|;)\s*width\s*:\s*([\d.]+)(px|%)/.exec(base.declarations);
-  const ipv6Width = /(?:^|;)\s*width\s*:\s*([\d.]+)(px|%)/.exec(ipv6.declarations);
+  const ipv4Width = /(?:^|;)\s*--col-address\s*:\s*([\d.]+)(px|%)/.exec(base.declarations);
+  const ipv6Width = /(?:^|;)\s*--col-address\s*:\s*([\d.]+)(px|%)/.exec(ipv6.declarations);
   assert(ipv4Width && ipv6Width);
   assert.equal(ipv6Width[2], ipv4Width[2]);
   assert(Number(ipv6Width[1]) > Number(ipv4Width[1]),
     `IPv6 address column ${ipv6Width[1]}${ipv6Width[2]} must exceed IPv4 ${ipv4Width[1]}${ipv4Width[2]}.`);
   assert.match(css, /\.table-scroll\s*\{[^}]*overflow-x\s*:\s*auto/i);
-  assert.match(ipv6.declarations, /white-space\s*:\s*nowrap/);
-  assert.doesNotMatch(ipv6.declarations, /overflow-wrap\s*:\s*anywhere|word-break\s*:\s*break-all/);
-  const table = rules.find(item => item.selector.endsWith('[data-device-traffic-table="ipv6"]'));
+  const addressStyle = rules.find(item => item.selector.includes('.data-table :is(.col-address,') && /white-space\s*:\s*nowrap/.test(item.declarations));
+  assert(addressStyle, 'Semantic address cells remain unbroken independently of their column positions.');
+  assert.doesNotMatch(addressStyle.declarations, /overflow-wrap\s*:\s*anywhere|word-break\s*:\s*break-all/);
+  const table = ipv6;
   const minWidth = /min-width\s*:\s*([\d.]+)px/.exec(table?.declarations || '');
   assert(minWidth, 'The IPv6 table needs a minimum width inside the horizontal scroller.');
   const addressWidth = Number(ipv6Width[1]) * (ipv6Width[2] === '%' ? Number(minWidth[1]) / 100 : 1);
@@ -654,7 +659,7 @@ test('ARP add/edit editor is hidden until explicit row or add triggers', () => {
   assert(bodies.some(body => /id="arp-bindings-body"/.test(body) && !/id="arp-entry-editor"/.test(body)));
   const editorBody = bodies.find(body => /<tbody\b[^>]*>\s*<tr\b[^>]*id="arp-entry-editor"/.test(body));
   assert(editorBody, 'The inline editor is a direct child of its own table body.');
-  assert.equal([...editorBody.matchAll(/<td\b/g)].length, 6);
+  assert.equal([...editorBody.matchAll(/<td\b/g)].length, 7);
   const add = tags.find(tag => tag.attrs.get('id') === 'arp-add-binding');
   assert(add && add.name === 'button' && add.attrs.get('type') === 'button' &&
     add.attrs.get('data-arp-action') === 'add', 'ARP add is an explicit non-submit trigger.');
@@ -678,22 +683,23 @@ test('DNS list panels use subscription table bodies and keep manual domain texta
   }
 });
 
-test('ARP has six real columns and configuration enable/disable lives with edit/delete actions', () => {
+test('ARP has seven numbered columns and configuration enable/disable lives with edit/delete actions', () => {
   const table = htmlWithoutComments.match(/<table\b(?=[^>]*id="arp-bindings-table")[^>]*>[\s\S]*?<\/table>/)?.[0];
   assert(table, 'Missing the ARP binding table.');
   assert.deepEqual([...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
-    ['设备名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作'],
-    'ARP configuration state must be an action toggle, not a standalone seventh status column.');
+    ['序号', '名称', 'IPv4 地址', 'MAC 地址', '接口', '绑定类型', '操作'],
+    'ARP gains a sequence column, never a standalone configuration status column.');
   const body = tags.find(tag => tag.attrs.get('id') === 'arp-bindings-body');
-  assert.equal(body?.attrs.get('data-empty-colspan'), '6');
+  assert.equal(body?.attrs.get('data-empty-colspan'), '7');
   const colspans = [...table.matchAll(/\bcolspan="(\d+)"/g)].map(match => Number(match[1]));
-  assert(colspans.length > 0 && colspans.every(value => value === 6));
+  assert(colspans.length > 0 && colspans.every(value => value === 7));
   const render = functionSource('renderArp');
   const remove = functionSource('removeArpRow');
   for (const [name, source] of [['renderArp', render], ['removeArpRow', remove]]) {
-    assert.match(source, /emptyRow\([^,]+,\s*6,/, `${name} must span the six actual ARP columns.`);
-    assert.doesNotMatch(source, /emptyRow\([^,]+,\s*7,/);
+    assert.match(source, /emptyRow\([^,]+,\s*6,/, `${name} supplies its six descriptive/action cells before sequence decoration.`);
   }
+  assert.match(functionSource('emptyRow'), /syncRecordTable\(body\)/,
+    'The shared empty-row helper must expand the final colspan to all seven numbered columns.');
   const update = functionSource('updateArpRow');
   assert.match(update, /makeStatusToggle\(entry\.enabled/);
   assert.match(update, /actionGroup\.append\([^)]*(?:toggle|status)[^)]*\)/);
@@ -732,48 +738,48 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
 
   const leaseTable = staticTable('leases-body', 'Missing DHCP static-lease table.');
   assertOperationHeaders('DHCP static leases', headersOf(leaseTable),
-    ['设备名称', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
-  assert.match(leaseTable, /colspan="7"/i);
+    ['序号', '名称', '主机名', 'MAC 地址', 'IPv4 地址', '子网掩码', '首选 DNS', '备选 DNS', '操作']);
+  assert.match(leaseTable, /colspan="9"/i);
   assertRowToggle('DHCP static leases', functionSource('appendLease'), 'enabled');
-  assert.match(functionSource('updateEmptyLeases'), /colSpan\s*=\s*7/);
+  assert.match(functionSource('updateEmptyLeases'), /colSpan\s*=\s*9/);
 
   for (const family of ['ipv4', 'ipv6']) {
     const table = staticTable(`blacklist-${family}-body`, `Missing DHCP ${family} blacklist table.`);
     assertOperationHeaders(`DHCP ${family} blacklist`, headersOf(table),
-      ['设备名称', 'MAC 地址', '时间分组', '操作']);
-    assert.match(table, /colspan="4"/i);
+      ['序号', '名称', 'MAC 地址', '时间分组', '操作']);
+    assert.match(table, /colspan="5"/i);
   }
   assertRowToggle('DHCP v4/v6 blacklists', functionSource('appendBlacklistRow'), 'enabled');
-  assert.match(functionSource('updateEmptyBlacklist'), /colSpan\s*=\s*4/);
+  assert.match(functionSource('updateEmptyBlacklist'), /colSpan\s*=\s*5/);
 
   for (const [id, columns] of [
-    ['connection-limits-body', ['名称', '源地址', '分组', 'TCP上限', 'UDP上限', '出口', '生效时间', '操作']],
-    ['mac-access-body', ['名称', '终端名称', 'MAC 地址', '出口', '生效时间', '操作']],
-    ['nat-policy-rules-body', ['名称', '动作', '进接口', '出接口', '源 IP', '目的 IP', '转换地址', '时间分组', '操作']],
-    ['upnp-policy-body', ['名称', 'IP 列表', 'IP 分组', '线路', '时间分组', '备注', '操作']]
+    ['connection-limits-body', ['序号', '名称', '源地址', '分组', 'TCP上限', 'UDP上限', '出口', '生效时间', '操作']],
+    ['mac-access-body', ['序号', '名称', '终端名称', 'MAC 地址', 'MAC 分组', '出口', '生效时间', '操作']],
+    ['nat-policy-rules-body', ['序号', '名称', '动作', '进接口', '出接口', '源 IP', '目的 IP', '转换地址', '时间分组', '操作']],
+    ['upnp-policy-body', ['序号', '名称', 'IP 列表', 'IP 分组', '线路', '时间分组', '备注', '操作']]
   ]) {
     const table = staticTable(id, `Missing table with ${id}.`);
     assertOperationHeaders(id, headersOf(table), columns);
     assert.match(table, new RegExp(`colspan="${columns.length}"`));
   }
   assertRowToggle('Scheduled security rules', functionSource('renderSecurityRows'), 'toggle');
-  assert.match(functionSource('renderSecurityRows'), /emptyRow\(body, key === 'connection-limits' \? 8 : 6,/);
+  assert.match(functionSource('renderSecurityRows'), /emptyRow\(body, key === 'connection-limits' \? 8 : 7,/);
 
   const routeRender = functionSource('renderStaticRoutes');
   const routeHeader = /\[([^\]]+)\]\.forEach\(label/.exec(routeRender)?.[1];
   assert(routeHeader, 'Static-route header must be explicitly generated from its real column list.');
   const routeHeaders = [...routeHeader.matchAll(/'([^']*)'/g)].map(match => match[1]);
   assertOperationHeaders('Static routes', routeHeaders,
-    ['地址族', '目标地址', '子网掩码 / 前缀长度', '网关', '优先级', '接口', '操作']);
+    ['序号', '名称', '地址族', '目标地址', '子网掩码 / 前缀长度', '网关', '优先级', '接口', '操作']);
   assertRowToggle('Static routes', functionSource('appendRoute'), 'active');
-  assert.match(functionSource('updateEmptyRoutes'), /colSpan\s*=\s*7/);
+  assert.match(functionSource('updateEmptyRoutes'), /colSpan\s*=\s*9/);
 
   const natTable = htmlWithoutComments.match(
     /<table\b(?=[^>]*class="[^"]*\bnat-rule-table\b[^"]*")[^>]*>[\s\S]*?<\/table>/)?.[0];
   assert(natTable, 'Missing NAT port-mapping table.');
   assertOperationHeaders('NAT port mappings', headersOf(natTable),
-    ['名称', '协议', 'WAN 端口', 'LAN IPv4 地址', 'LAN 端口', '回环', '操作']);
-  assert.match(natTable, /colspan="7"/i);
+    ['序号', '名称', '协议', 'WAN 端口', 'LAN IPv4 地址', 'LAN 端口', '回环', '操作']);
+  assert.match(natTable, /colspan="8"/i);
   assertRowToggle('NAT port mappings', functionSource('appendNatRule'), 'status');
 
   const ddnsTable = htmlWithoutComments.match(
@@ -822,12 +828,15 @@ test('connection limits has IPv4, IPv6 and MAC tabs sharing one rule form', () =
 
   const bind = functionSource('bindSecurityRules');
   assert.match(bind, /addEventListener\('click', \(\) => activate\(button\)\)/);
-  assert.match(bind, /addEventListener\('keydown',[\s\S]*?Home:[\s\S]*?End:[\s\S]*?ArrowLeft:[\s\S]*?ArrowRight:[\s\S]*?activate\(tabs\[next\]\);\s*tabs\[next\]\.focus\(\)/);
+  assert.match(bind, /addEventListener\('keydown',[\s\S]*?Home:[\s\S]*?End:[\s\S]*?ArrowLeft:[\s\S]*?ArrowRight:[\s\S]*?if \(activate\(tabs\[next\]\)\) tabs\[next\]\.focus\(\)/);
+  assert.match(functionSource('setConnectionLimitTab'), /if \(state\.security\.editor\) \{[\s\S]*?return false;/,
+    'An unfinished inline editor must not silently lose its family or focus.');
   const render = functionSource('renderSecurityRows');
   assert.match(render, /setAttribute\('aria-labelledby', 'limit-tab-' \+ tab\)/);
   assert.match(render, /if \(limits && rule\.source_type !== tab\) return;/);
-  assert.match(functionSource('openSecurityEditor'), /type: rule\?\.source_type \|\| state\.security\.tab/);
-  assert.match(functionSource('updateSecuritySource'), /state\.security\.groups\[type\][\s\S]*?addCreateGroupChoice\(select, limitGroupKeys\[type\]\)/);
+  assert.match(functionSource('openSecurityEditor'), /type: key === 'connection-limits' \? rule\?\.source_type \|\| state\.security\.tab : 'mac'/);
+  assert.match(functionSource('updateSecuritySource'), /addCreateGroupChoice\(select, limitGroupKeys\[type\]\)/);
+  assert.match(functionSource('openSecurityEditor'), /addCreateGroupChoice\(select, 'time-groups'\)/);
   assert.match(functionSource('collectSecurityRules'), /const \{ rules, limitInputs \} = state\.security;[\s\S]*?rules\.map\([\s\S]*?return \{ rules: clone\(draft\) \};/,
     'A single save must collect the rules from all three families.');
 });
@@ -870,8 +879,10 @@ test('connection limits requests and validates IPv6 groups with the other source
   responses['ipv6.groups'] = { groups: [{ name: 'IPv6 clients', addresses: ['192.0.2.1'] }] };
   await assert.rejects(readSecurityGroups('connection-limits', [rule], signal), { code: 'INVALID_RESPONSE' });
   calls.length = 0;
-  await readSecurityGroups('mac-access', [{ schedule }], signal);
-  assert.deepEqual(calls, ['time.groups']);
+  await readSecurityGroups('mac-access', [{ schedule, group: 'MAC clients' }], signal);
+  assert.deepEqual(calls, ['time.groups', 'mac.groups']);
+  for (const group of ['Missing', 'IPv4 clients'])
+    await assert.rejects(readSecurityGroups('mac-access', [{ schedule, group }], signal), { code: 'INVALID_RESPONSE' });
 });
 
 test('time groups and UPnP expose all weekdays, bounded restart controls and separate mapping status', () => {
@@ -907,8 +918,8 @@ test('time groups and UPnP expose all weekdays, bounded restart controls and sep
   const status = htmlWithoutComments.match(/<article\b[^>]*id="nat-upnp-panel"[\s\S]*?<\/article>/)?.[0];
   assert(status);
   assert.deepEqual([...status.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
-    ['协议', '外部端口', '内部 IPv4 地址', '内部端口', '创建时间', '应用描述', '线路', '操作']);
-  assert.match(status, /colspan="8"/);
+    ['序号', '协议', '外部端口', '内部 IPv4 地址', '内部端口', '创建时间', '应用描述', '线路', '操作']);
+  assert.match(status, /colspan="9"/);
   assert.doesNotMatch(status, /<form\b|type="submit"/);
 });
 
@@ -1061,11 +1072,11 @@ test('DHCP static leases expose optional netmask inheritance without dropping DN
   assert.match(row, /makeInput\('',\s*'text',\s*(?:typeof lease\.netmask === 'string' \?\s*)?lease\.netmask/);
   assert.match(row, /静态租约子网掩码/);
   assert.match(row, /留空继承 DHCP/);
-  assert.match(row, /controls:\s*\[name,\s*mac,\s*ip,\s*netmask,\s*dnsPrimary,\s*dnsAlternate\],\s*validate:\s*collectDhcpStatic/);
+  assert.match(row, /controls:\s*\[displayName,\s*name,\s*mac,\s*ip,\s*netmask,\s*dnsPrimary,\s*dnsAlternate\],\s*validate:\s*collectDhcpStatic/);
   assert.match(functionSource('openConfigRowEditor'), /\[\.\.\.controls,\s*actions\]\.forEach/);
   const collect = functionSource('collectDhcpStatic');
   assert.match(collect, /const leaseMask\s*=\s*row\.netmask\.value\.trim\(\)/);
-  assert.match(collect, /return \{ id: row\.id, name, mac, ip, netmask:\s*leaseMask/);
+  assert.match(collect, /return \{ id: row\.id, display_name, name, mac, ip, netmask:\s*leaseMask/);
   assert.match(collect, /row\.dnsPrimary|row\.dnsAlternate/,
     'Adding netmask must preserve the existing per-lease DNS override fields.');
 });
@@ -1140,7 +1151,7 @@ test('WOL table never displays an IP address and keeps only name/MAC/interface/s
   const table = view.match(/<table\b(?=[^>]*id="wol-devices-table")[^>]*>[\s\S]*?<\/table>/)?.[0];
   assert(table, 'Missing WOL static-device table.');
   assert.deepEqual([...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
-    ['设备名称', 'MAC 地址', '接口', '在线状态', '操作']);
+    ['序号', '设备名称', 'MAC 地址', '接口', '在线状态', '操作']);
   assert.doesNotMatch(view, /IP地址|IPv4|ipv4|data-wol-field="ip"/i,
     'WOL must not expose or render a static-target IP column.');
   const render = functionSource('renderWol');
@@ -1422,6 +1433,10 @@ function editorHarness(names, overrides = {}) {
       const row = element('tr'), cell = element('td', 'table-empty', label); cell.colSpan = columns;
       row.append(cell); root.append(row);
     },
+    // This extracted-renderer fixture tests scroll-region markup; complete
+    // sequence numbering is exercised against the real closure in behavior tests.
+    syncRecordTable: () => {},
+    RECORD_COLUMN_KEYS: vm.runInNewContext('(' + expressionSource('RECORD_COLUMN_KEYS') + ')', {}, { timeout: 1000 }),
     toggleDdnsStatus: () => assert.fail('Renderer test must not submit a DDNS status write.'),
     confirmDynamicDelete: () => assert.fail('Renderer test must not delete a DDNS row.'),
     DDNS_PROVIDERS: vm.runInNewContext(expressionSource('DDNS_PROVIDERS'), {}, { timeout: 1000 })
@@ -1592,7 +1607,8 @@ function transportHarness({ demo = false, secure = true, online = true, fetchImp
   }
   const state = { session: { authenticated: true, csrf: 'test-csrf-not-a-secret' }, controllers: new Set() };
   const context = {
-    DEMO: demo, API: '/cgi-bin/r3g-api', MAX_BODY: 16384, state, ApiError, AbortController, queueMicrotask,
+    DEMO: demo, API: '/cgi-bin/r3g-api', MAX_BODY: 16384, MAX_DNS_BODY: 65536, MAX_CONNECTION_LIMITS_BODY: 65536,
+    state, ApiError, AbortController, queueMicrotask,
     secureTransport: () => secure, online: () => online,
     bytesOf: value => new TextEncoder().encode(value).length,
     str: value => value === undefined || value === null ? '' : String(value),
@@ -1658,6 +1674,29 @@ test('isolated API transport rejects malformed/auth reads and cancels transient 
   assert.equal(data.demo, true);
   assert.equal(demo.demoCalls.length, 1);
   assert.equal(demo.calls.length, 0, 'Explicit demo must never contact the device');
+});
+
+test('isolated transport uses exact UTF-8 byte ceilings: DNS and connection limits 64 KiB, ordinary writes 16 KiB', async () => {
+  for (const [name, expected] of [['MAX_BODY', 16384], ['MAX_DNS_BODY', 65536], ['MAX_CONNECTION_LIMITS_BODY', 65536]])
+    assert.equal(vm.runInNewContext(expressionSource(name)), expected, name);
+  const bodyAt = size => {
+    const fixed = new TextEncoder().encode(JSON.stringify({ padding: '' })).length;
+    const length = size - fixed;
+    const body = { padding: '界'.repeat(Math.floor(length / 3)) + 'x'.repeat(length % 3) };
+    assert.equal(new TextEncoder().encode(JSON.stringify(body)).length, size);
+    return body;
+  };
+  for (const action of ['dns', 'connection.limits', 'dns.refresh', 'multiwan', 'firewall', 'vpn.accounts']) {
+    const maximum = ['dns', 'connection.limits'].includes(action) ? 65536 : 16384;
+    const h = transportHarness();
+    await h.api(action, { method: 'POST', body: bodyAt(maximum) });
+    assert.equal(h.calls.length, 1, action + ' accepts exactly its byte ceiling.');
+    const [, options] = h.calls[0];
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.headers['X-CSRF-Token'], 'test-csrf-not-a-secret');
+    await assert.rejects(h.api(action, { method: 'POST', body: bodyAt(maximum + 1) }), { code: 'BODY_TOO_LARGE' });
+    assert.equal(h.calls.length, 1, action + ' rejects one excess byte before transport, without replay.');
+  }
 });
 
 test('isolated bootstrap leaves the real app unavailable after session discovery fails', async () => {

@@ -26,6 +26,14 @@ const document = (...rules) => JSON.stringify(JSON.stringify({ rules }));
 const unrecognized = [null, '', 'WAN', 'wan6', 'lan', 'wwan', 'wan2 ', 'wan2; drop', false, 1, [], {}];
 const v4 = Array.from({ length: 17 }, (_, i) => `192.168.1.${i + 1}`);
 const mac = Array.from({ length: 17 }, (_, i) => `02:aa:bb:00:00:${(i + 1).toString(16).padStart(2, '0')}`);
+const quotaTime = 't'.repeat(48);
+const quotaRules = ['ipv4', 'ipv6', 'mac'].flatMap(source_type => Array.from({ length: 20 }, (_, i) => ({
+  ...row, name: `${source_type}-${i}-` + 'n'.repeat(40), source_type, enabled: false, outlet: 'wan2',
+  group: '', tcp_limit: 4096, udp_limit: 4096,
+  addresses: [source_type === 'ipv4' ? '192.168.100.101-192.168.100.200' : source_type === 'ipv6'
+    ? '2001:DB8:1111:2222:3333:4444:5555:1000-2001:DB8:1111:2222:3333:4444:5555:FFFF' : mac[0]],
+  schedule: { mode: 'group', name: quotaTime },
+})));
 
 test('connection-limit saves preserve outlet and unchanged legacy selectors without WAN2', t => {
   const win = process.platform === 'win32';
@@ -60,7 +68,7 @@ ${extract('config.c', 'fail invalid object_keys string_value string_field bool_f
 ${extract('time_groups.inc', 'time_group_minutes time_group_days')}
 
 static struct api_error err;
-static char saved[R3G_MAX_BODY + 1], staged[R3G_MAX_BODY + 1];
+static char saved[R3G_MAX_CONNECTION_LIMIT_BODY + 1], staged[R3G_MAX_CONNECTION_LIMIT_BODY + 1];
 static unsigned checks, commits, reloads;
 static bool reject_check;
 static json_object *groups;
@@ -98,7 +106,7 @@ bool read_text(const char *file, char *text, size_t size) {
     return true;
 }
 bool write_atomic(const char *file, const char *text, size_t size, unsigned mode) {
-    assert(size == strlen(text) && size <= R3G_MAX_BODY && mode == 0600);
+    assert(size == strlen(text) && size <= R3G_MAX_CONNECTION_LIMIT_BODY && mode == 0600);
     if (!strcmp(file, CL_CANDIDATE)) {
         assert(!*staged && checks == 0); strcpy(staged, text);
     } else {
@@ -133,10 +141,10 @@ static void outlet(json_object *doc, unsigned i, const char *expected) {
     assert(has_key(rule, "outlet") && !strcmp(jstr(rule, "outlet"), expected));
 }
 static void submit(const char *data, int status, const char *code) {
-    char before[R3G_MAX_BODY + 1];
+    char before[R3G_MAX_CONNECTION_LIMIT_BODY + 1];
     strcpy(before, saved);
     checks = commits = reloads = 0; memset(&err, 0, sizeof(err));
-    json_object *body = parse_json_request(data, strlen(data));
+    json_object *body = parse_json_request_limit(data, strlen(data), R3G_MAX_CONNECTION_LIMIT_BODY);
     assert(body);
     json_object *out = set_connection_limits(body, &err);
     if (err.status != status || strcmp(err.code, code))
@@ -153,7 +161,8 @@ static void roundtrip_legacy_selectors(void) {
         ${[...Array(15)].flatMap((_, i) => {
           const n = i + 2;
           return [[undefined, v4.slice(0, n)], ['mac', mac.slice(0, n)]].map(([source_type, addresses]) => {
-            const legacyRule = { ...row, source_type, addresses, tcp_limit: undefined, udp_limit: undefined, protocol: 'any', limit: 15 };
+            const legacyRule = { ...row, source_type, addresses, tcp_limit: undefined, udp_limit: undefined, protocol: 'any', limit: 15,
+              schedule: { mode: 'weekly', days: ['1'], start: '08:00', end: '24:00' } };
             const updated = { ...row, source_type, addresses, enabled: false, tcp_limit: 0, udp_limit: 8, outlet: 'wan2',
               schedule: { mode: 'weekly', days: ['1'], start: '08:00', end: '24:00' } };
             return `{${document(legacyRule)}, ${document(updated)}, ${n}}`;
@@ -200,6 +209,25 @@ int main(void) {
     out = get_connection_limits(&err);
     assert(json_object_array_length(jget(out, "rules")) == 3);
     outlet(out, 0, "all"); outlet(out, 1, "wan"); outlet(out, 2, "wan2"); json_object_put(out);
+    /* Disabled rules count toward each 20-rule page and the 60-rule document. */
+    groups = json_tokener_parse(${JSON.stringify(JSON.stringify({ groups: [
+      { name: quotaTime, days: ['1'], start: '08:00', end: '24:00' }
+    ] }))});
+    assert(groups);
+    const char *sixty = ${document(...quotaRules)};
+    assert(strlen(sixty) > R3G_MAX_BODY && strlen(sixty) < R3G_MAX_CONNECTION_LIMIT_BODY);
+    assert(!parse_json_request(sixty, strlen(sixty)));
+    submit(sixty, 0, "");
+    assert(strlen(saved) > R3G_MAX_BODY);
+    out = get_connection_limits(&err);
+    assert(out && json_object_array_length(jget(out, "rules")) == 60);
+    for (size_t i = 0; i < 60; i++) outlet(out, (unsigned)i, "wan2");
+    json_object_put(out);
+    ${['ipv4', 'ipv6', 'mac'].map(source_type => `submit(${document(...quotaRules.filter(rule => rule.source_type === source_type), {
+      ...quotaRules.find(rule => rule.source_type === source_type), name: 'overflow'
+    })}, 400, "invalid_config");`).join('\n    ')}
+    submit(${document(...quotaRules, { ...row, name: 'overflow', enabled: false })}, 400, "invalid_config");
+    json_object_put(groups); groups = NULL;
     ${unrecognized.map(outlet => `submit(${document({ ...row, outlet, enabled: false, tcp_limit: 0, udp_limit: 0 })}, 400, "invalid_config");`).join('\n    ')}
     const char *contains_nul = ${document({ ...row, outlet: 'wan\0' })};
     assert(!parse_json_request(contains_nul, strlen(contains_nul)));
@@ -215,6 +243,16 @@ int main(void) {
     assert(!get_connection_limits(&err) && !strcmp(err.code, "connection_limits_invalid_file"));
 
     roundtrip_legacy_selectors();
+    /* Weekly/date schedules are readable and keepable, not newly editable. */
+    ${[
+      { mode: 'weekly', days: ['1'], start: '08:00', end: '24:00' },
+      { mode: 'period', start: '2028-02-29T01:00', end: '2028-03-01T12:00' }
+    ].map(schedule => `
+    *saved = 0;
+    submit(${document({ ...row, schedule })}, 400, "invalid_config");
+    strcpy(saved, ${document({ ...row, schedule })});
+    submit(${document({ ...row, schedule, enabled: false, outlet: 'wan2' })}, 0, "");
+    submit(${document({ ...row, schedule: { ...schedule, end: schedule.mode === 'weekly' ? '23:00' : '2028-03-02T12:00' }, enabled: false })}, 400, "invalid_config");`).join('\n    ')}
     const char *mac_two = ${document({ ...row, source_type: 'mac', addresses: mac.slice(0, 2), outlet: 'wan2' })};
     *saved = 0;
     submit(mac_two, 400, "invalid_config");
@@ -269,9 +307,16 @@ int main(void) {
     assert(cl_keep_refs("ipv4", jget(groups, "groups"), &reload, &err) && !err.status && reload);
     json_object_put(changed);
     submit(${document({ ...row, addresses: [], group: 'local' })}, 0, "");
-    submit(${document({ ...row, outlet: 'wan2', enabled: false, group: 'local' })}, 0, "");
+    submit(${document({ ...row, addresses: [], outlet: 'wan2', enabled: false, group: 'local' })}, 0, "");
     reload = false;
     assert(!cl_keep_refs("ipv4", empty, &reload, &err) && !strcmp(err.code, "ip_group_in_use") && !reload);
+    /* A direct source plus a group is also a legacy selector, never a new one. */
+    *saved = 0;
+    submit(${document({ ...row, group: 'local' })}, 400, "invalid_config");
+    strcpy(saved, ${document({ ...row, group: 'local' })});
+    submit(${document({ ...row, group: 'local', enabled: false, outlet: 'wan2', tcp_limit: 20 })}, 0, "");
+    submit(${document({ ...row, group: 'alt', enabled: false })}, 400, "invalid_config");
+    submit(${document({ ...row, group: 'local', addresses: ['192.168.1.5'], enabled: false })}, 400, "invalid_config");
     json_object_put(empty); json_object_put(groups);
     return 0;
 }`;

@@ -253,7 +253,7 @@ test('wol.c validates a strict unicast MAC and keeps the destination on LAN broa
     'WOL must not turn a caller-supplied arbitrary address into a WAN send target.');
 });
 
-test('wol GET derives a bounded DHCP static-host list and presents five explicit table columns', () => {
+test('wol GET derives a bounded DHCP static-host list and presents six explicit numbered table columns', () => {
   assert(wol, 'Missing package/r3g-ui/src/wol.c.');
   const executable = cCodeOnly(wol);
   const get = cFunction(wol, 'wol_get');
@@ -280,14 +280,18 @@ test('wol GET derives a bounded DHCP static-host list and presents five explicit
   assert.match(html, /id=["']wol-devices-body["'][^>]*data-wol-static-targets/);
   const table = html.match(/<table\b[^>]*\bid=["']wol-devices-table["'][\s\S]*?<\/table>/i)?.[0] || '';
   assert.deepEqual([...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
-    ['设备名称', 'MAC 地址', '接口', '在线状态', '操作'],
-    'WOL static DHCP table must keep the current five-column order without an IP column.');
-  assert.match(table, /<tbody\b[^>]*\bid=["']wol-devices-body["'][^>]*\bdata-empty-colspan=["']5["']/);
-  assert.match(table, /<td\b[^>]*\bcolspan=["']5["']/,
-    'The WOL empty state must span all five columns.');
+    ['序号', '设备名称', 'MAC 地址', '接口', '在线状态', '操作'],
+    'WOL adds a sequence before the existing name/MAC/interface/online/action columns, not an IP column.');
+  assert.match(table, /<tbody\b[^>]*\bid=["']wol-devices-body["'][^>]*\bdata-empty-colspan=["']6["']/);
+  assert.match(table, /<td\b[^>]*\bcolspan=["']6["']/,
+    'The WOL empty state must span all six columns.');
+  assert.doesNotMatch(table, /<(?:input|select|textarea)\b/i,
+    'The observed device name is read-only; WOL does not edit DHCP names.');
   const rowTemplate = html.match(/<template\b[^>]*\bid=["']wol-static-device-row-template["'][\s\S]*?<\/template>/i)?.[0] || '';
-  assert.equal((rowTemplate.match(/<td\b/g) || []).length, 5,
-    'The stable WOL row template must contain five cells.');
+  assert.equal((rowTemplate.match(/<td\b/g) || []).length, 6,
+    'The stable WOL row template must contain sequence plus five data/action cells.');
+  assert.match(rowTemplate, /<tr\b[^>]*>\s*<td\b[^>]*\bdata-wol-field=["']sequence["']/,
+    'The template sequence must be its first cell.');
   assert.doesNotMatch(rowTemplate, /data-wol-field=["']ip["']/,
     'The WOL table no longer presents an IP-address cell.');
   assert.match(rowTemplate, /<td\b[^>]*\bdata-wol-field=["']online(?:-status)?["']/,
@@ -344,12 +348,17 @@ test('WOL frontend renders null online as unknown and row wake calls only the re
   assert.match(send,
     /api\(\s*['"]wol['"]\s*,\s*\{\s*method:\s*['"]POST['"]\s*,\s*body:\s*\{\s*mac\s*\}\s*\}\s*\)/,
     'The real WOL POST must send only the selected MAC.');
-  assert.match(app,
-    /function\s+wolHeader[\s\S]*?\[['"]设备名称['"],\s*['"]MAC 地址['"],\s*['"]接口['"],\s*['"]在线状态['"],\s*['"]操作['"]\]/,
-    'Dynamic WOL rendering must preserve the current five column labels.');
+  const header = app.match(/function\s+wolHeader\(body\)[\s\S]*?\n  \}/)?.[0] || '';
+  assert.match(header,
+    /\[['"]序号['"],\s*['"]设备名称['"],\s*['"]MAC 地址['"],\s*['"]接口['"],\s*['"]在线状态['"],\s*['"]操作['"]\]/,
+    'Dynamic WOL rendering must preserve the same six numbered column labels.');
+  assert.match(header, /RECORD_COLUMN_KEYS\[label\]/,
+    'Dynamic WOL headers must retain semantic percentage-column classes.');
+  assert.match(render, /syncRecordTable\(body\)/,
+    'WOL rendered rows and empty states must pass through the shared sequence/column decorator.');
   assert.match(render,
     /tr\.append\(deviceNameCell\(wolDeviceName\(row\)\),\s*cell\(mac\s*\|\|\s*['"]—['"],\s*['"]mono['"]\),\s*cell\(wolDeviceInterface\(row\),\s*['"]mono['"]\),\s*cell\(wolOnlineLabel\(row\)\),\s*action\)/,
-    'Dynamic WOL rows must match the five-column name/MAC/interface/online/action layout.');
+    'The row builder must preserve its five data/action cells before the shared pass inserts sequence.');
   assert.doesNotMatch(render, /wolDeviceIp\(row\)/,
     'Dynamic WOL rows must not render the removed IP-address column.');
   assert.match(render, /element\(['"]button['"],\s*['"]button button-small['"],\s*['"]立即唤醒['"]\)/,
