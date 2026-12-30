@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# One named procd instance per selected protocol. The init command and ubus
+# payload contain only fixed paths and role names; credentials stay in files.
+START=96
+STOP=10
+USE_PROCD=1
+
+vpn_profiles() {
+	local proto role file helper enabled active= ipsec_active=
+	for proto in frp pptp l2tp ikev2 wireguard ipsec; do
+		active=
+		helper=/usr/libexec/r3g-vpn/$proto
+		for role in server client; do
+			file=/etc/r3g-ui/vpn-$proto-$role.json
+			[ ! -L "$file" ] || return 1
+			[ -e "$file" ] || continue
+			[ -f "$file" ] && [ "$(stat -c '%u:%a:%h' "$file")" = 0:600:1 ] || return 1
+			enabled=$(jsonfilter -i "$file" -e '@.enabled' 2>/dev/null) || return 1
+			case "$enabled" in false) continue ;; true) ;; *) return 1 ;; esac
+			[ -z "$active" ] && [ -x "$helper" ] || return 1
+			active=$role
+			case "$proto" in
+				ikev2|ipsec) [ -z "$ipsec_active" ] || return 1; ipsec_active=1 ;;
+			esac
+			[ -r /usr/share/firewall4/templates/r3g-vpn.uc ] && /etc/init.d/firewall enabled || return 1
+			procd_open_instance "$proto-$role"
+			procd_set_param command "$helper" "$role" run "$file"
+			procd_set_param file "$file"
+			procd_set_param term_timeout 8
+			# An authentication failure must not start a respawn loop.
+			procd_close_instance
+		done
+	done
+	return 0
+}
+
+start_service() {
+	# rc.common closes the service even if start_service returns an error.
+	# Discard a partial declaration on boot when a profile is inconsistent.
+	vpn_profiles || procd_open_service r3g-vpn /etc/init.d/r3g-vpn
+}
+
+reload_service() {
+	local old payload
+	case "$1" in ''|frp|pptp|l2tp|ikev2|wireguard|ipsec) ;; *) return 1 ;; esac
+	procd_open_service r3g-vpn /etc/init.d/r3g-vpn
+	vpn_profiles || return 1
+	# Use the pinned procd.sh namespace, but send the set operation directly:
+	# its usual wrapper returns the status of json_cleanup even on ubus failure.
+	json_set_namespace procd old
+	json_close_object
+	payload=$(json_dump) || return 1
+	json_cleanup
+	json_set_namespace "$old"
+	if /etc/init.d/firewall enabled; then
+		/sbin/fw4 reload || return 1
+	fi
+	ubus -t 4 call service set "$payload" >/dev/null
+}
