@@ -22,7 +22,7 @@ ROOT_FILES = (
     ".gitattributes", ".gitignore", "AGENTS.md", "LICENSE", "README.md",
     "SECURITY.md", "THIRD_PARTY.md",
 )
-SOURCE_DIRS = (".github", "LICENSES", "config", "docs", "package", "scripts", "tests")
+SOURCE_DIRS = (".github", "LICENSES", "config", "docs", "package", "patches", "scripts", "tests")
 SKIP_DIRS = {
     ".git", "__pycache__", ".cache", ".pytest_cache", ".zig-cache",
     "node_modules", "build", "dist", "artifacts",
@@ -53,6 +53,9 @@ def checked_stat(path, directory=False):
 
 
 def source_paths(root):
+    def traversal_failed(error):
+        raise error
+
     checked_stat(root, directory=True)
     paths = []
     for name in ROOT_FILES:
@@ -62,7 +65,7 @@ def source_paths(root):
     for name in SOURCE_DIRS:
         base = root / name
         checked_stat(base, directory=True)
-        for directory, dirs, files in os.walk(base, followlinks=False):
+        for directory, dirs, files in os.walk(base, followlinks=False, onerror=traversal_failed):
             parent = Path(directory)
             checked_stat(parent, directory=True)
             kept = []
@@ -121,25 +124,21 @@ def package_source(root, output):
     output = Path(output).absolute()
     if output.suffix.lower() != ".zip":
         raise ValueError("Output must have a .zip suffix.")
-    if not output.is_relative_to(root / "dist"):
+    if ".." in output.parts or not output.is_relative_to(root / "dist"):
         raise ValueError("Output must be inside the repository dist directory.")
     if output in [root / name for name in ROOT_FILES]:
         raise ValueError("Output cannot replace source.")
     manifest_path = output.with_suffix(".manifest.json")
     checksum_path = output.with_suffix(".sha256")
     outputs = (output, manifest_path, checksum_path)
+    records = snapshot(root)
+    cursor = root
+    for part in output.parent.relative_to(root).parts:
+        cursor = cursor / part
+        cursor.mkdir(exist_ok=True)
+        checked_stat(cursor, directory=True)
     if any(path.exists() or path.is_symlink() for path in outputs):
         raise FileExistsError("Refusing to overwrite an archive or its sidecars.")
-    records = snapshot(root)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    cursor = output.parent
-    while True:
-        checked_stat(cursor, directory=True)
-        if cursor == root / "dist":
-            break
-        if cursor.parent == cursor or not cursor.is_relative_to(root / "dist"):
-            raise ValueError("Output parent escaped the repository dist directory.")
-        cursor = cursor.parent
     created = []
     try:
         with output.open("xb") as stream:

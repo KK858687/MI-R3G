@@ -23,7 +23,7 @@ from pathlib import Path
 # particular, never make a later attempt hide a bad hash, missing SHA or build
 # configuration/compiler error. These match diagnostics of the pinned tree.
 INTEGRITY = re.compile(
-    r"(?:hash|checksum|sha256)[^\n]*(?:mismatch|does not match|invalid|failed)|"
+    r"(?:hash|checksum|sha256)[^\n]*(?:mismatch|(?:does|did) not match|invalid|failed)|"
     r"(?:failed to|cannot|could not) generate (?:file )?hash",
     re.I,
 )
