@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+r3g_mark_new_system_config() {
+	# The 80_mount_root hook has already restored sysupgrade settings.
+	# config_generate only creates system defaults when this file is empty
+	# or missing. An existing configuration may match the old defaults.
+	[ -s /etc/config/system ] || touch /tmp/r3g-new-system-config
+}
+
+boot_hook_add preinit_main r3g_mark_new_system_config
+boot_hook_add initramfs r3g_mark_new_system_config
