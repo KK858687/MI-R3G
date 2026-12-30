@@ -10,6 +10,7 @@ const files = new Map([
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/assets/app.css', ['assets/app.css', 'text/css; charset=utf-8']],
   ['/assets/app.js', ['assets/app.js', 'text/javascript; charset=utf-8']],
+  ['/assets/admin-pages.js', ['assets/admin-pages.js', 'text/javascript; charset=utf-8']],
   ['/assets/favicon.svg', ['assets/favicon.svg', 'image/svg+xml']],
 ]);
 const port = Number(process.env.PORT || 8088);

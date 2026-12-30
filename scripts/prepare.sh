@@ -64,6 +64,8 @@ mapfile -t SOURCES < <(python3 - "$VERIFY" "$LOCK" <<'PY'
 import runpy, sys
 m = runpy.run_path(sys.argv[1])
 lock = m['load_lock'](sys.argv[2])
+# Fail before checkout/index/config writes if local prerequisites regain selects.
+m['verify_ui_recipe'](m['ROOT'])
 for source in (lock['lede'], lock['feeds'][0]):
     print(source['url'])
     print(source['commit'])
