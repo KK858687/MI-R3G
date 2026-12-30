@@ -1,6 +1,67 @@
 # 继续开发检查点
 
-更新：2026-12-28。本文件用于会话压缩及后续接手；**不是发布验收证明**。
+更新：2026-12-30。本文件用于会话压缩及后续接手；**不是发布验收证明**。
+
+## 2026-12-30：VenCI 双 WAN 开发源码交付检查点
+
+本节和 [验证记录](VALIDATION.md) 首节优先。下方的“进行中”、旧包、旧测试及操作记录均为历史。源码包路径为 `dist/r3g-lite-v1-development-source-20261230.zip`，同目录有逐文件清单和 SHA-256；保留已有包。未上传、刷写或发布。
+
+- R3G v1：原有 LEDE/feeds 锁定不变。上网设置共用保存；仅改口弹出端口确认。分线保存故障切换偏好，默认出口互斥。联合保存先写 `multiwan`，匹配后再写 `network`，两次回读期间锁定编辑和导航。第二步未核实时保留输入，不能把两步当成一次原子提交。
+- WAN2 DHCP、PPPoE、静态 IPv4 的手填 DNS 默认两行、最多四行。两种地址族的手填值只保存在对应接口的 `r3g_dns`。双 IPv6 只为主 LAN 指定一路；切换 IPv4 不切换 IPv6。连接限制分 IPv4、IPv6、MAC，共八条，直接选择最多一项；旧多项规则仅兼容未改选择器。见[全菜单与取舍](MULTIWAN-AUDIT.zh-CN.md)及[默认功能与 121 个选包](PACKAGES.zh-CN.md)。行为管理只讨论。
+- 收尾修复 DHCP 稳定 ID、黑名单分区和省略字段、主池保护、DNS 接管撤销失败后的重载记录、周计划下个维护周期恢复、默认 WAN6 的 AAAA 更新校验、首启中断及 `swconfig` 依赖。SmartDNS 用户规则纳入升级保留；下载缓存未纳入。
+- Windows：Node 586/586，Python 184 通过、118 跳过，核心 435 项断言，两项构建校验器自测通过。九个 C 编译单元与真实库静态链接为 864392 字节，未执行。六套 WASM 渲染 193 项通过、两项原生 nft 跳过。最终复核包含三轮全量程序逐行检查及重点代码复读，未将其计为三遍全文人工审阅。
+- 下一阶段须用固定 Linux wrapper 运行最新 CGI、恢复与 watchdog，实测 fw4/nft、procd、netifd、DNS、限额和双线流量，再做固定 LEDE 构建、包依赖与镜像核验及 R3G v1 实机验收。此 Windows 环境没有可用 WSL 发行版或合适 Linux 来宾。改口、回退或复位结果未知时保持 WAN2 外线断开。
+
+### 2026-12-30：R3G v1 时间分组保存前检查
+
+- 需要防火墙重载的编辑先保留 NAT、DHCP 黑名单、MAC 访问、连接限制和 UPnP 的已保存引用，再把待保存的 JSON 暂存为 `/tmp/r3g-ui/time-groups.candidate`（0600）。`R3G_TIME_GROUP_CANDIDATE=1` 下，`fw4 check` 的共享模板只加载一次候选文件。暂存、检查或删除失败时终止保存；普通渲染继续使用持久文件，缺失或损坏时按原逻辑处理。
+- Windows：固定 firewall4 依次应用 900、901；时间组 WASM 13 项通过，含同一完整规则集中 NAT、DHCP、MAC 和连接限制四类规则同步更换窗口、缺失及非法候选失败。另通过 NAT 52、DHCP 13、MAC 41、连接限制 27（2 项原生 nft 跳过）、时间标记 8 项；Node 全量 538 项通过。替身 shell 确认现有 `pipefail` 会传递渲染失败，即使 nft 接受输入。完整 CGI 使用已有真实 libuci/json-c 静态库链接为 MIPS32r2 ELF，未执行。未运行生产 CGI、原生 fw4/nft、完整 LEDE 固件构建或 R3G v1 实机；未发布。
+
+## 2026-12-30：VenCI 双线接入和交叉审查（进行中）
+
+- 用户已选原生 nftables 的 `dl12345/mwan3` 3.6.12-1。保留 LEDE/feeds 固定版本；本地包 `package/r3g-mwan3` 单独锁定第三方源码，移除 rpcd。默认停用、无预选口，LAN1/2 共享 VLAN 1；启用时用户任选一个口作为 WAN2（VLAN 3），其余口和 Wi-Fi 留在管理桥。不允许直接换口。只做 IPv4 故障切换或加权均衡。用户要求覆盖所有相适用的功能，完成后复查至少三轮，列中文选包、默认状态、互斥和取舍。行为管理只讨论，不部署。
+- `config.c` 引入 `wan2_switch.inc`、`multiwan.inc`、`multiwan_apply.inc`；`multiwan` 独立应用，持久恢复标记 v4 同时保护 network、firewall、dhcp、mwan3，向后读取 v1–3。配置锁下检查引用、服务状态和交换机回读。WAN2 接入静态路由、状态/流量、端口映射、NAT 策略、IPv4 DDNS、FRP/PPTP/L2TP/WireGuard 服务端入口、PPPoE 独立重拨和访问限制。默认主线入站；两种 IPsec 保留在原 WAN。VPN 有六页、十二个角色，默认关闭，凭据不回显。连接限制已改 TCP/UDP 分开；时间组、弹窗、圆形加减按钮已接入。
+- [全菜单审查](MULTIWAN-AUDIT.zh-CN.md) 是开发中静态快照；[软件包及默认状态](PACKAGES.zh-CN.md) 来自配置；[行为管理讨论](BEHAVIOR-OPTIONS.zh-CN.md) 只调研。第一轮发现并处理：LAN1 改口后的逻辑 LAN、旧 VLAN 编码、DDNS 更新器安装、两个方向的默认路由与静态网段冲突、原 WAN 断线时的端口映射管理。继续核实：DNS 加速的 0x10000000 标记和 mwan3 规则对接、DDNS 安装与脚本、并发端口冲突、加速状态、交换机回读和失败恢复测试、全量回归和文档。
+- 固定 fw4 的 900→901 联合渲染已通过 136 个夹具。多 WAN 开发中 MIPS 静态链接 798392 字节，未执行。Windows 开发工具在 `%LOCALAPPDATA%\Temp\opencode\r3g-tools`。Linux 隔离 CGI、原生 nft/procd、完整 LEDE 构建和 R3G v1 实机均未完成；不要把旧 `dist`、旧 CI 或 Demo 当作新镜像。未提交、发布、刷写。
+- 上网设置：多WAN 开关、LAN1/LAN2 选择和草稿／设备状态独立显示；下方同一行依序为 WAN、WAN2、LAN，关闭草稿时隐藏 WAN2，焦点必要时回到 WAN。WAN2 对齐 WAN 的 IPv4 连接字段；MTU/MAC 根据 `multiwan` 回读字段显示，未改省略、清空传空串，策略页保存仍省略这两项。客户端 MAC 克隆沿用 `mac.clone`；WAN2 PPPoE 重拨仍走 `network`。单独 WAN2 DNS 暂缓，IPv6 出口在 IPv6 设置中选择。Edge 本地演示通过 1366/390/320 像素布局、键盘和实际表单提交；MultiWAN/重拨/静态专项 15 项通过。未连接路由器或验证固件。
+- 双 IPv6 防火墙：WAN1 保留 `wan6`，WAN2 使用 `wan2v6`；两个接口的本机及入站规则沿用 WAN 分区。`network.lan.r3g_ipv6_uplink` 仅选择主 LAN 的 IPv6 出口，旧配置默认 WAN1。自动模式在 `established` 前校验出口及 netifd 当前分配给主 LAN 的前缀，等待前缀期间关闭公网转发。WAN1/WAN2 静态 LAN 均要求配置地址与运行时地址、前缀长度精确一致，且不与另一路的 PD 重叠；仅接受配置接口允许的 /60、/62、/64。WAN1/WAN2 relay 在 LAN `ip6class` 缺席时保留所选出口限制；检查选定上游是启用的 `dhcpv6` relay binding、单一匿名 managed odhcpd master、LAN slave 三种 relay mode 与排他 DHCP section；WAN1 兼容未带保存标记的旧 relay。relay reply 只在所选 L3 设备、发往本机且 UDP 547→547 的报文上额外放行。直接 Ethernet WAN2 的 IPv6-only zone 匹配在 WAN1/WAN2 IPv4 均未建立设备时仍由已验证 `wan2v6` 产生；PPPoE 等待父会话。WAN2 初始 DHCPv6/邻居发现只在验证的设备上放行，PPPoE 的原始 VLAN 继续关闭 IPv6。pinned fw4 900→901 应用干净；ucode WASM：VPN/IPv6 37、连接限制 21、DHCP 13、NAT 52、MAC 41 项通过，两个 hotplug/fw4 shell 脚本 `sh -n` 通过。未执行生产服务、原生 nft 检查、固件构建或 R3G v1 实机测试；这些仍是后续验证。
+
+### UPnP 按实际出站流量选线：守护进程准备（未启用）
+
+- Windows 复核：重新解包并依序应用 010、020、900 后，11 个翻译单元使用真实库头文件交叉编译通过。`tests/test_upnp_daemon_wan.py` 抽取补丁内 C 函数，覆盖两设备同端口 TCP/UDP、按设备枚举和删除、续租保留创建时间、重复或不匹配的规则对及提交失败。夹具在规则构建和提交边界记录参数，未调用内核。扩充夹具前全量 Python 回归共 295 项，186 通过、108 跳过、1 项 VPN 夹具报错；扩充后复跑守护进程 4 项和 UPnP 构建门禁 5 项。
+
+- 固定 miniupnpd 2.3.11 补丁 `900-r3g-control.patch` 将 IPv4 映射按 Linux 设备名、协议、外部端口查找；DNAT 和转发允许规则均匹配入口设备，成对新增、更新或删除使用 nftables 事务。转发允许还检查 conntrack 原方向、DNAT 状态和转换前的外部端口。过期时间随规则保存；`R3G2` 租约带设备名，旧记录归原 WAN，找不到原设备的记录不改绑到其他设备。现有本机 `LIST`、`DEL`、SOAP、PCP/NAT-PMP 调用仍走原 WAN。
+- 目前服务仍只恢复原 WAN 的租约；新接口只是守护进程内部的准备工作。上线仍需将实际流量选择、WAN2 防火墙入口与回程、选线后的客户端协议与状态、重连及租约恢复联动。不得宣称双 WAN UPnP 已可用。
+- 固定发布源码 SHA-256 与 recipe 一致；010、020、900 顺序应用、Windows 守护进程专项 4 项和 UPnP 构建门禁 5 项通过；守护进程及相关代码用 Zig 编译为 MIPS32r2 对象。未运行 daemon、未链接完整目标包、未验证真实 Linux nftables、转发或 R3G v1 真机。全量 `test_build.py` 另有一项 VPN fixture 找不到 `/etc/init.d/r3g-vpn`，与本项未发现直接关联。
+
+## 2026-12-29：R3G v1 连接数限制后端与渲染
+
+- `connection.limits` 使用 `/etc/r3g-ui/connection-limits.json`。最多 8 条规则，每条最多 16 个直接地址并可合并同类型非空分组；未指定 `source_type` 按 IPv4 处理。禁用的规则也保留 IP、MAC 和时间分组引用。保存前以 `/usr/sbin/nft -c` 检查两种动态集合的 `ct count` 支持，再用 `fw4 check` 检查候选文件。保存后重载失败返回 `reload_failed_committed`，需核对实际规则。
+- `r3g-connection-limit.uc` 在 `flush table inet fw4` 后、主表定义前加载。每条规则使用独立集合，容量为 1024 个 IPv4 源或 32 个 MAC 源。仅检查 `lan`/`r3g_lan2` 至 `wan`/`wan6` 的原方向 `ct state new`。以太网入口可见的同一源 MAC 共用一个 IPv4/IPv6 计数；经过下级路由器时只能看到下一跳的 MAC。未超限时返回继续检查后续规则，超限或集合新增键失败则丢弃。重载替换旧集合并重新计数，不清除已建立的连接。时间窗口由共享 `fw4.r3g_schedule` 计算，周计划依赖定时刷新。
+- 本轮 Windows 临时测试：用真实 json-c 运行抽取的 C 校验逻辑，44 个用例通过；ucode WASM 联合渲染覆盖选择器、候选分组、时段、缺少接口和错误输入，另有 `tests/schedule_renderer.mjs` 10 项通过。Zig 0.14.1 用 `mipsel-linux-musleabi` / `mips32r2` 和已有 libuci、json-c 静态库链接全部 CGI 源码通过。未运行生产 CGI、Linux 隔离集成、真实 nft 检查、LEDE 构建或 R3G v1 真机转发；待验证跨协议计数、重复发包、重叠限制、集合回收、满集合、新旧连接及重载结果。
+
+## 2026-12-29：R3G v1 DHCP 黑名单时间分组
+
+- IPv4/IPv6 黑名单的 `time_group` 分别按地址族和 MAC 保存到各防火墙分区的 `r3g_time_group`。省略字段保留相同 MAC 的原分组，空串清除；停用时仍校验引用。分区副本的分组或启用状态不一致时，读取和黑名单保存都返回 409。
+- `901-r3g-dhcp.patch` 在 `900-r3g-nat.patch` 之后应用，仅修改 `fw4.uc` 和 `rule.uc`，按共享 `r3g-schedule.uc` 的时间窗口渲染原分区内 UDP 67/547 拒绝规则。准备、复用及产物校验分别记录 `firewall4_patch` 和 `firewall4_dhcp_patch` 的路径及 SHA-256。已准备的旧目录须保留并另建构建目录。
+- Windows：两个 verifier 自测、带 Git 的构建回归 56 项、源码打包 9 项、odhcpd 5 项、沙箱驱动单测 86 项、配置及 DHCP 掩码专项 15 项通过。固定 firewall4 打完 LEDE 补丁后，900、901 依序应用通过；`tests/dhcp_renderer.mjs` 使用 ucode WASM、共享时间模板和固定 UTC 时钟，13 个规则用例通过。中间源码的 MIPS32r2 静态链接 740356 字节（`build/mips-link-check/20261229T132918910-b1e51b3e/result.json`），未执行。新增的 Linux 隔离 CGI 用例尚未在本机执行；nft 语法、实际报文、时间窗口续期、固件与真机仍待验证。
+
+## 2026-12-29：R3G v1 的 UPnP 软件包与两页核验
+
+- 构建配置只选择固定 packages feed 中的 `miniupnpd-nftables` 2.3.11-1；`miniupnpd` 是虚拟提供项。LEDE 和 packages feed 版本未改。构建门禁核对 recipe、补丁文件名和顺序、补丁 SHA-256、软件包索引 SHA-256、feed 链接及五项直接依赖：`flock`、`libcap-ng`、`libmnl`、`libnftnl`、`libuuid`。准备复用时校验已有索引；添加补丁不改变 recipe。产物校验另查 OPKG 状态、竞争提供项及 rootfs 的 `/etc/config/upnpd`，要求与固定 feed 的 `enabled=0` 配置一致。开机 init 链接可能存在，是否启动由 UCI 控制。
+- **UPNP设置（源码）**：固定包的 `miniupnpd.init` 会将 UCI `perm_rule` 顺序写入守护进程配置。守护进程按第一条匹配规则决定，未匹配默认允许；项目先拒绝外部端口排除项，再允许主 LAN IPv4 范围内的地址（外部端口限 1024–65535），最后拒绝其余请求。策略的直接地址和 NAT IP 分组合并后与允许范围求交集，再转成 CIDR；名称、备注保存在项目 UCI 元数据。默认外线及每条策略均只接受逻辑接口 `wan`；服务仅绑定主 `lan`，启用 secure mode，托管配置关闭 NAT-PMP 和 IPv6。设置保存有意停止旧实例并清掉 IPv4 租约，新设置启用时再启动。
+- **当前限制（源码）**：策略可引用已有且非空的 NAT IP 分组；UPnP 启用时，项目拒绝修改被引用分组的地址。断线检测读取 `wan.up`，不检查外网连通性。每周重启要求命中配置分钟且 WAN 可用；错过该分钟或 WAN 不可用时没有补跑机制。
+- **UPNP状态（源码）**：页面分别报告软件包可用性、procd 运行状态和本地控制接口读取结果；列表含协议、端口、目标地址、描述和可用的创建时间，最多返回 128 条。单条删除发送完整映射标识；批量清理只采用一次完整的主 LAN IPv4 邻居表中的 `NUD_FAILED`，缺项、缓存过期项及不完整快照均保留为未知。固定包的 lease 文件用于恢复；已过期记录被跳过，恢复仍经过当前 ACL。状态结果还须与实际 nftables 规则和转发流量交叉验证。
+- **生命周期（源码及待验证）**：线路断线检测开启后，项目定时进程固定每 5 分钟读取 netifd `wan.up`，忽略旧配置的 `line_interval`，新提交不接受该字段。在观测到断开后停服务、恢复后尝试重启；周计划按路由器本地时间在匹配分钟尝试一次。固定包另有 `ifup`、部分 `ifupdate` 和 firewall4 重载触发器，需复测两套机制的先后顺序、链路抖动、时钟调整及无 WAN 时的状态。固定 LEDE 的 `rc.common` 先执行 `stop_service` 再请求 procd 停进程；固定包逐条 flush 三条 `upnp_*` 链，nftables 后端退出只关闭连接。保存或禁用后须验证三条链没有旧规则、删除应答与内核状态一致，并分别验证新连接和已建立的 conntrack 流。
+- **firewall4（源码）**：固定包会安装 `/usr/share/nftables.d` 片段，固定 firewall4 发现 `table-post` 和 `chain-post` 片段后可创建三条 `upnp_*` 链及对应跳转。UPnP 停用时仍可能看到空链及跳转；验收须检查守护进程、控制套接字和实际映射规则。已打项目 NAT 补丁的 `forward` 模板在 UPnP 跳转前会接受 `established`/`related`，因此从状态页删除映射、保存 ACL 或禁用服务后，不能仅凭规则消失判断已建立连接也被撤销。
+- **R3G v1 验收清单**：先检查首次开机时无进程、无控制套接字、无动态映射；启用后从主 LAN 创建允许的 TCP/UDP 映射，验证排除端口、范围外地址和对其他主机代为申请均被拒绝。对照状态页、租约文件、nftables 和实际转发，验证同一端口已改绑时旧页面发出的删除不会误删，邻居状态未知时不会被批量清理。最后复测防火墙重载、WAN 断开和恢复、每周重启、服务异常退出，以及停用、删除或收紧 ACL 后的旧连接和新连接。
+- **验证边界**：Windows 上两个 verifier 自测、51 项 `test_build.py` 回归与 `prepare.sh` 语法检查通过。最近一次完整 Python discovery 共 204 项，153 通过、50 跳过、1 项因 `patches/miniupnpd/900-r3g-control.patch` 尚缺而失败。补丁到位后须复验固定补丁序列和准备/复用；真实包索引、两轮 `defconfig`、实际依赖闭包、目标编译、固件构建及 R3G v1 真机服务均待验。本轮未刷写设备。
+
+## 2026-12-29：R3G v1 NAT 的 firewall4 接入
+
+- `patches/firewall4/900-r3g-nat.patch` 接在固定 LEDE firewall4 的七个常规补丁之后。模板存在时启用 `table`、`input`、`forward-guard`、分区 `forward`、`dstnat`、`srcnat`；转发链把使用 `0x80000000` 标记的连接排除在 flow offload 之外。`fw4 start/reload` 在 nft 管道失败时返回错误，现有 LEDE init 会传递该状态。
+- 已有 `/etc/r3g-ui/nat-policies.json` 且启用防火墙时，`lan`、`r3g_lan2`、`wan` 的 `ifdown` 和设备发生变化的 `ifupdate` 经 fw4 常规锁重载。固定 netifd 未提供独立的设备变更标记，因此把事件的 `DEVICE` 与 `/var/run/fw4.state` 中该接口的设备比较。准备与产物校验均核对补丁副本及哈希；已将 `patches/firewall4/` 加入构建工作流的路径过滤器。源码 ZIP 白名单仍需包含这份补丁。
+- 已在 Windows 验证固定补丁顺序、全部补丁应用、hook 顺序、被修改 shell 脚本语法、140 个模拟 hotplug 场景、4 个模拟 nft 返回场景及两个 verifier 自测。在临时 Git 树验证补丁安装、复用及拒绝漂移和额外补丁文件。Python 全量 196 项，146 通过、50 跳过。本轮未运行 ucode/nft 实际渲染或应用、LEDE 固件构建、R3G v1 真机测试。
 
 > 当前版本以紧接下方的 VenCI 集成版小节及 [验证记录](VALIDATION.md) 为准。旧源码小节保留了当时的工作状态和计划。
 
