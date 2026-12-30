@@ -9,6 +9,7 @@
   <title>VenCI（闻西） · 路由管理</title>
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=venci">
   <link rel="stylesheet" href="assets/app.css">
+  <script src="assets/admin-pages.js" defer></script>
   <script src="assets/app.js" defer></script>
 </head>
 <body>
@@ -124,6 +125,7 @@
             <span id="vpn-nav-label">虚拟专网</span><span class="nav-group-chevron" aria-hidden="true">›</span>
           </button>
           <div id="vpn-nav-items" class="nav-group-items" hidden>
+            <button class="nav-item" type="button" data-view="vpn-accounts"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="7" r="4"/><path d="M2 21v-3a7 7 0 0 1 14 0v3m1-11h5m-2-2v4"/></svg><span>账号管理</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="vpn-frp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h10v12H3zM8 12h13m-4-4 4 4-4 4"/></svg><span>FRP</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="vpn-pptp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="12" r="3"/><path d="M8 12h8M5 6h14M5 18h14"/></svg><span>PPTP</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="vpn-l2tp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>L2TP</span><span class="nav-chevron">›</span></button>
@@ -150,6 +152,7 @@
           </button>
           <div id="system-nav-items" class="nav-group-items" hidden>
             <button class="nav-item" type="button" data-view="system"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2"/><circle cx="13" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg><span>系统设置</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="maintenance"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4zM8 4v6h8V4m-8 16v-6h8v6"/></svg><span>备份与升级</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="logs"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3h9l5 5v13H5zm9 0v5h5m-10 4h6m-6 4h6"/></svg><span>系统日志</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="reboot"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 9a8 8 0 1 0 .2 5M20 4v5h-5m-3 0v5"/></svg><span>重启设备</span><span class="nav-chevron">›</span></button>
           </div>
@@ -193,7 +196,7 @@
           <div class="panel-foot">仅显示 netifd 接口状态，未检测互联网可达性。</div>
         </article>
         <article class="panel traffic-panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>实时流量</h2><span class="panel-note">WAN · 近 5 分钟</span></div><div class="traffic-legend"><span><i class="legend-dot rx-dot"></i>下载 <b data-rate="rx">—</b></span><span><i class="legend-dot tx-dot"></i>上传 <b data-rate="tx">—</b></span></div></div><div class="traffic-chart" data-traffic-chart></div><div class="panel-foot"><span data-chart-note>正在等待两次有效采样。</span><button type="button" class="text-button" data-go="traffic">所有接口统计 →</button></div></article>
-          <article class="panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>DHCP 租约记录</h2><span id="clients-count" class="count-badge">—</span></div><button type="button" class="text-button" data-go="dhcp-static">管理静态分配 →</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 租约表格滚动区域"><table class="data-table overview-clients-table"><thead><tr><th scope="col">设备名称</th><th scope="col">IPv4 地址</th><th scope="col">MAC 地址</th><th scope="col">剩余租期</th></tr></thead><tbody id="clients-body"><tr><td colspan="4" class="table-empty">尚未读取客户端数据</td></tr></tbody></table></div><div class="panel-foot">未到期的租约也可能属于已离线设备。</div></article>
+          <article class="panel"><div class="panel-heading"><div class="panel-title-with-note"><h2>DHCP 租约记录</h2><span id="clients-count" class="count-badge">—</span></div><button type="button" class="text-button" data-go="dhcp-static">管理静态分配 →</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 租约表格滚动区域"><table class="data-table overview-clients-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">设备名称</th><th scope="col" class="col-address">IPv4 地址</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-expires">剩余租期</th></tr></thead><tbody id="clients-body"><tr><td colspan="5" class="table-empty">尚未读取客户端数据</td></tr></tbody></table></div><div class="panel-foot">未到期的租约也可能属于已离线设备。</div></article>
       </section>
 
        <section id="view-traffic" class="view" aria-label="实时流量" hidden>
@@ -207,7 +210,7 @@
             <div class="traffic-summary"><span id="traffic-ipv4-count" class="count-badge" data-traffic-count="ipv4">—</span>
             <div id="traffic-ipv4-notice" class="notice notice-info traffic-devices-notice" role="status" aria-live="polite" data-traffic-notice="ipv4" data-traffic-scope="online" data-empty-message="当前没有在线 IPv4 设备。" data-unavailable-message="设备未提供在线设备状态，暂时无法显示 IPv4 实时流量。">尚未读取在线设备状态；仅显示当前在线设备，不包含离线 DHCP 租约。</div>
             </div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="IPv4 流量表格滚动区域"><table id="traffic-ipv4-table" class="data-table traffic-family-table" data-traffic-table="ipv4" data-traffic-scope="online" data-online-only="true" aria-label="IPv4 设备实时流量" aria-describedby="traffic-ipv4-notice"><thead><tr><th scope="col">设备名称</th><th scope="col">IPv4 地址</th><th scope="col">MAC 地址</th><th scope="col">上行速率</th><th scope="col">下行速率</th><th scope="col">TCP/UDP 连接数</th><th scope="col">今日流量</th><th scope="col">在线时长</th></tr></thead><tbody id="traffic-ipv4-body" data-traffic-tbody="ipv4" data-traffic-scope="online" data-empty-message="本次未观测到在线 IPv4 设备。" data-unavailable-message="设备暂未提供可用的 IPv4 在线观测数据。"><tr><td colspan="8" class="table-empty">尚未读取在线 IPv4 设备数据</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="IPv4 流量表格滚动区域"><table id="traffic-ipv4-table" class="data-table traffic-family-table" data-traffic-table="ipv4" data-traffic-scope="online" data-online-only="true" aria-label="IPv4 设备实时流量" aria-describedby="traffic-ipv4-notice"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">设备名称</th><th scope="col" class="col-address">IPv4 地址</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-tx-rate">上行速率</th><th scope="col" class="col-rx-rate">下行速率</th><th scope="col" class="col-connections">TCP/UDP 连接数</th><th scope="col" class="col-daily">今日流量</th><th scope="col" class="col-duration">在线时长</th></tr></thead><tbody id="traffic-ipv4-body" data-traffic-tbody="ipv4" data-traffic-scope="online" data-empty-message="本次未观测到在线 IPv4 设备。" data-unavailable-message="设备暂未提供可用的 IPv4 在线观测数据。"><tr><td colspan="9" class="table-empty">尚未读取在线 IPv4 设备数据</td></tr></tbody></table></div>
           </article>
         </section>
         <section id="traffic-ipv6-panel" class="traffic-tabpanel" role="tabpanel" aria-labelledby="traffic-tab-ipv6" aria-describedby="traffic-ipv6-notice" data-traffic-tabpanel="ipv6" hidden>
@@ -215,7 +218,7 @@
             <div class="traffic-summary"><span id="traffic-ipv6-count" class="count-badge" data-traffic-count="ipv6">—</span>
             <div id="traffic-ipv6-notice" class="notice notice-info traffic-devices-notice" role="status" aria-live="polite" data-traffic-notice="ipv6" data-traffic-scope="online" data-empty-message="当前没有在线 IPv6 设备。" data-unavailable-message="设备未提供在线设备状态，暂时无法显示 IPv6 实时流量。">尚未读取在线设备状态；仅显示当前在线设备，不包含离线 DHCP 租约。</div>
             </div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 流量表格滚动区域"><table id="traffic-ipv6-table" class="data-table traffic-family-table" data-traffic-table="ipv6" data-traffic-scope="online" data-online-only="true" aria-label="IPv6 设备实时流量" aria-describedby="traffic-ipv6-notice"><thead><tr><th scope="col">设备名称</th><th scope="col">IPv6 地址</th><th scope="col">MAC 地址</th><th scope="col">上行速率</th><th scope="col">下行速率</th><th scope="col">TCP/UDP 连接数</th><th scope="col">今日流量</th><th scope="col">在线时长</th></tr></thead><tbody id="traffic-ipv6-body" data-traffic-tbody="ipv6" data-traffic-scope="online" data-empty-message="本次未观测到在线 IPv6 设备。" data-unavailable-message="设备暂未提供可用的 IPv6 在线观测数据。"><tr><td colspan="8" class="table-empty">尚未读取在线 IPv6 设备数据</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 流量表格滚动区域"><table id="traffic-ipv6-table" class="data-table traffic-family-table" data-traffic-table="ipv6" data-traffic-scope="online" data-online-only="true" aria-label="IPv6 设备实时流量" aria-describedby="traffic-ipv6-notice"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">设备名称</th><th scope="col" class="col-address">IPv6 地址</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-tx-rate">上行速率</th><th scope="col" class="col-rx-rate">下行速率</th><th scope="col" class="col-connections">TCP/UDP 连接数</th><th scope="col" class="col-daily">今日流量</th><th scope="col" class="col-duration">在线时长</th></tr></thead><tbody id="traffic-ipv6-body" data-traffic-tbody="ipv6" data-traffic-scope="online" data-empty-message="本次未观测到在线 IPv6 设备。" data-unavailable-message="设备暂未提供可用的 IPv6 在线观测数据。"><tr><td colspan="9" class="table-empty">尚未读取在线 IPv6 设备数据</td></tr></tbody></table></div>
           </article>
         </section>
         <section id="traffic-interfaces-panel" class="traffic-tabpanel" role="tabpanel" aria-labelledby="traffic-tab-interfaces" data-traffic-tabpanel="interfaces" hidden>
@@ -226,7 +229,7 @@
             <div class="traffic-chart" data-traffic-chart="wan2"></div>
             <div class="panel-foot"><span data-chart-note data-line="wan2">正在等待两次有效采样。</span><span>计量单位：bit/s</span></div>
           </article>
-          <article class="panel"><div class="panel-heading"><h2>接口计数</h2><span class="panel-note">同一批数据可能经过多个接口，请勿将各行相加当作总流量。</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="接口流量表格滚动区域"><table class="data-table interfaces-table"><thead><tr><th scope="col">接口</th><th scope="col">接收总量</th><th scope="col">发送总量</th><th scope="col">接收速率</th><th scope="col">发送速率</th></tr></thead><tbody id="interfaces-body"><tr><td colspan="5" class="table-empty">等待设备数据</td></tr></tbody></table></div></article>
+          <article class="panel"><div class="panel-heading"><h2>接口计数</h2><span class="panel-note">同一批数据可能经过多个接口，请勿将各行相加当作总流量。</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="接口流量表格滚动区域"><table class="data-table interfaces-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-interface">接口</th><th scope="col" class="col-rx-total">接收总量</th><th scope="col" class="col-tx-total">发送总量</th><th scope="col" class="col-rx-rate">接收速率</th><th scope="col" class="col-tx-rate">发送速率</th></tr></thead><tbody id="interfaces-body"><tr><td colspan="6" class="table-empty">等待设备数据</td></tr></tbody></table></div></article>
         </section>
       </section>
 
@@ -309,7 +312,8 @@
                   <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-gateway">默认网关</label><div class="field-control"><input id="multiwan-gateway" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p class="field-help">填写与 WAN2 地址同一网段的上级网关。两条外线的网关须不同。</p></div>
                   <div class="form-row" data-multiwan-optional="mtu" hidden><label for="multiwan-mtu">MTU 设置</label><div class="field-control"><input id="multiwan-mtu" type="text" inputmode="numeric" maxlength="4" autocomplete="off" aria-describedby="multiwan-mtu-help" disabled></div><p id="multiwan-mtu-help" class="field-help">单位：字节。默认值随上网方式变化：PPPoE 为 1492，DHCP 和静态 IPv4 为 1500。清空后应用可恢复默认。</p></div>
                   <div class="form-row" data-multiwan-optional="macaddr" hidden><label for="multiwan-macaddr">WAN2 MAC 地址</label><div class="field-control mac-control"><input id="multiwan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC" disabled><button class="button button-small" type="button" data-clone-mac="wan2" disabled>克隆当前客户端 MAC</button></div><p class="field-help">克隆只填入当前客户端的 MAC，应用后才生效。清空并应用会改用系统选定的 MAC。</p></div>
-                  <div class="form-row" data-multiwan-optional="dns" hidden><label for="multiwan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="multiwan-dns" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="multiwan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加 WAN2 DNS 地址" title="添加 WAN2 DNS 地址">+</button></div></div><p class="field-help" id="multiwan-dns-help">每行一个 IPv4 地址，最多 4 个。清空后保存可删除全部地址。目前仅保存 WAN2 的地址，专用解析尚未启用。</p></div>
+                  <div class="form-row" data-multiwan-optional="peerdns" hidden><label for="multiwan-peerdns">DNS 获取方式</label><div class="field-control"><label class="check-line"><input id="multiwan-peerdns" type="checkbox" aria-describedby="multiwan-peerdns-help" disabled>自动获取上游 DNS</label></div><p class="field-help" id="multiwan-peerdns-help">新启用 DHCP / PPPoE 时默认开启；已有配置按设备回读显示。静态 IPv4 不会下发 DNS，此开关关闭且不可选。手动模式须填写至少一个自定义 DNS。</p></div>
+                  <div class="form-row" data-multiwan-optional="dns" hidden><label for="multiwan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="multiwan-dns" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="multiwan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加 WAN2 DNS 地址" title="添加 WAN2 DNS 地址">+</button></div></div><p class="field-help" id="multiwan-dns-help">每行一个 IPv4 地址，最多 4 个。支持的固件会将手填值同步为 netifd 接口 DNS；SmartDNS 使用独立上游，没有 WAN2 专用线路解析器。</p></div>
                   <div class="form-row"><label for="wan2-default-route">默认网关</label><div class="field-control"><label class="line-switch"><input id="wan2-default-route" type="checkbox" role="switch" disabled aria-label="设 WAN2 为默认网关"><span aria-hidden="true"></span></label></div><p class="field-help">设此条线路为默认网关。有多条 ISP 线路时请选择其中一条。</p></div>
                   <div class="form-row"><label for="wan2-failover">自动切换</label><div class="field-control"><label class="line-switch"><input id="wan2-failover" type="checkbox" role="switch" disabled aria-label="WAN2 掉线自动切换"><span aria-hidden="true"></span></label></div><p class="field-help">默认线路掉线时，新建 IPv4 连接自动使用备用线路。负载均衡时由在线成员接管。</p></div>
                  </div>
@@ -336,7 +340,7 @@
             <div class="form-row" data-multiwan-mode="balance" hidden><label for="multiwan-weight2">WAN2 权重</label><div class="field-control"><input id="multiwan-weight2" type="number" min="1" max="100" step="1" disabled></div><p class="field-help">取值 1–100。单个连接只使用一条线路。</p></div>
             <div class="inset-note">仅调度新建 IPv4 连接。换线可能中断旧连接。端口映射、NAT 规则、部分 VPN 服务端及 IPv4 DDNS 可按线路设置。固件支持时，可单独设置 WAN2 DMZ。IPsec 固定 WAN；IPv6 出口在 IPv6 设置中单独选择。多WAN 启用时暂停软硬件转发加速。</div>
             <div class="inset-note">两条外线需接入相互隔离的上游网络。原 WAN、WAN2 和管理 LAN 的 IPv4 网段须互不重叠，两条外线的网关地址也须不同。</div>
-            <div class="inset-note">WAN2 不接收运营商下发的 DNS。使用双线时，建议在 DNS 加速页配置两条线路均可访问的 IPv4 上游。</div>
+            <div class="inset-note">支持的固件可在上网设置中选择 WAN2 的 netifd DNS 来源：DHCP / PPPoE 自动获取或手动填写；静态 IPv4 不会下发 DNS。SmartDNS 使用独立上游，没有 WAN2 专用线路解析器，建议配置两条线路均可访问的 IPv4 上游。本页保存不修改 DNS 获取方式或地址。</div>
           </article>
           <div class="save-bar"><p>更改出站策略可能中断网络。请通过剩余的 LAN 口保持管理连接。</p><button id="multiwan-save" class="button button-primary" type="submit" disabled>保存出站策略</button></div>
         </form>
@@ -348,8 +352,9 @@
           <article class="panel">
             <div class="panel-heading"><div class="panel-title-with-note"><h2>ARP绑定</h2><span id="arp-bindings-state" class="read-only" data-state="unavailable">未读取</span></div><div class="arp-toolbar"><span id="arp-bindings-count" class="count-badge">—</span><button id="arp-add-binding" class="button button-small" type="button" data-arp-action="add" disabled>＋ 添加条目</button></div></div>
              <div class="table-scroll" tabindex="0" role="region" aria-label="ARP 绑定表格滚动区域"><table id="arp-bindings-table" class="data-table arp-table" data-arp-table data-delete-confirm="action-dialog" aria-label="ARP绑定条目">
-               <thead><tr><th scope="col">设备名称</th><th scope="col">IPv4 地址</th><th scope="col">MAC 地址</th><th scope="col">接口</th><th scope="col">绑定类型</th><th scope="col" class="action-column">操作</th></tr></thead>
+               <thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-address">IPv4 地址</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-interface">接口</th><th scope="col" class="col-type">绑定类型</th><th scope="col" class="action-column col-actions">操作</th></tr></thead>
                <tbody><tr id="arp-entry-editor" class="arp-entry-editor" hidden>
+                 <td class="col-sequence">—</td>
                  <td><input id="arp-entry-name" name="name" aria-label="设备名称" type="text" maxlength="64" placeholder="设备名称" autocomplete="off" disabled></td>
                  <td><input id="arp-entry-ip" name="ip" aria-label="IPv4 地址" type="text" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.20" disabled></td>
                  <td><input id="arp-entry-mac" name="mac" aria-label="MAC 地址" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="AA:BB:CC:DD:EE:FF" disabled></td>
@@ -357,7 +362,7 @@
                  <td><select id="arp-binding-type" name="type" aria-label="绑定类型" aria-describedby="arp-type-help" disabled><option value="unique">唯一绑定（一对一）</option><option value="normal">普通绑定</option></select></td>
                  <td><div class="arp-row-actions"><button id="arp-entry-save" class="button button-small table-action-button" type="button" data-arp-action="stage" disabled>加入列表</button><button id="arp-entry-cancel" class="button button-small table-action-button" type="button" data-arp-action="cancel" disabled>取消</button></div></td>
                </tr></tbody>
-               <tbody id="arp-bindings-body" data-arp-bindings data-empty-colspan="6"><tr><td colspan="6" class="table-empty">尚未读取 ARP 绑定条目</td></tr></tbody></table></div>
+               <tbody id="arp-bindings-body" data-arp-bindings data-empty-colspan="7"><tr><td colspan="7" class="table-empty">尚未读取 ARP 绑定条目</td></tr></tbody></table></div>
              <div id="arp-table-help" class="panel-foot"><span id="arp-interface-help">两口共用 VLAN 或已启用 WAN2 时，选择主 LAN（lan）。仅当 LAN 2 有独立网段时，才可选择独立 LAN 2。请填写所选网段内的可用 IPv4 地址。</span> <span id="arp-type-help">全表使用同一种绑定方式。默认普通，可让同一 MAC 对应多个 IPv4 地址；唯一绑定要求一对一。</span> 新增或编辑后请保存。</div>
            </article>
            <div id="arp-delete-confirmation" class="inset-note">启用或停用已保存绑定会立即提交，删除须确认。停用会移除固定映射并保留条目。</div>
@@ -370,8 +375,8 @@
         <article id="wol-known-devices-panel" class="panel">
           <div class="panel-heading"><div class="panel-title-with-note"><h2>可唤醒的静态分配设备</h2><span id="wol-known-devices-state" class="read-only" data-state="unavailable">未读取</span></div><span id="wol-known-devices-count" class="count-badge">—</span></div>
           <div id="wol-static-empty-notice" class="notice notice-info wol-empty-notice" role="status" aria-live="polite">正在读取主 LAN（lan）中已启用的静态分配。</div>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="网络唤醒表格滚动区域"><table id="wol-devices-table" class="data-table wol-devices-table" data-wol-source="dhcp-static" data-row-template="wol-static-device-row-template" aria-label="DHCP静态分配网络唤醒设备" aria-describedby="wol-capability-notice wol-static-empty-notice"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">接口</th><th scope="col">在线状态</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="wol-devices-body" data-wol-devices data-wol-static-targets data-empty-colspan="5"><tr><td colspan="5" class="table-empty">尚未读取 DHCP 静态分配设备</td></tr></tbody></table></div>
-          <template id="wol-static-device-row-template"><tr data-wol-static-device><td data-wol-field="name">—</td><td data-wol-field="mac" class="mono">—</td><td data-wol-field="interface">—</td><td data-wol-field="online-status" data-wol-online="unknown" data-wol-status="unknown"><span class="wol-online-state is-unknown">未知</span></td><td data-wol-field="action"><button class="button button-small wol-row-wake" type="button" data-wol-action="wake" aria-label="立即唤醒此静态分配设备">立即唤醒</button></td></tr></template>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="网络唤醒表格滚动区域"><table id="wol-devices-table" class="data-table wol-devices-table" data-wol-source="dhcp-static" data-row-template="wol-static-device-row-template" aria-label="DHCP静态分配网络唤醒设备" aria-describedby="wol-capability-notice wol-static-empty-notice"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">设备名称</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-interface">接口</th><th scope="col" class="col-status">在线状态</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="wol-devices-body" data-wol-devices data-wol-static-targets data-empty-colspan="6"><tr><td colspan="6" class="table-empty">尚未读取 DHCP 静态分配设备</td></tr></tbody></table></div>
+          <template id="wol-static-device-row-template"><tr data-wol-static-device><td class="col-sequence" data-wol-field="sequence">—</td><td class="col-name" data-wol-field="name">—</td><td data-wol-field="mac" class="mono col-mac">—</td><td class="col-interface" data-wol-field="interface">—</td><td class="col-status" data-wol-field="online-status" data-wol-online="unknown" data-wol-status="unknown"><span class="wol-online-state is-unknown">未知</span></td><td class="col-actions" data-wol-field="action"><button class="button button-small wol-row-wake" type="button" data-wol-action="wake" aria-label="立即唤醒此静态分配设备">立即唤醒</button></td></tr></template>
           <div id="wol-devices-empty-help" class="panel-foot">仅列出主 LAN（lan）已启用的静态分配。缺少可靠在线记录时显示“未知”。逐行唤醒无需保存，也不会改动手动输入。</div>
         </article>
         <form id="wol-form" data-action="wol" aria-describedby="wol-capability-notice wol-mac-help wol-result">
@@ -473,11 +478,11 @@
           <article class="panel">
             <div class="panel-heading"><h2>DNS 覆盖</h2><button id="dns-add-override" class="button button-small" type="button">＋ 添加覆盖</button></div>
             <div class="notice notice-info dns-override-notice">将指定域名解析到自定义 IPv4 或 IPv6 地址。例如，让 home.example.com 指向内网服务器。</div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="DNS 覆盖表格滚动区域"><table class="data-table dns-override-table"><thead><tr><th scope="col">域名</th><th scope="col">解析地址</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="dns-overrides-body"><tr><td colspan="3" class="table-empty">尚未读取 DNS 覆盖</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="DNS 覆盖表格滚动区域"><table class="data-table dns-override-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-domain">域名</th><th scope="col" class="col-address">解析地址</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="dns-overrides-body"><tr><td colspan="5" class="table-empty">尚未读取 DNS 覆盖</td></tr></tbody></table></div>
           </article>
           <article class="panel">
             <div class="panel-heading"><h2>域名转发规则</h2><button id="dns-add-rule" class="button button-small" type="button">＋ 添加规则</button></div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="DNS 域名转发表格滚动区域"><table class="data-table dns-rule-table"><thead><tr><th scope="col">域名</th><th scope="col">查询方式</th><th scope="col">上游组</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="dns-rules-body"></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="DNS 域名转发表格滚动区域"><table class="data-table dns-rule-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-domain">域名</th><th scope="col" class="col-mode">查询方式</th><th scope="col" class="col-target-group">上游组</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="dns-rules-body"></tbody></table></div>
             <div id="dns-rules-mode-note" class="panel-foot">指定由哪组上游 DNS 解析该域名。查询方式须与上方的代理设置一致。</div>
             </article>
             <div class="save-bar"><p data-demo-text="本地演示：DNS 设置只保存在本页内存。">新增规则先点“加入列表”，再保存 DNS 设置。确认删除已保存的规则会立即提交。黑白名单单独保存。</p><button id="dns-save-settings" class="button button-primary" type="submit" disabled>保存 DNS 设置</button></div>
@@ -487,32 +492,34 @@
             <article class="panel dns-list-panel">
                <div class="panel-heading"><h2>黑名单</h2><button id="dns-add-blacklist-subscription" class="button button-small" type="button" disabled>＋ 添加订阅</button></div>
                <div class="table-scroll" tabindex="0" role="region" aria-label="黑名单订阅表格滚动区域"><table class="data-table dns-subscription-table" aria-label="黑名单订阅">
-                 <thead><tr><th scope="col">名称</th><th scope="col">URL</th><th scope="col">规则</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+                 <thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-url">URL</th><th scope="col" class="col-count">规则</th><th scope="col" class="col-updated">更新时间</th><th scope="col" class="col-actions">操作</th></tr></thead>
                  <tbody><tr id="dns-blacklist-subscription-editor" class="dns-subscription-editor" hidden>
+                   <td class="col-sequence">—</td>
                    <td><input id="dns-blacklist-subscription-name" aria-label="订阅名称" type="text" maxlength="64" placeholder="订阅名称" autocomplete="off" disabled></td>
                    <td><input id="dns-blacklist-subscription-url" aria-label="订阅 URL" type="text" maxlength="512" placeholder="https://example.com/blacklist.txt" autocomplete="off" spellcheck="false" disabled></td>
-                   <td colspan="2">保存后可更新</td>
+                   <td>保存后可更新</td><td>—</td>
                     <td><div class="dns-subscription-actions"><button id="dns-blacklist-subscription-stage" class="button button-small table-action-button" type="button" disabled>保存订阅</button><button id="dns-blacklist-subscription-cancel" class="button button-small table-action-button" type="button" disabled>取消</button></div></td>
                  </tr></tbody>
-                 <tbody id="dns-blacklist-subscriptions"><tr><td colspan="5" class="table-empty">尚未读取订阅</td></tr></tbody>
+                 <tbody id="dns-blacklist-subscriptions"><tr><td colspan="6" class="table-empty">尚未读取订阅</td></tr></tbody>
                </table></div>
               <div class="form-row"><label for="dns-blacklist-domains">手动添加域名</label><div class="field-control"><textarea id="dns-blacklist-domains" rows="4" autocomplete="off" spellcheck="false" aria-describedby="dns-list-domains-help" placeholder="example.com" disabled></textarea></div></div>
             </article>
             <article class="panel dns-list-panel">
                <div class="panel-heading"><h2>白名单</h2><button id="dns-add-whitelist-subscription" class="button button-small" type="button" disabled>＋ 添加订阅</button></div>
                <div class="table-scroll" tabindex="0" role="region" aria-label="白名单订阅表格滚动区域"><table class="data-table dns-subscription-table" aria-label="白名单订阅">
-                 <thead><tr><th scope="col">名称</th><th scope="col">URL</th><th scope="col">规则</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+                 <thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-url">URL</th><th scope="col" class="col-count">规则</th><th scope="col" class="col-updated">更新时间</th><th scope="col" class="col-actions">操作</th></tr></thead>
                  <tbody><tr id="dns-whitelist-subscription-editor" class="dns-subscription-editor" hidden>
+                   <td class="col-sequence">—</td>
                    <td><input id="dns-whitelist-subscription-name" aria-label="订阅名称" type="text" maxlength="64" placeholder="订阅名称" autocomplete="off" disabled></td>
                    <td><input id="dns-whitelist-subscription-url" aria-label="订阅 URL" type="text" maxlength="512" placeholder="https://example.com/whitelist.txt" autocomplete="off" spellcheck="false" disabled></td>
-                   <td colspan="2">保存后可更新</td>
+                   <td>保存后可更新</td><td>—</td>
                     <td><div class="dns-subscription-actions"><button id="dns-whitelist-subscription-stage" class="button button-small table-action-button" type="button" disabled>保存订阅</button><button id="dns-whitelist-subscription-cancel" class="button button-small table-action-button" type="button" disabled>取消</button></div></td>
                  </tr></tbody>
-                 <tbody id="dns-whitelist-subscriptions"><tr><td colspan="5" class="table-empty">尚未读取订阅</td></tr></tbody>
+                 <tbody id="dns-whitelist-subscriptions"><tr><td colspan="6" class="table-empty">尚未读取订阅</td></tr></tbody>
                </table></div>
               <div class="form-row"><label for="dns-whitelist-domains">手动添加域名</label><div class="field-control"><textarea id="dns-whitelist-domains" rows="4" autocomplete="off" spellcheck="false" aria-describedby="dns-list-domains-help" placeholder="example.com" disabled></textarea></div></div>
             </article>
-            <div class="inset-note dns-list-help"><p id="dns-list-urls-help" data-demo-text="每份名单最多 4 个 HTTPS 订阅。订阅操作即时保存到本页内存，演示不会下载订阅。">每份名单最多 4 个 HTTPS 订阅，文件每行一个域名。保存、启停和确认删除会立即提交，不会下载。启用 SmartDNS 和订阅后，可逐条点“立即更新”，路由器也会每天 04:00（本地时间）自动更新。更新失败保留原规则。</p><p id="dns-list-domains-help">每份名单最多手填 64 个域名，每行一个，如 example.com。清空后保存可删除该名单的全部手填域名。</p></div>
+            <div class="inset-note dns-list-help"><p id="dns-list-urls-help" data-demo-text="每份名单最多 15 个 HTTPS 订阅（含停用项）。订阅操作即时保存到本页内存，演示不会下载订阅。">每份名单最多 15 个 HTTPS 订阅（含停用项），文件每行一个域名。保存、启停和确认删除会立即提交，不会下载。启用 SmartDNS 和订阅后，可逐条点“立即更新”，路由器也会每天 04:00（本地时间）自动更新。每源最多 1 MiB / 8192 个域名，缓存合计最多 20000 条；整批下载最多 10 分钟，失败保留原规则。</p><p id="dns-list-domains-help">每份名单最多手填 64 个域名，每行一个，如 example.com。清空后保存可删除该名单的全部手填域名。</p></div>
             <div class="save-bar"><p data-demo-text="本地演示：手填域名只保存在本页内存。">同时保存黑名单和白名单的手填域名，不修改订阅。</p><button id="dns-save-domains" class="button button-primary" type="button" disabled>保存手填域名</button></div>
           </section>
         </form>
@@ -524,7 +531,7 @@
           <article class="panel">
             <div class="panel-heading"><h2>动态 DNS</h2><button id="ddns-add" class="button button-small" type="button" disabled>+添加DDNS</button></div>
             <div class="ddns-capabilities"><strong>设备服务商能力</strong><ul id="ddns-providers"><li>Cloudflare：尚未读取设备能力</li><li>3322：尚未读取设备能力</li><li>花生壳：尚未读取设备能力</li><li>DNSPod：尚未读取设备能力</li><li>阿里云：尚未读取设备能力</li><li>自定义：尚未读取设备能力</li></ul></div>
-              <div class="table-scroll" tabindex="0" role="region" aria-label="动态 DNS 表格滚动区域"><table class="data-table ddns-table" aria-label="动态 DNS 条目"><thead><tr><th scope="col">序号</th><th scope="col">名称</th><th scope="col">服务商</th><th scope="col">域名</th><th scope="col">记录类型</th><th scope="col">地址来源接口</th><th scope="col">MAC 地址</th><th scope="col">更新结果</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="ddns-body"><tr><td colspan="9" class="table-empty">尚未读取动态 DNS 条目</td></tr></tbody></table></div>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="动态 DNS 表格滚动区域"><table class="data-table ddns-table" aria-label="动态 DNS 条目"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-provider">服务商</th><th scope="col" class="col-domain">域名</th><th scope="col" class="col-type">记录类型</th><th scope="col" class="col-interface">地址来源接口</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-status">更新结果</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="ddns-body"><tr><td colspan="9" class="table-empty">尚未读取动态 DNS 条目</td></tr></tbody></table></div>
           </article>
           <article id="ddns-editor" class="panel ddns-editor" hidden></article>
           <div class="save-bar"><p data-demo-text="本地演示：更改仅保存在本页内存，不会更新域名。">新增或编辑后请保存，并到服务商处核对域名记录。已保存条目的启停和确认删除会立即提交。停用多 WAN 前，请改绑或删除所有选用 WAN2 的条目，包括已停用的条目。</p><button id="ddns-save" class="button button-primary" type="submit" disabled>保存</button></div>
@@ -598,11 +605,11 @@
           </div>
           <section id="routes-ipv4-panel" role="tabpanel" aria-labelledby="routes-tab-ipv4">
             <div class="panel-heading"><h2>IPv4 路由表</h2><span class="read-only">只读状态</span></div>
-             <div class="table-scroll" tabindex="0" role="region" aria-label="IPv4 路由表格滚动区域"><table class="data-table route-status-table"><thead><tr><th scope="col">协议</th><th scope="col">目标地址</th><th scope="col">子网掩码</th><th scope="col">距离</th><th scope="col">优先级</th><th scope="col">网关</th><th scope="col">接口</th></tr></thead><tbody id="routes-ipv4-body"></tbody></table></div>
+             <div class="table-scroll" tabindex="0" role="region" aria-label="IPv4 路由表格滚动区域"><table class="data-table route-status-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-protocol">协议</th><th scope="col" class="col-target">目标地址</th><th scope="col" class="col-mask">子网掩码</th><th scope="col" class="col-distance">距离</th><th scope="col" class="col-metric">优先级</th><th scope="col" class="col-gateway">网关</th><th scope="col" class="col-interface">接口</th></tr></thead><tbody id="routes-ipv4-body"></tbody></table></div>
           </section>
           <section id="routes-ipv6-panel" role="tabpanel" aria-labelledby="routes-tab-ipv6" hidden>
             <div class="panel-heading"><h2>IPv6 路由表</h2><span class="read-only">只读状态</span></div>
-             <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 路由表格滚动区域"><table class="data-table route-status-table"><thead><tr><th scope="col">协议</th><th scope="col">目标地址</th><th scope="col">前缀长度</th><th scope="col">距离</th><th scope="col">优先级</th><th scope="col">网关</th><th scope="col">接口</th></tr></thead><tbody id="routes-ipv6-body"></tbody></table></div>
+             <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 路由表格滚动区域"><table class="data-table route-status-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-protocol">协议</th><th scope="col" class="col-target">目标地址</th><th scope="col" class="col-mask">前缀长度</th><th scope="col" class="col-distance">距离</th><th scope="col" class="col-metric">优先级</th><th scope="col" class="col-gateway">网关</th><th scope="col" class="col-interface">接口</th></tr></thead><tbody id="routes-ipv6-body"></tbody></table></div>
           </section>
         </article>
       </section>
@@ -633,7 +640,7 @@
 
       <section id="view-dhcp-static" class="view" aria-label="DHCP静态分配" hidden>
         <form id="dhcp-static-form" data-config="dhcp">
-           <article class="panel"><div class="panel-heading"><h2>静态租约</h2><button id="add-lease" class="button button-small" type="button">＋ 添加租约</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 静态租约表格滚动区域"><table class="data-table lease-table dhcp-static-lease-table"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">IPv4 地址</th><th scope="col">子网掩码</th><th scope="col">首选 DNS</th><th scope="col">备选 DNS</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="leases-body"><tr class="lease-empty"><td colspan="7" class="table-empty">尚无静态租约。点击“添加租约”为设备固定地址。</td></tr></tbody></table></div><div class="panel-foot">主 LAN（lan）最多可设 64 条。掩码留空沿用主 LAN 的掩码；自定义掩码不能扩大网段，并须包含固定地址、接口地址和网关。首选和备选 DNS 各填一个 IPv4，先填首选；两栏留空使用路由器 DNS。</div></article>
+           <article class="panel"><div class="panel-heading"><h2>静态租约</h2><button id="add-lease" class="button button-small" type="button">＋ 添加租约</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 静态租约表格滚动区域"><table class="data-table lease-table dhcp-static-lease-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-hostname">主机名</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-address">IPv4 地址</th><th scope="col" class="col-mask">子网掩码</th><th scope="col" class="col-dns-primary">首选 DNS</th><th scope="col" class="col-dns-alternate">备选 DNS</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="leases-body"><tr class="lease-empty"><td colspan="9" class="table-empty">尚无静态租约。点击“添加租约”为设备固定地址。</td></tr></tbody></table></div><div class="panel-foot">主 LAN（lan）最多可设 64 条。名称支持自定义中文（最多 64 UTF-8 字节），主机名可留空，填写时仅使用 ASCII 字母、数字和内部连字符。掩码留空沿用主 LAN 的掩码；自定义掩码不能扩大网段，并须包含固定地址、接口地址和网关。首选和备选 DNS 各填一个 IPv4，先填首选；两栏留空使用路由器 DNS。</div></article>
           <div class="save-bar"><p data-demo-text="本地演示：静态租约只保存在本页内存，不会改变设备客户端租约。">新增和编辑点击“保存”后应用。启用或停用已保存条目立即提交；删除须确认。客户端可能需要续租。</p><button class="button button-primary" type="submit">保存</button></div>
         </form>
       </section>
@@ -650,11 +657,11 @@
             </div>
             <section id="dhcp-blacklist-ipv4-panel" class="blacklist-section" role="tabpanel" aria-labelledby="dhcp-blacklist-tab-ipv4" aria-describedby="dhcp-blacklist-scope">
               <div class="blacklist-heading"><strong>IPv4 DHCP</strong><button id="add-blacklist-ipv4" class="button button-small" type="button" aria-label="添加 IPv4 DHCP黑名单 MAC 地址">＋ 添加 MAC</button></div>
-                <div class="table-scroll" tabindex="0" role="region" aria-label="IPv4 DHCP 黑名单表格滚动区域"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv4 DHCP黑名单"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">时间分组</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv4-body"><tr class="blacklist-empty"><td colspan="4" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
+                <div class="table-scroll" tabindex="0" role="region" aria-label="IPv4 DHCP 黑名单表格滚动区域"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv4 DHCP黑名单"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-time-group">时间分组</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="blacklist-ipv4-body"><tr class="blacklist-empty"><td colspan="5" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
             </section>
             <section id="dhcp-blacklist-ipv6-panel" class="blacklist-section" role="tabpanel" aria-labelledby="dhcp-blacklist-tab-ipv6" aria-describedby="dhcp-blacklist-scope" hidden>
               <div class="blacklist-heading"><strong>IPv6 DHCPv6</strong><button id="add-blacklist-ipv6" class="button button-small" type="button" aria-label="添加 IPv6 DHCPv6 黑名单 MAC 地址">＋ 添加 MAC</button></div>
-                <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 DHCPv6 黑名单表格滚动区域"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv6 DHCPv6 黑名单"><thead><tr><th scope="col">设备名称</th><th scope="col">MAC 地址</th><th scope="col">时间分组</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="blacklist-ipv6-body"><tr class="blacklist-empty"><td colspan="4" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
+                <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 DHCPv6 黑名单表格滚动区域"><table class="data-table lease-table dhcp-blacklist-table" aria-label="IPv6 DHCPv6 黑名单"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-time-group">时间分组</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="blacklist-ipv6-body"><tr class="blacklist-empty"><td colspan="5" class="table-empty">尚无 MAC 黑名单条目。</td></tr></tbody></table></div>
             </section>
           </article>
           <div class="save-bar"><p id="dhcp-blacklist-save-help" data-demo-text="本地演示：仅保存本页内存中的两组 MAC 黑名单，不会改变真实设备或客户端；本地保存结果核对也仅在本页模拟。">两组各最多 64 条。新增和编辑随“保存”提交；启用或停用已保存规则立即提交，删除须确认。</p><button id="dhcp-blacklist-save" class="button button-primary" type="submit">保存</button></div>
@@ -667,7 +674,7 @@
         <form id="dhcp-clients-form" data-config="dhcp" aria-describedby="dhcp-clients-help dhcp-clients-warning">
           <article class="panel">
             <div class="panel-heading"><div class="panel-title-with-note"><h2>DHCP客户端</h2><span id="dhcp-clients-count" class="count-badge">—</span></div><span class="panel-note" data-demo-text="本页内存样例 · 非设备状态">加入立即提交 · 移除需确认</span></div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 客户端表格滚动区域"><table class="data-table dhcp-clients-table" aria-label="DHCP客户端"><thead><tr><th scope="col">分配类型</th><th scope="col">设备名称</th><th scope="col">IPv4 地址</th><th scope="col">MAC 地址</th><th scope="col">剩余租期</th><th scope="col">接口</th><th scope="col" class="client-actions-column">操作</th></tr></thead><tbody id="dhcp-clients-body"><tr><td colspan="7" class="table-empty">尚未读取 DHCP 客户端数据</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="DHCP 客户端表格滚动区域"><table class="data-table dhcp-clients-table" aria-label="DHCP客户端"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-type">分配类型</th><th scope="col" class="col-name">设备名称</th><th scope="col" class="col-address">IPv4 地址</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-expires">剩余租期</th><th scope="col" class="col-interface">接口</th><th scope="col" class="client-actions-column col-actions">操作</th></tr></thead><tbody id="dhcp-clients-body"><tr><td colspan="8" class="table-empty">尚未读取 DHCP 客户端数据</td></tr></tbody></table></div>
             <div class="panel-foot">最多显示 256 条记录。静态分配仅适用于主 LAN（lan）的可用地址；快捷操作只更改所选条目。</div>
           </article>
         </form>
@@ -683,32 +690,38 @@
       <section id="view-connection-limits" class="view" aria-label="连接数限制" hidden>
         <form id="connection-limits-form" class="security-rules" data-config="connection.limits" aria-describedby="connection-limits-notice" novalidate>
           <article class="panel">
-             <div class="panel-heading"><h2>连接数限制</h2><button id="connection-limits-add" class="button button-small" type="button" disabled>＋ 添加规则</button></div>
-             <div class="tabs" role="tablist" aria-label="连接数限制类型">
-               <button id="limit-tab-ipv4" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="connection-limits-panel" data-limit-tab="ipv4">IPv4 限制</button>
-               <button id="limit-tab-ipv6" class="tab" type="button" role="tab" aria-selected="false" aria-controls="connection-limits-panel" data-limit-tab="ipv6" tabindex="-1">IPv6 限制</button>
-               <button id="limit-tab-mac" class="tab" type="button" role="tab" aria-selected="false" aria-controls="connection-limits-panel" data-limit-tab="mac" tabindex="-1">MAC 限制</button>
-             </div>
-             <div id="connection-limits-panel" role="tabpanel" aria-labelledby="limit-tab-ipv4">
-            <div id="connection-limits-notice" class="notice notice-info" role="status">尚未读取连接数限制。</div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="连接数限制表格滚动区域">
-              <table class="data-table" aria-label="连接数限制"><thead><tr><th scope="col">名称</th><th scope="col">源地址</th><th scope="col">分组</th><th scope="col">TCP上限</th><th scope="col">UDP上限</th><th scope="col">出口</th><th scope="col">生效时间</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="connection-limits-body"><tr><td colspan="8" class="table-empty">尚未读取规则</td></tr></tbody></table>
+            <div class="panel-heading"><h2>连接数限制</h2><button id="connection-limits-add" class="button button-small" type="button" disabled>＋ 添加规则</button></div>
+            <div class="tabs" role="tablist" aria-label="连接数限制类型">
+              <button id="limit-tab-ipv4" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="connection-limits-panel" data-limit-tab="ipv4">IPv4 限制</button>
+              <button id="limit-tab-ipv6" class="tab" type="button" role="tab" aria-selected="false" aria-controls="connection-limits-panel" data-limit-tab="ipv6" tabindex="-1">IPv6 限制</button>
+              <button id="limit-tab-mac" class="tab" type="button" role="tab" aria-selected="false" aria-controls="connection-limits-panel" data-limit-tab="mac" tabindex="-1">MAC 限制</button>
             </div>
-            <div class="panel-foot" id="connection-limits-hint">可直接在表格中修改 TCP 和 UDP 上限。请输入 0–4096 的整数，0 表示该协议不限。</div>
-            <div id="connection-limits-editor" class="nat-policy-editor" role="group" aria-labelledby="connection-limits-heading" hidden>
-              <div class="nat-policy-editor-heading"><h3 id="connection-limits-heading">添加连接数限制</h3><label class="check-line"><input id="connection-limits-enabled" type="checkbox" role="switch">启用规则</label></div>
-              <div class="nat-policy-editor-grid">
-                <label>名称<input id="connection-limits-name" type="text" maxlength="48" autocomplete="off"></label>
-                <label><span id="connection-limits-group-label">IP 分组</span><select id="connection-limits-group"></select></label>
-                <label>出口<select id="connection-limits-outlet" aria-describedby="connection-limits-outlet-help"><option value="all">全部</option><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></label>
+            <div id="connection-limits-panel" role="tabpanel" aria-labelledby="limit-tab-ipv4">
+              <div id="connection-limits-notice" class="notice notice-info" role="status">尚未读取连接数限制。</div>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="连接数限制表格滚动区域">
+                <table class="data-table security-rule-table" aria-label="连接数限制">
+                  <thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-source">源地址</th><th scope="col" class="col-group">分组</th><th scope="col" class="col-tcp-limit">TCP上限</th><th scope="col" class="col-udp-limit">UDP上限</th><th scope="col" class="col-outlet">出口</th><th scope="col" class="col-schedule">生效时间</th><th scope="col" class="action-column col-actions">操作</th></tr></thead>
+                  <tbody id="connection-limits-body"><tr><td colspan="9" class="table-empty">尚未读取规则</td></tr></tbody>
+                  <tbody id="connection-limits-editor-storage" hidden>
+                    <tr id="connection-limits-editor" class="inline-entry-editor security-row-editor" hidden>
+                      <td class="col-sequence">—</td>
+                      <td><label><input id="connection-limits-name" aria-label="名称" type="text" maxlength="48" autocomplete="off"></label></td>
+                      <td><label><textarea id="connection-limits-addresses" aria-label="源地址" rows="1" spellcheck="false" aria-describedby="connection-limits-help"></textarea></label></td>
+                      <td><label><span id="connection-limits-group-label" hidden>IPv4 分组</span><select id="connection-limits-group" aria-label="IPv4 分组" aria-describedby="connection-limits-help"></select></label></td>
+                      <td><label><input id="connection-limits-tcp-limit" aria-label="TCP上限" type="text" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" aria-describedby="connection-limits-hint"></label></td>
+                      <td><label><input id="connection-limits-udp-limit" aria-label="UDP上限" type="text" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" aria-describedby="connection-limits-hint"></label></td>
+                      <td><label><select id="connection-limits-outlet" aria-label="出口" aria-describedby="connection-limits-outlet-help"><option value="all">全部</option><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></label></td>
+                      <td><label><select id="connection-limits-time-group" aria-label="生效时间" aria-describedby="connection-limits-schedule-help"><option value="">全天</option></select></label><p id="connection-limits-schedule-help" class="field-help" hidden></p></td>
+                      <td><label class="check-line"><input id="connection-limits-enabled" type="checkbox" role="switch">启用规则</label><div class="config-row-actions"><button id="connection-limits-stage" class="table-action-button table-edit-toggle" type="button">加入列表</button><button id="connection-limits-cancel" class="table-action-button" type="button">取消</button></div></td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
-               <div class="nat-policy-editor-grid security-addresses"><label>源地址<textarea id="connection-limits-addresses" rows="1" spellcheck="false" aria-describedby="connection-limits-help"></textarea></label><p class="field-help" id="connection-limits-help"></p></div>
-              <fieldset id="connection-limits-schedule"><legend>生效时间</legend></fieldset>
-              <div class="nat-policy-editor-actions"><button id="connection-limits-stage" class="button button-small" type="button">加入列表</button><button id="connection-limits-cancel" class="button button-small" type="button">取消</button></div>
+              <div class="panel-foot" id="connection-limits-hint">可直接在表格中修改 TCP 和 UDP 上限。请输入 0–4096 的整数，0 表示该协议不限。</div>
+              <div class="panel-foot" id="connection-limits-help">每条规则填写一个地址、CIDR 或 IP 起止范围，或选择一个同类分组，二者互斥。生效时间默认全天。</div>
+              <div class="panel-foot">IPv4、IPv6、MAC 每类最多 20 条，合计最多 60 条，停用的规则也计入。每个源的 TCP 和 UDP 连接分别计数。只检查经路由器访问外网的新连接，防火墙重载后重新计数。</div>
+              <div class="panel-foot" id="connection-limits-outlet-help">选“全部”时，同一规则内两条线路共用计数。IP 规则按实际源地址计数，MAC 规则按入口可见的 MAC 计数。指定 WAN2 的规则在对应出口不可用时保留，暂不生效。</div>
             </div>
-            <div class="panel-foot">最多 8 条规则。可同时填写源地址和选择分组。每个源地址的 TCP 和 UDP 连接分别计数。只检查经路由器访问外网的新连接，防火墙重载后重新计数。</div>
-             <div class="panel-foot" id="connection-limits-outlet-help">三个标签合计最多 8 条规则。选“全部”时，同一规则内两条线路共用计数。IP 规则按实际源地址计数，MAC 规则按入口可见的 MAC 计数。指定 WAN2 的规则在对应出口不可用时保留，暂不生效。</div>
-             </div>
           </article>
           <div class="save-bar"><p data-demo-text="本地演示：规则只保存在本页内存。">新增或编辑后请保存。已保存的规则可直接启停，删除需确认。</p><button id="connection-limits-save" class="button button-primary" type="submit" disabled>保存</button></div>
         </form>
@@ -720,20 +733,24 @@
             <div class="panel-heading"><h2>MAC访问限制</h2><button id="mac-access-add" class="button button-small" type="button" disabled>＋ 添加规则</button></div>
             <div id="mac-access-notice" class="notice notice-info" role="status">尚未读取 MAC 访问限制。</div>
             <div class="table-scroll" tabindex="0" role="region" aria-label="MAC 访问限制表格滚动区域">
-              <table class="data-table" aria-label="MAC访问限制"><thead><tr><th scope="col">名称</th><th scope="col">终端名称</th><th scope="col">MAC 地址</th><th scope="col">出口</th><th scope="col">生效时间</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="mac-access-body"><tr><td colspan="6" class="table-empty">尚未读取规则</td></tr></tbody></table>
+              <table class="data-table security-rule-table" aria-label="MAC访问限制">
+                <thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-terminal">终端名称</th><th scope="col" class="col-mac">MAC 地址</th><th scope="col" class="col-group">MAC 分组</th><th scope="col" class="col-outlet">出口</th><th scope="col" class="col-schedule">生效时间</th><th scope="col" class="action-column col-actions">操作</th></tr></thead>
+                <tbody id="mac-access-body"><tr><td colspan="8" class="table-empty">尚未读取规则</td></tr></tbody>
+                <tbody id="mac-access-editor-storage" hidden>
+                  <tr id="mac-access-editor" class="inline-entry-editor security-row-editor" hidden>
+                    <td class="col-sequence">—</td>
+                    <td><label><input id="mac-access-name" aria-label="名称" type="text" maxlength="48" autocomplete="off"></label></td>
+                    <td><label><input id="mac-access-terminal" aria-label="终端名称" type="text" maxlength="64" placeholder="选填" autocomplete="off"></label></td>
+                    <td><label><input id="mac-access-mac" aria-label="MAC 地址" type="text" maxlength="17" spellcheck="false" placeholder="02:11:22:33:44:55" aria-describedby="mac-access-help" autocomplete="off"></label></td>
+                    <td><label><select id="mac-access-group" aria-label="MAC 分组" aria-describedby="mac-access-help"></select></label></td>
+                    <td><label><select id="mac-access-outlet" aria-label="出口" aria-describedby="mac-access-outlet-help"><option value="all">全部</option><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></label></td>
+                    <td><label><select id="mac-access-time-group" aria-label="生效时间" aria-describedby="mac-access-schedule-help"><option value="">全天</option></select></label><p id="mac-access-schedule-help" class="field-help" hidden></p></td>
+                    <td><label class="check-line"><input id="mac-access-enabled" type="checkbox" role="switch">启用规则</label><div class="config-row-actions"><button id="mac-access-stage" class="table-action-button table-edit-toggle" type="button">加入列表</button><button id="mac-access-cancel" class="table-action-button" type="button">取消</button></div></td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
-            <div id="mac-access-editor" class="nat-policy-editor" role="group" aria-labelledby="mac-access-heading" hidden>
-              <div class="nat-policy-editor-heading"><h3 id="mac-access-heading">添加 MAC 访问限制</h3><label class="check-line"><input id="mac-access-enabled" type="checkbox" role="switch">启用规则</label></div>
-              <div class="nat-policy-editor-grid">
-                <label>名称<input id="mac-access-name" type="text" maxlength="48" autocomplete="off"></label>
-                <label>终端名称<input id="mac-access-terminal" type="text" maxlength="64" placeholder="选填" autocomplete="off"></label>
-                <label>MAC 地址<textarea id="mac-access-mac" rows="3" spellcheck="false" placeholder="02:11:22:33:44:55" aria-describedby="mac-access-help"></textarea></label>
-                <label>出口<select id="mac-access-outlet" aria-describedby="mac-access-outlet-help"><option value="all">全部</option><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></label>
-              </div>
-              <p id="mac-access-help" class="field-help"></p>
-              <fieldset id="mac-access-schedule"><legend>生效时间</legend></fieldset>
-              <div class="nat-policy-editor-actions"><button id="mac-access-stage" class="button button-small" type="button">加入列表</button><button id="mac-access-cancel" class="button button-small" type="button">取消</button></div>
-            </div>
+            <div id="mac-access-help" class="panel-foot">每条规则只填写一个单播 MAC 地址，或选择一个已保存的非空 MAC 分组，二者互斥。生效时间默认全天。</div>
             <div class="panel-foot">最多 32 条规则。限制指定终端经路由器访问外网，不影响同一局域网内的直接通信。更换 MAC 地址可能绕过限制。</div>
             <div class="panel-foot" id="mac-access-outlet-help">“全部”涵盖 WAN1 和 WAN2。两条线路均按已核实的 IPv4 和 IPv6 出口执行。停用 WAN2 时，指定 WAN2 的规则保留，但暂不生效。</div>
           </article>
@@ -749,8 +766,8 @@
             <div id="nat-policy-notice" class="notice notice-info" role="status" aria-live="polite">NAT 规则配置尚未读取。</div>
             <div class="table-scroll" tabindex="0" role="region" aria-label="NAT 规则表格滚动区域">
               <table class="data-table nat-policy-table" aria-label="NAT 规则">
-                <thead><tr><th scope="col">名称</th><th scope="col">动作</th><th scope="col">进接口</th><th scope="col">出接口</th><th scope="col">源 IP</th><th scope="col">目的 IP</th><th scope="col">转换地址</th><th scope="col">时间分组</th><th scope="col" class="action-column">操作</th></tr></thead>
-                <tbody id="nat-policy-rules-body"><tr><td colspan="9" class="table-empty">尚未读取 NAT 规则</td></tr></tbody>
+                <thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-action">动作</th><th scope="col" class="col-ingress">进接口</th><th scope="col" class="col-egress">出接口</th><th scope="col" class="col-source">源 IP</th><th scope="col" class="col-destination">目的 IP</th><th scope="col" class="col-translation">转换地址</th><th scope="col" class="col-time-group">时间分组</th><th scope="col" class="action-column col-actions">操作</th></tr></thead>
+                <tbody id="nat-policy-rules-body"><tr><td colspan="10" class="table-empty">尚未读取 NAT 规则</td></tr></tbody>
               </table>
             </div>
             <div id="nat-policy-rule-editor" class="nat-policy-editor" role="group" aria-labelledby="nat-policy-rule-heading" hidden>
@@ -779,7 +796,7 @@
         <form id="nat-form" data-config="nat" hidden>
           <article id="nat-port-mapping-panel" class="panel" data-nat-panel="ports" hidden>
             <div class="panel-heading"><h2 id="nat-rules-heading">端口映射</h2><button id="nat-add-rule" class="button button-small" type="button">＋ 添加映射</button></div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="端口映射表格滚动区域"><table class="data-table nat-rule-table" aria-label="端口映射"><thead><tr id="nat-rule-head"><th scope="col">名称</th><th scope="col">协议</th><th scope="col">WAN 端口</th><th scope="col">LAN IPv4 地址</th><th scope="col">LAN 端口</th><th scope="col">回环</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="nat-rules-body"><tr><td colspan="7" class="table-empty">尚未读取端口映射</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="端口映射表格滚动区域"><table class="data-table nat-rule-table" aria-label="端口映射"><thead><tr id="nat-rule-head"><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-protocol">协议</th><th scope="col" class="col-external-port">WAN 端口</th><th scope="col" class="col-address">LAN IPv4 地址</th><th scope="col" class="col-internal-port">LAN 端口</th><th scope="col" class="col-reflection">回环</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="nat-rules-body"><tr><td colspan="8" class="table-empty">尚未读取端口映射</td></tr></tbody></table></div>
             <div id="nat-rules-help" class="panel-foot">最多 32 条 IPv4 TCP/UDP 映射。默认从 WAN1（原 WAN）转发。启用多WAN 后，在单条映射的“进接口”中可选 WAN1 或 WAN2。端口可填单个值或范围，如 8000-8010。开启回环后，内网设备可通过所选外线的地址访问映射。启停或确认删除已保存的映射会立即提交，请先保存其他修改。</div>
           </article>
           <article id="nat-dmz-panel" class="panel" data-nat-panel="dmz" hidden>
@@ -803,7 +820,7 @@
           </dl>
           <div id="nat-upnp-status-notice" class="notice notice-info">尚未读取 UPnP 运行状态。</div>
           <p id="nat-upnp-cleanup-help" class="panel-foot" data-demo-text="演示只移除已标为离线的映射。状态未知的映射会保留。样例没有创建时间时显示「未知」。">清理只移除主 LAN 内核邻居记录明确标为 FAILED 的设备映射。近期确认可达的设备保留，其余状态未知，也会保留。设备未提供创建时间时显示「未知」。</p>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="UPnP 映射表格滚动区域"><table class="data-table nat-upnp-table" aria-label="UPnP 端口映射" aria-describedby="nat-upnp-cleanup-help"><thead><tr><th scope="col">协议</th><th scope="col">外部端口</th><th scope="col">内部 IPv4 地址</th><th scope="col">内部端口</th><th scope="col">创建时间</th><th scope="col">应用描述</th><th scope="col">线路</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="nat-upnp-mappings-body"><tr><td colspan="8" class="table-empty">尚未读取 UPnP 映射。</td></tr></tbody></table></div>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="UPnP 映射表格滚动区域"><table class="data-table nat-upnp-table" aria-label="UPnP 端口映射" aria-describedby="nat-upnp-cleanup-help"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-protocol">协议</th><th scope="col" class="col-external-port">外部端口</th><th scope="col" class="col-address">内部 IPv4 地址</th><th scope="col" class="col-internal-port">内部端口</th><th scope="col" class="col-created">创建时间</th><th scope="col" class="col-description">应用描述</th><th scope="col" class="col-inlet">线路</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="nat-upnp-mappings-body"><tr><td colspan="9" class="table-empty">尚未读取 UPnP 映射。</td></tr></tbody></table></div>
         </article>
         <form id="upnp-settings-form" data-config="upnp" data-nat-panel="upnp-settings" aria-describedby="nat-upnp-settings-notice" novalidate hidden>
           <article class="panel">
@@ -875,8 +892,8 @@
              <p class="upnp-policy-intro field-help">所有策略仅使用原 WAN 口，不支持 WAN2。每条策略可填一个 IPv4 地址、CIDR 或起止范围，也可选择 IP 分组。未添加策略时，允许范围内的主机均可申请映射。</p>
              <div class="table-scroll" tabindex="0" role="region" aria-label="UPnP 映射策略表格滚动区域">
                <table class="data-table upnp-policy-table" aria-label="UPnP 映射策略">
-                 <thead><tr><th scope="col">名称</th><th scope="col">IP 列表</th><th scope="col">IP 分组</th><th scope="col">线路</th><th scope="col">时间分组</th><th scope="col">备注</th><th scope="col" class="action-column">操作</th></tr></thead>
-                 <tbody id="upnp-policy-body"><tr><td colspan="7" class="table-empty">当前固件不支持 UPnP 映射策略。</td></tr></tbody>
+                 <thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-addresses">IP 列表</th><th scope="col" class="col-group">IP 分组</th><th scope="col" class="col-inlet">线路</th><th scope="col" class="col-time-group">时间分组</th><th scope="col" class="col-remark">备注</th><th scope="col" class="action-column col-actions">操作</th></tr></thead>
+                 <tbody id="upnp-policy-body"><tr><td colspan="8" class="table-empty">当前固件不支持 UPnP 映射策略。</td></tr></tbody>
                  <tbody id="upnp-policy-editor-storage" hidden>
                    <tr id="upnp-policy-editor" hidden>
                      <td><input id="upnp-policy-name" aria-label="策略名称" type="text" maxlength="48" autocomplete="off"></td>
@@ -908,7 +925,7 @@
           <article class="panel">
             <div class="panel-heading"><h2>IPv4 分组</h2><button id="ip-groups-add" class="button button-small" type="button" disabled>＋ 添加分组</button></div>
             <div id="ip-groups-notice" class="notice notice-info" role="status">尚未读取 IP 分组。</div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="IP 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="IP 分组"><thead><tr><th scope="col">名称</th><th scope="col">IPv4 地址列表</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="ip-groups-body"><tr><td colspan="3" class="table-empty">尚未读取 IP 分组</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="IP 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="IP 分组"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-addresses">IPv4 地址列表</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="ip-groups-body"><tr><td colspan="4" class="table-empty">尚未读取 IP 分组</td></tr></tbody></table></div>
             <div id="ip-groups-editor" class="nat-policy-editor address-groups-editor" role="group" aria-labelledby="ip-groups-heading" hidden>
               <div class="nat-policy-editor-heading"><h3 id="ip-groups-heading">添加 IP 分组</h3></div>
               <div class="nat-policy-editor-grid"><label>名称<input id="ip-groups-name" type="text" maxlength="48" autocomplete="off"></label><label>IPv4 地址列表<textarea id="ip-groups-addresses" rows="4" maxlength="512" spellcheck="false" aria-describedby="ip-groups-help" placeholder="例如 192.168.8.0/24"></textarea></label></div>
@@ -925,7 +942,7 @@
             <article class="panel">
               <div class="panel-heading"><h2>IPv6 分组</h2><button id="ipv6-groups-add" class="button button-small" type="button" disabled>＋ 添加分组</button></div>
               <div id="ipv6-groups-notice" class="notice notice-info" role="status">尚未读取 IPv6 分组。</div>
-              <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="IPv6 分组"><thead><tr><th scope="col">名称</th><th scope="col">IPv6 地址列表</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="ipv6-groups-body"><tr><td colspan="3" class="table-empty">尚未读取 IPv6 分组</td></tr></tbody></table></div>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="IPv6 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="IPv6 分组"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-addresses">IPv6 地址列表</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="ipv6-groups-body"><tr><td colspan="4" class="table-empty">尚未读取 IPv6 分组</td></tr></tbody></table></div>
               <div id="ipv6-groups-editor" class="nat-policy-editor address-groups-editor" role="group" aria-labelledby="ipv6-groups-heading" hidden>
                 <div class="nat-policy-editor-heading"><h3 id="ipv6-groups-heading">添加 IPv6 分组</h3></div>
                 <div class="nat-policy-editor-grid"><label>名称<input id="ipv6-groups-name" type="text" maxlength="48" autocomplete="off"></label><label>IPv6 地址列表<textarea id="ipv6-groups-addresses" rows="4" spellcheck="false" aria-describedby="ipv6-groups-help" placeholder="例如 2001:db8::/64"></textarea></label></div>
@@ -944,7 +961,7 @@
           <article class="panel">
             <div class="panel-heading"><h2>MAC分组</h2><button id="mac-groups-add" class="button button-small" type="button" disabled>＋ 添加分组</button></div>
             <div id="mac-groups-notice" class="notice notice-info" role="status">尚未读取 MAC 分组。</div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="MAC 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="MAC 分组"><thead><tr><th scope="col">名称</th><th scope="col">MAC 地址列表</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="mac-groups-body"><tr><td colspan="3" class="table-empty">尚未读取 MAC 分组</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="MAC 分组表格滚动区域"><table class="data-table nat-policy-groups-table address-groups-table" aria-label="MAC 分组"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-addresses">MAC 地址列表</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="mac-groups-body"><tr><td colspan="4" class="table-empty">尚未读取 MAC 分组</td></tr></tbody></table></div>
             <div id="mac-groups-editor" class="nat-policy-editor address-groups-editor" role="group" aria-labelledby="mac-groups-heading" hidden>
               <div class="nat-policy-editor-heading"><h3 id="mac-groups-heading">添加 MAC 分组</h3></div>
               <div class="nat-policy-editor-grid"><label>名称<input id="mac-groups-name" type="text" maxlength="48" autocomplete="off"></label><label>MAC 地址列表<textarea id="mac-groups-addresses" rows="4" maxlength="512" spellcheck="false" aria-describedby="mac-groups-help" placeholder="例如 02:00:00:00:00:01"></textarea></label></div>
@@ -962,7 +979,7 @@
           <article class="panel">
             <div class="panel-heading"><h2>时间分组</h2><button id="time-groups-add" class="button button-small" type="button" disabled>＋ 添加分组</button></div>
             <div id="time-groups-notice" class="notice notice-info" role="status">尚未读取时间分组。</div>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="时间分组表格滚动区域"><table class="data-table address-groups-table" aria-label="时间分组"><thead><tr><th scope="col">名称</th><th scope="col">每周时段</th><th scope="col" class="action-column">操作</th></tr></thead><tbody id="time-groups-body"><tr><td colspan="3" class="table-empty">尚未读取时间分组</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="时间分组表格滚动区域"><table class="data-table address-groups-table" aria-label="时间分组"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-schedule">每周时段</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="time-groups-body"><tr><td colspan="4" class="table-empty">尚未读取时间分组</td></tr></tbody></table></div>
             <div id="time-groups-editor" class="nat-policy-editor address-groups-editor" role="group" aria-labelledby="time-groups-heading" hidden>
               <div class="nat-policy-editor-heading"><h3 id="time-groups-heading">添加时间分组</h3></div>
               <div class="nat-policy-editor-grid"><label>名称<input id="time-groups-name" type="text" maxlength="48" autocomplete="off"></label><label>开始时间<input id="time-groups-start" type="time" step="60"></label><label>结束时间<input id="time-groups-end" type="time" step="60"></label><label class="check-line"><input id="time-groups-end-midnight" type="checkbox">结束于当天 24:00</label></div>
@@ -1006,6 +1023,41 @@
           <div class="form-row"><label for="password-new">新密码</label><div class="field-control"><input id="password-new" type="password" autocomplete="new-password" maxlength="128" required data-secret></div><p class="field-help">UTF-8 编码 12–128 字节，不能含冒号或控制字符。中文通常占多个字节。</p></div>
           <div class="form-row"><label for="password-confirm">确认新密码</label><div class="field-control"><input id="password-confirm" type="password" autocomplete="new-password" maxlength="128" required data-secret></div><p class="field-help">再输入一次新密码。页面不会回填密码或写入浏览器存储。</p></div>
         </article><div class="save-bar"><p>请使用独立的管理密码，勿复用 Wi-Fi 或网站密码。</p><button class="button button-primary" type="submit">更改密码</button></div></form>
+      </section>
+
+      <section id="view-maintenance" class="view" aria-label="备份与升级" hidden>
+        <div class="notice notice-warning" role="note">仅支持小米 R3G v1（MT7621、128 MiB NAND、256 MiB RAM），不支持 R3G v2。升级前先备份配置及另行保存 NAND / 校准分区备份，使用有线连接，写入和重启期间不要断电。固件必须是本机型的 sysupgrade 镜像，不能使用 initramfs 镜像。</div>
+        <article class="panel"><div class="panel-heading"><h2>设备维护状态</h2><button id="maintenance-refresh" class="button button-small" type="button" disabled>重新读取状态</button></div><div id="maintenance-status" class="inset-note" role="status" aria-live="polite">尚未读取设备维护能力。</div><div class="panel-foot">上传只会暂存并校验，不会直接恢复或刷写。写入结果未知时不要重复提交，请重新读取状态。离页会清空本页文件选择和暂存信息，不会自动取消或重试设备操作。</div></article>
+        <article class="panel"><div class="panel-heading"><h2>配置备份</h2><span class="read-only">JSON 配置备份</span></div><div class="inset-note">备份包含 Wi-Fi / VPN 等配置中的敏感凭据，请妥善保管，勿公开分享。备份不含管理员密码、NAND 原始内容或校准分区，不能代替整机恢复备份。恢复仅接受本设备生成的 r3g-lite-settings-v1 格式。</div><div class="form-row"><span class="row-label">下载配置</span><div class="field-control"><button id="maintenance-backup" class="button" type="button" disabled>下载配置备份</button></div><p class="field-help">由设备固定文件清单生成；只下载一次，不写入浏览器存储。</p></div></article>
+        <form id="maintenance-backup-form" novalidate><article class="panel"><div class="panel-heading"><h2>恢复配置备份</h2><span class="read-only">先校验，再确认恢复</span></div>
+          <div class="form-row"><label for="maintenance-backup-sha">预期 SHA-256</label><div class="field-control"><input id="maintenance-backup-sha" class="mono" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="选填：可信来源提供的 64 位摘要" disabled></div><p class="field-help">若填写，必须与设备校验结果完全一致。摘要一致不代表文件来源可信。</p></div>
+          <div class="form-row"><label for="maintenance-backup-file">选择备份文件</label><div class="field-control mac-control"><input id="maintenance-backup-file" type="file" accept=".json,application/json" data-secret disabled></div><p class="field-help">最大 2 MiB；选择后上传校验，不会立即恢复。只接受 R3G v1 的本项目 JSON 备份。</p></div>
+          <div id="maintenance-backup-stage" hidden><table class="detail-table"><tbody><tr><th scope="row">文件大小</th><td id="maintenance-backup-size">—</td></tr><tr><th scope="row">目标机型</th><td id="maintenance-backup-board">—</td></tr><tr><th scope="row">SHA-256</th><td id="maintenance-backup-hash" class="mono break-anywhere">—</td></tr></tbody></table>
+            <div class="form-row"><label for="maintenance-backup-confirm">确认文字</label><div class="field-control"><input id="maintenance-backup-confirm" type="text" autocomplete="off" spellcheck="false" placeholder="RESTORE R3G V1" disabled></div><p class="field-help">完全输入 RESTORE R3G V1，恢复可能更改管理地址并中断连接。</p></div>
+            <div class="form-row"><span class="row-label">风险确认</span><div class="field-control"><label class="check-line"><input id="maintenance-backup-ack" type="checkbox" disabled>我已另存所需配置，了解恢复会覆盖设备设置并重启</label></div><p class="field-help">不会恢复管理员密码、NAND 或校准分区。</p></div>
+            <div class="form-row"><span class="row-label">执行操作</span><div class="field-control"><button id="maintenance-backup-commit" class="button button-danger" type="submit" disabled>确认恢复配置</button> <button id="maintenance-backup-cancel" class="button" type="button" disabled>取消暂存</button></div><p class="field-help">还会显示一次操作确认；排队不等于恢复已经成功。</p></div>
+          </div><div id="maintenance-backup-result" class="inset-note" role="status" aria-live="polite">尚未选择备份文件。</div>
+        </article></form>
+        <form id="maintenance-firmware-form" novalidate><article class="panel"><div class="panel-heading"><h2>固件升级</h2><span class="read-only">仅 R3G v1 sysupgrade</span></div>
+          <div class="form-row"><label for="maintenance-firmware-sha">预期 SHA-256</label><div class="field-control"><input id="maintenance-firmware-sha" class="mono" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="选填：可信来源提供的 64 位摘要" disabled></div><p class="field-help">如有发布校验和，请在选择固件前填写；与暂存摘要不一致时禁止刷写。</p></div>
+          <div class="form-row"><label for="maintenance-firmware-file">选择固件文件</label><div class="field-control mac-control"><input id="maintenance-firmware-file" type="file" accept=".bin,application/octet-stream" data-secret disabled></div><p class="field-help">最大 64 MiB；选择后仅上传校验。不能上传 R3G v2 或 initramfs 镜像。</p></div>
+          <div class="form-row"><span class="row-label">升级选项</span><div class="field-control"><label class="check-line"><input id="maintenance-firmware-keep" type="checkbox" checked disabled>保留现有配置</label></div><p class="field-help">默认保留。跨不兼容版本时先核对发布说明，不确定请勿升级。</p></div>
+          <div id="maintenance-firmware-stage" hidden><table class="detail-table"><tbody><tr><th scope="row">文件大小</th><td id="maintenance-firmware-size">—</td></tr><tr><th scope="row">目标机型</th><td id="maintenance-firmware-board">—</td></tr><tr><th scope="row">SHA-256</th><td id="maintenance-firmware-hash" class="mono break-anywhere">—</td></tr></tbody></table>
+            <div class="form-row"><label for="maintenance-firmware-confirm">确认文字</label><div class="field-control"><input id="maintenance-firmware-confirm" type="text" autocomplete="off" spellcheck="false" placeholder="UPGRADE R3G V1" disabled></div><p class="field-help">完全输入 UPGRADE R3G V1；设备验证镜像不等于已完成固件或实机验收。</p></div>
+            <div class="form-row"><span class="row-label">风险确认</span><div class="field-control"><label class="check-line"><input id="maintenance-firmware-ack" type="checkbox" disabled>我已备份并使用有线连接，了解误刷或断电可能使设备无法启动</label></div><p class="field-help">写入期间不要断电、重启或重复提交。</p></div>
+            <div class="form-row"><span class="row-label">执行操作</span><div class="field-control"><button id="maintenance-firmware-commit" class="button button-danger" type="submit" disabled>确认升级固件</button> <button id="maintenance-firmware-cancel" class="button" type="button" disabled>取消暂存</button></div><p class="field-help">还会显示一次操作确认；收到排队应答不代表已刷写成功。</p></div>
+          </div><div id="maintenance-firmware-result" class="inset-note" role="status" aria-live="polite">尚未选择固件文件。</div>
+        </article></form>
+        <div id="maintenance-queued" class="notice notice-warning" role="status" hidden>设备已接收排队请求，尚不能确认恢复 / 刷写成功。请勿断电或重复操作，等待设备重启后手动重新连接；若未重启，请先重新读取状态核对是否失败。 <button id="maintenance-reconnect" class="button button-small" type="button">手动重新连接</button></div>
+      </section>
+
+      <section id="view-vpn-accounts" class="view" aria-label="账号管理" hidden>
+        <article class="panel"><div class="panel-heading"><h2>VPN 账号管理</h2><div class="config-row-actions"><button id="vpn-accounts-refresh" class="button button-small" type="button" disabled>重新读取</button><button id="vpn-accounts-add" class="button button-small" type="button" disabled>新增账号</button></div></div>
+          <div class="inset-note">此账号库尚未绑定各 VPN 协议，不会自动创建协议登录账号。开始 / 到期时间仅为账号元数据；“未开始 / 有效 / 已到期”不是 VPN 登录控制或连接状态。时间按当前浏览器本地时间输入，留空表示不限。</div>
+          <div id="vpn-accounts-status" class="inset-note" role="status" aria-live="polite">尚未读取账号库。最多 32 个账号；自定义名称可留空，名称与登录账号各最多 64 UTF-8 字节，支持中文。密码允许非空短密码（最多 128 字节），均不能含控制字符。使用短弱密码有风险，请自行评估。</div>
+          <div class="table-scroll" role="region" tabindex="0" aria-label="VPN 账号列表"><table class="data-table route-editor-table vpn-accounts-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-username">账号</th><th scope="col" class="col-password">密码</th><th scope="col" class="col-start">开始</th><th scope="col" class="col-expires">到期</th><th scope="col" class="col-actions">操作</th></tr></thead><tbody id="vpn-accounts-body"><tr><td class="table-empty" colspan="7">尚未读取账号库。</td></tr></tbody></table></div>
+          <div class="panel-foot">新增与编辑直接在原表格行内完成，保存立即提交完整账号列表并回读稳定 ID；失败保留当前草稿。密码仅在点击显示后按单条读取，可在原行编辑或隐藏；离页或退出会清空密码，不写入浏览器存储。</div>
+        </article>
       </section>
 
       <section id="view-logs" class="view" aria-label="系统日志" hidden>
