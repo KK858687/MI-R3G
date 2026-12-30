@@ -7,7 +7,8 @@ umask 077
 # Installed UCI defaults can run again on a package or firmware upgrade. The
 # management markers identify a configured R3G listener; preserve its settings
 # and leave changes for existing installations to versioned migrations.
-if [ "$(uci -q get /etc/config/uhttpd.main.json_script)" = /etc/r3g-ui/headers.json ] &&
+if [ "$(uci -q get /etc/config/uhttpd.main.r3g_install_pending)" != 1 ] &&
+   [ "$(uci -q get /etc/config/uhttpd.main.json_script)" = /etc/r3g-ui/headers.json ] &&
    [ "$(uci -q get /etc/config/uhttpd.main.cgi_prefix)" = /cgi-bin ] &&
    [ "$(uci -q get /etc/config/uhttpd.main.home)" = /www ]; then
 	exit 0
@@ -69,6 +70,10 @@ if [ "$(uci -q get network.lan.proto)" != static ] || ! valid_ipv4 "$lan_ip"; th
 	exit 1
 fi
 
+# boot and postinst commit outstanding changes even if this script fails.
+# Persist the retry marker with listeners disabled before any recognition field.
+uci_set 'uhttpd.main.r3g_install_pending=1'
+uci commit uhttpd || exit 1
 uci_set 'uhttpd.main.home=/www'
 uci_set 'uhttpd.main.cgi_prefix=/cgi-bin'
 uci_set 'uhttpd.main.index_page=index.html'
@@ -119,4 +124,10 @@ mkdir -p /etc/r3g-ui || exit 1
 chmod 700 /etc/r3g-ui || exit 1
 /etc/init.d/r3g-ui enable || exit 1
 /etc/init.d/uhttpd enable || exit 1
+# Pinned rc.common enable can succeed when only the STOP link was created.
+[ "$(readlink /etc/rc.d/S18r3g-ui)" = ../init.d/r3g-ui ] || exit 1
+[ "$(readlink /etc/rc.d/K89r3g-ui)" = ../init.d/r3g-ui ] || exit 1
+[ "$(readlink /etc/rc.d/S50uhttpd)" = ../init.d/uhttpd ] || exit 1
+uci -q delete uhttpd.main.r3g_install_pending || exit 1
+uci commit uhttpd || exit 1
 exit 0

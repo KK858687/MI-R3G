@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Also remove stale symlinks retained on upgrade. The image overlays block
+# stock init scripts before the first boot, including both FRP examples.
+for service in frps frpc pptpd xl2tpd swanctl; do
+	/etc/init.d/"$service" disable || exit 1
+done
+/etc/init.d/r3g-vpn enable || exit 1
+exit 0

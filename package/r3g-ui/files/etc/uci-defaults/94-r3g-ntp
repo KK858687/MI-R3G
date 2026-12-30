@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+# Leave restored and existing configurations alone, including package upgrades.
+marker=/tmp/r3g-new-system-config
+[ -f "$marker" ] || exit 0
+
+# Keep the generated peer list and client enabled; do not serve by default.
+[ "$(uci -q get system.ntp)" = timeserver ] || exit 1
+uci -q set 'system.ntp.enable_server=0' || exit 1
+uci commit system || exit 1
+rm -f "$marker"
