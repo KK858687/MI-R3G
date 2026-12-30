@@ -68,6 +68,34 @@
     },
     "verification_boundary": "Read-only review of pinned recipes and service definitions, not target builds, provider connectivity or successful DDNS updates. Package selection does not establish runtime availability: 3322.org/oray.com must remain unavailable under an HTTPS-only policy until their HTTPS endpoints are independently verified."
   },
+  "vpn": {
+    "checked_at_utc": "2026-12-29",
+    "recipes_sha256": {
+      "package/network/services/ppp/Makefile": "802cc2b59bafe9575365ceeb8fd448153a243e7fb774e678eb26e2f50618c38f",
+      "package/network/utils/iproute2/Makefile": "80b38534820d5f0b071da05d5eecb2c5c3dc62a0a27a2a224105ec264d547d3f",
+      "package/network/utils/wireguard-tools/Makefile": "662a92730562fdbdd9feae147ec8c9b5dddd689f766eea0fb6e7034e71a21e95",
+      "package/kernel/linux/modules/netsupport.mk": "e5bc51b2f6376818d7605fcf0f6dff252b0a3ca8ef954992d47b979866426712",
+      "package/kernel/linux/modules/crypto.mk": "3f9117c17c63539cba970f3b5ee10c3a0dfdd31e8dd79e84eab6c9a4650b0912",
+      "feeds/packages/utils/coreutils/Makefile": "28f3d4f09ed80173619fa4ddbc1446482744237c65bee178df70e57b5dc39d33",
+      "feeds/packages/net/frp/Makefile": "f38dff3008fd0993d9aa6a108ea2036e14b78b1c98a034b39a0818204ee3499b",
+      "feeds/packages/net/pptpd/Makefile": "fa001e7e47b228d4b904a669d473ba37b7b1a391b3ef9a8117694b6817d1019c",
+      "feeds/packages/net/xl2tpd/Makefile": "d3f7c7caf2b33d38656993e3a9b7faa55b3f6dfabc1921b06a09fea2c4049fb3",
+      "feeds/packages/net/strongswan/Makefile": "0f9310440832f2c745d72c5f70ffe7be58ff769a522c51aace955a85f4ba6711"
+    },
+    "versions": {"ppp": "2.5.3-2", "iproute2": "6.18.0-2", "frp": "0.70.1-2", "pptpd": "1.5.0-4", "xl2tpd": "1.3.18-1", "strongswan": "6.0.7-9", "wireguard-tools": "1.0.20250521-1", "coreutils": "9.3-1"},
+    "stock_init_disabled": ["frpc", "frps", "pptpd", "swanctl", "xl2tpd"],
+    "frp_build": "The fixed recipe uses golang/host and node/host and runs npm install during compilation. The source hashes do not attest to those network downloads.",
+    "ikev2": "PSK, AES-GCM, PRF HMAC-SHA256, DH19 via OpenSSL; nonce ships in strongswan. MT7621 uses ip-full to provide ip. Both address families need ESP; nftables reqid checks use kmod-nft-xfrm.",
+    "verification_boundary": "Recipe and image structure checks only; no service startup, interoperability or device testing is implied."
+  },
+  "mwan3": {
+    "package": "r3g-mwan3",
+    "recipe": "package/r3g-mwan3/Makefile",
+    "version": "3.6.12-1",
+    "url": "https://github.com/dl12345/mwan3",
+    "commit": "cdd4fc56f4de9ccf56d40d6dc04a5b6a4e5a0ae6",
+    "source_sha256": "e0367e077ae3160974d48131b0e5a2586fcf1ed8c5135b314c01972e52d61a96"
+  },
   "offload": {
     "kmod_ipt_offload": "Retained as requested; xtables interface, not firewall4's nft offload implementation.",
     "kmod_nft_offload": "Required by this snapshot's firewall4 and retained explicitly.",
@@ -90,14 +118,23 @@
   },
   "connlimit": {
     "feature": "nft ct count connection limit",
-    "status": "blocked",
-    "candidate_package": "kmod-nft-connlimit",
-    "required_package": "kmod-nf-conncount",
-    "reviewed_files": [
-      "package/kernel/linux/modules/netfilter.mk",
-      "include/netfilter.mk"
-    ],
-    "blocker": "At the pinned LEDE commit, the nft-connlimit package stanza consumes KCONFIG_NFT_CONNLIMIT and NFT_CONNLIMIT-m, while the included netfilter mapping has no NFT_CONNLIMIT mapping. Its hidden kmod-nf-conncount dependency similarly consumes KCONFIG_NF_CONNCOUNT/NF_CONNCOUNT-m without a standalone mapping. Package stanza presence alone therefore does not prove an installable kernel module or closure; neither package is selected or advertised."
+    "status": "selected",
+    "patch": "patches/lede/900-r3g-connlimit.patch",
+    "patch_sha256": "d3eb147b7532cd3e8a7a1cbff430e6e2328fa81cd8cf636988d495205cdd4191",
+    "files": {
+      "include/netfilter.mk": {
+        "before_sha256": "a9dcbd7c1023b3290ffc5ada1e0ce7b1cad9aa6bea5743a9f89fdb04032d7e2a",
+        "after_sha256": "1c550e3395c7cf98e09b4be0c03f70fea3d5024ae509df26232690986fe05516"
+      },
+      "package/kernel/linux/modules/netfilter.mk": {
+        "before_sha256": "42c51228f68a0e9d23022cb3e64d3e492984de0b60b42c89f43f2a4f4a5e1420",
+        "after_sha256": "81b6e26afe270ecbcd6baed754b145e67734c76aebe095e8788025139fe3a876"
+      }
+    },
+    "modules": {
+      "kmod-nf-conncount": {"kconfig": "CONFIG_NETFILTER_CONNCOUNT", "file": "nf_conncount.ko"},
+      "kmod-nft-connlimit": {"kconfig": "CONFIG_NFT_CONNLIMIT", "file": "nft_connlimit.ko"}
+    }
   },
   "release_semantics": {
     "selection": "Latest observed published MT7621-specific release on the check date; immutable commit is the build input, not a floating latest alias.",
