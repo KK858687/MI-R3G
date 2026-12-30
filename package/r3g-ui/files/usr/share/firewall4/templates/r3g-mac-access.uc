@@ -4,6 +4,9 @@ let fs = require("fs");
 let lan_networks = ["lan", "r3g_lan2"];
 let wan_networks = ["wan", "wan6"];
 let outlets = ["all", "wan", "wan2"];
+let candidate = getenv("R3G_MAC_ACCESS_CANDIDATE") == "1";
+let mac_candidate = getenv("R3G_MAC_GROUP_CANDIDATE") == "1";
+let strict = candidate || mac_candidate || getenv("R3G_TIME_GROUP_CANDIDATE") == "1";
 
 function check(ok, message) {
 	if (!ok)
@@ -108,41 +111,82 @@ function clean(s, size) {
 	return true;
 }
 
+function name_ok(name) {
+	return clean(name, 48) && length(name) && ord(name, 0) != 32 && ord(name, -1) != 32;
+}
+
+function mac_ok(mac) {
+	return type(mac) == "string" && length(mac) == 17 && mac !== "00:00:00:00:00:00" &&
+	       match(mac, /^[0-9A-F][02468ACE](:[0-9A-F]{2}){5}$/)?.[0] === mac;
+}
+
+function read_document(path) {
+	let stat = fs.lstat(path);
+	check(stat?.type == "file" && stat.uid == 0 && stat.mode == 384 && stat.nlink == 1 &&
+	      stat.size > 0 && stat.size <= 16384, "missing or invalid rule file");
+	let text = fs.readfile(path, 16385);
+	check(type(text) == "string" && length(text) == stat.size, "unreadable rule file");
+	return decode(text);
+}
+
+function load_mac_groups() {
+	let path = mac_candidate ? "/tmp/r3g-ui/mac-groups.candidate" : "/etc/r3g-ui/mac-groups.json";
+	let doc = read_document(path), groups = {};
+	check(type(doc) == "object" && length(keys(doc)) == 1 && type(doc.groups) == "array" &&
+	      length(doc.groups) <= 8, "invalid MAC group document");
+	for (let group in doc.groups) {
+		check(type(group) == "object" && length(keys(group)) == 2 && name_ok(group.name) &&
+		      !exists(groups, group.name) && type(group.addresses) == "array" &&
+		      length(group.addresses) <= 16, "invalid MAC group");
+		let members = [];
+		for (let mac in group.addresses) {
+			check(mac_ok(mac) && !(mac in members), "invalid or duplicate group MAC");
+			push(members, mac);
+		}
+		groups[group.name] = members;
+	}
+	return groups;
+}
+
 function load_rules(fw4) {
-	let candidate = getenv("R3G_MAC_ACCESS_CANDIDATE") == "1";
 	let path = candidate ? "/tmp/r3g-ui/mac-access.candidate" : "/etc/r3g-ui/mac-access.json";
 	try {
 		let stat = fs.lstat(path);
 		if (!candidate && !stat && fs.error() == "No such file or directory")
 			return [];
-		check(stat?.type == "file" && stat.uid == 0 && stat.mode == 384 && stat.nlink == 1 &&
-		      stat.size > 0 && stat.size <= 16384, "missing or invalid rule file");
-		let text = fs.readfile(path, 16385);
-		check(type(text) == "string" && length(text) == stat.size, "unreadable rule file");
-		let doc = decode(text), names = {}, enabled = [];
+		let doc = read_document(path), names = {}, enabled = [], groups;
 		check(type(doc) == "object" && length(keys(doc)) == 1 && type(doc.rules) == "array" &&
 		      length(doc.rules) <= 32, "invalid rule document");
 		for (let r in doc.rules) {
 			check(type(r) == "object", "invalid rule");
 			let outlet = exists(r, "outlet") ? r.outlet : "all";
-			check(length(keys(r)) == (exists(r, "outlet") ? 6 : 5) && outlet in outlets &&
-			      clean(r.name, 48) && length(r.name) &&
-			      ord(r.name, 0) != 32 && ord(r.name, -1) != 32 && !exists(names, r.name) &&
+			let group = exists(r, "group") ? r.group : "";
+			let fields = ["name", "terminal", "mac", "group", "enabled", "schedule", "outlet"];
+			check(!length(filter(keys(r), key => !(key in fields))) && outlet in outlets &&
+			      name_ok(r.name) && !exists(names, r.name) &&
 			      clean(r.terminal, 64) && type(r.enabled) == "bool" && type(r.schedule) == "object" &&
 			      r.schedule.mode in ["group", "weekly", "period"], "invalid or duplicate rule");
 			names[r.name] = true;
-			check(type(r.mac) == "string" && length(r.mac) == 17 && r.mac !== "00:00:00:00:00:00" &&
-			      match(r.mac, /^[0-9A-F][02468ACE](:[0-9A-F]{2}){5}$/)?.[0] === r.mac, "invalid source MAC");
+			check(type(r.mac) == "string" && type(group) == "string" &&
+			      (length(group) ? r.mac === "" && name_ok(group) : mac_ok(r.mac)),
+			      "Select exactly one nonzero unicast MAC address or one MAC group, not both.");
+			let members = [r.mac];
+			if (length(group)) {
+				if (groups == null) groups = load_mac_groups();
+				check(exists(groups, group) && length(groups[group]), "unknown or empty source MAC group");
+				members = groups[group];
+			}
+			let mac = length(members) == 1 ? members[0] : `{ ${join(", ", members)} }`;
 			let conditions = fw4.r3g_schedule(r.schedule);
 			check(type(conditions) == "array" && !length(filter(conditions, c => type(c) != "string")),
 			      "invalid schedule");
 			if (r.enabled)
-				push(enabled, { mac: r.mac, outlet, conditions });
+				push(enabled, { mac, outlet, conditions });
 		}
 		return enabled;
 	}
 	catch (e) {
-		if (candidate)
+		if (strict)
 			die(`r3g-mac-access: candidate validation failed: ${e.message}`);
 		warn(`r3g-mac-access: ignoring invalid persistent rules: ${e.message}\n`);
 		return [];

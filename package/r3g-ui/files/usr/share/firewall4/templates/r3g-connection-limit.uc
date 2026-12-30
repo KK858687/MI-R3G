@@ -12,19 +12,21 @@ let groups = {};
 let protocols = [ 'tcp', 'udp' ];
 let outlets = [ 'all', 'wan', 'wan2' ];
 let primary = [ 'wan', 'wan6' ];
-let max_rules = 8;
+let max_rules_per_family = 20;
+let max_rules = 3 * max_rules_per_family;
+let capacity_error = 'Supply at most 20 connection limit rules per source family (60 total), including disabled rules.';
 
 function check(ok, message) {
 	if (!ok)
 		die(message);
 }
 
-function read_document(path, optional) {
+function read_document(path, optional, limit) {
 	let stat = fs.lstat(path);
 	if (optional && !stat && fs.error() == 'No such file or directory')
 		return { rules: [] };
-	check(stat?.type == 'file' && stat.size > 0 && stat.size <= 16384, 'invalid policy file');
-	let text = fs.readfile(path, 16385);
+	check(stat?.type == 'file' && stat.size > 0 && stat.size <= limit, 'invalid policy file');
+	let text = fs.readfile(path, limit + 1);
 	check(type(text) == 'string' && length(text) == stat.size, 'cannot read policy file');
 	return json(text);
 }
@@ -45,7 +47,7 @@ function group_members(kind, name) {
 			: kind == 'ipv6'
 			? (ipv6_candidate ? '/tmp/r3g-ui/ipv6-groups.candidate' : '/etc/r3g-ui/ipv6-groups.json')
 			: (ip_candidate ? '/tmp/r3g-ui/nat-policies.candidate' : '/etc/r3g-ui/nat-policies.json');
-		let rows = read_document(path, false)?.groups;
+		let rows = read_document(path, false, 16384)?.groups;
 		check(type(rows) == 'array' && length(rows) <= 8, 'invalid source groups');
 		let members = {};
 		for (let row in rows) {
@@ -153,7 +155,7 @@ function term6(range) {
 
 function selector6(rule) {
 	check(length(rule.addresses) <= 1, 'invalid IPv6 source list');
-	let ranges = map(rule.addresses, s => interval6(s, false));
+	let ranges = map(rule.addresses, s => interval6(s, true));
 	if (exists(rule, 'group') && rule.group !== '')
 		ranges = [...ranges, ...map(group_members('ipv6', rule.group), s => interval6(s, true))];
 	check(length(ranges), 'missing source selector');
@@ -223,10 +225,10 @@ function limits(rule) {
 
 function ruleset() {
 	let doc = read_document(candidate ? '/tmp/r3g-ui/connection-limits.candidate' :
-	                        '/etc/r3g-ui/connection-limits.json', !candidate);
-	check(type(doc) == 'object' && length(keys(doc)) == 1 && type(doc.rules) == 'array' &&
-	      length(doc.rules) <= max_rules, 'invalid rule document');
-	let names = {}, active = [];
+	                        '/etc/r3g-ui/connection-limits.json', !candidate, 65536);
+	check(type(doc) == 'object' && length(keys(doc)) == 1 && type(doc.rules) == 'array', 'invalid rule document');
+	check(length(doc.rules) <= max_rules, capacity_error);
+	let names = {}, active = [], counts = { ipv4: 0, ipv6: 0, mac: 0 };
 	let fields = [ 'name', 'enabled', 'source_type', 'addresses', 'group', 'tcp_limit', 'udp_limit',
 	               'protocol', 'limit', 'schedule', 'outlet' ];
 	for (let id, rule in doc.rules) try {
@@ -237,6 +239,7 @@ function ruleset() {
 		names[rule.name] = true;
 		let kind = exists(rule, 'source_type') ? rule.source_type : 'ipv4';
 		check(kind === 'ipv4' || kind === 'ipv6' || kind === 'mac', 'invalid source type');
+		check(++counts[kind] <= max_rules_per_family, capacity_error);
 		let outlet = exists(rule, 'outlet') ? rule.outlet : 'all';
 		check(type(outlet) == 'string' && outlet in outlets, 'invalid outlet');
 		let caps = limits(rule), source = selector(rule, kind), conditions = fw4.r3g_schedule(rule.schedule);
