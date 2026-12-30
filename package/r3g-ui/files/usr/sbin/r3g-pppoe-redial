@@ -17,13 +17,13 @@ timezone=/tmp/TZ
 # Pinned libuci bypasses saved deltas and config overrides for absolute paths.
 # Use show for exact comparisons, including any embedded/trailing whitespace.
 matches() {
-	value=$(uci -q show "$config.wan.$1") || return 1
-	[ "$value" = "network.wan.$1='$2'" ]
+	value=$(uci -q show "/etc/config/$1") || return 1
+	[ "$value" = "$1='$2'" ]
 }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 report() { logger -t r3g-pppoe-redial "$1"; }
 
-matches r3g_redial 1 || exit 0
+matches network.wan.r3g_redial 1 || matches network.wan.r3g_wan2_redial 1 || exit 0
 # r3g-ui boot recovery creates this lock before network and cron start.
 # The sticky, root-owned /var/lock protects a verified root-owned file.
 ls -ldn "$lock" 2>/dev/null | awk '
@@ -32,9 +32,7 @@ ls -ldn "$lock" 2>/dev/null | awk '
 exec 9< "$lock"
 flock -n -x 9 || exit 0
 if exists "$runtime/apply.json" || exists "$runtime/reboot" || exists "$rollback"; then exit 0; fi
-matches r3g_redial 1 || exit 0
 [ "$(uci -q get "$config.wan")" = interface ] || exit 0
-matches proto pppoe || exit 0
 
 # LEDE's system init removes /tmp/TZ when zoneinfo is available. In that
 # case musl uses /etc/localtime once TZ has been unset. Read the clock anew
@@ -46,7 +44,18 @@ if [ -r "$timezone" ]; then
 fi
 local_now=$(date '+%Y-%m-%d %H:%M') || exit 0
 today=${local_now% *}
-matches r3g_redial_time "${local_now##* }" || exit 0
+minute=${local_now##* }
+# Select at most one line, even if both times were set to the same minute
+# outside the UI and cron runs twice. Never fall through after a WAN attempt.
+if matches network.wan.r3g_redial 1 && matches network.wan.r3g_redial_time "$minute" &&
+   matches network.wan.proto pppoe; then
+	line=wan label=WAN other=wan2
+elif matches network.wan.r3g_wan2_redial 1 && matches network.wan.r3g_wan2_redial_time "$minute"; then
+	line=wan2 label=WAN2 other=wan
+	stamp=$stamp.wan2
+else
+	exit 0
+fi
 if exists "$stamp"; then
 	[ ! -L "$stamp" ] && [ -f "$stamp" ] || exit 0
 	IFS= read -r last < "$stamp" || exit 0
@@ -56,16 +65,39 @@ if exists "$stamp"; then
 	[ "$today" \> "$last" ] || exit 0
 fi
 
-# Confirm the running interface also uses PPPoE. Leave WAN alone if it is
+# Only the managed second uplink can be cycled. With two schedules, avoid
+# taking the remaining link down if the other has not yet reconnected.
+managed_wan2() {
+	[ "$(uci -q get "$config.wan2")" = interface ] &&
+		matches network.wan2.r3g_wan2 1 && matches network.wan2.device eth0.3 &&
+		matches network.wan2.proto pppoe && matches network.r3g_wan2_vlan.r3g_wan2 1 &&
+		matches network.r3g_wan2_vlan.device switch0 && matches network.r3g_wan2_vlan.vlan 3 &&
+		matches mwan3.globals.r3g_managed 1 && matches mwan3.globals.enabled 1
+}
+if matches network.wan.r3g_wan2_redial 1 && managed_wan2; then
+	if matches network.wan.r3g_redial 1 && matches network.wan.proto pppoe; then
+		peer=$(ubus -t 2 call "network.interface.$other" status 9>&- 2>/dev/null) || exit 0
+		peer_up=$(jsonfilter -s "$peer" -e '@.up' 9>&- 2>/dev/null) || exit 0
+		[ "$peer_up" = true ] || exit 0
+	fi
+elif [ "$line" = wan2 ]; then
+	exit 0
+fi
+
+# Confirm the running interface also uses PPPoE. Leave the line alone if it is
 # already down, connecting, or was manually disabled.
-status=$(ubus -t 2 call network.interface.wan status 9>&- 2>/dev/null) || exit 0
+status=$(ubus -t 2 call "network.interface.$line" status 9>&- 2>/dev/null) || exit 0
 fields=$(jsonfilter -s "$status" -e '@.proto' -e '@.up' -e '@.autostart' 9>&- 2>/dev/null) || exit 0
 [ "$fields" = 'pppoe
 true
 true' ] || exit 0
+if [ "$line" = wan2 ]; then
+	l3=$(jsonfilter -s "$status" -e '@.l3_device' 9>&- 2>/dev/null) || exit 0
+	[ "$l3" = pppoe-wan2 ] || exit 0
+fi
 
 # Record the attempt before calling netifd. Only a due, active WAN writes
-# flash (normally one small write a day). If it cannot be recorded, skip.
+# flash (one small write per active schedule per day). Skip on failure.
 tmp=$(mktemp "$stamp.XXXXXX") || exit 1
 trap 'rm -f "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -79,11 +111,11 @@ mv -f "$tmp" "$stamp"
 # Even after a down RPC timeout, restore autostart: it may have taken effect.
 down=0 up=0
 trap '' HUP INT TERM
-ubus -t 2 call network.interface.wan down 9>&- >/dev/null 2>&1 || down=$?
-ubus -t 2 call network.interface.wan up 9>&- >/dev/null 2>&1 || up=$?
+ubus -t 2 call "network.interface.$line" down 9>&- >/dev/null 2>&1 || down=$?
+ubus -t 2 call "network.interface.$line" up 9>&- >/dev/null 2>&1 || up=$?
 if [ "$down:$up" = 0:0 ]; then
-	report 'Scheduled WAN PPPoE reconnect requested'
+	report "Scheduled $label PPPoE reconnect requested"
 else
-	report 'Scheduled WAN PPPoE reconnect request failed or was unconfirmed; inspect WAN status'
+	report "Scheduled $label PPPoE reconnect request failed or was unconfirmed; inspect $label status"
 	exit 1
 fi

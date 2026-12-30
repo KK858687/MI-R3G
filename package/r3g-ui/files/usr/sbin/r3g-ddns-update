@@ -1,0 +1,61 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Sourced by ddns-scripts 2.8.2-58 inside send_update(), after its IP checks.
+# Reload only visits sections still present in UCI. Retire old workers even
+# when a section has been deleted or its name reused for a different service.
+case "$SECTION_ID" in ''|*[!A-Za-z0-9_]*) return 1 ;; esac
+[ -n "$r3g_generation" ] &&
+    [ "$(uci -q get "ddns.$SECTION_ID.r3g_generation")" = "$r3g_generation" ] ||
+    write_log 13 'DDNS configuration changed; stopping obsolete updater'
+
+# Keep provider variables and transport overrides local to this update.
+(
+    [ "$r3g_managed:$ip_source:$enabled" = '1:network:1' ] &&
+        [ "$interface" = "$ip_network" ] && [ "$interface" = "$bind_network" ] &&
+        [ -n "$__IP" ] && [ -n "$CURL_SSL" ] || exit 1
+    case "$interface:$use_ipv6" in wan:0|wan2:0|wan6:1) ;; *) exit 1 ;; esac
+
+    r3g_ddns_curl() {
+        local dev addr
+        # Recheck on every request, including provider lookups and retries.
+        network_flush_cache
+        network_is_up "$interface" && network_get_device dev "$interface" || exit 1
+        case "$dev" in ''|*[!A-Za-z0-9_.-]*) exit 1 ;; esac
+        if [ "$interface" = wan2 ]; then
+            [ "$(uci -q get network.wan2.r3g_wan2)" = 1 ] || exit 1
+            case "$dev" in eth0.3|pppoe-wan2) ;; *) exit 1 ;; esac
+        fi
+        if [ "$use_ipv6" = 1 ]; then
+            network_get_ipaddr6 addr "$interface" && expand_ipv6 "$addr" addr || exit 1
+        else
+            network_get_ipaddr addr "$interface" || exit 1
+        fi
+        [ "$addr" = "$__IP" ] &&
+            [ "$(uci -q get "ddns.$SECTION_ID.r3g_generation")" = "$r3g_generation" ] || exit 1
+        # curl 8.15: bind both the L3 device and the address being published.
+        /usr/bin/curl -q --globoff --proto '=https' --connect-timeout 10 --max-time 30 \
+            --interface "ifhost!$dev!$addr" "$@" || exit 1
+    }
+
+    # Both pinned extensions use network_get_physdev (L2, wrong for PPPoE).
+    # Supply the binding once in the transport above. Native do_transfer also
+    # derives bind_network from ip_network if the former is empty.
+    CURL=r3g_ddns_curl
+    USE_CURL=1
+    bind_network=''
+    ip_network=''
+    force_ipversion=1
+    retry_count=1
+    case "$r3g_provider" in
+        cloudflare) . /usr/lib/ddns/update_cloudflare_com_v4.sh ;;
+        dnspod) . /usr/lib/ddns/update_dnspod_cn.sh ;;
+        custom)
+            case "$update_url" in https://*'[IP]'*) ;; *) exit 1 ;; esac
+            # Delegate template expansion and response handling to the core.
+            set -f
+            update_script=''
+            send_update "$__IP"
+            ;;
+        *) exit 1 ;;
+    esac
+)
