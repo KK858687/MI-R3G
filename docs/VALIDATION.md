@@ -1,8 +1,37 @@
 # 验证记录
 
-## 2026-12-30：VenCI 双 WAN 开发源码（小米 R3G v1）
+## 2026-12-31：界面与维护整合（源码回归冻结）
 
-**交付范围：开发源码。** 只有本节对应本次修订。没有生成本版固件，不能据此判断可刷写性。见[功能与共存边界](MULTIWAN-AUDIT.zh-CN.md)、[软件包中文清单及默认状态](PACKAGES.zh-CN.md)和[WAN2 DNS 保存范围](WAN2-DNS.zh-CN.md)。
+本节优先于下方旧快照。交付为开发源码增量，不是固件；目标仅为 R3G v1，不支持 v2。改动及基线见 [本轮修改报告](CHANGE-REPORT-20261231.zh-CN.md)，合同与明确限制见 [维护和账号说明](MAINTENANCE-ACCOUNTS.zh-CN.md)。
+
+| 验证层级 | 最终结果与证据 |
+| --- | --- |
+| Windows / Node | `node tests/run.mjs` 共 **824 项，823 通过、0 失败、1 跳过**。入口包含根 `tests/` 和 `package/r3g-ui/tests/`。日志 `build/continuation-node-final-20261231-062222.log`；唯一跳过为本机缺少宿主原生 libuci 的维护内存导入检查。包含静态合同、DOM/内存行为和源码派生 C/ucode 夹具，不执行生产 CGI。 |
+| Windows / Python | `python -B -m unittest discover -s tests -p 'test*.py' -v` 共 **322 项，215 通过、107 跳过、0 失败**。日志 `build/continuation-python-final-20261231-054639.log`；平台、shell、原生服务条件不满足的项目仍跳过，不是全部服务验收通过。 |
+| Windows / 纯 C 核心 | `tests/windows.ps1` 以已有 Zig/真实 Windows json-c 和 WinSock 转换适配执行 **435 项断言通过**；`build/continuation-core-final-20261231-060807.log`。不等于 Linux/POSIX 或 sanitizer 验证。 |
+| MIPS / 仅目标链接 | `tests/mips.ps1` 对全部 **11 个 C 单元**使用已有真实 libuci/json-c 静态库链接。ELF32 little-endian MIPS32r2 / o32 / soft-float，**932516 字节**，SHA-256 `a0cb6f992477661aad41859b615ce3a2b73ed6642dbcadf636a9ab106dbfb2ab`。报告 `build/mips-link-check/20261230T220807820-560dc0e7/result.json`（UTC 文件名）；链接后再核对 **67 项输入摘要全部一致**，见 `build/validation/20261231-delivery/final-inputs.json`。目标程序未执行，既不是 SDK/LEDE 构建，也不证明库来源或硬件行为。 |
+| 构建校验器 | `verify-config.py --self-test`、`verify-artifacts.py --self-test` 均再次通过，使用合成配置/镜像，不是实际固件。固定 `config/sources.lock.json`、`config/r3g.config`、mwan3 配方与三包基线逐字节相同。 |
+| Edge / 静态 Demo | 现有真实 Edge 159 四视口为 **1920×1080、1366×768、390×844、320×700**。`build/validation/20261231-browser-percent-4view/final-freeze-results.json` 记录连接限制、MAC 限制及 NAT 的20个最终布局快照：页面不横向溢出，原行编辑仅一组表头，分组/时间“新建…”弹窗可打开，源地址不缩放，TCP/UDP 为 numeric 文本框；无 JS 异常或 CGI 请求。截图的 HTML/CSS/admin-pages 与本轮源码一致，但其中 `app.js` 为最后3行 Demo MAC 分组引用保护之前的版本，不能把截图报告中的旧脚本摘要当最终脚本。最后脚本的补充重载记录与归档摘要须另行核对，结果见归档后独立清单；没有重拍或替换 README 的五张旧图。 |
+| 本地静态解析 | 当前 209 项源码白名单中，204 份文本通过 UTF-8/无 BOM/NUL/冲突检查；69 个 JS/MJS、24 个 Python AST、21 个 sh、2 个 JSON、2 个 YAML、2 个 PowerShell AST 通过；114 个 Markdown 本地文件链接有效，5 张旧 PNG 块结构/CRC 正确。`build/validation/20261231-delivery/syntax-final.json` 未排除任何活动测试。现有精简 Git 没有 GNU Bash，**4 个 Bash 文件及10段工作流 run 本轮跳过 Bash 解析**，未下载或用 sh 冒充；YAML 结构已解析。解析不是工作流执行，Git sh 也不是目标 BusyBox。 |
+
+整合过程中的 37、59 或最终首轮 2 项失败均已分类修正后重跑；只有上表最终结果作为本次 Node 证据。最后两项是安全编辑行去掉重复可见“出口”标题后的旧夹具：改为验证 `aria-label`、说明关联、原行列对齐及三个出口选项，没有删除生产保护。另保留 MAC 分组被启用/停用访问限制引用时禁止删除或清空、拒绝后内存不变的真实缺陷回归。
+
+### 归档证据与冻结约定
+
+源码与文档冻结后才生成本轮 ZIP；最终 UTF-8 差异计划及209项源码摘要保留在 `build/validation/20261231-delivery/`。归档后的独立 ZIP CRC、逐文件新旧摘要、模式、三基线叠加及最终浏览器脚本重载的核对结果写入 `dist/r3g-lite-v1-ui-maintenance-delta-20261231.verification.json`，不回写已归档源码。该清单须有实际通过记录才算交付完整，不能仅凭文件名或本节的流程说明推断核验已完成。若冻结源码还需更正，必须用新包名重做，不能覆盖旧包。
+
+`test-inputs-before-final.json` 名称沿用早期计划，实际在最终 Node 结束后采集122项代码/测试摘要；之后核对均一致，属于运行后冻结清单，不是运行前后双快照。上表日志和后续完整源码快照应分开理解。`build/` 中开发日志、浏览器截图与核验工具不进入增量 ZIP，交付摘要及归档完整性以同名 sidecar 为准。
+
+### 未完成的验证及功能
+
+- 当前修订没有 Linux 固定沙箱 CGI/真实服务、固定 LEDE 固件构建或 R3G v1 实机验收。不能宣称安全可刷；没有上传、发布或刷写。
+- 维护上传、校验、恢复、升级、排队重启、账号库和锁内并发仍需在固定 Linux wrapper 及目标服务验证。配置恢复为逐文件替换/尽力回滚，不是断电事务。
+- 独立账号库仍为 `integrated:false`，没有接入 VPN 协议认证；开始/到期时间也不限制 VPN 登录。Demo 禁用真实维护与账号库，不把模拟操作当设备结果。
+- 按用户要求，本轮不扩展双 WAN 策略，保留已有基础功能。按实际出站线路开放 UPnP 及 VPN 截图扩展仍未完成。
+
+## 历史：2026-12-30 VenCI 双 WAN 开发源码（小米 R3G v1）
+
+**历史交付范围：2026-12-30 开发源码。** 本节只对应当时的修订，不是当前整合结果；当时没有生成该版固件，不能据此判断可刷写性。见[功能与共存边界](MULTIWAN-AUDIT.zh-CN.md)、[软件包中文清单及默认状态](PACKAGES.zh-CN.md)和[WAN2 DNS 保存范围](WAN2-DNS.zh-CN.md)。
 
 | 验证层级 | 结果与证据 |
 |---|---|
