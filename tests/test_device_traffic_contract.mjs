@@ -377,7 +377,7 @@ test('frontend renders the backend device-traffic fields and fails closed on nul
     'Device traffic rows must never be generated from demo or fabricated samples.');
 });
 
-test('overview and traffic poll every three seconds, DHCP every five, with shared pause guards', () => {
+test('overview and traffic poll every three seconds, DHCP and UPnP every five, with shared pause guards', () => {
   assert.match(app, /const\s+LIVE_STATUS_POLL_MS\s*=\s*3000\b/);
   assert.match(app, /const\s+DHCP_POLL_MS\s*=\s*5000\b/);
   assert.doesNotMatch(app, /\bsetInterval\s*\(/,
@@ -393,9 +393,10 @@ test('overview and traffic poll every three seconds, DHCP every five, with share
   ]) assert.match(canPoll, condition, `Polling guard missing ${condition}.`);
   const schedule = jsFunction('scheduleStatus');
   assert.match(schedule, /clearTimeout\(state\.statusTimer\)/);
-  assert.match(schedule, /!canPoll\(\)\s*\|\|\s*!\['overview',\s*'traffic',\s*'dhcp-clients',\s*'dhcp-blacklist'\]\.includes\(state\.view\)\)\s*return/);
-  assert.match(schedule, /const delay\s*=\s*\['overview',\s*'traffic'\]\.includes\(state\.view\)\s*\?\s*LIVE_STATUS_POLL_MS\s*:\s*DHCP_POLL_MS/);
-  assert.match(schedule, /setTimeout\([^;]*await refreshStatus\(\);\s*scheduleStatus\(\);\s*\},\s*delay\)/,
+  assert.match(schedule, /const upnp = upnpStatusActive\(\)/);
+  assert.match(schedule, /!canPoll\(\)\s*\|\|\s*\(!upnp\s*&&\s*!\['overview',\s*'traffic',\s*'dhcp-clients',\s*'dhcp-blacklist'\]\.includes\(state\.view\)\)\)\s*return/);
+  assert.match(schedule, /const delay\s*=\s*upnp\s*\?\s*5000\s*:\s*\['overview',\s*'traffic'\]\.includes\(state\.view\)\s*\?\s*LIVE_STATUS_POLL_MS\s*:\s*DHCP_POLL_MS/);
+  assert.match(schedule, /if \(viewEpoch !== state\.viewEpoch\) return;\s*if \(canPoll\(\)\) await \(upnp \? refreshUpnpStatus\(\) : refreshStatus\(\)\);\s*if \(viewEpoch === state\.viewEpoch\) scheduleStatus\(\);\s*\},\s*delay\)/,
     'Wait for each status read to finish before scheduling another one.');
   const refresh = jsFunction('refreshStatus');
   for (const condition of [/!online\(\)/, /document\.hidden/, /state\.rebooting/, /state\.writing/])

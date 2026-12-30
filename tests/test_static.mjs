@@ -18,16 +18,21 @@ const makefile = read(path.join(PACKAGE, 'Makefile'));
 const backend = read(path.join(PACKAGE, 'src/main.c'));
 const config = read(path.join(PACKAGE, 'src/config.c'));
 const CONFIG_ACTIONS = ['network', 'wifi', 'dhcp', 'firewall', 'system', 'vlan', 'ipv6', 'routes', 'dns', 'ddns', 'arp'];
-const CONFIG_BACKEND_ACTIONS = [...CONFIG_ACTIONS, 'nat'];
+const EXTRA_CONFIG_FORMS = [
+  ['nat-form', 'nat'], ['nat-policy-form', 'nat.policies'], ['upnp-settings-form', 'upnp'],
+  ['ip-groups-form', 'ip.groups'], ['ipv6-groups-form', 'ipv6.groups'], ['mac-groups-form', 'mac.groups'],
+  ['time-groups-form', 'time.groups'], ['connection-limits-form', 'connection.limits'], ['mac-access-form', 'mac.access']
+];
+const CONFIG_BACKEND_ACTIONS = [...CONFIG_ACTIONS, ...EXTRA_CONFIG_FORMS.map(([, action]) => action)];
 const FEATURE_ACTIONS = ['vlan', 'ipv6', 'routes'];
 const CONFIG_FORMS = CONFIG_ACTIONS.filter(action => !['routes', 'arp'].includes(action)).map(action => [action + '-form', action])
-  .concat([['routes-form', 'routes'], ['dhcp-static-form', 'dhcp'], ['dhcp-blacklist-form', 'dhcp'], ['dhcp-clients-form', 'dhcp']]);
+  .concat([['routes-form', 'routes'], ['dhcp-static-form', 'dhcp'], ['dhcp-blacklist-form', 'dhcp'], ['dhcp-clients-form', 'dhcp']], EXTRA_CONFIG_FORMS);
 const SPECIAL_CONFIG_FORMS = [
   ['arp-form', 'data-arp-form', '保存 ARP 绑定'],
   ['ntp-form', 'data-ntp-form', '保存 NTP 设置']
 ];
 const DIRECT_ACTIONS = ['session', 'login', 'setup', 'logout', 'status', 'logs',
-  'password', 'reboot', 'wol'];
+  'password', 'reboot', 'wol', 'upnp.status'];
 const LEGACY_BACKEND_ACTIONS = ['apply.status', 'apply.confirm', 'apply.revert'];
 
 test('shared page heading keeps the breadcrumb, title and description in one column', () => {
@@ -53,6 +58,45 @@ function tagsOf(source) {
   }
   return { tags, source: withoutComments };
 }
+
+test('the network page uses one 保存 for WAN, WAN2 and LAN, including MultiWAN and redial', () => {
+  const network = html.slice(html.indexOf('id="view-network"'), html.indexOf('id="view-multiwan"'));
+  const { tags, source } = tagsOf(network);
+  const byId = id => tags.find(tag => tag.attrs.get('id') === id);
+  const tabs = tags.filter(tag => tag.attrs.has('data-network-tab'));
+  assert.deepEqual(tabs.map(tab => tab.attrs.get('data-network-tab')), ['wan', 'wan2', 'lan']);
+  assert(tabs[1].attrs.has('hidden'));
+  assert.deepEqual([...source.matchAll(/<\/?form\b[^>]*>/g)].map(([tag]) => tag.startsWith('</') ? '/' : '+'), ['+', '/']);
+  const form = byId('network-form');
+  assert.equal(form?.name, 'form');
+  assert.equal(form.attrs.get('data-config'), 'network');
+  const formEnd = source.indexOf('</form>', form.end);
+  const inForm = tag => tag.end > form.end && tag.end < formEnd;
+  for (const id of ['multiwan-enabled', 'multiwan-port']) {
+    assert(byId(id).end < tabs[0].end);
+    assert.equal(byId(id).attrs.get('form'), 'network-form');
+  }
+  for (const id of ['network-wan', 'network-wan2', 'network-lan', 'multiwan-proto', 'wan2-redial-enabled', 'wan2-redial-time']) {
+    const control = byId(id);
+    assert(control && inForm(control), `${id} must be inside network-form.`);
+    if (control.attrs.has('form')) assert.equal(control.attrs.get('form'), 'network-form');
+  }
+  const submits = tags.filter(tag => tag.attrs.get('type') === 'submit' ||
+    (tag.name === 'button' && !tag.attrs.has('type')));
+  assert.deepEqual(submits.map(tag => tag.attrs.get('id')), ['network-save']);
+  assert(inForm(submits[0]));
+  assert.match(source.slice(submits[0].end), /^\s*保存\s*<\/button>/);
+  const retired = /\bnetwork-(?:multiwan-(?:form|save)|wan2-redial-save)\b/;
+  assert.doesNotMatch(source, retired);
+  assert.doesNotMatch(js, retired);
+  assert.match(css, /#view-network \.network-tabs\{[^}]*flex-wrap:nowrap/);
+
+  const save = functionSource('saveConfiguration');
+  assert.match(save, /if \(wan2Changed\) \{[\s\S]*?if \(!await saveMultiwan\('network'\)[^\n]*\) return;[\s\S]*?payload = collectNetwork\(\)[\s\S]*?api\(configAction\(key\),\s*\{\s*method:\s*'POST'/,
+    'With pending WAN2 changes, the ordinary network POST must wait for the MultiWAN result and collect the network fields again.');
+  assert.match(functionSource('saveMultiwan'), /return loadMultiwan\(\{ expected, failed \}\)/,
+    'The WAN2 save must return the result of the device readback.');
+});
 
 // A small lexer is sufficient for source contracts; unlike substring checks it
 // ignores comments and string contents when checking executable-code sinks.
@@ -161,6 +205,25 @@ const constants = name => {
   return result;
 };
 
+function configViews(name = 'CONFIG_VIEWS') {
+  const list = constants(name);
+  assert.equal(list.shift()?.value, '[', `Expected ${name} array.`);
+  assert.equal(list.pop()?.value, ']', `Expected ${name} array.`);
+  const views = [];
+  while (list.length) {
+    const entry = list.shift();
+    if (entry.kind === 'string') views.push(entry.value);
+    else {
+      assert.equal(name, 'CONFIG_VIEWS');
+      assert.deepEqual([entry, ...list.splice(0, 3)].map(token => token.value), ['.', '.', '.', 'GROUP_CONFIGS']);
+      views.push(...configViews('GROUP_CONFIGS'));
+    }
+    if (list.length) assert.equal(list.shift().value, ',', `Expected a separator in ${name}.`);
+  }
+  assert.equal(new Set(views).size, views.length, `${name} must not repeat a configuration view.`);
+  return views;
+}
+
 function localAsset(reference, from = path.join(WWW, 'index.html')) {
   assert(reference, 'Empty asset reference');
   assert(!/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(reference), `External/embedded resource: ${reference}`);
@@ -203,18 +266,15 @@ test('HTML loads deployed local CSS/JS and the package installs matching paths',
 test('configuration saves are direct 保存 actions without pre-save confirmation or dirty-navigation prompts', () => {
   const forms = [...html.matchAll(/<form\b(?=[^>]*\bdata-config=)[^>]*>([\s\S]*?)<\/form>/gi)];
   const formTags = tags.filter(tag => tag.name === 'form' && tag.attrs.has('data-config'));
-  assert.deepEqual(formTags.filter(tag => tag.attrs.get('data-config') !== 'nat')
-    .map(tag => [tag.attrs.get('id'), tag.attrs.get('data-config')]).sort(), [...CONFIG_FORMS].sort(),
-  'The exact data-config form inventory includes DDNS and all existing DHCP subpages; ARP/NTP have explicit separate bindings.');
-  assert(formTags.some(tag => tag.attrs.get('data-config') === 'nat'),
-    'The NAT submenu must expose a real nat-bound save form.');
+  assert.deepEqual(formTags.map(tag => [tag.attrs.get('id'), tag.attrs.get('data-config')]).sort(), [...CONFIG_FORMS].sort(),
+    'Every generic save form must have an explicit configuration action.');
   assert.equal(forms.length, formTags.length, 'Every configuration form must be closed.');
   for (const match of forms) {
     const submits = [...match[1].matchAll(/<button\b[^>]*\btype=["']submit["'][^>]*>([\s\S]*?)<\/button>/gi)]
       .map(button => button[1].replace(/<[^>]+>/g, '').trim());
     if (/^<form\b[^>]*\bid="dhcp-clients-form"/.test(match[0])) {
       assert.deepEqual(submits, [], 'Client quick actions have no second form-level save.');
-      assert.match(functionSource('saveConfiguration'), /\|\| key === 'dhcp-clients'\) return;/);
+      assert.match(functionSource('saveConfiguration'), /\|\| key === 'dhcp-clients' \|\| (?:!isCurrentView\(\)|activeConfigKey\(\) !== key)\) return;/);
       assert.match(functionSource('changeDhcpClient'), /if \(scope\) await confirmImmediateDelete\([\s\S]*else await commitImmediateToggle\(view, payload, successMessage\)/);
       continue;
     }
@@ -471,6 +531,13 @@ test('routes and DHCP use separate Tomato-style subpages while retaining the exi
   assert.match(css, /#dhcp-blacklist-tab-ipv4,#dhcp-blacklist-tab-ipv6/);
 });
 
+test('IPv6 route protocol and interface columns leave room for centered text', () => {
+  const declarations = /#routes-ipv6-panel \.route-status-table :is\(th,\s*td\):is\(:first-child,\s*:last-child\):not\(\[colspan\]\)\s*\{([^}]*)\}/.exec(css)?.[1];
+  assert(declarations, 'The IPv6 rule must cover the first and last header and data cells.');
+  assert.match(declarations, /\btext-align\s*:\s*center\b/);
+  assert.match(declarations, /\bmin-width\s*:\s*64px\b/);
+});
+
 test('data tables have named, keyboard-focusable scroll regions, including the generated route table', () => {
   const names = new Set();
   const checkRegion = attrs => {
@@ -673,11 +740,24 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
   for (const family of ['ipv4', 'ipv6']) {
     const table = staticTable(`blacklist-${family}-body`, `Missing DHCP ${family} blacklist table.`);
     assertOperationHeaders(`DHCP ${family} blacklist`, headersOf(table),
-      ['设备名称', 'MAC 地址', '操作']);
-    assert.match(table, /colspan="3"/i);
+      ['设备名称', 'MAC 地址', '时间分组', '操作']);
+    assert.match(table, /colspan="4"/i);
   }
   assertRowToggle('DHCP v4/v6 blacklists', functionSource('appendBlacklistRow'), 'enabled');
-  assert.match(functionSource('updateEmptyBlacklist'), /colSpan\s*=\s*3/);
+  assert.match(functionSource('updateEmptyBlacklist'), /colSpan\s*=\s*4/);
+
+  for (const [id, columns] of [
+    ['connection-limits-body', ['名称', '源地址', '分组', 'TCP上限', 'UDP上限', '出口', '生效时间', '操作']],
+    ['mac-access-body', ['名称', '终端名称', 'MAC 地址', '出口', '生效时间', '操作']],
+    ['nat-policy-rules-body', ['名称', '动作', '进接口', '出接口', '源 IP', '目的 IP', '转换地址', '时间分组', '操作']],
+    ['upnp-policy-body', ['名称', 'IP 列表', 'IP 分组', '线路', '时间分组', '备注', '操作']]
+  ]) {
+    const table = staticTable(id, `Missing table with ${id}.`);
+    assertOperationHeaders(id, headersOf(table), columns);
+    assert.match(table, new RegExp(`colspan="${columns.length}"`));
+  }
+  assertRowToggle('Scheduled security rules', functionSource('renderSecurityRows'), 'toggle');
+  assert.match(functionSource('renderSecurityRows'), /emptyRow\(body, key === 'connection-limits' \? 8 : 6,/);
 
   const routeRender = functionSource('renderStaticRoutes');
   const routeHeader = /\[([^\]]+)\]\.forEach\(label/.exec(routeRender)?.[1];
@@ -717,7 +797,122 @@ test('every configuration-toggle table keeps its toggle in 操作, not a standal
     'Read-only DHCP client status must not be converted into a configuration toggle.');
 });
 
-test('DDNS is list-first, has a real local import/export path, and never exports secrets', () => {
+test('connection limits has IPv4, IPv6 and MAC tabs sharing one rule form', () => {
+  const form = tags.find(tag => tag.attrs.get('id') === 'connection-limits-form');
+  assert.equal(form?.attrs.get('data-config'), 'connection.limits');
+  const formSource = htmlWithoutComments.slice(form.end, htmlWithoutComments.indexOf('</form>', form.end));
+  const tabList = /<div\b(?=[^>]*\brole="tablist")[^>]*>[\s\S]*?<\/div>/.exec(formSource)?.[0];
+  assert(tabList, 'The rule form must contain a tab list.');
+  const tabButtons = tagsOf(tabList).tags.filter(tag => tag.name === 'button');
+  assert.deepEqual(tabButtons.map(tag => tag.attrs.get('data-limit-tab')), ['ipv4', 'ipv6', 'mac']);
+  for (const [index, label] of ['IPv4 限制', 'IPv6 限制', 'MAC 限制'].entries()) {
+    const { attrs, end } = tabButtons[index];
+    assert.equal(attrs.get('id'), 'limit-tab-' + attrs.get('data-limit-tab'));
+    assert.equal(attrs.get('type'), 'button');
+    assert.equal(attrs.get('role'), 'tab');
+    assert.equal(attrs.get('aria-controls'), 'connection-limits-panel');
+    assert.equal(attrs.get('aria-selected'), index === 0 ? 'true' : 'false');
+    assert.equal(Number(attrs.get('tabindex') ?? 0), index === 0 ? 0 : -1);
+    assert.equal(tabList.slice(end, tabList.indexOf('</button>', end)).trim(), label);
+  }
+  const panel = tagsOf(formSource).tags.find(tag => tag.attrs.get('id') === 'connection-limits-panel');
+  assert.equal(panel?.attrs.get('role'), 'tabpanel');
+  assert.equal(panel.attrs.get('aria-labelledby'), 'limit-tab-ipv4');
+  assert(!panel.attrs.has('hidden'));
+
+  const bind = functionSource('bindSecurityRules');
+  assert.match(bind, /addEventListener\('click', \(\) => activate\(button\)\)/);
+  assert.match(bind, /addEventListener\('keydown',[\s\S]*?Home:[\s\S]*?End:[\s\S]*?ArrowLeft:[\s\S]*?ArrowRight:[\s\S]*?activate\(tabs\[next\]\);\s*tabs\[next\]\.focus\(\)/);
+  const render = functionSource('renderSecurityRows');
+  assert.match(render, /setAttribute\('aria-labelledby', 'limit-tab-' \+ tab\)/);
+  assert.match(render, /if \(limits && rule\.source_type !== tab\) return;/);
+  assert.match(functionSource('openSecurityEditor'), /type: rule\?\.source_type \|\| state\.security\.tab/);
+  assert.match(functionSource('updateSecuritySource'), /state\.security\.groups\[type\][\s\S]*?addCreateGroupChoice\(select, limitGroupKeys\[type\]\)/);
+  assert.match(functionSource('collectSecurityRules'), /const \{ rules, limitInputs \} = state\.security;[\s\S]*?rules\.map\([\s\S]*?return \{ rules: clone\(draft\) \};/,
+    'A single save must collect the rules from all three families.');
+});
+
+test('connection limits requests and validates IPv6 groups with the other source groups', async () => {
+  const responses = {
+    'time.groups': { groups: [{ name: 'Weekdays', days: ['1', '2'], start: '08:00', end: '18:00' }] },
+    'ip.groups': { groups: [{ name: 'IPv4 clients', addresses: ['192.0.2.0/24'] }] },
+    'ipv6.groups': { groups: [{ name: 'IPv6 clients', addresses: ['2001:db8::/64'] }, { name: 'Empty', addresses: [] }] },
+    'mac.groups': { groups: [{ name: 'MAC clients', addresses: ['02:11:22:33:44:55'] }] }
+  };
+  const calls = [];
+  const signal = new AbortController().signal;
+  const constantsSource = ['bytesOf', 'validIPv4', 'validMac', 'NAT_POLICY_LIMITS']
+    .map(name => `const ${name} = ${expressionSource(name)};`).join('\n');
+  const validators = ['natPolicyName', 'hasExactFields', 'validWeeklyGroup', 'upnpRestartTime', 'groupAddress', 'validGroupConfig',
+    'ipGroupAddress', 'natPolicyCIDR', 'natPolicyIPNumber', 'ipv6GroupAddress', 'ipv6Words', 'formatGroupIPv6', 'securityReferencesValid'];
+  const readSecurityGroups = vm.runInNewContext(constantsSource + '\n' +
+    [...validators, 'readSecurityGroups'].map(functionSource).join('\n') + '\nreadSecurityGroups;', {
+    TextEncoder,
+    ApiError: class extends Error { constructor(code, message) { super(message); this.code = code; } },
+    api: async (action, options) => {
+      assert.equal(options.signal, signal);
+      assert.equal(options.method ?? 'GET', 'GET');
+      assert(Object.hasOwn(responses, action), `Unexpected group request: ${action}`);
+      calls.push(action);
+      return responses[action];
+    }
+  }, { timeout: 1000 });
+  const schedule = { mode: 'group', name: 'Weekdays' };
+  const rule = { source_type: 'ipv6', group: 'IPv6 clients', schedule };
+  const groups = await readSecurityGroups('connection-limits', [rule], signal);
+  assert.deepEqual(calls.splice(0).sort(), Object.keys(responses).sort());
+  for (const [family, action] of [['time', 'time.groups'], ['ipv4', 'ip.groups'], ['ipv6', 'ipv6.groups'], ['mac', 'mac.groups']]) {
+    assert.deepEqual(groups[family], responses[action].groups);
+  }
+  for (const group of ['IPv4 clients', 'Empty', 'Missing']) {
+    await assert.rejects(readSecurityGroups('connection-limits', [{ ...rule, group }], signal), { code: 'INVALID_RESPONSE' });
+  }
+  responses['ipv6.groups'] = { groups: [{ name: 'IPv6 clients', addresses: ['192.0.2.1'] }] };
+  await assert.rejects(readSecurityGroups('connection-limits', [rule], signal), { code: 'INVALID_RESPONSE' });
+  calls.length = 0;
+  await readSecurityGroups('mac-access', [{ schedule }], signal);
+  assert.deepEqual(calls, ['time.groups']);
+});
+
+test('time groups and UPnP expose all weekdays, bounded restart controls and separate mapping status', () => {
+  const attrs = id => {
+    const tag = tags.find(candidate => candidate.attrs.get('id') === id);
+    assert(tag, `Missing control ${id}`);
+    return tag.attrs;
+  };
+  for (const [id, end] of [['time-groups-days', 'fieldset'], ['upnp-restart-days', 'div']]) {
+    const block = htmlWithoutComments.match(new RegExp(`id="${id}"[^>]*>([\\s\\S]*?)</${end}>`))?.[1];
+    assert(block, `Missing weekday choices in ${id}`);
+    const days = [...block.matchAll(/<input\b(?=[^>]*type="checkbox")[^>]*value="(\d)"[^>]*>/g)];
+    assert.deepEqual(days.map(match => match[1]), [...'1234560']);
+    if (id === 'upnp-restart-days') for (const [tag] of days) assert.match(tag, /\bdisabled\b/);
+  }
+  for (const id of ['time-groups-start', 'time-groups-end', 'upnp-restart-time']) {
+    assert.equal(attrs(id).get('type'), 'time');
+    assert.equal(attrs(id).get('step'), '60');
+  }
+  assert.equal(attrs('time-groups-end-midnight').get('type'), 'checkbox');
+  assert.equal(attrs('upnp-restart-time').get('value'), '00:00');
+  assert.equal(attrs('upnp-allowed-start').get('value'), '0.0.0.0');
+  assert.equal(attrs('upnp-allowed-end').get('value'), '255.255.255.255');
+  assert(attrs('upnp-settings-fields').has('disabled'));
+  assert.doesNotMatch(htmlWithoutComments, /id="upnp-line-interval"/);
+  for (const tab of ['basic', 'policy']) {
+    assert.equal(attrs(`upnp-settings-tab-${tab}`).get('aria-controls'), `upnp-settings-panel-${tab}`);
+    assert.equal(attrs(`upnp-settings-panel-${tab}`).get('aria-labelledby'), `upnp-settings-tab-${tab}`);
+  }
+  assert.equal(attrs('upnp-address-single').get('type'), 'text');
+  for (const id of ['upnp-policy-time-group', 'nat-policy-rule-time-group'])
+    assert(tags.some(tag => tag.name === 'select' && tag.attrs.get('id') === id));
+  const status = htmlWithoutComments.match(/<article\b[^>]*id="nat-upnp-panel"[\s\S]*?<\/article>/)?.[0];
+  assert(status);
+  assert.deepEqual([...status.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
+    ['协议', '外部端口', '内部 IPv4 地址', '内部端口', '创建时间', '应用描述', '线路', '操作']);
+  assert.match(status, /colspan="8"/);
+  assert.doesNotMatch(status, /<form\b|type="submit"/);
+});
+
+test('DDNS lists nine columns and uses the shared Add button with no selection or JSON transfer', () => {
   const ddnsView = htmlWithoutComments.match(/<section\b(?=[^>]*id="view-ddns")[\s\S]*?<\/section>/)?.[0];
   assert(ddnsView, 'Missing Dynamic DNS view.');
   const form = tags.find(tag => tag.name === 'form' && tag.attrs.get('id') === 'ddns-form');
@@ -728,32 +923,20 @@ test('DDNS is list-first, has a real local import/export path, and never exports
   assert(table, 'Missing static DDNS service table.');
   const headers = [...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]);
   assert.deepEqual(headers,
-    ['选择', '序号', '名称', '服务商', '域名', '记录类型', '地址来源接口', 'MAC 地址', '更新结果', '操作']);
+    ['序号', '名称', '服务商', '域名', '记录类型', '地址来源接口', 'MAC 地址', '更新结果', '操作']);
+  assert.match(table, /<td\b[^>]*colspan="9"/);
   assert(ddnsView.indexOf('<table') < ddnsView.indexOf('<article id="ddns-editor"'),
     'DDNS must show the list before the add/edit editor.');
   assert(ddnsView.indexOf('id="ddns-add"') < ddnsView.indexOf('<article id="ddns-editor"'),
     'The Add trigger must precede the initially closed editor.');
-  const controls = [...ddnsView.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
-  const importExport = controls.filter(match => /导入|导出/.test(match[2].replace(/<[^>]*>/g, '').trim()));
-  assert.deepEqual(importExport.map(match => match[2].replace(/<[^>]*>/g, '').trim()), ['导入', '导出']);
-  assert.match(ddnsView, /<input\b[^>]*id="ddns-import-file"[^>]*type="file"[^>]*hidden>/);
-  const bind = functionSource('bindEvents');
-  assert.match(bind, /\$\('ddns-import'\)\.addEventListener\('click',[\s\S]*?\$\('ddns-import-file'\)\.click\(\)/);
-  assert.match(bind, /\$\('ddns-export'\)\.addEventListener\('click',\s*exportDdnsTemplate\)/);
-  const exportSource = functionSource('exportDdnsTemplate');
-  const importSource = functionSource('importDdnsFile');
-  assert.doesNotMatch(exportSource, /\b(?:api|fetch)\s*\(/);
-  assert.doesNotMatch(importSource, /\b(?:api|fetch)\s*\(/);
-  assert.match(exportSource, /const exportRows\s*=\s*selected\.length\s*\?\s*selected\s*:\s*state\.ddnsDraft/,
-    'A selected DDNS export must use only selected rows, with all rows as the explicit fallback.');
-  assert.match(exportSource, /const selected\s*=\s*state\.ddnsRows\.filter\(row\s*=>\s*row\.select\.checked\)/,
-    'The DDNS selection checkboxes must be live inputs, not inert screenshot controls.');
-  assert.match(exportSource, /format:\s*'r3g-lite-ddns-template',\s*version:\s*1,\s*services/);
-  assert.doesNotMatch(exportSource, /service\.(?:id|username|password|token|update_url)\b/,
-    'DDNS export must not read device IDs, credentials or custom update URLs.');
-  assert.match(importSource, /\.text\s*\(\)/);
-  assert.match(importSource, /JSON\.parse\(/);
-  assert.match(importSource, /state\.ddnsDraft\s*=/);
+  const add = tags.find(tag => tag.name === 'button' && tag.attrs.get('id') === 'ddns-add');
+  assert(add);
+  assert.equal(add.attrs.get('type'), 'button');
+  for (const style of ['button', 'button-small']) assert(add.attrs.get('class')?.split(/\s+/).includes(style));
+  assert.match(ddnsView, /id="ddns-add"[^>]*>\+添加DDNS<\/button>/);
+  assert.doesNotMatch(ddnsView, /ddns-(?:import|export|selection)|type="file"|导入|导出/);
+  assert.doesNotMatch(functionSource('appendDdnsRow'), /ddns-selection|checkbox/);
+  assert.doesNotMatch(js, /\b(?:validateDdnsImport|exportDdnsTemplate|importDdnsFile)\b/);
   const scheduleStatus = functionSource('scheduleStatus');
   assert.doesNotMatch(scheduleStatus, /ddns|result|update/i,
     'An empty DDNS list must not start a status or update-result poll.');
@@ -892,12 +1075,14 @@ test('IPv6 WAN and LAN are horizontal tabs inside one IPv6 form without requirin
   assert.equal(formTags.length, 1, 'IPv6 WAN and LAN must share exactly one form.');
   assert.equal(formTags[0].attrs.get('data-config'), 'ipv6');
   const tabs = tags.filter(tag => tag.name === 'button' && tag.attrs.has('data-ipv6-tab'));
-  assert.deepEqual(tabs.map(tag => tag.attrs.get('data-ipv6-tab')), ['wan', 'lan']);
+  assert.deepEqual(tabs.map(tag => tag.attrs.get('data-ipv6-tab')), ['wan', 'wan2', 'lan']);
+  assert.equal(tabs[1].attrs.has('hidden'), true);
   const tablist = tags.find(tag => tag.attrs.get('id') === 'ipv6-config-tabs');
   assert(tablist && tablist.attrs.get('role') === 'tablist' &&
     tablist.attrs.get('aria-orientation') === 'horizontal');
   for (const [tabId, panelId, selected] of [
     ['ipv6-tab-wan', 'ipv6-wan-panel', 'true'],
+    ['ipv6-tab-wan2', 'ipv6-wan2-panel', 'false'],
     ['ipv6-tab-lan', 'ipv6-lan-panel', 'false']
   ]) {
     const tab = tags.find(tag => tag.attrs.get('id') === tabId);
@@ -980,10 +1165,14 @@ test('every required API action is wired in frontend and backend', () => {
   for (const action of LEGACY_BACKEND_ACTIONS)
     assert(!frontendActions.has(action), `Direct-save frontend must never invoke ${action}.`);
   const natEntries = navigationEntries('nat-nav-label');
-  const natLabels = natEntries.map(entry => entry.label);
-  assert.deepEqual([...natLabels].sort(),
-    ['NAT规则', '端口映射', 'DMZ主机', 'UPnP'].sort(),
-    'NAT must have exactly four second-level entries with combined UPnP settings/status.');
+  assert.deepEqual(navigationEntries('groups-nav-label').map(({ view, label }) => [view, label]),
+    [['ip-groups', 'IP分组'], ['mac-groups', 'MAC分组'], ['time-groups', '时间分组']]);
+  assert.deepEqual(navigationEntries('security-nav-label').map(({ view, label }) => [view, label]),
+    [['firewall', '防火墙与加速'], ['arp', 'ARP绑定'], ['connection-limits', '连接数限制'], ['mac-access', 'MAC访问限制']]);
+  assert.deepEqual(natEntries.map(({ subview, label }) => [subview, label]).sort(), [
+    ['dmz', 'DMZ主机'], ['ports', '端口映射'], ['rules', 'NAT规则'],
+    ['upnp', 'UPNP状态'], ['upnp-settings', 'UPNP设置']
+  ]);
   assert.match(htmlWithoutComments, /id="nat-nav-label"[^>]*>NAT设置</,
     'The NAT navigation group title must be NAT设置.');
   assert.match(js, /nat:\s*\['NAT设置'/);
@@ -994,40 +1183,33 @@ test('every required API action is wired in frontend and backend', () => {
   assert(natItems && natItems.attrs.has('hidden'), 'The NAT menu must start collapsed.');
   assert.deepEqual([...new Set(natEntries.map(entry => entry.view))], ['nat'],
     'NAT subviews must remain inside one NAT page.');
-  assert.deepEqual([...new Set(natEntries.map(entry => entry.subview))].sort(),
-    ['dmz', 'ports', 'rules', 'upnp'],
-    'Every NAT submenu must have one distinct in-page subview key.');
-  assert(natEntries.every(entry => entry.view === 'nat' && entry.subview),
-    'NAT navigation must not invent separate page IDs for subviews.');
-  const upnp = natEntries.find(entry => entry.label === 'UPnP');
-  assert(upnp && upnp.subview === 'upnp', 'UPnP settings and status must share one submenu.');
-  const upnpStatusPage = htmlWithoutComments.match(new RegExp(
-    `<section\\b(?=[^>]*id="view-${upnp.view}")[\\s\\S]*?<\\/section>`))?.[0];
-  assert(upnpStatusPage && /unsupported|不支持|不可用/i.test(upnpStatusPage) &&
-    /miniupnpd/i.test(upnpStatusPage),
-    'UPnP status must truthfully show the unsupported miniupnpd capability.');
+  const statusPanel = tags.find(tag => tag.attrs.get('id') === 'nat-upnp-panel');
+  assert(statusPanel);
+  assert.equal(statusPanel.attrs.get('data-nat-panel'), 'upnp');
+  assert(statusPanel.attrs.has('hidden'));
+  assert(!statusPanel.attrs.has('data-config'));
   const configAction = vm.runInNewContext('(' + functionSource('configAction') + ')', {}, { timeout: 1000 });
-  for (const entry of natEntries) assert.equal(configAction(entry.view), 'nat',
-    `${entry.label} must route through the existing nat action.`);
+  for (const [id, action] of EXTRA_CONFIG_FORMS) {
+    const key = id === 'nat-policy-form' ? 'nat.policies' : id.slice(0, -'-form'.length);
+    assert.equal(configAction(key), action, `${id} must save through ${action}.`);
+  }
   const bind = functionSource('bindEvents');
   assert.match(bind, /all\('\.nav-group-toggle'\)\.forEach\(toggle => toggle\.addEventListener\('click'/,
     'The collapsed NAT group needs a real expand/collapse click handler.');
   assert.match(bind, /button\.dataset\.view\s*===\s*'nat'\s*&&\s*button\.dataset\.natSubview[\s\S]*?navigate\('nat',\s*\{\s*natSubview:\s*button\.dataset\.natSubview\s*\}\)/,
     'Clicking a NAT child must select an in-page subview rather than navigate to a second page.');
   const navigate = functionSource('navigate');
-  assert.match(navigate, /view\s*===\s*state\.view[\s\S]*?view\s*===\s*'nat'[\s\S]*?setNatSubview\(options\.natSubview\s*\|\|\s*state\.natSubview\)[\s\S]*?return/,
+  assert.match(navigate, /view\s*===\s*state\.view[\s\S]*?view\s*===\s*'nat'[\s\S]*?setNatSubview\(next\)[\s\S]*?await refreshUpnpStatus\(\);[\s\S]*?await loadConfiguration\(nextKey\);\s*return/,
     'A NAT subview click while already on NAT must not reload a different page.');
   const setNatSubview = functionSource('setNatSubview');
   assert.match(setNatSubview, /\[data-nat-panel\]/);
   assert.match(setNatSubview, /\[data-nat-subview\]/);
-  const configValues = constants('CONFIG_VIEWS').filter(token => token.kind === 'string').map(token => token.value)
-     .map(view => ({ 'static-routes': 'routes', 'dhcp-static': 'dhcp', 'dhcp-blacklist': 'dhcp',
-       'dhcp-clients': 'dhcp', ...Object.fromEntries(natEntries.map(entry => [entry.view, 'nat'])) })[view] || view);
+  const configValues = configViews().map(configAction);
   assert.deepEqual([...new Set(configValues)].sort(), [...CONFIG_BACKEND_ACTIONS].sort(),
     'UI subpages must map back to the established configuration action inventory.');
   const backendWithoutComments = backend.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const backendLiterals = new Set([...backendWithoutComments.matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"/g)].map(match => match[1]));
-  for (const action of [...DIRECT_ACTIONS, ...LEGACY_BACKEND_ACTIONS, ...CONFIG_BACKEND_ACTIONS, 'ntp', 'ntp.sync'])
+  for (const action of [...DIRECT_ACTIONS, ...LEGACY_BACKEND_ACTIONS, ...CONFIG_BACKEND_ACTIONS, 'ntp', 'ntp.sync', 'upnp.delete', 'upnp.cleanup'])
     assert(backendLiterals.has(action), `Missing backend API dispatch: ${action}`);
 });
 
@@ -1047,8 +1229,8 @@ function cFunction(source, name) {
 
 test('network feature and expanded DHCP actions use direct commit/reload without a watchdog-save gate', () => {
   const backendActions = new Set([...cFunction(backend, 'config_action').matchAll(/"([^"]+)"/g)].map(match => match[1]));
-  const viewActions = new Set(constants('CONFIG_VIEWS').filter(token => token.kind === 'string').map(token => token.value)
-    .map(view => ({ 'static-routes': 'routes', 'dhcp-static': 'dhcp', 'dhcp-blacklist': 'dhcp', 'dhcp-clients': 'dhcp' })[view] || view));
+  const configAction = vm.runInNewContext('(' + functionSource('configAction') + ')', {}, { timeout: 1000 });
+  const viewActions = new Set(configViews().map(configAction));
   const backendFeatures = FEATURE_ACTIONS.filter(action => backendActions.has(action));
   const frontendFeatures = FEATURE_ACTIONS.filter(action => viewActions.has(action));
 
@@ -1122,7 +1304,7 @@ function expressionSource(name) {
 // Exercise only named production renderers and their event callbacks. This tiny
 // in-memory DOM has no browser bootstrap, real timer, fetch, CGI, or device path.
 function editorHarness(names, overrides = {}) {
-  const nodes = new Map(), blobs = [], downloads = [];
+  const nodes = new Map();
   class Node {
     constructor(name, className = '', content = '') {
       this.tagName = name.toLowerCase(); this.className = className; this.content = String(content);
@@ -1192,10 +1374,7 @@ function editorHarness(names, overrides = {}) {
     async emit(name) {
       for (const callback of this.events.get(name) || []) await callback({ target: this, preventDefault() {} });
     }
-    click() {
-      if (this.tagName === 'a') downloads.push({ download: this.download, href: this.href });
-      return this.emit('click');
-    }
+    click() { return this.emit('click'); }
     focus() {}
   }
   const element = (name, className = '', content = '') => new Node(name, className, content);
@@ -1245,18 +1424,12 @@ function editorHarness(names, overrides = {}) {
     },
     toggleDdnsStatus: () => assert.fail('Renderer test must not submit a DDNS status write.'),
     confirmDynamicDelete: () => assert.fail('Renderer test must not delete a DDNS row.'),
-    bytesOf: value => new TextEncoder().encode(value).length, MAX_BODY: 16384, DEMO: false,
-    DDNS_PROVIDERS: vm.runInNewContext(expressionSource('DDNS_PROVIDERS'), {}, { timeout: 1000 }),
-    Blob: class Blob {
-      constructor(parts, options) { this.parts = parts; this.type = options.type; blobs.push(this); }
-    },
-    URL: { createObjectURL: () => 'blob:isolated-editor', revokeObjectURL: () => {} },
-    window: { setTimeout: callback => { callback(); return 1; } }
+    DDNS_PROVIDERS: vm.runInNewContext(expressionSource('DDNS_PROVIDERS'), {}, { timeout: 1000 })
   };
   Object.assign(context, overrides);
   const exposed = vm.runInNewContext(names.map(functionSource).join('\n') +
     '\n;({' + names.join(',') + '})', context, { timeout: 1000 });
-  return { ...exposed, state, $, blobs, downloads };
+  return { ...exposed, state, $ };
 }
 
 test('dual-band enable change owns its claimed AP set and activates without a ReferenceError', async () => {
@@ -1346,7 +1519,7 @@ test('confirmed unsaved Wi-Fi SSID removal is local-only, not saved AP deletion,
 
 test('DDNS row icons expose their actions and A/AAAA edits keep the update result independent', async () => {
   const h = editorHarness(['element', 'svgNode', 'setRowIcon', 'makeStatusToggle', 'setStatusToggle',
-    'renderDdnsTable', 'appendDdnsRow', 'renderDdnsEditor'], { SVG_NS: 'http://www.w3.org/2000/svg' });
+    'renderDdnsTable', 'ddnsCredentialsPending', 'appendDdnsRow', 'renderDdnsEditor'], { SVG_NS: 'http://www.w3.org/2000/svg' });
   h.state.config.ddns = { available: true, interfaces: ['wan', 'wan6'] };
   h.state.ddnsProviders = [{ id: 'cloudflare', available: true, ipv6: true }];
   const service = { id: 'saved', name: 'home', provider: 'cloudflare', domain: 'home@example.test',
@@ -1356,10 +1529,11 @@ test('DDNS row icons expose their actions and A/AAAA edits keep the update resul
   h.renderDdnsTable();
   const checkRow = (type, iface, enabled) => {
     const { tr, edit, toggle, remove } = h.state.ddnsRows[0];
-    assert.equal(tr.children.length, 10);
-    assert.deepEqual(tr.children.slice(5, 9).map(td => td.textContent), [type, iface, '—', '未知']);
-    assert.equal(tr.children[8].querySelector('button'), null);
-    const buttons = tr.children[9].querySelectorAll('button');
+    assert.equal(tr.children.length, 9);
+    assert.equal(tr.children[0].textContent, '1');
+    assert.deepEqual(tr.children.slice(4, 8).map(td => td.textContent), [type, iface, '—', '未知']);
+    assert.equal(tr.children[7].querySelector('button'), null);
+    const buttons = tr.children[8].querySelectorAll('button');
     assert.equal(buttons.length, 3);
     const paths = new Set();
     const actions = ['编辑', enabled ? '停用' : '启用', '删除'];
@@ -1395,39 +1569,6 @@ test('DDNS row icons expose their actions and A/AAAA edits keep the update resul
   h.$('ddns-enabled').checked = false;
   await h.$('ddns-enabled').emit('change');
   assert.notEqual(checkRow('AAAA（IPv6）', 'wan6', false), pause);
-});
-
-test('DDNS selection survives editor-driven table rerenders and selected export stays restricted', async () => {
-  const h = editorHarness(['renderDdnsTable', 'appendDdnsRow', 'renderDdnsEditor', 'exportDdnsTemplate']);
-  h.state.config.ddns = { available: true, interfaces: ['wan', 'wan6'] };
-  h.state.ddnsProviders = [{ id: 'cloudflare', available: true, ipv6: true }];
-  h.state.ddnsDraft = ['saved-a', '', 'saved-b', ''].map((id, index) => ({
-    id, name: 'service-' + index, provider: 'cloudflare', domain: 'host' + index + '@example.test',
-    lookup_host: 'host' + index + '.example.test', interface: 'wan', ip_network: 'wan',
-    ip_source: 'network', use_ipv6: false, enabled: false
-  }));
-  h.renderDdnsTable();
-  h.state.ddnsRows[0].select.checked = true;
-  h.state.ddnsRows[1].select.checked = true;
-  const selectedServices = [h.state.ddnsDraft[0], h.state.ddnsDraft[1]];
-  h.renderDdnsEditor(h.state.ddnsDraft[0]);
-  h.$('ddns-name').value = 'edited-selected-service';
-  await h.$('ddns-name').emit('input');
-  assert.equal(JSON.stringify(h.state.ddnsRows.filter(row => row.select.checked).map(row => row.service)),
-    JSON.stringify(selectedServices),
-    'Editing a name must preserve selected saved and unsaved rows without selecting a different blank-ID row.');
-  h.renderDdnsEditor(h.state.ddnsDraft[2]);
-  h.$('ddns-name').value = 'edited-unselected-service';
-  await h.$('ddns-name').emit('input');
-  assert.equal(JSON.stringify(h.state.ddnsRows.filter(row => row.select.checked).map(row => row.service)),
-    JSON.stringify(selectedServices));
-  assert.equal(h.exportDdnsTemplate(), true);
-  assert.equal(h.blobs.length, 1);
-  const exported = JSON.parse(h.blobs[0].parts.join(''));
-  assert.equal(JSON.stringify(exported.services.map(service => service.name)),
-    JSON.stringify(selectedServices.map(service => service.name)),
-    'Editor rerender must not turn a selected export into an all-row export.');
-  assert.equal(h.downloads.length, 1);
 });
 
 test('demo is an explicit URL opt-in, not a protocol/file/network fallback', () => {

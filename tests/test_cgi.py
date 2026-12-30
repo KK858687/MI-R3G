@@ -6,8 +6,8 @@ The driver stays OUTSIDE chroot; every backend invocation, including watchdog
 and recovery, is ['chroot', fixed_root, '/www/cgi-bin/r3g-api', ...]. Nothing
 executes the backend against host /etc. Injected HTTPS CGI variables do NOT test
 TLS/uhttpd, real network reloads, procd, NAND or real power-loss durability.
-Current configuration POSTs are direct-save checks; apply.confirm/apply.revert
-are exercised only after an explicitly seeded synthetic legacy transaction.
+Ordinary POSTs are direct saves. Multi-WAN also tests its internal rollback;
+apply.confirm/apply.revert run only against seeded legacy transactions.
 """
 
 import contextlib
@@ -33,7 +33,7 @@ PROJECT = pathlib.Path(__file__).resolve().parent.parent
 EXPECTED_ROOT = PROJECT / 'build' / 'cgi-sandbox'
 CGI = '/www/cgi-bin/r3g-api'
 MARKER = '.created-by-r3g-cgi-sandbox-v1'
-CONFIGS = ('network', 'wireless', 'dhcp', 'firewall', 'uhttpd', 'system')
+CONFIGS = ('network', 'wireless', 'dhcp', 'firewall', 'uhttpd', 'system', 'mwan3', 'ddns', 'upnpd')
 SERVICES = ('network', 'uhttpd', 'dnsmasq', 'firewall', 'system', 'odhcpd')
 SMARTDNS_FIXTURES = {
     'config': ('etc/config/smartdns', 0o600),
@@ -47,9 +47,70 @@ SMARTDNS_FILTER = 'etc/smartdns/r3g-filter.conf'
 DNS_INTERCEPT_RULES = 'var/run/r3g-dns-intercept/rules.nft'
 SMARTDNS_FAILURES = ('init', 'filter', 'intercept')
 DNS_FILTER_KEYS = ('blacklist_urls', 'whitelist_urls', 'blacklist_domains', 'whitelist_domains')
+NAT_POLICY_FILE = 'etc/r3g-ui/nat-policies.json'
+NAT_POLICY_CANDIDATE = 'tmp/r3g-ui/nat-policies.candidate'
+NAT_FW4 = 'sbin/fw4'
+NAT_RULESET = 'usr/share/firewall4/templates/ruleset.uc'
+NAT_TEMPLATE = 'usr/share/firewall4/templates/r3g-nat.uc'
+NAT_PROBE = '.nat-policy-fixture'
+NAT_OUTCOME = f'{NAT_PROBE}/outcome'
+NAT_CHECKED = f'{NAT_PROBE}/checked.json'
+NAT_PREVIOUS = f'{NAT_PROBE}/previous.json'
+NAT_RELOADED = f'{NAT_PROBE}/reloaded.json'
+MULTIWAN_OUTCOME = '.multiwan-outcome'
+SWITCH_CHECKS = tuple(f'/sbin/swconfig dev switch0 vlan {vid} get ports' for vid in (1, 2, 3)) + tuple(
+    f'/sbin/swconfig dev switch0 port {port} get pvid' for port in (1, 2, 3))
+IPV6_GROUP_FILE = 'etc/r3g-ui/ipv6-groups.json'
+MAC_GROUP_FILE = 'etc/r3g-ui/mac-groups.json'
+NAT_FIXTURE_DIRS = ('usr/share', 'usr/share/firewall4', 'usr/share/firewall4/templates', NAT_PROBE)
+NAT_FIXTURE_FILES = (NAT_POLICY_FILE, NAT_POLICY_CANDIDATE, NAT_FW4, NAT_RULESET, NAT_TEMPLATE,
+                     NAT_OUTCOME, NAT_CHECKED, NAT_PREVIOUS, NAT_RELOADED,
+                     IPV6_GROUP_FILE, MAC_GROUP_FILE)
+NAT_RULESET_WITH_HOOK = b'{% include("r3g-nat.uc") %}\n'
+NAT_FW4_SCRIPT = b'''#!/bin/sh
+umask 077
+printf '%s %s\\n' "$0" "$*" >> /tmp/service-calls.log || exit 64
+[ "$#" -eq 1 ] && read -r outcome < /.nat-policy-fixture/outcome || exit 64
+candidate=/tmp/r3g-ui/nat-policies.candidate
+saved=/etc/r3g-ui/nat-policies.json
+candidate_flag=${R3G_NAT_CANDIDATE-}
+if [ "$outcome" = time ]; then
+    [ -z "${R3G_NAT_CANDIDATE+x}" ] || exit 65
+    candidate=/tmp/r3g-ui/time-groups.candidate
+    saved=/etc/r3g-ui/time-groups.json
+    candidate_flag=${R3G_TIME_GROUP_CANDIDATE-}
+fi
+case "$1" in
+    check)
+        [ "$candidate_flag" = 1 ] && [ -s "$candidate" ] || exit 65
+        /usr/bin/cat "$candidate" > /.nat-policy-fixture/checked.json || exit 66
+        if [ -e "$saved" ]; then
+            /usr/bin/cat "$saved" > /.nat-policy-fixture/previous.json || exit 66
+        else
+            : > /.nat-policy-fixture/previous.json || exit 66
+        fi
+        [ "$outcome" != check ] || exit 9
+        ;;
+    reload)
+        if [ "$outcome" = multiwan ]; then
+            [ -s /etc/r3g-ui/rollback/marker.json ] || exit 67
+            for name in network dhcp firewall mwan3; do
+                [ -s "/etc/r3g-ui/rollback/$name" ] || exit 67
+            done
+            exit 0
+        fi
+        [ -z "${R3G_NAT_CANDIDATE+x}${R3G_TIME_GROUP_CANDIDATE+x}" ] && [ ! -e "$candidate" ] && [ -s "$saved" ] || exit 65
+        /usr/bin/cat "$saved" > /.nat-policy-fixture/reloaded.json || exit 66
+        [ "$outcome" != reload ] || exit 9
+        ;;
+    *) exit 64 ;;
+esac
+'''
+MULTIWAN_RELOAD = ('/etc/init.d/network reload', *SWITCH_CHECKS, '/sbin/fw4 reload',
+                   '/etc/init.d/dnsmasq reload', '/etc/init.d/mwan3 restart')
+FIREWALL_ENABLED = '/etc/init.d/firewall enabled'
 SAVE_CALLS = {
-    # Fixed current direct-save service sequences; legacy rollback paths do not
-    # use this map.
+    # Fixed service sequences for successful saves from the default fixture.
     'network': ('/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
                 '/etc/init.d/uhttpd restart'),
     'wifi': ('/sbin/wifi reload',),
@@ -58,12 +119,14 @@ SAVE_CALLS = {
     'vlan': ('/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
              '/etc/init.d/firewall reload', '/etc/init.d/uhttpd restart'),
     'ipv6': ('/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
-             '/etc/init.d/odhcpd reload', '/etc/init.d/uhttpd restart'),
+             '/etc/init.d/odhcpd reload', '/etc/init.d/firewall reload', '/etc/init.d/uhttpd restart'),
     'routes': ('/etc/init.d/network reload', '/etc/init.d/uhttpd restart'),
     'dns': ('/etc/init.d/dnsmasq reload',),
-    # NAT checks the fixture firewall service before reloading it.
-    'nat': ('/etc/init.d/firewall enabled',
-            '/etc/init.d/firewall reload'),
+    'nat': (FIREWALL_ENABLED, '/etc/init.d/firewall reload'),
+    'nat.policies': (FIREWALL_ENABLED, '/sbin/fw4 check', '/sbin/fw4 reload'),
+    'multiwan': (FIREWALL_ENABLED, *MULTIWAN_RELOAD),
+    'ipv6.groups': (),
+    'mac.groups': (),
     'firewall': ('/etc/init.d/firewall reload',),
     'system': ('/etc/init.d/system reload',),
 }
@@ -71,7 +134,7 @@ SAVE_CALLS = {
 PASSWORD = 'TestPass123!'
 NEXT_PASSWORD = 'NextPass123!'
 SECRETS = (PASSWORD, NEXT_PASSWORD, 'FixturePppSecret', 'FixtureWifi0Secret',
-           'FixtureWifi1Secret', 'UpdatedWifi123!')
+           'FixtureWifi1Secret', 'UpdatedWifi123!', 'SecondFixturePppSecret')
 HEX64 = re.compile(r'[0-9a-fA-F]{64}\Z')
 # Keep the on-disk protocol adapter here; no health-only CGI endpoint is needed.
 # Match config.c's char[1024] reader (including its trailing NUL), not load_json.
@@ -82,9 +145,9 @@ WATCHDOG_MAX_BYTES = 1023
 WATCHDOG_MAX_AGE_MS = 3000
 TRANSACTION_FILES = ('etc/r3g-ui/rollback/marker.json', 'etc/r3g-ui/rollback/network',
                      'etc/r3g-ui/rollback/wireless', 'etc/r3g-ui/rollback/uhttpd',
-                      'etc/r3g-ui/rollback/dhcp', 'etc/r3g-ui/rollback/firewall',
-                      'etc/r3g-ui/rollback/smartdns', 'etc/r3g-ui/rollback/smartdns-rules',
-                      'tmp/r3g-ui/apply.json', 'tmp/r3g-ui/ordinary.backup')
+                     'etc/r3g-ui/rollback/dhcp', 'etc/r3g-ui/rollback/firewall',
+                     'etc/r3g-ui/rollback/smartdns', 'etc/r3g-ui/rollback/smartdns-rules',
+                     'etc/r3g-ui/rollback/mwan3', 'tmp/r3g-ui/apply.json', 'tmp/r3g-ui/ordinary.backup')
 
 
 class Failure(Exception):
@@ -392,7 +455,7 @@ class Harness:
         return Session('R3G_SESSION=' + cookie.value, csrf)
 
     def snapshot(self):
-        """Read config baselines only; current saves never create these snapshots."""
+        """Read the live fixture configs for comparison independently of rollback files."""
         return {name: read_private(self.root / 'etc/config' / name) for name in CONFIGS}
 
     def unchanged(self, before, *, changed=()):
@@ -846,7 +909,10 @@ class Harness:
         allowed.update(f'.smartdns-fixture/{name}' for name in (*SMARTDNS_FIXTURES, '.ready'))
         allowed.update(f'.smartdns-fixture/{name}.fail' for name in SMARTDNS_FAILURES)
         allowed.update(path for path, _ in SMARTDNS_FIXTURES.values())
-        allowed.add(SMARTDNS_FILTER)
+        allowed.update((SMARTDNS_FILTER, SMARTDNS_RULES))
+        allowed.update(NAT_FIXTURE_DIRS)
+        allowed.update(NAT_FIXTURE_FILES)
+        allowed.add(MULTIWAN_OUTCOME)
         require(self.root == EXPECTED_ROOT and relative in allowed,
                 'Refusing a fixture outside the fixed sandbox allowlist.')
         path = self.root / relative
@@ -859,6 +925,57 @@ class Harness:
         else:
             raise Failure('Fixture does not descend from the fixed sandbox.')
         return path
+
+    @contextlib.contextmanager
+    def nat_policy_fixtures(self):
+        """Create synthetic firewall hooks and observations only in the fresh chroot."""
+        require(self.root == EXPECTED_ROOT and self.watchdog is None,
+                'NAT policy fixtures require the fixed sandbox and a stopped watchdog.')
+
+        def remove(path):
+            try:
+                private_file(path)
+            except FileNotFoundError:
+                return
+            path.unlink()
+
+        with contextlib.ExitStack() as cleanup:
+            for relative in NAT_FIXTURE_DIRS:
+                path = self.fixture_path(relative)
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    path.mkdir(mode=0o700)
+                    cleanup.callback(path.rmdir)
+                    info = path.lstat()
+                else:
+                    require(relative != NAT_PROBE, f'NAT policy fixture already exists: {relative}')
+                require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                        f'Unsafe NAT policy fixture directory: {relative}')
+            paths = {relative: self.fixture_path(relative) for relative in NAT_FIXTURE_FILES}
+            for relative, path in paths.items():
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                raise Failure(f'NAT policy fixture already exists: {relative}')
+
+            for relative, mode, data in (
+                    (NAT_FW4, 0o755, NAT_FW4_SCRIPT),
+                    (NAT_RULESET, 0o600, b'{# ruleset without the R3G NAT hook #}\n'),
+                    (NAT_TEMPLATE, 0o600, b'{# synthetic template; fw4 is a stub #}\n'),
+                    (NAT_OUTCOME, 0o600, b'ok\n')):
+                path = paths[relative]
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+                cleanup.callback(remove, path)
+                with os.fdopen(fd, 'wb') as target:
+                    os.fchmod(target.fileno(), mode)
+                    require(target.write(data) == len(data), f'Incomplete NAT policy fixture: {relative}')
+                private_file(path, mode)
+            for relative in (NAT_POLICY_FILE, NAT_POLICY_CANDIDATE, NAT_CHECKED, NAT_PREVIOUS, NAT_RELOADED,
+                             IPV6_GROUP_FILE, MAC_GROUP_FILE):
+                cleanup.callback(remove, paths[relative])
+            yield
 
     def install_smartdns_fixtures(self):
         """Expose the stub service and instrumented local renderers in chroot."""
@@ -970,7 +1087,7 @@ class Harness:
             self.rewrite_fixture(relative, original, mode=0o755, identity=identity)
 
     def create_legacy_file(self, relative, contents):
-        """Create ONLY a named legacy fixture; current saves never call this."""
+        """Seed a named transaction file for an explicit recovery fixture."""
         require(self.watchdog is None and relative in TRANSACTION_FILES and isinstance(contents, bytes),
                 'Legacy fixture creation requires a stopped worker and a known transaction path.')
         path = self.fixture_path(relative)
@@ -1288,6 +1405,7 @@ def exercise_smartdns(h, session):
         post_error({'intercept': True}, 409, 'dns_acceleration_unavailable')
         require(dns_state() == before, 'Interception without active SmartDNS mutated DNS state.')
         for invalid_payload in (
+            {'routing': initial['routing']},
             {'upstream_port': 53}, {'upstream_port': 6054},
             {'cache_size': -1}, {'cache_size': 65536}, {'dualstack': 'true'},
             {'intercept': 1}, {'blacklist_urls': 'https://lists.example.com/one'},
@@ -1312,8 +1430,13 @@ def exercise_smartdns(h, session):
         smart = verify_dualstack(False)
         data = settings()
         require(data.get('mode') == 'multi' and data.get('upstreams') == ['192.0.2.53', '2001:db8::53'] and
-                data.get('cache_size') == 1500 and data.get('intercept') is False,
-                'SmartDNS mode, upstreams, cache and interception did not round-trip.')
+                 data.get('cache_size') == 1500 and data.get('intercept') is False,
+                 'SmartDNS mode, upstreams, cache and interception did not round-trip.')
+        upstreams = [section['options'] for section in parse_uci_export(read('etc/config/smartdns'))
+                     if section['type'] == 'server']
+        require(len(upstreams) == 2 and all(row.get('set_mark') == '268435456' for row in upstreams) and
+                data['routing']['smartdns_marked'] is True and data['routing']['smartdns_policy'] is False,
+                'SmartDNS upstream marks and the inactive Multi-WAN policy were misreported.')
         require(smart['lists'].get('conf_files') == ['/' + SMARTDNS_RULES] and
                 f'conf-file /{SMARTDNS_FILTER}'.encode() in read(SMARTDNS_RULES).splitlines(),
                 'SmartDNS did not include the managed filter file.')
@@ -1437,7 +1560,7 @@ def exercise_smartdns(h, session):
             # The VLAN fixture assigns a static WAN address without a gateway.
             h.save('network', session, {'wan': {'gateway': '203.0.113.1'},
                                         'lan': {'ipaddr': address, 'netmask': '255.255.255.0'}},
-                   changed=('network', 'uhttpd'), lan_ip=address, expected_calls=network_calls)
+                   changed=('network', 'dhcp', 'uhttpd'), lan_ip=address, expected_calls=network_calls)
             verify_interception()
         firewall = h.cgi('firewall', session=session).data
         h.save('firewall', session, {'flow_offloading': firewall['flow_offloading'],
@@ -1471,7 +1594,14 @@ def exercise_smartdns(h, session):
         h.assert_calls_since(offset, (intercept_call,))
         require(dns_state() == active, 'Boot recovery did not regenerate active interception.')
 
+        due = 'tmp/r3g-ui/dns-firewall.pending'
+        with h.failing_service('firewall'):
+            post_error({'intercept': False}, 500, 'reload_failed_committed', (*dns_calls, firewall_call))
+        require(read(due) == b'1\n' and not os.path.lexists(h.root / DNS_INTERCEPT_RULES),
+                'A failed firewall reload lost the pending DNS removal.')
         save_dns({'intercept': False}, (*dns_calls, firewall_call))
+        require(not os.path.lexists(h.root / due), 'Successful reload retained the pending DNS removal.')
+        save_dns({'intercept': False})
         verify_interception_off()
         files = {'network': False, 'wireless': False, 'uhttpd': False, 'dhcp': True,
                  'firewall': False, 'smartdns': True, 'smartdns-rules': True}
@@ -1504,12 +1634,620 @@ def exercise_smartdns(h, session):
                 'Removing the DNS reservation left stale UCI or changed the interception rules.')
 
     with h.case('Disabling SmartDNS withdraws interception and restores native forwarding'):
+        rule = {'domain': 'saved.example', 'mode': 'forward', 'target': 'primary'}
+        save_dns({'rules': [rule]}, managed_calls)
         save_dns({'enabled': False}, (*service_calls, firewall_call))
         verify_interception_off()
         data = settings()
         require(data.get('mode') == 'udp' and data.get('enabled') is False and
                 'server' not in dnsmasq()['lists'] and dnsmasq()['options'].get('noresolv') == '0',
                 'Disabling SmartDNS did not restore native dnsmasq forwarding.')
+        require(data['rules'] == [rule], 'Disabling SmartDNS should preserve omitted domain rules.')
+        save_dns({'rules': []}, service_calls)
+        require(settings()['rules'] == [] and b'saved.example' not in read(SMARTDNS_RULES),
+                'Deleting the last dormant domain rule did not persist.')
+
+
+def exercise_ipv6_groups(h, session, shared_name):
+    action = 'ipv6.groups'
+    empty = {'groups': []}
+    mac = {'groups': [{'name': shared_name, 'addresses': ['02:00:00:00:00:12']}]}
+    path = h.fixture_path(IPV6_GROUP_FILE)
+    h.save('mac.groups', session, mac)
+    other_files = {name: read_private(h.fixture_path(name), 0o600)
+                   for name in (NAT_POLICY_FILE, MAC_GROUP_FILE)}
+    other_actions = ('ip.groups', 'mac.groups', 'nat.policies', 'nat', 'upnp')
+    others = {name: h.cgi(name, session=session).data for name in other_actions}
+    before, offset, metadata = h.snapshot(), len(h.calls()), h.transaction_files()
+
+    def get(expected):
+        require(h.cgi(action, session=session).data == expected, 'Unexpected IPv6 group GET.')
+
+    def reject(payload, status=400, code='invalid_config', **request):
+        response = h.cgi(action, method='POST', session=session, payload=payload,
+                         expected=status, **request)
+        require(response.document['error']['code'] == code,
+                f'Unexpected IPv6 group error for {payload!r}: {response.document["error"]!r}.')
+
+    def save(document, expected):
+        h.save(action, session, document)
+        get(expected)
+        data = read_private(path, 0o600)
+        require(json.loads(data) == expected, 'Unexpected saved IPv6 groups or canonical notation.')
+        return data
+
+    def assert_isolated():
+        nonlocal offset
+        h.assert_calls_since(offset, ())
+        for name in other_actions:
+            require(h.cgi(name, session=session).data == others[name], f'IPv6 group writes changed {name}.')
+        for name, original in other_files.items():
+            require(read_private(h.fixture_path(name), 0o600) == original,
+                    f'IPv6 group writes changed {name}.')
+        h.unchanged(before)
+        h.assert_calls_since(offset, (FIREWALL_ENABLED,))
+        offset = len(h.calls())
+        require(h.transaction_files() == metadata, 'IPv6 group requests changed transaction metadata.')
+
+    with h.case('IPv6 groups start empty and reject a POST without CSRF'):
+        get(empty)
+        reject(empty, status=403, code='CSRF', csrf=False)
+        require(not os.path.lexists(path), 'An IPv6 group read or rejected write created a file.')
+
+    with h.case('IPv6 groups create and read canonical literals, prefixes and ranges'):
+        proposed = {'groups': [{'name': shared_name, 'addresses': [
+            '2001:0DB8:0000:0000:0000:0000:0000:0001/128', '2001:DB8:ABCD:1234:ffff::/65',
+            '2001:DB8::5-2001:DB8::9', '2001:DB8::a-2001:0db8::000a', '2001:DB8::/0',
+        ]}]}
+        canonical = {'groups': [{'name': shared_name, 'addresses': [
+            '2001:db8::1', '2001:db8:abcd:1234:8000::/65', '2001:db8::5-2001:db8::9',
+            '2001:db8::a', '::/0',
+        ]}]}
+        contents = save(proposed, canonical)
+        assert_isolated()
+
+    with h.case('IPv6 groups reject malformed addresses, canonical duplicates and oversized lists'):
+        for addresses in (['192.0.2.1'], ['fe80::1%eth0'], ['2001:db8::/129'], ['2001:db8::/064'],
+                          ['2001:db8::f-2001:db8::1'], ['2001:db8::1/128-2001:db8::2'], [42],
+                          ['2001:db8::1', '2001:0DB8::01/128'],
+                          ['2001:db8::1/64', '2001:db8::/64'],
+                          ['2001:db8::1-2001:db8::2', '2001:0DB8::01-2001:db8::2'],
+                          [f'2001:db8::{i:x}' for i in range(1, 18)]):
+            reject({'groups': [{'name': shared_name, 'addresses': addresses}]})
+        for document in ({'groups': 'invalid'}, {'groups': canonical['groups'] * 2},
+                         {'groups': [{'name': ' leading space', 'addresses': []}]},
+                         {'groups': [{'name': f'Group {i}', 'addresses': []} for i in range(9)]},
+                         dict(empty, rules=[])):
+            reject(document)
+        require(read_private(path, 0o600) == contents, 'A rejected IPv6 group write changed the saved file.')
+        get(canonical)
+
+    with h.case('IPv6 groups update and delete without touching IPv4, MAC, NAT or UPnP'):
+        updated = {'groups': [{'name': 'IPv6 renamed', 'addresses': ['2001:db8:4::1']}]}
+        save(updated, updated)
+        assert_isolated()
+        save(empty, empty)
+        assert_isolated()
+
+
+def exercise_nat_policies(h, session):
+    action = 'nat.policies'
+    empty = {'groups': [], 'rules': []}
+    group = {'name': 'Public destinations', 'addresses': ['203.0.113.222/25', '192.0.2.19/32']}
+    # Legacy group entries that normalize to the same string still round-trip.
+    source_group = {'name': 'Source networks', 'addresses': ['198.51.100.207/24', '198.51.100.0/24']}
+    dnat = {'name': 'WAN destination', 'enabled': True, 'action': 'dnat', 'ingress': 'wan', 'egress': '',
+            'source': [], 'destination': [], 'source_group': '', 'destination_group': group['name'],
+            'source_invert': False, 'destination_invert': False, 'translation': '192.168.8.42'}
+    snat = dict(dnat, name='Translated source', action='snat', ingress='r3g_lan2', egress='wan',
+                source=['192.168.9.99/24'], source_group=source_group['name'], source_invert=True,
+                destination=['192.0.2.123/26'], destination_invert=True, translation='203.0.113.9')
+    exemption = dict(dnat, name='SNAT exemption', action='filter', ingress='lan', egress='wan',
+                     destination=['198.51.100.14/0'], destination_group='', translation='')
+    proposed = {'groups': [group, source_group], 'rules': [snat, exemption, dnat]}
+    normalized = {
+        'groups': [dict(group, addresses=['203.0.113.128/25', '192.0.2.19']),
+                   dict(source_group, addresses=['198.51.100.0/24', '198.51.100.0/24'])],
+        'rules': [dict(snat, source=['192.168.9.0/24'], destination=['192.0.2.64/26']),
+                  dict(exemption, destination=['0.0.0.0/0']), dnat],
+    }
+    interfaces = ['lan', 'r3g_lan2', 'wan']
+    service_calls = SAVE_CALLS[action]
+
+    def get(document, *, available=True):
+        data = h.cgi(action, session=session).data
+        reason = data.get('reason')
+        require(set(data) == {'groups', 'rules', 'available', 'interfaces', 'reason'} and
+                data['available'] is available and data['interfaces'] == interfaces and
+                isinstance(reason, str) and bool(reason) == (not available) and
+                {key: data[key] for key in empty} == document,
+                f'Unexpected NAT policy GET: {data!r}.')
+
+    def reject(payload, status, code, *, label='', csrf=True):
+        response = h.cgi(action, method='POST', session=session, payload=payload,
+                         expected=status, csrf=csrf)
+        require(response.document['error']['code'] == code,
+                f'Unexpected NAT policy error for {label or code}: {response.document["error"]!r}.')
+
+    def observe(relative):
+        return read_private(h.fixture_path(relative), 0o600)
+
+    def no_candidate():
+        require(not os.path.lexists(h.fixture_path(NAT_POLICY_CANDIDATE)),
+                'NAT policy request left a candidate behind.')
+
+    before = h.snapshot()
+    # Seed a nonempty, existing port mapping using the actual nat action. UCI
+    # is returned to its baseline before the next unrelated test case.
+    mapping = {'name': 'Fixture port mapping', 'protocol': 'tcp', 'src_port': '8443',
+               'dest_ip': '192.168.8.43', 'dest_port': '443'}
+    get(empty, available=False)
+    with h.nat_policy_fixtures():
+        with h.case('NAT policy availability requires installed and wired firewall hooks'):
+            offset = len(h.calls())
+            get(empty, available=False)
+            reject(empty, 409, 'nat_policy_unavailable')
+            no_candidate()
+            require(not os.path.lexists(h.fixture_path(NAT_POLICY_FILE)),
+                    'Unavailable NAT policy POST wrote a file.')
+            h.rewrite_fixture(NAT_RULESET, NAT_RULESET_WITH_HOOK)
+            fw4 = h.fixture_path(NAT_FW4)
+            fw4.chmod(0o600)
+            try:
+                get(empty, available=False)
+            finally:
+                fw4.chmod(0o755)
+            get(empty)
+            reject(empty, 403, 'CSRF', csrf=False)
+            no_candidate()
+            require(not os.path.lexists(h.fixture_path(NAT_POLICY_FILE)),
+                    'NAT policy POST without CSRF wrote a file.')
+            h.assert_calls_since(offset, ())
+            h.unchanged(before)
+
+        try:
+            h.save('nat', session, {'rules': [mapping]}, changed=('firewall',))
+            mapped = h.cgi('nat', session=session).data
+            require(mapped['wan2_available'] is False and len(mapped['rules']) == 1 and
+                    mapped['rules'][0].get('inlet') == 'wan' and all(mapped['rules'][0].get(key) == value
+                    for key, value in mapping.items()), 'The independent port mapping was not seeded.')
+            mapped_configs = h.snapshot()
+
+            with h.case('NAT policies save ordered groups and rules with canonical IPv4 matches'):
+                h.save(action, session, proposed)
+                saved = observe(NAT_POLICY_FILE)
+                require(json.loads(saved) == normalized, 'NAT policies were not persisted in canonical form.')
+                require(observe(NAT_CHECKED) == saved and observe(NAT_PREVIOUS) == b'' and
+                        observe(NAT_RELOADED) == saved,
+                        'Check must see the staged file before persistence; reload must see the committed file.')
+                get(normalized)
+                no_candidate()
+                require(h.cgi('nat', session=session).data == mapped,
+                        'NAT policy save changed the existing port mapping, DMZ or UPnP response.')
+
+            exercise_ipv6_groups(h, session, group['name'])
+
+            with h.case('NAT policy validation rejects invalid scopes, lists, groups and LAN translations'):
+                offset, metadata = len(h.calls()), h.transaction_files()
+                bad_rules = (
+                    ('missing positive DNAT scope', dict(dnat, destination_group='')),
+                    ('inverted DNAT destination group', dict(dnat, destination_invert=True)),
+                    ('universal literal destination', dict(dnat, destination=['203.0.113.1/0'])),
+                    ('adjacent /1 CIDRs cover IPv4', dict(dnat, destination_group='',
+                                                        destination=['200.0.0.1/1', '127.0.0.1/1'])),
+                    ('unknown destination group', dict(dnat, destination_group='unregistered')),
+                    ('disabled broad DNAT', dict(dnat, enabled=False, destination_group='')),
+                    ('inversion of empty source', dict(dnat, source_invert=True)),
+                    ('LAN ingress for DNAT', dict(dnat, ingress='lan')),
+                    ('WAN2 not configured for DNAT', dict(dnat, ingress='wan2')),
+                    ('WAN2 not configured for SNAT', dict(snat, egress='wan2')),
+                    ('WAN2 not configured for disabled exemption', dict(exemption, enabled=False, ingress='wan2')),
+                    ('explicit DNAT egress', dict(dnat, egress='lan')),
+                    ('out-of-subnet target', dict(dnat, translation='192.168.9.42')),
+                    ('router target', dict(dnat, translation='192.168.8.1')),
+                    ('subnet address target', dict(dnat, translation='192.168.8.0')),
+                    ('broadcast target', dict(dnat, translation='192.168.8.255')),
+                    ('IPv6 list entry', dict(snat, source=['2001:db8::1/64'])),
+                    ('invalid prefix', dict(snat, source=['198.51.100.1/33'])),
+                    ('zero-padded prefix', dict(snat, source=['198.51.100.1/08'])),
+                    ('non-string list entry', dict(snat, source=[42])),
+                    ('string instead of address list', dict(snat, source='198.51.100.1')),
+                    ('oversized list', dict(snat, source=[f'198.51.100.{i}' for i in range(1, 18)])),
+                    ('filter translation', dict(exemption, translation='203.0.113.9')),
+                    ('unknown ingress', dict(exemption, ingress='eth0.2')),
+                )
+                for label, rule in bad_rules:
+                    reject({'groups': proposed['groups'], 'rules': [rule]}, 400, 'invalid_config', label=label)
+                for label, groups, rules in (
+                    ('empty group gives no DNAT scope', [dict(group, addresses=[])], [dnat]),
+                    ('empty group cannot broaden positive source', [dict(group, addresses=[])],
+                     [dict(exemption, source_group=group['name'])]),
+                    ('universal group expands DNAT scope', [dict(group, addresses=['198.51.100.1/0'])],
+                     [dict(dnat, destination=['192.0.2.19'])]),
+                    ('adjacent group CIDRs cover IPv4', [dict(group, addresses=['128.0.0.0/1', '0.0.0.0/1'])],
+                     [dnat]),
+                    ('direct CIDR and overlapping shared ranges cover IPv4',
+                     [dict(group, addresses=['192.0.0.0-255.255.255.255', '128.0.0.0-200.0.0.0'])],
+                     [dict(dnat, destination=['0.0.0.0/1'])]),
+                    ('duplicate group name', [group, group], [dnat]),
+                    ('duplicate rule name', [group], [dnat, dnat]),
+                ):
+                    reject({'groups': groups, 'rules': rules}, 400, 'invalid_config', label=label)
+                reject({'groups': []}, 400, 'invalid_config', label='missing rules')
+                reject({'rules': [dict(dnat, enabled=False, destination=['0.0.0.0/1', '128.0.0.0/1'])]},
+                       400, 'invalid_config', label='rules-only write with disabled unscoped DNAT')
+                shared = dict(group, addresses=['128.0.0.0-255.255.255.255', '0.0.0.0/1'])
+                group_response = h.cgi('ip.groups', method='POST', session=session,
+                                       payload={'groups': [shared, source_group]}, expected=400)
+                require(group_response.document['error']['code'] == 'invalid_config',
+                        'A shared IPv4 group edit must preserve saved DNAT destination scope.')
+                reject(dict(empty, dmz={'enabled': False, 'host': ''}), 400, 'invalid_config',
+                       label='unexpected port-mapping field')
+                h.assert_calls_since(offset, ())
+                h.unchanged(mapped_configs)
+                require(h.transaction_files() == metadata and observe(NAT_POLICY_FILE) == saved,
+                        'A rejected NAT policy write changed persistent state.')
+                no_candidate()
+
+            changed_dnat = dict(dnat, destination=['192.0.2.28/29'], destination_group='',
+                                translation='192.168.8.44')
+            replacement = {'groups': [group], 'rules': [changed_dnat]}
+            canonical_dnat = dict(changed_dnat, destination=['192.0.2.24/29'])
+            checked_document = {'groups': normalized['groups'][:1], 'rules': [canonical_dnat]}
+
+            with h.case('A failed NAT policy firewall check keeps the previous file and skips reload'):
+                offset = len(h.calls())
+                h.rewrite_fixture(NAT_OUTCOME, b'check\n')
+                reject(replacement, 500, 'nat_policy_check_failed')
+                h.assert_calls_since(offset, service_calls[:2])
+                require(json.loads(observe(NAT_CHECKED)) == checked_document and observe(NAT_PREVIOUS) == saved and
+                        observe(NAT_POLICY_FILE) == saved and observe(NAT_RELOADED) == saved,
+                        'Check failure changed saved or loaded policies or did not validate the new document.')
+                get(normalized)
+                no_candidate()
+                h.unchanged(mapped_configs)
+                h.no_pending(session)
+
+            with h.case('A failed NAT policy reload reports that the new document was committed'):
+                offset = len(h.calls())
+                h.rewrite_fixture(NAT_OUTCOME, b'reload\n')
+                translation = '192.168.8.45'
+                payload = dict(replacement, rules=[dict(changed_dnat, translation=translation)])
+                committed_document = dict(checked_document, rules=[dict(canonical_dnat, translation=translation)])
+                reject(payload, 500, 'reload_failed_committed')
+                h.assert_calls_since(offset, service_calls)
+                committed = observe(NAT_POLICY_FILE)
+                require(json.loads(committed) == committed_document and observe(NAT_PREVIOUS) == saved and
+                        observe(NAT_CHECKED) == committed and observe(NAT_RELOADED) == committed,
+                        'Failed reload did not see and retain the newly committed policies.')
+                get(committed_document)
+                no_candidate()
+                h.unchanged(mapped_configs)
+                require(h.cgi('nat', session=session).data == mapped,
+                        'Firewall reload failure disturbed the port mapping API.')
+                h.no_pending(session)
+
+            with h.case('Legacy port mappings can change without rewriting saved NAT policies'):
+                h.save('nat', session, {'rules': []}, changed=('firewall',))
+                require(h.cgi('nat', session=session).data == dict(mapped, rules=[]),
+                        'Removing the separate port mapping did not retain the DMZ and UPnP state.')
+                require(observe(NAT_POLICY_FILE) == committed, 'Port-mapping save rewrote independent policies.')
+                get(committed_document)
+
+            with h.case('Rules-only NAT policy saves retain shared groups and permit a one-address gap'):
+                h.rewrite_fixture(NAT_OUTCOME, b'ok\n')
+                near_full = dict(group, addresses=['128.0.0.1-255.255.255.255'])
+                h.save(action, session, {'groups': [near_full], 'rules': []})
+                scoped = dict(dnat, destination=['0.0.0.0/1'])
+                h.save(action, session, {'rules': [scoped]})
+                get({'groups': [near_full], 'rules': [scoped]})
+                no_candidate()
+                h.save(action, session, {'rules': []})
+                get({'groups': [near_full], 'rules': []})
+                no_candidate()
+        finally:
+            h.restore_configs(before)
+
+
+def exercise_multiwan(h, session):
+    changed = ('network', 'dhcp', 'firewall', 'mwan3')
+    calls = SAVE_CALLS['multiwan']
+    off = {'enabled': False}
+    profile = {'enabled': True, 'port': 'lan1', 'proto': 'dhcp', 'mode': 'balance',
+               'primary': 'wan2', 'weight1': 2, 'weight2': 3}
+    before = h.snapshot()
+
+    def get(action):
+        return h.cgi(action, session=session).data
+
+    def reject(action, payload, status, code, service_calls=()):
+        snapshot, metadata, offset = h.snapshot(), h.transaction_files(), len(h.calls())
+        response = h.cgi(action, method='POST', session=session, payload=payload, expected=status)
+        require(response.document['error']['code'] == code, f'{action} returned an unexpected rejection.')
+        h.unchanged(snapshot)
+        require(h.transaction_files() == metadata, f'{action} left rollback metadata after rejection.')
+        h.assert_calls_since(offset, service_calls)
+
+    def options(config, kind, name):
+        return uci_section(parse_uci_export(h.snapshot()[config]), kind, name)['options']
+
+    def link_check(port):
+        return (f'/sbin/swconfig dev switch0 port {port} get link',)
+
+    def enabled(port):
+        data = get('multiwan')
+        require(data['available'] is True and data['enabled'] is True and data['port'] == port and
+                data['status'] == {'wan': 'unknown', 'wan2': 'unknown'},
+                'Multi-WAN misreported its saved port or invented tracker health.')
+        return data
+
+    def disabled():
+        data = get('multiwan')
+        require(data['available'] is True and data['enabled'] is False and data['port'] == '' and
+                data['status'] == {'wan': 'unknown', 'wan2': 'unknown'} and 'wan2' not in get('status'),
+                'Disabled Multi-WAN exposed a selected port, tracker health, or WAN2 telemetry.')
+
+    with h.nat_policy_fixtures():
+        h.rewrite_fixture(NAT_OUTCOME, b'multiwan\n')
+        with h.case('Multi-WAN defaults, read-only fields and reserved VLAN references'):
+            disabled()
+            reject('multiwan', dict(off, available=True), 400, 'invalid_config')
+            reject('multiwan', dict(profile, status={}), 400, 'invalid_config')
+            reject('multiwan', dict(profile, port='wan'), 400, 'invalid_config')
+            reject('nat', {'wan2_available': True}, 400, 'invalid_config')
+            reject('nat', {'rules': None}, 400, 'invalid_config')
+            # Reserved device bindings count even when their interface is disabled.
+            reserved = ["\nconfig switch_vlan 'reserved_vlan'\n option device 'switch0'\n"
+                        " option vlan '3'\n option ports '6t'\n"]
+            reserved.extend(f"\nconfig interface 'reserved_fixture'\n option device '{binding}'\n"
+                            " option proto 'none'\n option disabled '1'\n"
+                            for binding in ('@wan2', 'eth0.3.7'))
+            for extra in reserved:
+                h.rewrite_fixture('etc/config/network', before['network'] + extra.encode())
+                reject('multiwan', profile, 409, 'unsupported_wan2')
+            h.restore_configs(before)
+
+        with h.case('Multi-WAN restores all four files after switch or service readback failure'):
+            switch_only = (FIREWALL_ENABLED, '/etc/init.d/network reload', *SWITCH_CHECKS)
+            for outcome, attempted in ((b'wrong-wan2-pvid\n', switch_only), (b'missing-wan2-tracker\n', calls)):
+                h.rewrite_fixture(MULTIWAN_OUTCOME, outcome)
+                try:
+                    reject('multiwan', profile, 500, 'multiwan_restored', (*attempted, *MULTIWAN_RELOAD))
+                    disabled()
+                    h.no_pending(session)
+                finally:
+                    h.rewrite_fixture(MULTIWAN_OUTCOME, b'ok\n')
+
+        with h.case('Multi-WAN on LAN1 retains logical LAN services and isolates inbound port mappings'):
+            custom_dns = {'enabled': True, 'mode': 'udp', 'upstreams': ['192.0.2.53']}
+            h.save('dns', session, custom_dns, changed=('dhcp',))
+            pools = get('dhcp')['servers']
+            original_vlan = get('vlan')['ports']
+            reject('multiwan', dict(profile, dns=['192.0.2.54']), 400, 'invalid_config')
+            addresses = ['10.0.0.54', '10.0.0.55', '10.0.0.56', '10.0.0.57']
+            h.save('multiwan', session, dict(profile, dns=addresses), changed=changed)
+            data = enabled('lan1')
+            wan2_section = uci_section(parse_uci_export(h.snapshot()['network']), 'interface', 'wan2')
+            require(data['dns'] == addresses == wan2_section['lists'].get('r3g_dns') and
+                    'dns' not in wan2_section['lists'] and 'dns' not in wan2_section['options'] and
+                    wan2_section['options'].get('peerdns') == '0',
+                    'WAN2 DNS order changed or the addresses were published to netifd.')
+            require(all(data[key] == value for key, value in profile.items()),
+                    'Multi-WAN mode, priority, protocol and weights did not round-trip.')
+            for outcome in (b'wan2-missing\n', b'wan2-no-default\n'):
+                h.rewrite_fixture(MULTIWAN_OUTCOME, outcome)
+                try:
+                    reject('multiwan', profile, 409, 'wan2_unverified')
+                finally:
+                    h.rewrite_fixture(MULTIWAN_OUTCOME, b'ok\n')
+            h.rewrite_fixture(MULTIWAN_OUTCOME, b'links-down\n')
+            try:
+                h.save('multiwan', session, dict(profile, weight2=4), changed=changed)
+                require(enabled('lan1')['weight2'] == 4, 'Explicitly down uplinks must allow saving the WAN2 profile.')
+            finally:
+                h.rewrite_fixture(MULTIWAN_OUTCOME, b'ok\n')
+            h.save('multiwan', session, profile, changed=changed)
+            require(enabled('lan1')['dns'] == addresses, 'A policy-only save erased WAN2 DNS.')
+            h.save('multiwan', session, dict(profile, dns=[]), changed=changed)
+            require(enabled('lan1')['dns'] == [], 'An explicit empty WAN2 DNS list did not clear the addresses.')
+            vlan = get('vlan')['ports']
+            require(vlan[0] == dict(original_vlan[0], enabled=False, vid=3, ipaddr='', netmask='', wan2=True) and
+                    vlan[1:] == original_vlan[1:] and
+                    options('network', 'switch_vlan', 'fixture_lan_vlan')['ports'] == '2 6t' and
+                    options('network', 'switch_vlan', 'r3g_wan2_vlan')['ports'] == '3 6t' and
+                    options('network', 'interface', 'wan')['metric'] == '20' and
+                    options('network', 'interface', 'wan2')['metric'] == '10',
+                    'WAN2 did not leave LAN2 on the original management bridge with the expected metrics.')
+            firewall = get('firewall')
+            require(firewall['multiwan'] is True and firewall['wan_input'] == 'DROP' and
+                    uci_section(parse_uci_export(h.snapshot()['firewall']), 'zone', 'wan')['lists']['network'] ==
+                    ['wan', 'wan6', 'wan2'], 'Firewall did not retain the primary WAN zone or add WAN2 to it.')
+            guard = {'r3g_wan2': '1', 'interface': 'wan2', 'ignore': '1'}
+            require(options('dhcp', 'dhcp', 'wan2') == guard and
+                    get('dhcp')['servers'] == pools, 'The WAN2 DHCP guard was exposed as a LAN server.')
+            reject('dhcp', {'servers': [*pools, dict(pools[0], id='wan2', interface='wan2')]},
+                   400, 'invalid_config')
+            h.save('dhcp', session, {'servers': pools}, changed=('dhcp', 'network'))
+            require(options('dhcp', 'dhcp', 'wan2') == guard,
+                    'Saving the LAN DHCP pool removed the WAN2 guard.')
+            dns = get('dns')
+            require(dns['upstreams'] == custom_dns['upstreams'] and dns['routing']['enabled'] is True and
+                    dns['routing']['wan2_peer_dns'] is False and dns['routing']['smartdns_policy'] is True and
+                    b"option noresolv '1'" in h.snapshot()['dhcp'],
+                    'Native DNS did not retain its explicit upstream and exclude provider DNS after attaching WAN2.')
+            status = get('status')
+            wan2 = status['wan2']
+            require(wan2['up'] is True and wan2['device'] == 'eth0.3' and wan2['proto'] == 'dhcp' and
+                    wan2['link_device'] == 'eth0.3' and wan2['ipv4'] == ['198.51.100.2'] and
+                    wan2['ipv6'] == [] and status['wan']['ipv6'] == ['2001:db8::2'] and
+                    {'name': 'eth0.3', 'rx_bytes': 100000, 'tx_bytes': 200000} in status['interfaces'],
+                    'WAN2 IPv4 and counters or primary WAN IPv6 did not match the isolated fixtures.')
+            reject('multiwan', dict(profile, port='lan2'), 409, 'wan2_port_conflict')
+            reject('vlan', {'ports': original_vlan}, 409, 'wan2_in_use')
+            reject('dns', {'routing': dns['routing']}, 400, 'invalid_config')
+            reject('dns', dict(custom_dns, mode='multi'), 409, 'dns_acceleration_unavailable')
+
+            first = {'name': 'Primary inbound', 'protocol': 'tcp', 'src_port': '8443',
+                     'dest_ip': '192.168.8.43', 'dest_port': '443'}
+            second = dict(first, name='Second inbound', inlet='wan2', dest_ip='192.168.8.44')
+            reject('nat', {'rules': [first, dict(second, inlet='wan')]}, 409, 'nat_port_conflict', (FIREWALL_ENABLED,))
+            h.save('nat', session, {'rules': [first, second]}, changed=('firewall',))
+            nat = get('nat')
+            wan_rule, wan2_rule = nat['rules']
+            require(nat['wan2_available'] is True and [wan_rule['inlet'], wan2_rule['inlet']] == ['wan', 'wan2'],
+                    'WAN and WAN2 mappings with the same port did not stay separate.')
+            legacy_edit = {key: value for key, value in wan2_rule.items() if key != 'inlet'}
+            h.save('nat', session, {'rules': [wan_rule, dict(legacy_edit, enabled=False)]}, changed=('firewall',))
+            require(get('nat')['rules'][1] == dict(wan2_rule, enabled=False),
+                    'A legacy mapping edit failed to disable the WAN2 mapping while retaining its inlet.')
+            reject('multiwan', off, 409, 'wan2_in_use', link_check(3))
+            h.save('nat', session, {'rules': []}, changed=('firewall',))
+
+            dmz = {'enabled': True, 'host': '192.168.8.43'}
+            h.save('nat', session, {'dmz': dmz, 'dmz_wan2': dmz}, changed=('firewall',))
+            nat = get('nat')
+            require(nat['dmz'] == nat['dmz_wan2'] == dmz, 'Two DMZs must allow the same LAN host.')
+            fw = parse_uci_export(h.snapshot()['firewall'])
+            require(uci_section(fw, 'redirect', 'r3g_dmz_tcp')['options'].get('r3g_inlet') is None and
+                    all(uci_section(fw, 'redirect', name)['options']['r3g_inlet'] == 'wan2'
+                        for name in ('r3g_dmz2_tcp', 'r3g_dmz2_udp')), 'DMZ ingress metadata must stay separated.')
+            disabled_dmz = dict(dmz, enabled=False)
+            h.save('nat', session, {'dmz_wan2': disabled_dmz}, changed=('firewall',))
+            require(get('nat')['dmz'] == dmz and get('nat')['dmz_wan2'] == disabled_dmz,
+                    'Changing WAN2 DMZ must preserve WAN1 DMZ.')
+            reject('multiwan', off, 409, 'wan2_in_use', link_check(3))
+            clear = {'enabled': False, 'host': ''}
+            h.save('nat', session, {'dmz': clear, 'dmz_wan2': clear}, changed=('firewall',))
+
+            h.rewrite_fixture(NAT_RULESET, NAT_RULESET_WITH_HOOK)
+            h.rewrite_fixture(NAT_OUTCOME, b'ok\n')
+            policy = {'name': 'Second inbound network', 'enabled': False, 'action': 'dnat', 'ingress': 'wan2',
+                      'egress': '', 'source': [], 'destination': ['198.51.100.2'],
+                      'source_group': '', 'destination_group': '', 'source_invert': False,
+                      'destination_invert': False, 'translation': '192.168.8.43'}
+            h.save('nat.policies', session, {'groups': [], 'rules': [policy]})
+            policies = get('nat.policies')
+            require(policies['available'] is True and 'wan2' in policies['interfaces'] and policies['rules'] == [policy],
+                    'NAT policies did not retain a WAN2 binding.')
+            reject('multiwan', off, 409, 'wan2_nat', link_check(3))
+            h.save('nat.policies', session, {'rules': []})
+            h.rewrite_fixture(NAT_OUTCOME, b'multiwan\n')
+
+            route = {'family': 'ipv4', 'target': '192.0.2.0', 'mask': '255.255.255.0',
+                     'gateway': '198.51.100.1', 'metric': 25, 'interface': 'wan2', 'enabled': False}
+            reject('routes', {'routes': [dict(route, family='ipv6', target='2001:db8:2::', mask='64',
+                                              gateway='2001:db8::1')]}, 409, 'unsupported_route_interface')
+            reject('routes', {'routes': [dict(route, interface='wan', target='0.0.0.0', mask='0.0.0.0',
+                                              enabled=True)]}, 409, 'multiwan_default_route')
+            h.save('routes', session, {'routes': [route]}, changed=('network',))
+            require(get('routes')['routes'][0]['interface'] == 'wan2', 'WAN2 route did not retain its binding.')
+            reject('multiwan', off, 409, 'wan2_in_use', link_check(3))
+            h.save('routes', session, {'routes': []}, changed=('network',))
+            h.rewrite_fixture(MULTIWAN_OUTCOME, b'cable-connected\n')
+            try:
+                reject('multiwan', off, 409, 'wan2_cable', link_check(3))
+            finally:
+                h.rewrite_fixture(MULTIWAN_OUTCOME, b'ok\n')
+            dual = {'wan': {'enabled': True, 'mode': 'dhcpv6'},
+                    'wan2': {'enabled': True, 'mode': 'dhcpv6', 'dns': ['2001:db8::53']},
+                    'lan': {'enabled': True, 'type': 'auto', 'uplink': 'wan2'}}
+            h.save('ipv6', session, dual, changed=('network', 'dhcp', 'firewall'))
+            ipv6 = get('ipv6')
+            network = parse_uci_export(h.snapshot()['network'])
+            child = uci_section(network, 'interface', 'wan2v6')
+            require(ipv6['wan2_available'] and ipv6['wan2']['enabled'] and ipv6['lan']['uplink'] == 'wan2' and
+                    ipv6['wan2']['dns'] == dual['wan2']['dns'] == child['lists'].get('r3g_dns') and
+                    child['options'].get('peerdns') == '0' and 'dns' not in child['lists'] and 'dns' not in child['options'] and
+                    uci_section(network, 'interface', 'lan')['lists'].get('ip6class') == ['wan2v6'],
+                    'WAN2 IPv6 binding or DNS isolation did not round-trip.')
+            reject('multiwan', off, 409, 'wan2_ipv6', link_check(3))
+            dual['lan']['uplink'] = 'wan'
+            dual['wan2']['enabled'] = False
+            h.save('ipv6', session, dual, changed=('network', 'dhcp', 'firewall'))
+            h.save('multiwan', session, off, changed=changed, expected_calls=(*link_check(3), *calls))
+            disabled()
+            require(not get('ipv6')['wan2_available'] and b'wan2v6' not in h.snapshot()['network'],
+                    'WAN2 IPv6 remained attached after returning the port to LAN.')
+            restored = h.snapshot()
+            require(get('vlan')['ports'] == original_vlan and 'metric' not in options('network', 'interface', 'wan') and
+                    b"option noresolv '0'" in restored['dhcp'] and
+                    all(row['name'] != 'wan2' for row in parse_uci_export(restored['dhcp'])) and
+                    uci_section(parse_uci_export(restored['firewall']), 'zone', 'wan')['lists']['network'] ==
+                    ['wan', 'wan6'], 'Detaching WAN2 did not restore the switch, WAN metric, firewall and DNS/DHCP bindings.')
+
+        with h.case('WAN2 PPPoE uses LAN2, hides its password and has an independent redial schedule'):
+            pppoe = dict(profile, port='lan2', proto='pppoe', username='second-fixture-user',
+                         password='SecondFixturePppSecret')
+            h.save('multiwan', session, pppoe, changed=changed)
+            data = enabled('lan2')
+            h.no_secrets(data)
+            require(data['password_set'] is True and 'password' not in data and
+                    options('network', 'switch_vlan', 'fixture_lan_vlan')['ports'] == '3 6t' and
+                    options('network', 'switch_vlan', 'r3g_wan2_vlan')['ports'] == '2 6t',
+                    'LAN2 selection did not preserve LAN1 or returned a PPPoE credential.')
+            wan2 = get('status')['wan2']
+            require(wan2['proto'] == 'pppoe' and wan2['device'] == 'pppoe-wan2' and wan2['link_device'] == 'eth0.3',
+                    'PPPoE WAN2 must report its logical and physical devices separately.')
+            h.save('multiwan', session, {key: value for key, value in pppoe.items() if key != 'password'}, changed=changed)
+            require(enabled('lan2')['password_set'] is True, 'Editing live PPPoE WAN2 must preserve its saved password.')
+            h.save('network', session, {'wan': {'wan2_redial_enabled': True, 'wan2_redial_time': '05:15'}},
+                   changed=('network',))
+            primary = get('network')['wan']
+            require(primary['wan2_redial_enabled'] is True and primary['wan2_redial_time'] == '05:15' and
+                    primary['redial_enabled'] is False,
+                    'WAN2 PPPoE redial was not stored independently of primary WAN.')
+            interrupted = h.snapshot()
+            h.save('multiwan', session, off, changed=changed, expected_calls=(*link_check(2), *calls))
+            require('wan2_redial_enabled' not in get('network')['wan'] and
+                    'r3g_wan2_redial_time' not in options('network', 'interface', 'wan'),
+                    'Detaching PPPoE WAN2 retained its schedule.')
+
+        with h.case('Boot recovery restores all four files from an unconfirmed version 4 Multi-WAN marker'):
+            files = {name: name in changed for name in
+                     ('network', 'wireless', 'uhttpd', 'dhcp', 'firewall', 'smartdns', 'smartdns-rules', 'mwan3')}
+            require(all(interrupted[name] != before[name] for name in changed),
+                    'The recovery fixture needs distinct before and after contents for each backed-up file.')
+            for name in changed:
+                h.create_legacy_file(f'etc/r3g-ui/rollback/{name}', before[name])
+                h.rewrite_fixture(f'etc/config/{name}', interrupted[name])
+            marker = {'version': 4, 'created': int(time.monotonic()), 'kind': 'multiwan',
+                      'confirmed': False, 'files': files}
+            h.create_legacy_file('etc/r3g-ui/rollback/marker.json', json.dumps(marker).encode())
+            offset = len(h.calls())
+            h.recover()
+            h.assert_calls_since(offset, ())
+            h.unchanged(before)
+            h.no_pending(session)
+
+        with h.case('SmartDNS before Multi-WAN: require marks, then rebuild LAN interception on attach and detach'):
+            h.install_smartdns_fixtures()
+            services = ('/etc/init.d/smartdns reload', '/etc/init.d/dnsmasq reload')
+            intercept = '/usr/sbin/r3g-dns-intercept'
+            init = 'etc/init.d/smartdns'
+            original = read_private(h.fixture_path(init), 0o755)
+            h.save('dns', session, {'enabled': True, 'mode': 'multi', 'upstreams': ['192.0.2.53'], 'intercept': True},
+                   changed=('dhcp',), expected_calls=('/usr/sbin/r3g-dns-filter apply', *services, intercept,
+                                                     '/etc/init.d/firewall reload'))
+            h.rewrite_fixture(init, original.replace(b'config_get set_mark', b'legacy_without_mark'), mode=0o755)
+            try:
+                reject('multiwan', profile, 409, 'dns_acceleration_unavailable')
+            finally:
+                h.rewrite_fixture(init, original, mode=0o755)
+            ordered = (FIREWALL_ENABLED, '/etc/init.d/network reload', *SWITCH_CHECKS, intercept,
+                       '/sbin/fw4 reload', '/etc/init.d/dnsmasq reload', '/etc/init.d/mwan3 restart')
+            for body, expected in ((profile, ordered), (off, (*link_check(3), *ordered))):
+                h.save('multiwan', session, body, changed=changed, expected_calls=expected)
+                fragment = read_private(h.root / DNS_INTERCEPT_RULES, 0o600)
+                require(fragment.count(b'iifname ') == 1 and b'iifname "br-lan"' in fragment and
+                        b'eth0.3' not in fragment, 'DNS interception crossed onto WAN2.')
+            h.save('dns', session, {'enabled': False}, changed=('dhcp',),
+                   expected_calls=(*services, '/etc/init.d/firewall reload'))
+            h.restore_configs(before)
+            for path, mode in (*SMARTDNS_FIXTURES.values(), (SMARTDNS_RULES, 0o600), (SMARTDNS_FILTER, 0o600)):
+                target = h.fixture_path(path)
+                if os.path.lexists(target):
+                    private_file(target, mode)
+                    target.unlink()
 
 
 def run(h):
@@ -1520,6 +2258,11 @@ def run(h):
         h.cgi('status', expected=401)
         h.cgi('network', expected=401)
         h.cgi('ipv6', expected=401)
+        h.cgi('nat.policies', expected=401)
+        for method in ('GET', 'POST'):
+            response = h.cgi('ipv6.groups', method=method, payload={'groups': []} if method == 'POST' else None,
+                             expected=401)
+            require(response.document['error']['code'] == 'AUTH_REQUIRED', 'IPv6 groups must require a session.')
         for action in ('IPv6', 'ipv%36', 'ipv6&action=session'):
             invalid = h.cgi(action, expected=400)
             require(invalid.document['error']['code'] == 'ACTION',
@@ -1619,6 +2362,9 @@ def run(h):
         wireless = h.cgi('wifi', session=session).data['radios']
         require(len(wireless) == 2 and all(r['disabled'] for r in wireless), 'Initial radios should be disabled.')
         require(all(i['key_set'] for r in wireless for i in r['interfaces']), 'Missing Wi-Fi key presence indicators.')
+
+    exercise_nat_policies(h, session)
+    exercise_multiwan(h, session)
 
     with h.case('a FIFO lease fixture is rejected without blocking status collection'):
         lease = h.root / 'tmp/dhcp.leases'
@@ -1827,7 +2573,20 @@ def run(h):
               payload={'wan': {'macaddr': conflict_mac},
                        'lan': {'macaddr': conflict_mac}}, expected=400)
         h.cgi('dhcp', method='POST', session=session, payload={'start': '100'}, expected=400)
-        h.cgi('firewall', method='POST', session=session, payload={'wan_input': 'ACCEPT'}, expected=400)
+        for field, value in (('enabled', False), ('wan_input', 'ACCEPT'),
+                             ('wan_forward', 'ACCEPT'), ('wan_zones', []), ('multiwan', True)):
+            h.cgi('firewall', method='POST', session=session, payload={field: value}, expected=400)
+        separate = h.cgi('firewall', method='POST', session=session,
+                         payload={'connection_limits': []}, expected=409)
+        require(separate.document['error']['code'] == 'connection_limits_unavailable',
+                'The firewall action did not explicitly direct connection-limit writes to their own API.')
+        limits = h.cgi('connection.limits', session=session).data
+        require(limits['available'] is False and limits['rules'] == [] and bool(limits['reason']),
+                'Connection limits must report that nftables support is unavailable in this fixture.')
+        missing_limits = h.cgi('connection.limits', method='POST', session=session, payload={'rules': []}, expected=409)
+        require(missing_limits.document['error']['code'] == 'connection_limits_unavailable',
+                'A connection-limit save must fail when the required hooks are missing.')
+        h.cgi('dhcp', method='POST', session=session, payload={'time_group_names': []}, expected=400)
         h.cgi('wifi', method='POST', session=session,
               payload={'radios': [{'id': 'nonexistent', 'disabled': False}]}, expected=400)
         unmanaged_binding = {
@@ -1935,9 +2694,9 @@ def run(h):
                 'Saving an accelerated DNS mode without SmartDNS did not fail closed.')
         h.unchanged(dns_before)
         h.assert_calls_since(dns_calls, ())
-        # The read API returns both subscription views; a save accepts one.
+        # A save accepts one subscription view and only writable setting fields.
         native_save = {key: value for key, value in dns_payload.items()
-                       if key not in ('blacklist_urls', 'whitelist_urls')}
+                       if key not in ('blacklist_urls', 'whitelist_urls', 'routing')}
         h.save('dns', session, native_save, changed=('dhcp',))
         require(h.cgi('dns', session=session).data == dns_payload,
                 'Native dnsmasq direct save did not round-trip.')
@@ -1966,10 +2725,10 @@ def run(h):
             {'id': 'wan', 'enabled': True, 'vid': 12, 'ipaddr': '203.0.113.2',
              'netmask': '255.255.255.0', 'macaddr': ''},
         ]}
-        h.save('vlan', session, vlan_payload, changed=('network', 'dhcp', 'firewall'))
+        h.save('vlan', session, vlan_payload, changed=('network', 'firewall'))
         vlan_config = parse_uci_export(read_private(h.root / 'etc/config/network'))
         bridge = uci_section(vlan_config, 'device', 'br_lan')
-        switch_vlans = sorted((int(section['options']['vlan']), section['lists']['ports'])
+        switch_vlans = sorted((int(section['options']['vlan']), section['options']['ports'].split())
                               for section in vlan_config if section['type'] == 'switch_vlan')
         require(bridge['options'].get('name') == 'br-lan' and
                 bridge['options'].get('type') == 'bridge' and
@@ -1983,7 +2742,10 @@ def run(h):
         h.assert_calls_since(vlan_calls, (
             '/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
             '/etc/init.d/firewall reload', '/etc/init.d/uhttpd restart'))
-        h.unchanged(vlan_before, changed=('network',))
+        unchanged_pools = h.unchanged(vlan_before, changed=('network', 'firewall'))
+        lan_zone = uci_section(parse_uci_export(unchanged_pools['firewall']), 'zone', 'lan')
+        require(lan_zone['lists'].get('network') == ['lan', 'r3g_lan2'],
+                'A routed LAN2 VLAN must join the LAN firewall zone without changing DHCP pools.')
         vlan = h.cgi('vlan', session=session).data
         require(vlan['ports'] == [
             {'id': 'lan1', 'enabled': True, 'vid': 10, 'ipaddr': '192.168.8.1',
@@ -2057,17 +2819,16 @@ def run(h):
                 dhcp_lan['lists'].get('dns') == ipv6_lan_dns,
                 'IPv6 static LAN address/prefix or independent WAN/LAN settings were not committed.')
         h.stop_watchdog()
-        h.assert_calls_since(ipv6_calls, (
-            '/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
-            '/etc/init.d/odhcpd reload', '/etc/init.d/uhttpd restart'))
+        h.assert_calls_since(ipv6_calls, SAVE_CALLS['ipv6'])
         h.unchanged(ipv6_before, changed=('network', 'dhcp'))
         ipv6 = h.cgi('ipv6', session=session).data
         require(ipv6 == {
+            'wan2_available': False,
             'wan': {'enabled': True, 'interface': 'wan6', 'mode': 'dhcpv6', 'prefix': '64', 'duid': 'random',
                     'ipaddr': '', 'prefixlen': '', 'gateway': '',
                     'dns': ipv6_wan_dns},
             'lan': {'enabled': True, 'mode': 'both', 'type': 'static', 'interface': 'lan', 'prefix': '64',
-                    'ipaddr': '2001:db8:1::1', 'ra_bind': 'lan',
+                    'ipaddr': '2001:db8:1::1', 'ra_bind': 'lan', 'uplink': 'wan',
                     'dns': ipv6_lan_dns},
         }, 'IPv6 enabled state, static LAN address/prefix, or WAN/LAN DNS did not round-trip.')
         h.no_pending(session)
@@ -2080,9 +2841,7 @@ def run(h):
         h.start_watchdog()
         h.save('ipv6', session, disabled_payload, changed=('network', 'dhcp'))
         h.stop_watchdog()
-        h.assert_calls_since(ipv6_disable_calls, (
-            '/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
-            '/etc/init.d/odhcpd reload', '/etc/init.d/uhttpd restart'))
+        h.assert_calls_since(ipv6_disable_calls, SAVE_CALLS['ipv6'])
         disabled_ipv6 = h.cgi('ipv6', session=session).data
         require(disabled_ipv6['wan']['enabled'] is False and disabled_ipv6['lan']['enabled'] is True and
                 disabled_ipv6['wan']['mode'] == 'dhcpv6' and
@@ -2099,6 +2858,10 @@ def run(h):
                 'dns' not in dhcp_lan['lists'] and 'dns' not in dhcp_lan['options'] and
                 dhcp_lan['lists'].get('r3g_ipv6_saved_dns') == ipv6_lan_dns,
                 'Disabling LAN IPv6 did not retain all four saved DNS addresses without advertising them.')
+        reenabled = dict(ipv6_payload, lan=dict(ipv6_payload['lan']))
+        del reenabled['lan']['dns']
+        h.save('ipv6', session, reenabled, changed=('network', 'dhcp'))
+        require(h.cgi('ipv6', session=session).data == ipv6, 'Re-enabling the static LAN IPv6 profile lost settings.')
 
         relay_payload = {
             'wan': {'enabled': True, 'interface': 'wan6', 'mode': 'relay', 'prefix': 'auto',
@@ -2120,9 +2883,7 @@ def run(h):
                 'upstream' not in relay_lan['options'] and 'master' not in relay_lan['options'],
                 'IPv6 relay did not map the upstream wan6 master and downstream LAN relay.')
         h.stop_watchdog()
-        h.assert_calls_since(relay_calls, (
-            '/etc/init.d/network reload', '/etc/init.d/dnsmasq reload',
-            '/etc/init.d/odhcpd reload', '/etc/init.d/uhttpd restart'))
+        h.assert_calls_since(relay_calls, SAVE_CALLS['ipv6'])
         relay_ipv6 = h.cgi('ipv6', session=session).data
         require(relay_ipv6['wan']['enabled'] is True and relay_ipv6['lan']['enabled'] is True and
                 relay_ipv6['wan']['mode'] == 'relay' and relay_ipv6['lan']['type'] == 'relay' and
@@ -2293,6 +3054,231 @@ def run(h):
             'ipv6': [{'mac': '02:00:00:00:00:32', 'disabled': False}]},
             'Reenabled IPv4/IPv6 blacklist entries did not round-trip as active.')
         h.no_pending(session)
+
+    def reject_pool_change(payload, status, code, action='dhcp'):
+        saved, offset, metadata = h.snapshot(), len(h.calls()), h.transaction_files()
+        response = h.cgi(action, method='POST', session=session, payload=payload, expected=status)
+        require(response.document['error']['code'] == code,
+                f'Unexpected {action} pool protection error: {response.document["error"]!r}')
+        h.unchanged(saved)
+        h.assert_calls_since(offset, ())
+        require(h.transaction_files() == metadata, 'Rejected pool change created transaction metadata.')
+
+    with h.case('DHCP protects the primary pool and distinguishes ignored LAN2 from a disabled VLAN'):
+        before = h.snapshot()
+        initial = h.cgi('dhcp', session=session).data
+        primary, secondary = initial['servers']
+        for servers in ([], [secondary], [dict(primary, id=''), secondary],
+                        [dict(secondary, id='lan')], [dict(primary, id=secondary['id'])]):
+            reject_pool_change({'servers': servers}, 400, 'invalid_config')
+        ports = h.cgi('vlan', session=session).data['ports']
+        offline = {'ports': [dict(port, enabled=False) if port['id'] == 'lan2' else port for port in ports]}
+        reject_pool_change(offline, 409, 'unsupported_vlan', action='vlan')
+        ignored = [primary, dict(secondary, disabled=True)]
+        lists = {family: [dict(entry, disabled=True) for entry in entries]
+                 for family, entries in initial['blacklist'].items()}
+        try:
+            for old, replacement in ((b"config dhcp 'lan'", b"config dhcp 'renamed_lan'"),
+                                     (b"option interface 'lan'", b"option interface 'wrong_lan'")):
+                require(before['dhcp'].count(old) == 1, 'Expected one original LAN pool binding.')
+                h.rewrite_fixture('etc/config/dhcp', before['dhcp'].replace(old, replacement))
+                response = h.cgi('dhcp', session=session, expected=409)
+                require(response.document['error']['code'] == 'unsupported_dhcp',
+                        'A missing or misbound dhcp.lan should prevent a misleading pool read.')
+                reject_pool_change({'servers': initial['servers']}, 409, 'unsupported_dhcp')
+            h.rewrite_fixture('etc/config/dhcp', before['dhcp'])
+            h.save('dhcp', session, {'servers': ignored}, changed=('network', 'dhcp'))
+            require(h.cgi('dhcp', session=session).data == dict(initial, servers=ignored),
+                    'Ignoring LAN2 must retain its pool and leave the management pool active.')
+            h.save('vlan', session, offline, changed=('network', 'firewall'))
+            detached = h.snapshot()
+            lan2 = uci_section(parse_uci_export(detached['network']), 'interface', 'r3g_lan2')
+            require(lan2['options'].get('disabled') == '1' and b"network 'r3g_lan2'" not in detached['firewall'],
+                    'Disabling LAN2 must detach its firewall zone membership.')
+            reject_pool_change({'servers': initial['servers']}, 409, 'unsupported_dhcp')
+            h.save('dhcp', session, {'blacklist': lists}, changed=('firewall',))
+            require(h.cgi('dhcp', session=session).data == dict(initial, servers=ignored, blacklist=lists),
+                    'A detached, ignored LAN2 pool blocked blacklist changes on the management LAN.')
+
+            h.save('vlan', session, {'ports': ports}, changed=('network', 'firewall'))
+            attached = h.snapshot()['firewall']
+            unbound = attached.replace(b"\tlist network 'r3g_lan2'\n", b'')
+            require(unbound != attached, 'Re-enabling LAN2 did not restore its firewall membership.')
+            h.rewrite_fixture('etc/config/firewall', unbound)
+            # An IPv4-ignored pool can still serve DHCPv6 on an enabled interface.
+            reject_pool_change({'blacklist': initial['blacklist']}, 409, 'blacklist_zone_missing')
+            reject_pool_change({'servers': initial['servers']}, 409, 'blacklist_zone_missing')
+        finally:
+            h.restore_configs(before)
+
+    with h.case('DHCP blacklist time groups survive legacy toggles and firewall zone changes'):
+        before = h.snapshot()
+        old_groups = h.cgi('time.groups', session=session).data
+        initial = h.cgi('dhcp', session=session).data
+        old_lists = initial['blacklist']
+        primary, secondary = initial['servers']
+        groups = {'groups': [
+            {'name': 'School night', 'days': ['0', '1'], 'start': '22:00', 'end': '06:00'},
+            {'name': 'Evening', 'days': ['6'], 'start': '19:00', 'end': '24:00'},
+        ]}
+        timed = {'ipv4': [dict(old_lists['ipv4'][0], time_group='School night')],
+                 'ipv6': [dict(old_lists['ipv6'][0], time_group='Evening')]}
+        lan2_zone = (b"\nconfig zone 'fixture_lan2'\n option name 'fixture_lan2'\n"
+                     b" list network 'r3g_lan2'\n option input 'ACCEPT'\n option output 'ACCEPT'\n"
+                     b" option forward 'ACCEPT'\n")
+
+        def verify_lists(expected, zones):
+            data = h.cgi('dhcp', session=session).data
+            require(data['blacklist'] == expected and data['time_group_names'] == ['School night', 'Evening'],
+                    'Unexpected DHCP blacklist time group or enable state.')
+            rules = [rule for rule in parse_uci_export(h.snapshot()['firewall'])
+                     if rule['type'] == 'rule' and rule['options'].get('r3g_kind') in
+                     ('dhcp4-blacklist', 'dhcp6-blacklist')]
+            require(len(rules) == 2 * len(zones), 'Wrong number of DHCP blacklist zone copies.')
+            for family in ('ipv4', 'ipv6'):
+                digit = family[-1]
+                entry = expected[family][0]
+                prefix = f'r3g{digit}_{entry["mac"].lower().replace(":", "")}_'
+                for index, zone in enumerate(zones):
+                    rule = uci_section(rules, 'rule', prefix + str(index))
+                    options = rule['options']
+                    require(options.get('r3g_zone') == options.get('src') == zone and
+                            options.get('family') == family and options.get('proto') == 'udp' and
+                            options.get('target') == 'REJECT' and
+                            options.get('dest_port') == ('67' if digit == '4' else '547') and
+                            options.get('r3g_time_group') == entry.get('time_group') and
+                            options.get('enabled') == ('0' if entry['disabled'] else '1') and
+                            rule['lists'].get('src_mac') == [entry['mac']],
+                            'A stable DHCP firewall rule lost its match criteria, time group or enable state.')
+
+        def save_lists(lists):
+            h.save('dhcp', session, {'blacklist': lists}, changed=('firewall',))
+
+        try:
+            response = h.cgi('time.groups', method='POST', session=session, payload=groups)
+            require(response.data == {'applied': True}, 'Failed to seed DHCP time groups.')
+            offset = len(h.calls())
+            for invalid_ref in ('No such group', 1, None, 'Evening\0suffix'):
+                invalid_lists = dict(timed, ipv6=[dict(timed['ipv6'][0], disabled=True, time_group=invalid_ref)])
+                h.cgi('dhcp', method='POST', session=session, payload={'blacklist': invalid_lists}, expected=400)
+            h.unchanged(before)
+            h.assert_calls_since(offset, ())
+
+            save_lists(timed)
+            verify_lists(timed, ['lan'])
+            with h.nat_policy_fixtures():
+                h.rewrite_fixture(NAT_OUTCOME, b'time\n')
+                updated = {'groups': [dict(groups['groups'][0], start='21:30'), groups['groups'][1]]}
+                offset = len(h.calls())
+                response = h.cgi('time.groups', method='POST', session=session, payload=updated)
+                h.assert_calls_since(offset, ('/sbin/fw4 check', '/sbin/fw4 reload'))
+                checked = read_private(h.root / NAT_CHECKED, 0o600)
+                require(response.data == {'applied': True} and json.loads(checked) == updated and
+                        json.loads(read_private(h.root / NAT_PREVIOUS, 0o600)) == groups and
+                        read_private(h.root / NAT_RELOADED, 0o600) == checked and
+                        not os.path.lexists(h.root / 'tmp/r3g-ui/time-groups.candidate'),
+                        'A referenced time group must be checked before commit and reloaded without the candidate.')
+            # Move LAN2 to a different zone and change one saved MAC to the
+            # legacy scalar format before submitting a legacy toggle payload.
+            firewall = h.snapshot()['firewall'].replace(b"\tlist network 'r3g_lan2'\n", b'')
+            require(b"network 'r3g_lan2'" not in firewall, 'Expected LAN2 in the original zone fixture.')
+            old_mac = b"list src_mac '02:00:00:00:00:31'"
+            require(old_mac in firewall, 'Expected a managed IPv4 MAC list before legacy conversion.')
+            h.rewrite_fixture('etc/config/firewall', firewall.replace(old_mac, old_mac.replace(b'list', b'option', 1)) +
+                              lan2_zone)
+            toggled = {family: [dict(entries[0], disabled=True)] for family, entries in timed.items()}
+            legacy_payload = {family: [dict(entries[0], disabled=True)] for family, entries in old_lists.items()}
+            save_lists(legacy_payload)
+            verify_lists(toggled, ['lan', 'fixture_lan2'])
+
+            # A disabled rule still owns its saved reference.
+            response = h.cgi('time.groups', method='POST', session=session, expected=409,
+                             payload={'groups': []})
+            require(response.document['error']['code'] == 'time_group_in_use',
+                    'A disabled DHCP blacklist rule did not keep its time group reference.')
+
+            consistent = h.snapshot()
+            first, changed, last = consistent['firewall'].partition(b"config rule 'r3g6_020000000032_1'")
+            require(changed and b"option r3g_time_group 'Evening'" in last,
+                    'Expected the second IPv6 zone copy in the fixture.')
+            for old, replacement in ((b"option r3g_time_group 'Evening'", b"option r3g_time_group 'School night'"),
+                                     (b"option enabled '0'", b"option enabled '1'")):
+                require(old in last, 'Expected a saved IPv6 rule option to mutate.')
+                h.rewrite_fixture('etc/config/firewall', first + changed + last.replace(old, replacement, 1))
+                broken, offset = h.snapshot(), len(h.calls())
+                for method, payload in (('GET', None), ('POST', {'blacklist': legacy_payload})):
+                    response = h.cgi('dhcp', method=method, payload=payload, session=session, expected=409)
+                    require(response.document['error']['code'] == 'blacklist_state_conflict',
+                            'Conflicting DHCP blacklist zone copies were accepted.')
+                h.unchanged(broken)
+                h.assert_calls_since(offset, ())
+                reject_pool_change({'servers': [primary]}, 409, 'blacklist_state_conflict')
+            h.rewrite_fixture('etc/config/firewall', consistent['firewall'])
+
+            # Server-only edits must rebuild both families without a blacklist payload.
+            h.save('dhcp', session, {'servers': [primary]}, changed=('network', 'dhcp', 'firewall'))
+            verify_lists(toggled, ['lan'])
+            single = h.snapshot()
+            remaining = h.cgi('dhcp', session=session).data
+            require(remaining['servers'] == [primary] and remaining['leases'] == initial['leases'] and
+                    single['network'] == consistent['network'] and
+                    uci_section(parse_uci_export(single['dhcp']), 'dhcp', 'legacy_pool') ==
+                    uci_section(parse_uci_export(consistent['dhcp']), 'dhcp', 'legacy_pool') and
+                    not any(s['type'] == 'dhcp' and s['options'].get('interface') == 'r3g_lan2'
+                            for s in parse_uci_export(single['dhcp'])),
+                    'Removing LAN2 DHCP changed its VLAN, the legacy pool, LAN1 or reservations.')
+            reject_pool_change({'servers': [dict(primary, netmask='255.255.254.0')]}, 400, 'invalid_config')
+            add_pool = {'servers': [primary, dict(secondary, id='')]}
+            for old, replacement, status, code in (
+                (old_mac, b'', 409, 'blacklist_state_conflict'),
+                (old_mac, b"option src_mac 'invalid'", 409, 'blacklist_state_conflict'),
+                (old_mac, old_mac + b"\n\tlist src_mac 'invalid'", 409, 'blacklist_state_conflict'),
+                (b"option r3g_time_group 'Evening'", b"list r3g_time_group 'Evening'",
+                 409, 'time_group_invalid_reference'),
+                (b"option r3g_time_group 'Evening'", b"option r3g_time_group 'No such group'",
+                 400, 'invalid_config'),
+            ):
+                require(single['firewall'].count(old) == 1, 'Expected a single saved blacklist field to corrupt.')
+                h.rewrite_fixture('etc/config/firewall', single['firewall'].replace(old, replacement))
+                reject_pool_change(add_pool, status, code)
+            h.rewrite_fixture('etc/config/firewall', single['firewall'])
+            h.save('dhcp', session, add_pool, changed=('network', 'dhcp', 'firewall'))
+            verify_lists(toggled, ['lan', 'fixture_lan2'])
+            restored = h.cgi('dhcp', session=session).data
+            added = restored['servers'][1]
+            require(added['id'] and restored['servers'] == [primary, dict(secondary, id=added['id'])] and
+                    restored['leases'] == initial['leases'], 'Server-only add lost a pool setting or reservation.')
+
+            # Simulate missing LAN2 copies while a pool is ignored. Reactivation
+            # must recover them for both the legacy and servers[] save paths.
+            for disable, enable in (
+                ({'servers': [primary, dict(added, disabled=True)]}, {'servers': [primary, added]}),
+                ({'disabled': True}, {'disabled': False}),
+                ({'servers': [dict(primary, disabled=True), added], 'disabled': False},
+                 {'servers': [primary, added], 'disabled': False}),
+            ):
+                h.save('dhcp', session, disable, changed=('network', 'dhcp'))
+                ignored = h.cgi('dhcp', session=session).data
+                expected = disable.get('servers', [dict(primary, disabled=True), added])
+                require(ignored['servers'] == expected and ignored['disabled'] == expected[0]['disabled'],
+                        'The authoritative pool ignore state did not round-trip.')
+                h.rewrite_fixture('etc/config/firewall', single['firewall'])
+                h.save('dhcp', session, enable, changed=('network', 'dhcp', 'firewall'))
+                verify_lists(toggled, ['lan', 'fixture_lan2'])
+                require(h.cgi('dhcp', session=session).data == restored,
+                        'Reactivating a pool lost settings, leases or saved blacklist data.')
+
+            save_lists(old_lists)
+            verify_lists(timed, ['lan', 'fixture_lan2'])
+            cleared = dict(old_lists, ipv4=[dict(old_lists['ipv4'][0], time_group='')])
+            save_lists(cleared)
+            verify_lists(dict(timed, ipv4=old_lists['ipv4']), ['lan', 'fixture_lan2'])
+            same_mac = dict(old_lists, ipv4=old_lists['ipv6'])
+            save_lists(same_mac)
+            verify_lists(dict(timed, ipv4=old_lists['ipv6']), ['lan', 'fixture_lan2'])
+        finally:
+            h.restore_configs(before)
+            h.cgi('time.groups', method='POST', session=session, payload=old_groups)
 
     with h.case('DHCP display names preserve native pool identities and old API clients'):
         before = h.snapshot()
@@ -2490,6 +3476,10 @@ def run(h):
                     mask_tag['lists']['dhcp_option'] == ['1,255.255.255.128'] and
                     uci_section(sections, 'tag', 'legacy_dns_tag')['lists']['dhcp_option'] ==
                     ['6,' + ','.join(lease_dns)], 'DHCP mask and ordered lease DNS did not round-trip separately.')
+            reject({'servers': [dict(pool, gateway='192.168.8.254'), *initial['servers'][1:]]},
+                   400, 'invalid_config')
+            reject({'servers': [pool, dict(initial['servers'][1], ipaddr='203.0.113.10', gateway='203.0.113.10')]},
+                   400, 'invalid_config')
             h.save('dhcp', session, {'leases': initial['leases']}, changed=('dhcp',))
             sections = parse_uci_export(h.snapshot()['dhcp'])
             require({s['name'] for s in sections}.isdisjoint({'legacy_dns_host', 'legacy_dns_tag', mask_tag['name']}) and
@@ -2520,7 +3510,7 @@ def run(h):
         ]}
         h.start_watchdog()
         calls_before = len(h.calls())
-        h.save('vlan', session, vlan_address_payload, changed=('network', 'firewall', 'uhttpd'),
+        h.save('vlan', session, vlan_address_payload, changed=('network', 'dhcp', 'firewall', 'uhttpd'),
                lan_ip='192.168.8.2')
         changed = h.snapshot()
         require(changed['network'] != before['network'] and changed['uhttpd'] != before['uhttpd'] and
@@ -2656,7 +3646,7 @@ def run(h):
         h.save('network', session,
                {'wan': {'gateway': '203.0.113.1'},
                 'lan': {'ipaddr': '192.168.8.2', 'netmask': '255.255.255.0'}},
-               changed=('network', 'uhttpd'), lan_ip='192.168.8.2')
+               changed=('network', 'dhcp', 'uhttpd'), lan_ip='192.168.8.2')
         # Deliberately issue a new login at the new address: this remains an
         # application-layer host/cookie check, not a uhttpd/browser test.
         fresh = h.session_from(h.cgi('login', method='POST', payload={'password': PASSWORD}))
@@ -2666,7 +3656,12 @@ def run(h):
                 'A fresh login after a direct LAN save saw legacy transaction state.')
         h.stop_watchdog()
         h.no_pending(fresh)
-        after = h.unchanged(before, changed=('network', 'uhttpd'))
+        after = h.unchanged(before, changed=('network', 'dhcp', 'uhttpd'))
+        pool = uci_section(parse_uci_export(after['dhcp']), 'dhcp', 'lan')
+        require(pool['options']['r3g_gateway'] == '192.168.8.2' and
+                '3,192.168.8.2' in pool['lists']['dhcp_option'] and
+                '3,192.168.8.1' not in pool['lists']['dhcp_option'],
+                'LAN address move left a stale DHCP gateway.')
         require(after['network'] != before['network'] and b'192.168.8.2:443' in after['uhttpd'],
                 'Direct LAN address and HTTPS listener were not committed together.')
         h.restore_configs(before)

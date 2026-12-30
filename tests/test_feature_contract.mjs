@@ -12,27 +12,35 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const design = fs.readFileSync(path.join(ROOT, 'docs/DESIGN.md'), 'utf8');
 const main = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/main.c'), 'utf8');
 const config = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/config.c'), 'utf8');
+const upnpSource = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/upnp.inc'), 'utf8');
+const timeSource = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/time_groups.inc'), 'utf8');
+const limitSource = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/connection_limits.inc'), 'utf8');
+const macSource = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/mac_access_schedule.inc'), 'utf8');
 const app = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/files/www/assets/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/files/www/assets/app.css'), 'utf8');
 const html = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/files/www/index.html'), 'utf8');
 const FEATURE_ACTIONS = ['vlan', 'ipv6', 'routes'];
 const CORE_CONFIG_ACTIONS = ['network', 'wifi', 'dhcp', ...FEATURE_ACTIONS];
-const LEGACY_ACTIONS = [...CORE_CONFIG_ACTIONS, 'dns', 'nat'];
-const ORDINARY_ACTIONS = ['firewall', 'system'];
-const UI_CONFIG_ACTIONS = [...CORE_CONFIG_ACTIONS, 'dns', 'nat', 'ddns', ...ORDINARY_ACTIONS, 'arp'];
+const GROUP_ACTIONS = { 'ip-groups': 'ip.groups', 'ipv6-groups': 'ipv6.groups', 'mac-groups': 'mac.groups', 'time-groups': 'time.groups' };
+const SECURITY_ACTIONS = { 'connection-limits': 'connection.limits', 'mac-access': 'mac.access' };
+const UI_CONFIG_ACTIONS = [...CORE_CONFIG_ACTIONS, 'dns', 'nat', 'nat.policies', 'ddns', 'firewall', 'system', 'arp',
+  'upnp', ...Object.values(GROUP_ACTIONS), ...Object.values(SECURITY_ACTIONS)];
 // NTP is an independent action/form within system settings, not a CONFIG_VIEWS
 // entry. WOL is a special GET/POST operation, never a UCI configuration action.
 const SYSTEM_SETTINGS_ACTIONS = ['ntp'];
-const EXPECTED_BACKEND_ACTIONS = [...LEGACY_ACTIONS, 'ddns', ...ORDINARY_ACTIONS, ...SYSTEM_SETTINGS_ACTIONS, 'arp'];
+const READ_ONLY_ACTIONS = ['upnp.status'];
+const MAPPING_ACTIONS = ['upnp.delete', 'upnp.cleanup'];
+const CONFIG_READ_WRITE_ACTIONS = [...UI_CONFIG_ACTIONS, ...SYSTEM_SETTINGS_ACTIONS, 'multiwan'];
+const VPN_ACTIONS = ['frp', 'pptp', 'l2tp', 'ikev2', 'wireguard', 'ipsec'].map(name => 'vpn.' + name);
+const EXPECTED_BACKEND_ACTIONS = [...CONFIG_READ_WRITE_ACTIONS, ...READ_ONLY_ACTIONS, ...MAPPING_ACTIONS, ...VPN_ACTIONS];
 const DDNS_PROVIDERS = [
   ['cloudflare', 'Cloudflare'], ['3322', '3322'], ['oray', '花生壳'],
   ['dnspod', 'DNSPod'], ['aliyun', '阿里云'], ['custom', '自定义']
 ];
-const BACKEND_ONLY_ACTIONS = [];
 const DHCP_SERVER_FIELDS = ['id', 'interface', 'ipaddr', 'netmask', 'gateway', 'dns',
   'start', 'limit', 'leasetime', 'disabled'];
 const DHCP_LEASE_FIELDS = ['id', 'name', 'mac', 'ip', 'netmask', 'dns', 'disabled'];
-const DHCP_BLACKLIST_FIELDS = ['mac', 'disabled'];
+const DHCP_BLACKLIST_FIELDS = ['mac', 'disabled', 'time_group'];
 const ROUTE_GET_FIELDS = ['protocol', 'target', 'mask', 'distance', 'metric', 'gateway', 'interface'];
 const ROUTE_POST_FIELDS = ['family', 'target', 'mask', 'gateway', 'metric', 'interface', 'enabled'];
 const NTP_POST_FIELDS = ['enabled', 'use_dhcp', 'servers', 'enable_server', 'interface', 'dhcp_interface'];
@@ -105,7 +113,13 @@ function cFunction(source, name) {
 function viewInventory(name) {
   const match = new RegExp(`^  const ${name} = \\[([^\\]]*)\\];`, 'm').exec(app);
   assert(match, `Missing ${name} inventory`);
-  const views = [...match[1].matchAll(/'([^']+)'/g)].map(item => item[1]);
+  const views = match[1].split(',').flatMap(item => {
+    const entry = item.trim();
+    if (name === 'CONFIG_VIEWS' && entry === '...GROUP_CONFIGS') return viewInventory('GROUP_CONFIGS');
+    const literal = /^'([^']+)'$/.exec(entry);
+    assert(literal, `Unexpected ${name} entry: ${entry}`);
+    return [literal[1]];
+  });
   assert.equal(views.length, new Set(views).size, `${name} must not repeat views.`);
   return views;
 }
@@ -246,7 +260,11 @@ test('design documents the exact new network, route and DHCP API field names', (
   assert(poolFields, 'Design must document the DHCP pool object fields.');
   assert.deepEqual(poolFields.split(',').map(field => field.trim()).sort(),
     ['disabled', 'dns', 'gateway', 'id', 'interface', 'ipaddr', 'leasetime', 'limit', 'name', 'netmask', 'start']);
-  assert.match(design, /blacklist:\s*\{[^}]*ipv4:\s*\[\{mac,disabled\}\][^}]*ipv6:\s*\[\{mac,disabled\}\]/);
+  // The original two-field entry remains valid when the optional schedule is omitted.
+  const blacklist = design.match(/blacklist:\s*\{\s*ipv4:\s*\[\{([^}]+)\}\],\s*ipv6:\s*\[\{([^}]+)\}\]\s*\}/);
+  assert(blacklist, 'Design must document both DHCP blacklist families.');
+  assert.equal(blacklist[1], blacklist[2]);
+  assert.match(blacklist[1], /^mac,disabled(?:,time_group\??)?$/);
   assert.match(design, /IPv6 使用 firewall4 的 DHCPv6 UDP 源 MAC 规则/);
   assert.match(design, /不提供 DUID (?:黑名单|denylist)/);
 });
@@ -258,11 +276,10 @@ test('configuration UI inventory maps to direct commits while legacy recovery re
     'Only backend recovery tests may operate on pre-existing legacy transactions.');
   assert.deepEqual(sortedUnique(viewInventory('CONFIG_VIEWS').map(view => configAction(view))),
     [...UI_CONFIG_ACTIONS].sort());
-  assert.deepEqual(sortedUnique([...UI_CONFIG_ACTIONS, ...SYSTEM_SETTINGS_ACTIONS, ...BACKEND_ONLY_ACTIONS]),
-    [...EXPECTED_BACKEND_ACTIONS].sort(),
-    'Every backend configuration action must be accounted for by a real view, a separate system form or the exact backend-only gap.');
-  for (const action of ['ntp', 'wol']) assert(!viewInventory('CONFIG_VIEWS').includes(action),
-    `${action} must not be invented as an ordinary configuration view.`);
+  assert.deepEqual(viewInventory('GROUP_CONFIGS').sort(), Object.keys(GROUP_ACTIONS).sort());
+  for (const [view, action] of Object.entries({ ...GROUP_ACTIONS, ...SECURITY_ACTIONS })) assert.equal(configAction(view), action);
+  for (const action of ['ntp', 'wol', 'upnp-status', ...READ_ONLY_ACTIONS, ...MAPPING_ACTIONS])
+    assert(!viewInventory('CONFIG_VIEWS').includes(action), `${action} must stay outside the configuration form inventory.`);
   const set = cFunction(config, 'config_set').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
   assert.doesNotMatch(set, /\bguarded\b\s*=/, 'config_set must not classify actions into a pending/guarded save path.');
   for (const symbol of ['save_pending', 'pending_description', 'random_hex',
@@ -280,16 +297,17 @@ test('configuration UI inventory maps to direct commits while legacy recovery re
   'A stale pre-existing legacy transaction must still block new writes before preparation.');
   assert.match(set, /add_bool\(out,\s*"applied",\s*true\)/,
     'Direct configuration saves must return applied=true rather than a pending envelope.');
-  assert.deepEqual(BACKEND_ONLY_ACTIONS, [],
-    'No dispatched configuration action may be silently omitted from the UI inventory.');
 });
 
-test('NAT submenu entry points use the existing nat action and disclose unsupported UPnP', () => {
+test('NAT subviews load policies, port mapping, DMZ, UPnP status and UPnP settings', () => {
   const entries = navigationGroupEntries('nat-nav-label');
-  const labels = entries.map(entry => entry.label);
-  const expectedLabels = ['NAT规则', '端口映射', 'DMZ主机', 'UPnP'];
-  assert.deepEqual([...labels].sort(), [...expectedLabels].sort(),
-    'The two-level NAT menu must expose four entries with combined UPnP settings/status.');
+  const expected = {
+    rules: ['NAT规则', 'nat.policies', 'nat.policies'],
+    ports: ['端口映射', 'nat', 'nat'],
+    dmz: ['DMZ主机', 'nat', 'nat'],
+    upnp: ['UPNP状态', 'upnp-status', null],
+    'upnp-settings': ['UPNP设置', 'upnp-settings', 'upnp']
+  };
   assert.match(html, /id="nat-nav-label"[^>]*>NAT设置</);
   assert.match(app, /nat:\s*\['NAT设置'/, 'The NAT page title must remain NAT设置.');
   assert.match(html, /<button\b(?=[^>]*id="nat-nav-toggle")(?=[^>]*aria-expanded="false")(?=[^>]*aria-controls="nat-nav-items")[^>]*>/);
@@ -297,27 +315,31 @@ test('NAT submenu entry points use the existing nat action and disclose unsuppor
     'The NAT children must remain collapsed until explicitly expanded.');
   assert.deepEqual([...new Set(entries.map(entry => entry.view))], ['nat'],
     'NAT submenus must remain in one page view.');
-  assert.deepEqual([...new Set(entries.map(entry => entry.subview))].sort(),
-    ['dmz', 'ports', 'rules', 'upnp'],
+  assert.deepEqual(entries.map(entry => entry.subview).sort(), Object.keys(expected).sort(),
     'Each NAT submenu must have a distinct in-page subview key.');
   const views = viewInventory('CONFIG_VIEWS');
-  assert(entries.every(entry => views.includes(entry.view)), 'Every NAT submenu must be an actual configuration view.');
+  assert(html.includes('id="view-nat"'));
+  const keySource = `function ${cFunction(app, 'natConfigKey')}`;
   for (const entry of entries) {
-    assert.equal(configAction(entry.view), 'nat', `${entry.label} must reuse the existing nat API action.`);
-    assert(html.includes(`id="view-${entry.view}"`), `Missing NAT submenu page for ${entry.label}.`);
+    const [label, expectedKey, action] = expected[entry.subview];
+    assert.equal(entry.label, label);
+    const key = vm.runInNewContext(`(${keySource})()`, { state: { natSubview: entry.subview } });
+    assert.equal(key, expectedKey);
+    assert.equal(views.includes(key), action !== null);
+    if (action !== null) assert.equal(configAction(key), action);
   }
   assert.match(cFunction(app, 'bindEvents'),
     /button\.dataset\.view\s*===\s*'nat'\s*&&\s*button\.dataset\.natSubview[\s\S]*?navigate\('nat',\s*\{\s*natSubview:\s*button\.dataset\.natSubview\s*\}\)/,
     'NAT child clicks must select a subview on the existing NAT page.');
   assert.match(cFunction(app, 'navigate'),
-    /view\s*===\s*state\.view[\s\S]*?view\s*===\s*'nat'[\s\S]*?setNatSubview\(options\.natSubview\s*\|\|\s*state\.natSubview\)[\s\S]*?return/,
-    'Selecting another NAT child while on NAT must not navigate to a second page.');
+    /view\s*===\s*state\.view[\s\S]*?view\s*===\s*'nat'[\s\S]*?setNatSubview\(next\)[\s\S]*?if \(nextKey === 'upnp-status'\) \{[\s\S]*?await refreshUpnpStatus\(\);[\s\S]*?\} else if[^\n]*\s*await loadConfiguration\(nextKey\);\s*return/,
+    'The status subview must use its dedicated reader inside the NAT page.');
   assert.match(cFunction(app, 'setNatSubview'), /\[data-nat-panel\]/);
   assert.match(cFunction(app, 'setNatSubview'), /\[data-nat-subview\]/);
-  assert.match(app, /api\(configAction\(key\),\s*\{\s*signal:\s*controller\.signal\s*\}\)/,
-    'Every NAT submenu must load through its existing action mapping.');
+  assert.match(cFunction(app, 'loadConfiguration'), /api\(configAction\(key\),\s*\{\s*signal:\s*controller\.signal\s*\}\)/,
+    'Editable subviews must load through their configuration action mapping.');
   assert.match(cFunction(app, 'saveConfiguration'), /api\(configAction\(key\),\s*\{\s*method:\s*'POST'/,
-    'NAT submenu saves must post to the existing nat action, not a fictional per-tab endpoint.');
+    'NAT submenu saves must post through their respective configuration action.');
   assert([...html.matchAll(/<form\b[^>]*data-config="nat"[^>]*>/g)].length > 0,
     'The NAT pages must provide real forms bound to the nat action.');
 
@@ -325,54 +347,93 @@ test('NAT submenu entry points use the existing nat action and disclose unsuppor
   const natRule = cFunction(config, 'nat_add_rule_json');
   const fields = source => [...source.matchAll(/add_(?:string|bool)\(\w+,\s*"([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(fields(natRule),
-    ['id', 'name', 'enabled', 'protocol', 'src_zone', 'src_port', 'dest_zone', 'dest_ip', 'dest_port', 'reflection']);
-  assert.match(getNat, /add_bool\(dmz_json,\s*"enabled"/);
-  assert.match(getNat, /add_string\(dmz_json,\s*"host"/);
-  assert.match(getNat, /add_bool\(upnp,\s*"supported",\s*false\)/);
-  assert.match(getNat, /add_bool\(upnp,\s*"installed",\s*false\)/);
-  assert.match(getNat, /add_string\(upnp,\s*"status",\s*"unsupported"\)/);
-  assert.match(getNat, /miniupnpd-nftables is not included in this build/);
+    ['id', 'name', 'enabled', 'protocol', 'src_zone', 'inlet', 'src_port', 'dest_zone', 'dest_ip', 'dest_port', 'reflection']);
+  assert.match(getNat, /add_bool\(root, "wan2_available", wan2_enabled\)/);
+  assert.match(getNat, /add_bool\(value,\s*"enabled"/);
+  assert.match(getNat, /add_string\(value,\s*"host"/);
+  assert.match(getNat, /json_object_object_add\(root, i \? "dmz_wan2" : "dmz", value\)/);
+  assert.match(getNat, /upnp = get_upnp_capability\(\);[\s\S]*?json_object_object_add\(root, "upnp", upnp\)/);
+  const capability = cFunction(upnpSource, 'get_upnp_capability');
+  assert.match(capability, /bool installed = upnp_installed\(\)/);
+  assert.match(capability, /add_bool\(out,\s*"supported",\s*installed\)/);
+  assert.match(capability, /add_bool\(out,\s*"installed",\s*installed\)/);
+  assert.match(capability, /add_string\(out,\s*"status",\s*installed \? "installed" : "unsupported"\)/);
 
   const prepareNat = cFunction(config, 'prepare_nat');
-  assert.match(prepareNat, /topkeys\[\]\s*=\s*\{\s*"rules",\s*"dmz",\s*"upnp"/);
+  assert.match(prepareNat, /topkeys\[\]\s*=\s*\{\s*"rules",\s*"dmz",\s*"dmz_wan2",\s*"upnp"/);
   const rejectUpnp = prepareNat.indexOf('json_object_object_get_ex(body, "upnp", &upnp)');
   assert(rejectUpnp >= 0 && rejectUpnp < prepareNat.indexOf('get_nat(ctx, e)'),
-    'UPnP POST must fail before reading/mutating NAT rules.');
-  assert.match(prepareNat, /fail\(e,\s*409,\s*"upnp_not_installed"/);
+    'A NAT payload containing UPnP settings must fail before reading or mutating NAT rules.');
+  assert.match(prepareNat, /fail\(e,\s*409,\s*"upnp_separate_action"/);
 
-  const statusView = entries.find(entry => entry.label === 'UPnP');
-  const statusPage = html.match(new RegExp(`<section\\b(?=[^>]*id="view-${statusView.view}")[\\s\\S]*?<\\/section>`))?.[0];
-  assert(statusPage && /unsupported|不支持|不可用/i.test(statusPage) &&
-    /miniupnpd/i.test(statusPage),
-    'Combined UPnP settings/status must report miniupnpd unsupported, not imply a running service.');
-  assert.match(html, /id="nat-upnp-panel"[^>]*data-nat-panel="upnp"/);
-  assert.match(statusPage, /id="nat-upnp-settings-notice"/);
-  assert.match(statusPage, /id="nat-upnp-status-notice"/);
+  const statusPanel = html.match(/<article\b(?=[^>]*id="nat-upnp-panel")(?=[^>]*data-nat-panel="upnp")[^>]*>[\s\S]*?<\/article>/)?.[0];
+  assert(statusPanel, 'Missing UPnP status panel.');
+  assert.match(statusPanel, /id="nat-upnp-status-notice"/);
+  assert.match(statusPanel, /<button\b(?=[^>]*id="nat-upnp-cleanup")(?=[^>]*type="button")(?=[^>]*\bdisabled\b)[^>]*>/);
+  assert.match(html, /<form\b(?=[^>]*id="upnp-settings-form")(?=[^>]*data-config="upnp")(?=[^>]*data-nat-panel="upnp-settings")[^>]*>/);
+  assert.match(cFunction(app, 'refreshUpnpStatus'), /api\('upnp\.status',\s*\{\s*signal:\s*controller\.signal\s*\}\)/);
+  assert.match(cFunction(app, 'renderUpnpStatus'), /changeUpnpStatus\('delete',\s*mapping\)/);
+  assert.match(cFunction(app, 'bindEvents'), /optionalId\('nat-upnp-cleanup'\)[\s\S]*?changeUpnpStatus\('cleanup'\)/);
+  assert.match(cFunction(app, 'changeUpnpStatus'), /api\('upnp\.' \+ action,\s*\{\s*method:\s*'POST',\s*body\s*\}\)/);
   const validConfig = cFunction(app, 'validConfig');
   assert.match(validConfig, /key === 'nat'/);
-  assert.match(validConfig, /data\.upnp/);
-  assert.match(validConfig, /supported[\s\S]{0,120}false[\s\S]{0,160}unsupported|unsupported[\s\S]{0,160}supported[\s\S]{0,120}false/i,
-    'Frontend validation must agree with the backend unsupported UPnP status.');
+  assert.match(validConfig, /data\.upnp\.supported === data\.upnp\.installed/);
+  assert.match(validConfig, /data\.upnp\.status === \(data\.upnp\.installed \? 'installed' : 'unsupported'\)/);
 });
 
-test('NAT规则 and 端口映射 must not alias one DNAT panel', () => {
+test('Port mapping and DMZ keep separate managed IPv4 inlets', () => {
+  const get = cFunction(config, 'get_nat');
+  const read = cFunction(config, 'nat_add_rule_json');
+  const spec = cFunction(config, 'nat_read_rule_spec');
+  const prepare = cFunction(config, 'prepare_nat');
+  assert.match(get, /wan2_enabled = \*wan2_port\(ctx, network\)/);
+  assert.match(cFunction(config, 'nat_managed_options_safe'), /"r3g_inlet"/);
+  assert.match(cFunction(config, 'nat_read_dmz'), /nat_inlet_valid\(inlet, wan2_enabled\)/);
+  assert.match(cFunction(config, 'nat_inlet_valid'), /!strcmp\(inlet, "wan"\) \|\| \(wan2_enabled && !strcmp\(inlet, "wan2"\)\)/);
+  assert.match(read, /nat_optional_string\(ctx, section, "r3g_inlet", "wan", &inlet\)/);
+  assert.match(read, /!nat_inlet_valid\(inlet, wan2_enabled\)/);
+  assert.match(spec, /string_field\(item, "inlet", option\(ctx, spec->section, "r3g_inlet", "wan"\)/);
+  assert.match(spec, /!nat_inlet_valid\(spec->inlet, wan2_enabled\)/);
+  assert.match(prepare, /dmzkeys\[\] = \{ "enabled", "host", NULL \}/);
+  assert.match(prepare, /!strcmp\(specs\[i\]\.inlet, specs\[j\]\.inlet\) &&/);
+  assert.match(prepare, /set_option\(ctx, specs\[i\]\.section, "r3g_inlet", "wan2", e\)/);
+  assert.match(prepare, /delete_option\(ctx, specs\[i\]\.section, "r3g_inlet", e\)/);
+  const redirect = cFunction(config, 'nat_set_redirect');
+  assert.match(redirect, /set_option\(ctx, section, "src", "wan", e\)/);
+  assert.doesNotMatch(redirect + prepare, /"src_dip"/);
+});
+
+test('NAT规则 provides a separate policy form while 端口映射 retains its redirect editor', () => {
   const inventory = /const NAT_SUBVIEWS\s*=\s*(\{[\s\S]*?\n  \});/.exec(app)?.[1];
   assert(inventory, 'Missing the real NAT subview inventory.');
   const subviews = vm.runInNewContext(`(${inventory})`, {}, { timeout: 1000 });
   assert(subviews.rules && subviews.ports, 'Both generic NAT rules and port mapping must remain real entries.');
-  assert.notEqual(subviews.rules[1], subviews.ports[1],
-    'Known gap: NAT规则 is generic policy management, not another label for the port-mapping DNAT table. ' +
-    'The distinct policy schema is pending design; do not hide the duplicate by removing this regression.');
-  const panel = subview => html.match(new RegExp(
-    `<article\\b(?=[^>]*data-nat-panel="${subview}")[^>]*>[\\s\\S]*?<\\/article>`))?.[0];
-  const policyPanel = panel('rules');
-  const mappingPanel = panel('ports');
+  assert.notEqual(subviews.rules[1], subviews.ports[1]);
+  const form = id => html.match(new RegExp(`<form\\b(?=[^>]*id="${id}")[^>]*>[\\s\\S]*?<\\/form>`))?.[0];
+  const policyPanel = form('nat-policy-form');
+  const mappingPanel = form('nat-form');
   assert(policyPanel && mappingPanel && policyPanel !== mappingPanel,
-    'NAT rules and port mapping need distinct in-page panels; their generic policy schema remains intentionally unspecified.');
-  assert.match(policyPanel, /(?:独立策略编辑|通用策略)[\s\S]{0,320}(?:仍在核验|待接口合同确认|当前不提供配置操作|不提供假添加行|不完整编辑器)/,
-    'NAT rules must disclose the unresolved policy-capability gap rather than imply a working editor.');
-  assert.doesNotMatch(policyPanel, /<(?:input|select|textarea)\b|添加(?:规则|策略)|保存策略/i,
-    'Do not invent write controls for the unverified generic NAT policy schema.');
+    'NAT rules and port mapping need distinct in-page forms.');
+  assert.match(policyPanel, /data-config="nat\.policies"/);
+  assert.match(policyPanel, /data-nat-panel="rules"/);
+  for (const control of ['rule-name', 'rule-action', 'rule-ingress', 'rule-egress', 'rule-translation',
+    'rule-source', 'rule-destination', 'rule-source-group', 'rule-destination-group',
+    'rule-source-invert', 'rule-destination-invert', 'rule-time-group', 'save']) {
+    assert(policyPanel.includes(`id="nat-policy-${control}"`), `Missing policy control ${control}.`);
+  }
+  assert.match(policyPanel, /<button\b(?=[^>]*data-go="ip-groups")(?=[^>]*type="button")[^>]*>/,
+    'The NAT policy editor must link to the separate IP group editor.');
+  assert.doesNotMatch(policyPanel, /id="nat-policy-group-addresses"/);
+  for (const [view, action] of Object.entries(GROUP_ACTIONS)) {
+    const groupForm = form(`${view}-form`);
+    assert(groupForm, `Missing ${view} form.`);
+    assert(groupForm.includes(`data-config="${action}"`));
+    const fields = view === 'time-groups' ? ['days', 'start', 'end', 'end-midnight'] : ['addresses'];
+    for (const field of ['name', ...fields, 'add', 'stage', 'cancel', 'save'])
+      assert(groupForm.includes(`id="${view}-${field}"`), `Missing ${view} ${field} control.`);
+  }
+  assert.match(mappingPanel, /data-config="nat"/);
+  assert.match(mappingPanel, /data-nat-panel="ports"/);
   assert.match(mappingPanel, /nat-rule-table|nat-rules-body/,
     'The existing DNAT nat.rules[] editor must stay under the port-mapping subview.');
   assert.match(mappingPanel, /端口映射/);
@@ -396,6 +457,8 @@ test('NAT reflection checkbox stays compact and all three actions fit in the fin
   assert(textInputs.every(rule => hasDeclaration(rule, 'width', '100%')));
   assert(!rules.some(rule => rule.selectors.includes('.nat-rule-table input')),
     'NAT must not have a generic input selector that also expands reflection checkboxes.');
+  assert(hasDeclaration(ruleFor('.nat-rule-table th:first-child'), 'width', 'var\\(--device-name-column\\)'));
+  assert(hasDeclaration(ruleFor('.nat-rule-table th:nth-child(4)'), 'width', 'auto'));
 
   const checkboxes = ruleFor('.nat-rule-table input[type=checkbox]');
   assert(hasDeclaration(checkboxes, 'width', '15px'));
@@ -413,8 +476,8 @@ test('NAT reflection checkbox stays compact and all three actions fit in the fin
   assert.doesNotMatch(table, /colspan="8"/);
   assert.match(headers.at(-1)[1], /\bclass="[^"]*\baction-column\b/,
     'The NAT config toggle and delete control must share a distinct final operation column.');
-  assert.match(cFunction(app, 'renderNat'), /emptyRow\(\$\('nat-rules-body'\),\s*7,|emptyRow\(body,\s*7,/,
-    'The port-mapping empty state must span its seven remaining columns.');
+  assert.match(cFunction(app, 'renderNat'), /emptyRow\(\$\('nat-rules-body'\),\s*state.natWan2 \? 8 : 7,/,
+    'The empty state includes the inlet column only when WAN2 is available.');
   for (const viewport of [1440, 320]) {
     const reflectionCell = cssSourceStyle(['.data-table tbody td', '.nat-rule-table td', '.nat-rule-table td:nth-child(6)'], viewport);
     assert.equal(reflectionCell['text-align'], 'center');
@@ -428,7 +491,7 @@ test('NAT reflection checkbox stays compact and all three actions fit in the fin
     'Port-mapping status, edit and delete must share the operation cell.');
   assert.match(appendNatRule,
     /controls\s*=\s*\[\s*name,\s*protocol,\s*sourcePort,\s*host,\s*destPort,\s*reflection\s*\]/,
-    'The inline editor must place the bare reflection checkbox in its sixth cell.');
+    'The single-WAN editor must place the bare reflection checkbox in its sixth cell.');
   assert.doesNotMatch(appendNatRule, /\[\s*status\s*,/,
     'Port-mapping enabled state must not render in a separate status cell.');
   assert.match(appendNatRule, /rowRule\.enabled\s*=\s*!rowRule\.enabled/);
@@ -505,21 +568,6 @@ test('mobile dual-band panel heading wraps and stacks its controls', () => {
     'The dual-band heading must stack controls on mobile.');
 });
 
-test('DDNS redraw preserves selected service IDs and checkbox state', () => {
-  const redraw = cFunction(app, 'renderDdnsTable');
-  const selected = /const selectedRows\s*=\s*state\.ddnsRows\.filter\(row\s*=>\s*row\.select\.checked\)/.exec(redraw);
-  const selectedIds = /const selectedIds\s*=\s*new Set\(selectedRows\.map\(row\s*=>\s*row\.service\.id\)\.filter\(Boolean\)\)/.exec(redraw);
-  const selectedDrafts = /const selectedDrafts\s*=\s*new Set\(selectedRows\.map\(row\s*=>\s*row\.service\)\)/.exec(redraw);
-  assert(selected && selectedIds && selectedDrafts,
-    'DDNS redraw must snapshot checked saved IDs and draft object references before replacing rows.');
-  const clearRows = redraw.indexOf('state.ddnsRows = []');
-  assert(clearRows > selected.index && clearRows > selectedIds.index && clearRows > selectedDrafts.index,
-    'Selection IDs and references must be captured before clearing row objects.');
-  assert.match(redraw, /const row\s*=\s*appendDdnsRow\(service\)/);
-  assert.match(redraw, /row\.select\.checked\s*=\s*Boolean\(service\.id\s*&&\s*selectedIds\.has\(service\.id\)\)\s*\|\|\s*selectedDrafts\.has\(service\)/,
-    'Saved rows use stable IDs; unsaved rows use object identity so blank IDs never collide.');
-});
-
 test('configuration enable toggles occupy operation cells; observed statuses remain read-only', () => {
   const page = (view, id) => {
     assert.match(html, new RegExp(`<section\\b(?=[^>]*id="view-${view}")`), `Missing ${view} view.`);
@@ -539,8 +587,8 @@ test('configuration enable toggles occupy operation cells; observed statuses rem
   assert.match(leases, /colspan="7"/);
   for (const family of ['IPv4', 'IPv6']) {
     const blacklist = page('dhcp-blacklist', `blacklist-${family.toLowerCase()}-body`);
-    assert.deepEqual(headers(blacklist), ['设备名称', 'MAC 地址', '操作']);
-    assert.match(blacklist, /colspan="3"/);
+    assert.deepEqual(headers(blacklist), ['设备名称', 'MAC 地址', '时间分组', '操作']);
+    assert.match(blacklist, /colspan="4"/);
   }
   const routeRenderer = cFunction(app, 'renderStaticRoutes');
   assert.match(routeRenderer, /'地址族',\s*'目标地址',\s*'子网掩码 \/ 前缀长度',\s*'网关',\s*'优先级',\s*'接口',\s*'操作'/);
@@ -548,6 +596,7 @@ test('configuration enable toggles occupy operation cells; observed statuses rem
   for (const [name, source, toggle] of [
     ['static lease', cFunction(app, 'appendLease'), 'enabled'],
     ['IPv4/IPv6 blacklist', cFunction(app, 'appendBlacklistRow'), 'enabled'],
+    ['scheduled security rules', cFunction(app, 'renderSecurityRows'), 'toggle'],
     ['static route', cFunction(app, 'appendRoute'), 'active'],
     ['port mapping', cFunction(app, 'appendNatRule'), 'status']
   ]) {
@@ -560,7 +609,7 @@ test('configuration enable toggles occupy operation cells; observed statuses rem
       `${name} data row must have no standalone status cell.`);
   }
   assert.match(cFunction(app, 'updateEmptyLeases'), /colSpan\s*=\s*7/);
-  assert.match(cFunction(app, 'updateEmptyBlacklist'), /colSpan\s*=\s*3/);
+  assert.match(cFunction(app, 'updateEmptyBlacklist'), /colSpan\s*=\s*4/);
 
   const clients = page('dhcp-clients', 'dhcp-clients-body');
   assert.deepEqual(headers(clients), ['分配类型', '设备名称', 'IPv4 地址', 'MAC 地址', '剩余租期', '接口', '操作']);
@@ -645,7 +694,7 @@ test('saved per-row toggles commit one matching baseline entry immediately and f
   assert.match(commit, /if \(!immediateDraftClear\(view\)\) return false;[\s\S]*requestStarted = true/,
     'An immediate write must protect staged edits before starting a request.');
   const writePayload = cFunction(app, 'configWritePayload');
-  assert.match(writePayload, /if \(configAction\(view\) !== 'dhcp'\) return data;\s*const payload = clone\(data\);\s*const saved = state\.config\[view\];/);
+  assert.match(writePayload, /if \(configAction\(view\) !== 'dhcp'\) return data;\s*const payload = clone\(data\);\s*delete payload\.time_group_names;[^\n]*\s*const saved = state\.config\[view\];/);
   for (const [row, key] of [['lease', 'id'], ['server', 'interface']]) {
     assert(writePayload.includes(`saved?.${row}s.find(item => item.${key} === ${row}.${key})`));
     assert(writePayload.includes(`if (old && JSON.stringify(old.dns) === JSON.stringify(${row}.dns)) delete ${row}.dns;`),
@@ -662,12 +711,12 @@ test('saved per-row toggles commit one matching baseline entry immediately and f
   assert.match(commit, /requireApplied\(result\)/,
     'Success requires an applied:true result, not a successful transport alone.');
   assert.match(commit, /const preserveDraft = \(view === 'dhcp-static' \|\| view === 'dhcp-blacklist'\) && state\.dirty\.has\(view\)/);
-  assert.match(commit, /requireApplied\(result\)[\s\S]*?if \(preserveDraft\) mergeDhcpRowChange\(view, payload\);\s*else state\.dirty\.delete\(view\)/);
+  assert.match(commit, /requireApplied\(result\)[\s\S]*?if \(preserveDraft\) \{\s*const fresh = await readAfterWrite\('dhcp'\);[\s\S]*?mergeDhcpRowChange\(view, payload, fresh\);\s*\}\s*else state\.dirty\.delete\(view\)/);
   const merge = cFunction(app, 'mergeDhcpRowChange');
   assert.match(merge, /if \(!previous\.has\(key\)\) continue;/, 'The saved row merge must skip staged additions.');
   assert.match(merge, /else if \(previous\.get\(key\)\.disabled !== saved\.disabled\)\s*\{\s*setStatusToggle\(row\.enabled, !saved\.disabled\)/,
     'The saved row merge must avoid replacing edited row controls.');
-  assert.match(merge, /state\.config\[view\] = payload/);
+  assert.match(merge, /row\.id = ids\.get\(row\.id\)[\s\S]*state\.config\[view\] = fresh/);
   const finalize = commit.slice(commit.indexOf('finally'));
   assert.match(finalize,
     /if\s*\(!preserveDraft\s*&&\s*\(saved\s*\|\|\s*requestStarted\)\s*&&\s*reload\s*&&\s*state\.view\s*===\s*reload\s*&&\s*viewEpoch\s*===\s*state\.viewEpoch\)\s*await loadConfiguration\(reload\)/,
@@ -889,7 +938,7 @@ test('ARP device names use the shared narrow, wrapping display', () => {
   assert.equal(nameLabel['overflow-wrap'], 'anywhere');
 });
 
-test('unsupported IPv6 static-PD and connection-limit features remain visible as unavailable without write controls', () => {
+test('unsupported IPv6 static-PD remains visible without write controls; firewall stays separate from per-source limits', () => {
   const ipv6Start = html.indexOf('<section id="view-ipv6"');
   const ipv6End = html.indexOf('<section id="view-routes"', ipv6Start);
   const ipv6 = ipv6Start >= 0 && ipv6End > ipv6Start ? html.slice(ipv6Start, ipv6End) : '';
@@ -905,8 +954,8 @@ test('unsupported IPv6 static-PD and connection-limit features remain visible as
 
   const firewall = html.match(/<section\b(?=[^>]*id="view-firewall")[\s\S]*?<\/section>/)?.[0];
   assert(firewall, 'Missing firewall/connection page.');
-  assert.match(firewall, /(?:连接数上限|连接跟踪上限|最大连接数)[^<]*(?:不可用|未提供|暂不支持|未开放|无法调整)/,
-    'Connection-count cap must be visibly unavailable rather than implied by the read-only current count.');
+  assert.doesNotMatch(html, /id="connection-limit-unavailable"/);
+  assert.match(firewall, /data-config="firewall"/);
   assert.doesNotMatch(firewall, /<(?:input|select|button)\b[^>]*(?:id|name)=["'][^"']*(?:conntrack|max-connection|connection-limit)/i);
 });
 
@@ -1026,8 +1075,8 @@ test('route and DHCP submenu aliases keep the dhcp, routes and ipv6 API action n
     const table = html.match(new RegExp(`<table\\b[^>]*aria-label="${family} DHCP(?:v6)? ?黑名单"[^>]*>[\\s\\S]*?<\\/table>`))?.[0];
     assert(table, `Missing ${family} DHCP blacklist table.`);
     assert.deepEqual([...table.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]),
-      ['设备名称', 'MAC 地址', '操作'],
-      `${family} blacklist must lead with the device name and keep its controls in the third column.`);
+      ['设备名称', 'MAC 地址', '时间分组', '操作'],
+      `${family} blacklist must lead with the device name and keep its controls after the schedule.`);
   }
   assert.match(html, /<form\b(?=[^>]*id="routes-form")(?=[^>]*data-config="routes")[^>]*>/);
   for (const [family, third] of [['IPv4', '子网掩码'], ['IPv6', '前缀长度']]) {
@@ -1047,8 +1096,8 @@ test('route and DHCP submenu aliases keep the dhcp, routes and ipv6 API action n
   assert.match(html, /<form\b(?=[^>]*id="ipv6-form")(?=[^>]*data-config="ipv6")[^>]*>[\s\S]*?ipv6-wan-enabled[\s\S]*?ipv6-lan-enabled/);
   assert.match(app, /api\('vlan', \{ signal: controller\.signal \}\)/,
     'DHCP server interface choices must be derived from the VLAN API response.');
-  assert.match(app, /\['lan1', 'lan', 'LAN 1/);
-  assert.match(app, /\['lan2', 'r3g_lan2', 'LAN 2/);
+  assert.match(app, /\['lan1', 'lan', '主 LAN（lan）'/);
+  assert.match(app, /\['lan2', 'r3g_lan2', '独立 LAN 2（r3g_lan2）'/);
   assert.match(app, /\['wan', 'lan1', 'lan2'\]/,
     'VLAN port tabs must be ordered WAN, LAN 1, LAN 2.');
   assert.match(app, /routeInterfaces\s*=\s*\[/,
@@ -1091,15 +1140,18 @@ test('route and DHCP submenu aliases keep the dhcp, routes and ipv6 API action n
   for (const [cell, content] of [['device', 'name'], ['action', 'actions']]) {
     assert.match(appendBlacklist, new RegExp(`const ${cell} = element\\('td'\\);\\s*${cell}\\.append\\(${content}\\)`));
   }
-  assert.match(appendBlacklist, /tr\.replaceChildren\(device,\s*field,\s*action\)/,
-    'Blacklist rendering must keep three real cells including the derived name and operation controls.');
+  assert.match(appendBlacklist, /tr\.replaceChildren\(device,\s*field,\s*schedule,\s*action\)/,
+    'Blacklist rendering must keep four real cells including the derived name, schedule and operation controls.');
+  assert.match(appendBlacklist, /timeGroupChoices\(timeGroup, entry\.time_group\)/);
+  assert.match(appendBlacklist, /!unchanged\(saved\) \|\| !validGroup\(\)/);
   const emptyBlacklist = cFunction(app, 'updateEmptyBlacklist');
-  assert.match(emptyBlacklist, /colSpan\s*=\s*3/,
-    'Blacklist empty states must span the MAC, derived-name and operation columns.');
+  assert.match(emptyBlacklist, /colSpan\s*=\s*4/,
+    'Blacklist empty states must span the device name, MAC, schedule and operation columns.');
   const collectBlacklist = cFunction(app, 'collectDhcpBlacklist');
-  assert.match(collectBlacklist, /return\s*\{\s*mac,\s*disabled:\s*row\.enabled\.value\s*===\s*'disabled'\s*\}/);
-  assert.doesNotMatch(collectBlacklist, /return\s*\{[^}]*\bname\b/,
-    'Derived blacklist names must never be serialized into the {mac,disabled} API.');
+  assert.match(collectBlacklist, /const entry = \{ mac, disabled: row\.enabled\.value === 'disabled' \};/);
+  assert.match(collectBlacklist, /if \(group \|\| scheduled\.has\(mac\)\) entry\.time_group = group;\s*return entry;/,
+    'An explicit empty time_group must clear an existing schedule instead of inheriting it.');
+  assert.doesNotMatch(collectBlacklist, /\bname\b/, 'Derived blacklist names must never be serialized.');
   assert.match(cFunction(app, 'blacklistDeviceName'), /state\.dhcpClientNames\.get\(str\(mac\)\.trim\(\)\.toUpperCase\(\)\)/,
     'Blacklist device names must come from the DHCP client name map via normalized MAC.');
   assert.match(app, /(?:blacklistButton|data-dhcp-client-action)[\s\S]{0,500}(?:移除黑名单|remove-blacklist)/,
@@ -1319,21 +1371,39 @@ test('DHCP lease netmask option-1 ownership and validation (static source only; 
 
 test('feature implementation keeps its complete dispatched API inventories and C field contracts synchronized', () => {
   const actionBlock = cFunction(main, 'config_action');
-  const advertised = [...actionBlock.matchAll(/!strcmp\(\s*s,\s*"([^"]+)"\s*\)/g)].map(match => match[1]);
+  const comparisons = source => [...source.matchAll(/!strcmp\(\s*s,\s*"([^"]+)"\s*\)/g)].map(match => match[1]);
+  const mappingActions = comparisons(cFunction(main, 'upnp_mapping_action'));
+  assert.deepEqual(mappingActions.sort(), [...MAPPING_ACTIONS].sort());
+  assert.match(actionBlock, /\|\|\s*upnp_mapping_action\(s\)\s*\|\|/);
+  const advertised = [...comparisons(actionBlock), ...mappingActions];
   const get = cFunction(config, 'config_get');
   const set = cFunction(config, 'config_set');
-  const expected = [...EXPECTED_BACKEND_ACTIONS].sort();
-  assert.deepEqual(advertised.sort(), expected, 'main.c must advertise the exact implemented configuration action set.');
-  const getters = [...get.matchAll(/!strcmp\(\s*action,\s*"([^"]+)"\s*\)\)\s*o\s*=\s*get_(\w+)\(ctx,\s*e\)/g)];
-  assert.deepEqual(getters.map(match => match[1]).sort(), expected, 'Every advertised action needs a real GET dispatch.');
-  for (const [, action, handler] of getters) assert.equal(handler, action, `GET ${action} handler mismatch.`);
+  assert.deepEqual(advertised.sort(), [...EXPECTED_BACKEND_ACTIONS].sort(), 'main.c must advertise the exact configuration action set.');
+  const vpn = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/vpn.inc'), 'utf8');
+  assert.deepEqual([...vpn.matchAll(/VPN_PROTOCOL\("(\w+)"/g)].map(m => 'vpn.' + m[1]).sort(), [...VPN_ACTIONS].sort());
+  assert.match(get, /!strncmp\(action, "vpn\.", 4\)\) o = get_vpn\(action, e\);/);
+  assert.match(set, /!strncmp\(action, "vpn\.", 4\)\) \{\s*out = set_vpn\(action, body, e\);\s*goto done;/);
+  const dispatch = cFunction(main, 'main');
+  assert.match(dispatch, /else if \(config_action\(action\)\)\s*\{\s*bool upnp_status = !strcmp\(action, "upnp\.status"\);\s*bool upnp_mapping = upnp_mapping_action\(action\);\s*if \(\(post && upnp_status\) \|\| \(!post && upnp_mapping\)\)\s*\{\s*set_error\(&error, 405, "METHOD", [^;]+;\s*goto done;\s*\}[\s\S]*?data = post \? config_set\(action, body, &session, &error\) : config_get\(action, &error\);/,
+    'Reject POST status and GET mapping mutations before calling the configuration handlers.');
+  const getters = [...get.matchAll(/!strcmp\(\s*action,\s*"([^"]+)"\s*\)\)\s*\{?\s*o\s*=\s*(\w+)\((?:ctx,\s*)?e\)/g)];
+  assert.deepEqual(getters.map(match => match[1]).sort(), [...CONFIG_READ_WRITE_ACTIONS, ...READ_ONLY_ACTIONS].sort(),
+    'GET dispatch must cover the editable actions and UPnP status.');
+  const groupGetters = { 'ipv6.groups': 'read_ipv6_groups', 'mac.groups': 'read_mac_groups', 'time.groups': 'read_time_groups' };
+  for (const [, action, handler] of getters) assert.equal(handler, groupGetters[action] ?? `get_${action.replace('.', '_')}`,
+    `GET ${action} handler mismatch.`);
   const preparers = [...set.matchAll(/!strcmp\(\s*action,\s*"([^"]+)"\s*\)\)\s*prepared\s*=\s*prepare_(\w+)\(ctx,\s*body,\s*&ch,\s*e\)/g)];
-  assert.deepEqual(sortedUnique(preparers.map(match => match[1])), expected,
-    'Every advertised action needs a real POST dispatch.');
+  const independent = [...set.matchAll(/!strcmp\(action, "([^"]+)"\)\)\s*\{\s*out = (set_\w+)\((?:ctx, )?body, e\);\s*goto done;/g)];
+  const independentActions = ['multiwan', 'nat.policies', ...Object.values(GROUP_ACTIONS), ...Object.values(SECURITY_ACTIONS), 'upnp'];
+  assert.deepEqual(independent.map(match => match[1]).sort(), [...independentActions].sort());
+  for (const [, action, handler] of independent) assert.equal(handler, `set_${action.replace('.', '_')}`,
+    `POST ${action} writer mismatch.`);
+  const mapping = /if \(!strcmp\(action, "([^"]+)"\) \|\| !strcmp\(action, "([^"]+)"\)\)\s*\{\s*out = change_upnp_mapping\(action, body, e\);\s*goto done;/.exec(set);
+  assert(mapping, 'Mapping mutations must delegate to their dedicated writer.');
+  assert.deepEqual(mapping.slice(1).sort(), [...MAPPING_ACTIONS].sort());
+  assert.deepEqual(preparers.map(match => match[1]).sort(), CONFIG_READ_WRITE_ACTIONS.filter(action => !independentActions.includes(action)).sort(),
+    'Each remaining POST action must prepare exactly once for a direct configuration commit.');
   for (const [, action, handler] of preparers) assert.equal(handler, action, `POST ${action} preparer mismatch.`);
-  for (const action of expected)
-    assert.equal(preparers.filter(match => match[1] === action).length, 1,
-      `${action} must be prepared exactly once for a direct configuration commit.`);
 
   const getNetwork = cFunction(config, 'get_network');
   const prepareNetwork = cFunction(config, 'prepare_network');
@@ -1350,12 +1420,146 @@ test('feature implementation keeps its complete dispatched API inventories and C
     assert(config.includes(`"${port}"`), `R3G v1 swconfig port missing: ${port}`);
 });
 
+function keys(source, name) {
+  const array = new RegExp(`\\b${name}\\[\\]\\s*=\\s*\\{([\\s\\S]*?)\\};`).exec(source);
+  assert(array, `Missing ${name} field allowlist.`);
+  return [...array[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
+}
+
+test('weekly time groups validate bounds, protect saved references and keep choices out of writes', () => {
+  assert.match(timeSource, /^#define MAX_TIME_GROUPS 8$/m);
+  const validate = cFunction(timeSource, 'time_groups_validate');
+  assert.deepEqual(keys(validate, 'keys'), ['name', 'days', 'start', 'end']);
+  assert.match(validate, /nat_policy_array\(groups, MAX_TIME_GROUPS\)/);
+  assert.match(validate, /time_group_minutes\(start, false\)[\s\S]*time_group_minutes\(end, true\)[\s\S]*begin == finish/);
+  assert.match(cFunction(timeSource, 'time_group_days'), /if \(mask & bit\) return 0;/);
+  const active = cFunction(timeSource, 'time_group_active');
+  assert.match(active, /yesterday = 1U << \(\(local->tm_wday \+ 6\) % 7\)/);
+  assert.match(active, /minute >= start && minute < end/);
+  assert.match(active, /\(days & today\) && minute >= start\) \|\| \(\(days & yesterday\) && minute < end/);
+  const refs = cFunction(timeSource, 'time_groups_keep_refs');
+  for (const check of ['time_group_keep_json_refs(groups, jget(nat, "rules")', 'cl_keep_refs("time", groups',
+    'time_group_keep_json_refs(groups, jget(upnp, "policies")', 'mac_access_keep_time_refs(groups',
+    'time_group_keep_dhcp_refs(ctx, groups']) assert(refs.includes(check), `Missing reference check: ${check}`);
+  assert.match(cFunction(timeSource, 'time_group_keep_reference'), /fail\(e, 409, "time_group_in_use"/);
+  assert.match(cFunction(timeSource, 'set_time_groups'), /!time_groups_validate\([\s\S]*!time_groups_keep_refs\([\s\S]*return NULL;[\s\S]*if \(reload && !time_groups_precheck\(body, e\)\) return NULL;[\s\S]*save_json\(TIME_GROUP_FILE[\s\S]*reload && run_command\(fw4_reload/);
+  assert.match(cFunction(config, 'config_get'), /!strcmp\(action, "nat\.policies"\) \|\| !strcmp\(action, "upnp"\) \|\| !strcmp\(action, "dhcp"\)[\s\S]*json_object_object_add\(o, "time_group_names", names\)[\s\S]*global_unlock/);
+  const load = cFunction(app, 'loadConfiguration');
+  assert.match(load, /\['nat\.policies', 'upnp-settings', 'dhcp-blacklist'\]\.includes\(key\)[\s\S]*new Set\(names\)\.size !== names\.length[\s\S]*delete data\.time_group_names;[\s\S]*!validConfig\(key, data\)/);
+  const stage = cFunction(app, 'readGroupEditor');
+  assert.match(stage, /control\('end-midnight'\)\.checked \? '24:00' : control\('end'\)\.value/);
+  assert.match(stage, /validWeeklyGroup\(next\)[\s\S]*return next;/);
+  assert.match(cFunction(app, 'stageGroup'), /const next = readGroupEditor\(key\)[\s\S]*state\.groupDraft\[index\] = next/);
+  assert.match(cFunction(app, 'saveGroupDialog'), /readGroupEditor\(target, true\)[\s\S]*await api\(action, \{ method: 'POST', body: \{ groups \} \}\)/);
+  for (const [open, save] of [['openNatPolicyEditor', 'stageNatPolicyEntry'], ['openUpnpPolicy', 'stageUpnpPolicy']]) {
+    assert.match(cFunction(app, open), /timeGroupChoices\([^;]+\.time_group\)/);
+    assert.match(cFunction(app, save), /setTimeReference\(next, control\('time-group'\)\)/);
+  }
+  assert.deepEqual(keys(cFunction(config, 'mac_array_validate'), 'mac_keys'), DHCP_BLACKLIST_FIELDS);
+  assert.match(cFunction(config, 'blacklist_inherit_time_groups'), /if \(has_key\(item, "time_group"\)\) continue;[\s\S]*time_group_ref_valid\(item, e\)/);
+  assert.match(cFunction(config, 'nat_policy_validate'), /!time_group_ref_valid\(rule, e\)/);
+  assert.match(cFunction(app, 'collectNatPolicies'), /return \{ rules: clone\(payload\.rules\) \}/);
+});
+
+test('time group precheck stages the saved representation and requires successful check and cleanup', () => {
+  assert.match(timeSource, /^#define TIME_GROUP_CANDIDATE R3G_RUNTIME "\/time-groups\.candidate"$/m);
+  const check = cFunction(timeSource, 'time_groups_precheck');
+  assert.match(check, /"R3G_TIME_GROUP_CANDIDATE=1 exec \/sbin\/fw4 check"/);
+  assert.match(check, /json_object_to_json_string_ext\(body, JSON_C_TO_STRING_PLAIN\)/);
+  assert.match(cFunction(config, 'save_json'), /JSON_C_TO_STRING_PLAIN/);
+  assert.match(check, /if \(!text \|\| !runtime_directory\(\)\)\s+return fail\(/);
+  assert.match(check, /if \(!write_atomic\(TIME_GROUP_CANDIDATE, text, strlen\(text\), 0600\)\) \{[\s\S]*?if \(!unlink_known\(TIME_GROUP_CANDIDATE\)\)[\s\S]*?return fail\(e, 500, "time_groups_cleanup_failed"[\s\S]*?return fail\(e, 500, "time_groups_stage_failed"/);
+  assert.match(check, /checked = run_command\(check, NULL, 0, RELOAD_TIMEOUT\);\s+removed = unlink\(TIME_GROUP_CANDIDATE\);\s+if \(removed != 0\)\s+return fail\([\s\S]*?if \(checked != 0\)\s+return fail\(e, 500, "time_groups_check_failed"[\s\S]*?return true;/);
+});
+
+test('UPnP settings use the current write schema, router-local restart days and expiring scheduled grants', () => {
+  const fields = ['enabled', 'excluded_ports', 'allowed_start', 'allowed_end', 'default_line',
+    'line_detection', 'scheduled_restart', 'restart_day', 'restart_time', 'policies'];
+  assert.deepEqual(keys(upnpSource, 'upnp_keys'), fields);
+  const validate = cFunction(upnpSource, 'upnp_validate');
+  assert.deepEqual(keys(validate, 'policy_keys'), ['name', 'addresses', 'group', 'line', 'remark', 'time_group']);
+  assert.match(validate, /nat_policy_array\(addresses, stored \? MAX_NAT_POLICY_ADDRESSES : 1\)/);
+  assert.match(cFunction(upnpSource, 'upnp_read_settings'), /json_object_object_del\(out, "line_interval"\)[\s\S]*upnp_validate\(out, true,/);
+  const save = cFunction(upnpSource, 'set_upnp');
+  assert.match(save, /stop_only = upnp_stop_only\(body, current\);\s*if \(!stop_only && \(!upnp_validate\(body, false, e\) \|\|\s*!upnp_check_time_refs\(jget\(body, "policies"\), e\)/);
+  assert.match(save, /jbool\(current, "enabled", false\) \|\| path_exists\(UPNP_GRANTS\)[\s\S]*?!upnp_clear_orphans\(\)/);
+  const collect = cFunction(app, 'collectUpnpSettings');
+  assert.match(cFunction(app, 'upnpEditable'), /state\.config\['upnp-settings'\]\?\.available === true && !writeBlocked\(\)/);
+  const sync = cFunction(app, 'syncUpnpSettings');
+  assert.match(sync, /restartDisabled = blocked \|\| !upnpControl\('scheduled-restart'\)\.checked/);
+  assert.match(sync, /upnpControl\('restart-time'\)\.disabled = restartDisabled;\s*for \(const day of upnpWeekdays\(\)\) day\.disabled = restartDisabled/);
+  assert.doesNotMatch(collect, /line_interval|time_group_names/);
+  assert.match(collect, /upnpWeekdays\(\)\.filter\(node => node\.checked\)\.map\(node => node\.value\)\.join\(''\)/);
+  assert.match(collect, /policy\.addresses\.length > 1[\s\S]*fail\(false,[\s\S]*validUpnpSettings\(next\)/);
+  const tick = cFunction(upnpSource, 'upnp_tick');
+  assert.match(tick, /localtime_r\(&now, &local\)[\s\S]*strchr\(jstr\(settings, "restart_day"\), '0' \+ local\.tm_wday\)[\s\S]*upnp_worker_due\("schedule", slot, &fresh\)/);
+  assert.match(tick, /span = 5 \* 60000LL/);
+  assert.match(tick, /if \(timed\) upnp_refresh_acl\(ctx, settings\)/);
+  assert.match(cFunction(upnpSource, 'upnp_active_policies'), /document && local && time_group_active\(document, name, local\)/);
+  assert.match(cFunction(upnpSource, 'upnp_acl_snapshot'), /deadline = \(int64_t\)now \+ UPNP_ACL_TTL[\s\S]*deadline = \(int64_t\)boundary/);
+});
+
+test('UPnP deletion rechecks mapping identity after confirmation and cleanup preserves unknown hosts', () => {
+  assert.match(cFunction(app, 'upnpStatusCan'), /!document\.hidden && !writeBlocked\(\) && status\?\.available === true &&\s*status\.running === true && status\['can_' \+ action\] === true/);
+  assert.match(cFunction(app, 'renderUpnpStatus'), /mapping\.created === null \? '未知' : formatLocalTime\(mapping\.created\)/);
+  const change = cFunction(app, 'changeUpnpStatus');
+  assert.match(change, /await askConfirm\([\s\S]*!confirmed[\s\S]*!upnpStatusCan\(action\)[\s\S]*upnpMappingKey\(row\) === key[\s\S]*mapping\.created !== current\.created[\s\S]*Object\.fromEntries\(UPNP_MAPPING_KEY\.map[\s\S]*await api\('upnp\.' \+ action/);
+  assert.equal((change.match(/await api\(/g) || []).length, 1);
+  const writer = cFunction(upnpSource, 'change_upnp_mapping');
+  assert.deepEqual(keys(writer, 'delete_keys').sort(), ['external_port', 'internal_address', 'internal_port', 'protocol', 'remote_address']);
+  assert.deepEqual(keys(writer, 'cleanup_keys'), []);
+  assert.match(cFunction(upnpSource, 'upnp_neighbors'), /ndm_state == NUD_FAILED \? 1 : neighbor->ndm_state == NUD_REACHABLE \? 0 : -1/);
+  assert.match(writer, /capped \|\|[\s\S]*!upnp_neighbors\([\s\S]*"upnp_offline_unknown"[\s\S]*goto done;[\s\S]*if \(states\[i\] == 1\)[\s\S]*upnp_remove_mapping\(/);
+  assert.match(writer, /fail\(e, 409, "upnp_mapping_changed"/);
+});
+
+test('security pages gate editing on capability and submit only validated rules from their own page', () => {
+  for (const [view, action] of Object.entries(SECURITY_ACTIONS)) {
+    const form = html.match(new RegExp(`<form\\b[^>]*id="${view}-form"[\\s\\S]*?</form>`))?.[0];
+    assert(form?.includes(`data-config="${action}"`));
+    for (const field of ['add', 'save']) assert.match(form, new RegExp(`<button\\b[^>]*id="${view}-${field}"[^>]*\\bdisabled\\b`));
+    for (const field of ['notice', 'editor', 'enabled', 'name', 'schedule', 'stage', 'cancel'])
+      assert(form.includes(`id="${view}-${field}"`));
+  }
+  const load = cFunction(app, 'loadConfiguration');
+  assert.match(load, /data\.available \? await readSecurityGroups\(key, data\.rules, controller\.signal\) : null/);
+  assert.match(load, /if \(\(isSecurityPage\(key\)[^\n]*!data\.available\) \{[^}]*return;\s*\}\s*state\.ready\.add\(key\)/);
+  assert.match(cFunction(app, 'securityEditable'), /state\.config\[key\]\?\.available && state\.ready\.has\(key\) && !writeBlocked\(\)/);
+  assert.match(cFunction(app, 'collectSecurityRules'), /securityEditable\(key\) && !state\.security\.editor && state\.dirty\.has\(key\)[\s\S]*readConnectionLimits\(limitInputs\.get\(rule\)\)[\s\S]*validateSecurityDraft\(key, draft\);\s*return \{ rules: clone\(draft\) \}/);
+  const change = cFunction(app, 'changeSecurityRule');
+  assert.match(change, /if \(state\.dirty\.has\(key\)\) return;\s*const payload = \{ rules: clone\(state\.config\[key\]\.rules\) \};\s*if \(payload\.rules\[index\]\?\.name !== rule\.name\) return;/);
+  assert.match(change, /payload\.rules\.splice\(index, 1\);\s*return confirmImmediateDelete\(/);
+  assert.match(change, /payload\.rules\[index\]\.enabled = !rule\.enabled;\s*return commitImmediateToggle\(key, payload,/);
+  const schedule = cFunction(limitSource, 'cl_schedule');
+  assert.deepEqual(keys(schedule, 'group'), ['mode', 'name']);
+  assert.deepEqual(keys(schedule, 'weekly'), ['mode', 'days', 'start', 'end']);
+  assert.deepEqual(keys(schedule, 'period'), ['mode', 'start', 'end']);
+  const mac = cFunction(macSource, 'mac_access_validate');
+  assert.deepEqual(keys(mac, 'root_keys'), ['rules']);
+  assert.deepEqual(keys(mac, 'rule_keys').sort(), ['enabled', 'mac', 'name', 'outlet', 'schedule', 'terminal']);
+  assert.match(mac, /!cl_schedule\(jget\(rule, "schedule"\), e\)/);
+  assert.match(macSource, /^#define MAX_MAC_ACCESS_RULES 32$/m);
+  assert.match(cFunction(macSource, 'set_mac_access'), /409, "mac_access_unavailable"[\s\S]*!mac_access_refs\([\s\S]*run_command\(check,[\s\S]*write_atomic\(MAC_ACCESS_FILE,[\s\S]*run_command\(reload,/);
+  assert.match(cFunction(config, 'prepare_firewall'), /409, "connection_limits_unavailable"/);
+});
+
+test('connection.limits accepts the same independent TCP and UDP limits in the editor and C writer', () => {
+  const inputs = cFunction(app, 'appendConnectionLimits');
+  assert.match(inputs, /for \(const protocol of \['tcp', 'udp'\]\)[\s\S]*makeInput\('', 'number'/);
+  assert.match(inputs, /input.min = '0'; input.max = '4096'; input.step = '1'; input.required = true/);
+  assert.match(inputs, /td.append\(inputs\[field\]\); row.append\(td\)/);
+  assert.match(cFunction(app, 'readConnectionLimits'), /tcp_limit: read\(inputs.tcp_limit, 'TCP'\), udp_limit: read\(inputs.udp_limit, 'UDP'\)/);
+  assert.match(cFunction(app, 'stageSecurityRule'), /readConnectionLimits\(state.security.editor.inputs\)/);
+  const validate = cFunction(limitSource, 'cl_validate');
+  assert.deepEqual(keys(validate, 'keys'), ['rules']);
+  assert.deepEqual(keys(validate, 'fields').sort(),
+    ['addresses', 'enabled', 'group', 'name', 'outlet', 'schedule', 'source_type', 'tcp_limit', 'udp_limit']);
+  assert.match(validate, /nat_policy_array\(rules, 8\)/);
+  assert.match(validate, /!cl_schedule\(jget\(rule, "schedule"\), e\)/);
+  assert.match(cFunction(limitSource, 'set_connection_limits'), /409, "connection_limits_unavailable"[\s\S]*!cl_check_refs\(body, e\)[\s\S]*cl_apply_document\(/);
+});
+
 test('NTP and ARP preserve exact bounded preparation fields, package ownership and real UI entry points', () => {
-  const keys = (source, name) => {
-    const array = new RegExp(`\\b${name}\\[\\]\\s*=\\s*\\{([\\s\\S]*?)\\};`).exec(source);
-    assert(array, `Missing ${name} field allowlist.`);
-    return [...array[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
-  };
   const ntp = cFunction(config, 'prepare_ntp');
   assert.deepEqual(keys(ntp, 'keys'), NTP_POST_FIELDS);
   assert.match(ntp, /ntp_runtime_available\(/);
@@ -1459,33 +1663,13 @@ test('DDNS uses the exact six-provider, write-only bounded contract and honest t
   assert.match(ddnsView, /<form\b(?=[^>]*id="ddns-form")(?=[^>]*data-config="ddns")[^>]*>/);
   const ddnsHeaders = [...ddnsView.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map(match => match[1]);
   assert.deepEqual(ddnsHeaders,
-    ['选择', '序号', '名称', '服务商', '域名', '记录类型', '地址来源接口', 'MAC 地址', '更新结果', '操作']);
+    ['序号', '名称', '服务商', '域名', '记录类型', '地址来源接口', 'MAC 地址', '更新结果', '操作']);
   assert.match(ddnsView, /id="ddns-unavailable"/);
   assert.match(ddnsView, /<article\b(?=[^>]*id="ddns-editor")(?=[^>]*\bhidden(?:\s|>))[^>]*>/,
     'DDNS starts with a closed editor; the row/add triggers expose it only when requested.');
-  assert.match(ddnsView, /<button\b(?=[^>]*id="ddns-add")(?=[^>]*type="button")[^>]*>添加<\/button>/);
+  assert.match(ddnsView, /<button\b(?=[^>]*id="ddns-add")(?=[^>]*type="button")[^>]*>\+添加DDNS<\/button>/);
   assert.match(ddnsView, /<button\b(?=[^>]*id="ddns-save")(?=[^>]*type="submit")[^>]*>保存<\/button>/);
-  for (const id of ['ddns-import', 'ddns-export'])
-    assert.match(ddnsView, new RegExp(`<button\\b[^>]*\\bid="${id}"`),
-      `${id} must expose the real local DDNS transfer control.`);
-  assert.match(ddnsView, /<input\b[^>]*id="ddns-import-file"[^>]*type="file"[^>]*hidden>/);
-  const importExportButtons = [...ddnsView.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)]
-    .map(match => match[1].replace(/<[^>]*>/g, '').trim())
-    .filter(label => /导入|导出/.test(label));
-  assert.deepEqual(importExportButtons, ['导入', '导出']);
   assert.doesNotMatch(ddnsView, /onclick=/i);
-  const bind = cFunction(app, 'bindEvents');
-  assert.match(bind, /\$\('ddns-import'\)\.addEventListener\('click',[\s\S]*?\$\('ddns-import-file'\)\.click\(\)/);
-  assert.match(bind, /\$\('ddns-export'\)\.addEventListener\('click',\s*exportDdnsTemplate\)/);
-  const exportHandler = cFunction(app, 'exportDdnsTemplate');
-  const importHandler = cFunction(app, 'importDdnsFile');
-  assert.doesNotMatch(exportHandler, /\b(?:api|fetch)\s*\(/);
-  assert.doesNotMatch(importHandler, /\b(?:api|fetch)\s*\(/);
-  assert.match(exportHandler, /const selected\s*=\s*state\.ddnsRows\.filter\(row\s*=>\s*row\.select\.checked\)/);
-  assert.match(exportHandler, /const exportRows\s*=\s*selected\.length\s*\?\s*selected\s*:\s*state\.ddnsDraft/);
-  assert.doesNotMatch(exportHandler, /service\.(?:id|username|password|token|update_url)\b/);
-  assert.match(importHandler, /JSON\.parse\(/);
-  assert.match(importHandler, /state\.ddnsDraft\s*=/);
   assert.match(cFunction(app, 'scheduleStatus'), /!\['overview',\s*'traffic',\s*'dhcp-clients',\s*'dhcp-blacklist'\]\.includes\(state\.view\)|\['overview',\s*'traffic',\s*'dhcp-clients',\s*'dhcp-blacklist'\]\.includes\(state\.view\)/);
 
   const append = cFunction(app, 'appendDdnsRow');
@@ -1624,8 +1808,8 @@ test('IPv6 WAN/LAN tabs remain horizontal and share one direct-save form', () =>
   const tablist = html.match(/<div\b(?=[^>]*id="ipv6-config-tabs")[^>]*>/)?.[0];
   assert(tablist && /role="tablist"/.test(tablist) && /aria-orientation="horizontal"/.test(tablist));
   assert.deepEqual([...html.matchAll(/<button\b[^>]*data-ipv6-tab="([^"]+)"/g)].map(match => match[1]),
-    ['wan', 'lan']);
-  for (const [tab, panel] of [['ipv6-tab-wan', 'ipv6-wan-panel'], ['ipv6-tab-lan', 'ipv6-lan-panel']]) {
+    ['wan', 'wan2', 'lan']);
+  for (const [tab, panel] of [['ipv6-tab-wan', 'ipv6-wan-panel'], ['ipv6-tab-wan2', 'ipv6-wan2-panel'], ['ipv6-tab-lan', 'ipv6-lan-panel']]) {
     assert.match(html, new RegExp(`id="${tab}"[^>]*aria-controls="${panel}"`));
     assert.match(html, new RegExp(`id="${panel}"[^>]*role="tabpanel"`));
   }

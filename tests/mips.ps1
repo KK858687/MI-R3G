@@ -53,6 +53,7 @@ $Binary = Join-Path $Build 'r3g-api'
 $Report = Join-Path $Build 'result.json'
 $TrackedInputs = @($Sources + $Libraries +
     @((Get-ChildItem -LiteralPath $Source -Filter '*.h' -File).FullName) +
+    @((Get-ChildItem -LiteralPath $Source -Filter '*.inc' -File).FullName) +
     @((Get-ChildItem -LiteralPath (Join-Path $TargetPrefix 'include') -Filter '*.h' -File -Recurse).FullName) +
     @($ZigPath, $PSCommandPath) | Sort-Object -Unique)
 $Inputs = @($TrackedInputs | ForEach-Object {

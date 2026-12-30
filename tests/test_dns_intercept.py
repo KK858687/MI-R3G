@@ -134,6 +134,46 @@ class RendererTests(unittest.TestCase):
                 option auto_set_dnsmasq '0'
         ''')
 
+    def write_dual_wan_configs(self, pppoe=False, ipv6_uplink='wan2'):
+        # WAN2 uses VLAN 3. The remaining LAN ports and Wi-Fi share br-lan.
+        wan_proto = 'pppoe' if pppoe else 'dhcp'
+        wan6_device = '@wan' if pppoe else 'eth0.2'
+        wan2v6_device = '@wan2' if pppoe else 'eth0.3'
+        ip6class = 'wan2v6' if ipv6_uplink == 'wan2' else 'wan6'
+        self.fixture('network', f'''
+            config interface lan
+                option proto 'static'
+                option device 'br-lan'
+                option r3g_ipv6_uplink '{ipv6_uplink}'
+                list ip6class '{ip6class}'
+            config interface wan
+                option proto '{wan_proto}'
+                option device 'eth0.2'
+            config interface wan6
+                option proto 'dhcpv6'
+                option device '{wan6_device}'
+            config interface wan2
+                option proto '{wan_proto}'
+                option device 'eth0.3'
+            config interface wan2v6
+                option proto 'dhcpv6'
+                option device '{wan2v6_device}'
+        ''')
+        self.fixture('firewall', '''
+            config zone z_lan
+                option name 'lan'
+                option input 'ACCEPT'
+                list network 'lan'
+            config zone z_wan
+                option name 'wan'
+                option input 'REJECT'
+                option forward 'REJECT'
+                list network 'wan'
+                list network 'wan6'
+                list network 'wan2'
+                list network 'wan2v6'
+        ''')
+
     def prepare_uci(self):
         source = ('#!/bin/sh\n'
                   '[ "$1|$2|$3|$4|$5|$6" = "-q|-s|-C|/dev/null|-c|$PWD/config" ] || exit 99\n'
@@ -234,6 +274,58 @@ class RendererTests(unittest.TestCase):
                       '{ local, broadcast, multicast, anycast } counter redirect to :53', text)
         self.assertNotIn('r3g_dns_lan1', text)
         self.assertEqual(self.fragment.stat().st_mode & 0o777, 0o600)
+
+    def test_dual_wan_and_ipv6_render_only_shared_lan_from_absent_fragment(self):
+        expected = [
+            'chain r3g_dns_prerouting {',
+            'type nat hook prerouting priority -101; policy accept;',
+            'iifname "br-lan" meta l4proto { tcp, udp } th dport 53 jump r3g_dns_redirect',
+            '}',
+            'chain r3g_dns_redirect {',
+            'meta l4proto { tcp, udp } fib daddr . mark . iif type != '
+            '{ local, broadcast, multicast, anycast } counter redirect to :53',
+            '}',
+        ]
+        for pppoe in (False, True):
+            for uplink in ('wan', 'wan2'):
+                with self.subTest(pppoe=pppoe, ipv6_uplink=uplink):
+                    self.write_dual_wan_configs(pppoe=pppoe, ipv6_uplink=uplink)
+                    self.assert_no_fragment()
+                    self.assertEqual([line.strip() for line in self.rendered().splitlines()], expected)
+                    self.fragment.unlink()
+                    self.assert_no_fragment()
+
+    def assert_unsafe_binding_withdraws_fragment(self, error):
+        # First reject with a real fragment from the prior valid config, then
+        # reject from an empty state without publishing any partial output.
+        for prior_fragment in (True, False):
+            with self.subTest(prior_fragment=prior_fragment):
+                self.assertEqual(self.fragment.exists(), prior_fragment)
+                self.assertIn(error, self.run_helper(1))
+                self.assert_no_fragment()
+
+    def test_dual_wan_rejects_wan2_networks_moved_to_lan_zone(self):
+        for interface in ('wan2', 'wan2v6'):
+            with self.subTest(interface=interface):
+                self.write_dual_wan_configs()
+                self.rendered()
+                self.replace('firewall', f"    list network '{interface}'\n", '')
+                self.replace('firewall', "list network 'lan'", f"list network 'lan'\n    list network '{interface}'")
+                self.assert_unsafe_binding_withdraws_fragment('unexpected network in LAN firewall zone')
+
+    def test_dual_wan_rejects_wan2_devices_overlapping_lan(self):
+        for interface, proto, old, new in (
+            ('wan2', 'dhcp', 'eth0.3', 'br-lan'),
+            ('wan2v6', 'dhcpv6', '@wan2', '@lan'),
+        ):
+            with self.subTest(interface=interface, conflicting_device=new):
+                self.write_dual_wan_configs(pppoe=interface == 'wan2v6')
+                self.rendered()
+                # Change just one interface; the other WAN2 interface keeps
+                # its original device so it cannot mask a missing check.
+                section = f"config interface {interface}\n    option proto '{proto}'\n    option device "
+                self.replace('network', f"{section}'{old}'", f"{section}'{new}'")
+                self.assert_unsafe_binding_withdraws_fragment('managed LAN overlaps another interface')
 
     def test_static_lease_metadata_leaves_rules_and_uci_unchanged(self):
         config = self.config / 'dhcp'

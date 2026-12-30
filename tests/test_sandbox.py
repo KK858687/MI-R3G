@@ -70,7 +70,7 @@ class SandboxDriverTests(unittest.TestCase):
         for name in ('open', 'fdopen', 'close', 'fstat', 'fchmod', 'mkfifo', 'waitid'):
             self.enterContext(mock.patch.object(
                 driver.os, name, create=True, side_effect=AssertionError('Unexpected OS operation: ' + name)))
-        for name in ('open', 'rename', 'replace', 'unlink'):
+        for name in ('open', 'rename', 'replace', 'unlink', 'mkdir', 'rmdir', 'chmod'):
             def unexpected_write(*args, operation=name, **kwargs):
                 raise AssertionError('Unexpected file write: ' + operation)
             self.enterContext(mock.patch.object(pathlib.Path, name, unexpected_write))
@@ -208,6 +208,82 @@ class SandboxDriverTests(unittest.TestCase):
         return types.SimpleNamespace(path=path, info=info, state=state, read=read, private=private,
                                      lstat=lstat, open=open_file, fstat=fstat, fsync=sync,
                                      close=close, fdopen=fdopen, target=target)
+
+    def nat_fixture_tree(self):
+        root = self.harness.root
+        directories = ('', 'usr', 'usr/share', 'sbin', 'etc', 'etc/r3g-ui', 'tmp', 'tmp/r3g-ui')
+        files = {root / name: self.file_info(mode=stat.S_IFDIR | 0o700) for name in directories}
+
+        def lstat(path):
+            if path not in files:
+                raise FileNotFoundError(path)
+            return files[path]
+
+        def create(path, mode):
+            self.assertNotIn(path, files)
+            self.assertTrue(stat.S_ISDIR(files[path.parent].st_mode))
+            files[path] = self.file_info(mode=mode)
+
+        def rmdir(path):
+            self.assertFalse(any(item.parent == path for item in files))
+            del files[path]
+
+        def open_file(path, flags, mode):
+            self.assertEqual(flags, driver.os.O_WRONLY | driver.os.O_CREAT | driver.os.O_EXCL |
+                             driver.os.O_NOFOLLOW | driver.os.O_CLOEXEC)
+            create(path, stat.S_IFREG | mode)
+            return path  # Simulated descriptor, with no real OS calls.
+
+        def fdopen(path, mode):
+            self.assertEqual(mode, 'wb')
+            target = mock.MagicMock()
+            target.__enter__.return_value = target
+            target.fileno.return_value = path
+            target.write.side_effect = lambda data: len(data)
+            return target
+
+        for name, implementation in (
+                ('lstat', lstat), ('mkdir', lambda p, mode: create(p, stat.S_IFDIR | mode)),
+                ('rmdir', rmdir), ('unlink', files.pop)):
+            self.enterContext(mock.patch.object(pathlib.Path, name, autospec=True, side_effect=implementation))
+        for name, implementation in (('open', open_file), ('fdopen', fdopen),
+                                     ('fchmod', lambda p, mode: setattr(files[p], 'st_mode', stat.S_IFREG | mode))):
+            self.enterContext(mock.patch.object(driver.os, name, side_effect=implementation))
+        return files
+
+    def test_nat_fixtures_remove_created_files_and_keep_existing_directories_after_body_failure(self):
+        files = self.nat_fixture_tree()
+        before = dict(files)
+        with self.assertRaisesRegex(RuntimeError, 'body failed'), self.harness.nat_policy_fixtures():
+            for relative, mode in ((driver.NAT_FW4, 0o755), (driver.NAT_RULESET, 0o600),
+                                   (driver.NAT_TEMPLATE, 0o600), (driver.NAT_OUTCOME, 0o600)):
+                self.assertEqual(files[self.harness.root / relative].st_mode, stat.S_IFREG | mode)
+            for relative in (driver.NAT_POLICY_FILE, driver.NAT_POLICY_CANDIDATE, driver.NAT_CHECKED,
+                             driver.NAT_PREVIOUS, driver.NAT_RELOADED):
+                files[self.harness.root / relative] = self.file_info()
+            raise RuntimeError('body failed')
+        self.assertEqual(files, before)
+        self.run_process.assert_not_called()
+
+    def test_nat_fixtures_refuse_preexisting_symlink_and_preserve_it(self):
+        files = self.nat_fixture_tree()
+        files[self.harness.root / driver.NAT_FW4] = self.file_info(mode=stat.S_IFLNK | 0o777)
+        before = dict(files)
+        with self.assertRaisesRegex(driver.Failure, 'already exists: sbin/fw4'), \
+                self.harness.nat_policy_fixtures():
+            self.fail('Entered NAT fixture body with a pre-existing executable path')
+        driver.os.open.assert_not_called()
+        self.assertEqual(files, before)
+
+    def test_nat_fixtures_refuse_nonwrapper_root_and_running_watchdog_before_io(self):
+        with mock.patch.object(self.harness, 'fixture_path') as fixture_path:
+            for root, worker in ((driver.EXPECTED_ROOT.parent, None), (driver.EXPECTED_ROOT, mock.Mock())):
+                with self.subTest(root=root, worker=worker):
+                    self.harness.root, self.harness.watchdog = root, worker
+                    with self.assertRaisesRegex(driver.Failure, 'fixed sandbox and a stopped watchdog'), \
+                            self.harness.nat_policy_fixtures():
+                        self.fail('Entered NAT fixture body outside the allowed state')
+            fixture_path.assert_not_called()
 
     def test_non_linux_and_non_root_are_rejected_before_file_access(self):
         for platform, uid in (('win32', 0), ('linux', 1000)):

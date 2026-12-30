@@ -122,7 +122,7 @@ class Node {
   focus() { this.focused = true; }
 }
 
-function harness({ view = 'static-routes', result = { applied: true }, error = null } = {}) {
+function harness({ view = 'static-routes', natSubview = view === 'nat' ? 'ports' : 'rules', result = { applied: true }, error = null } = {}) {
   const nodes = new Map();
   const $ = id => {
     for (const root of nodes.values()) {
@@ -150,16 +150,17 @@ function harness({ view = 'static-routes', result = { applied: true }, error = n
     routeRows: [], routeCounter: 0, routeInterfaces: [['wan', 'WAN'], ['lan', 'LAN 1']],
     routeEditorBody: new Node('tbody'), inlineEditors: {}, leaseRows: [], dhcpServerRows: [],
      dhcpServerCounter: 0, dhcpInterfaces: [['lan', 'LAN 1']], blacklistRows: { ipv4: [], ipv6: [] },
-     dhcpClientNames: new Map(),
+     dhcpClientNames: new Map(), timeGroupNames: ['夜间'],
     dnsRows: [], ddnsRows: [], ddnsProviders: [], ddnsDraft: [], ddnsEditor: null,
-    arpRows: [], arpEditing: null, arpInterfaces: ['lan'], arpMode: 'normal', dnsOverrides: [], natRows: []
+    arpRows: [], arpEditing: null, arpInterfaces: ['lan'], arpMode: 'normal', dnsOverrides: [], natRows: [],
+    natSubview
   };
   const calls = { posts: [], reads: [], reloads: [], dialogs: [], dirty: [], flashes: [] };
   let resolveDialog;
   const context = {
     state, $, CONFIG_VIEWS: ['static-routes', 'dhcp-static', 'dhcp-blacklist'], DEMO: false,
     configForm: () => ({ querySelector: selector => { assert.equal(selector, 'button[type="submit"]'); return submit; } }),
-    window: { clearTimeout() {} }, clearSecrets() {}, scheduleLogs() {},
+    window: { setTimeout, clearTimeout }, AbortController, clearSecrets() {}, scheduleLogs() {},
     document: {
       createElement: tag => new Node(tag),
       createElementNS: (namespaceURI, tag) => Object.assign(new Node(tag), { namespaceURI }),
@@ -184,6 +185,13 @@ function harness({ view = 'static-routes', result = { applied: true }, error = n
     },
     api: async (action, options = {}) => {
       if (!options.method) {
+        if (action === 'dhcp') {
+          calls.reads.push(action);
+          const previous = state.config[state.view];
+          const next = copy({ ...previous, ...calls.posts.at(-1).body });
+          for (const item of next.servers) item.dns ??= previous.servers.find(server => server.id === item.id).dns;
+          return next;
+        }
         assert.equal(action, 'dns');
         calls.reads.push(action);
         const { rules, overrides } = calls.posts.at(-1).body;
@@ -213,7 +221,7 @@ function harness({ view = 'static-routes', result = { applied: true }, error = n
       const row = new Node('tr'); const cell = new Node('td');
       cell.colSpan = span; cell.textContent = text; row.append(cell); body.append(row);
     },
-    renderDdnsEditor() {}, renderDdns() {}, syncDdnsControls() {},
+    renderDdnsEditor() {}, renderDdns() {}, syncDdnsControls() {}, syncNatPolicyControls() {},
     renderDdnsTable: () => { state.ddnsRows = []; }
   };
   const names = ['element', 'cell', 'displayDeviceName', 'deviceNameCell', 'blacklistDeviceName', 'updateBlacklistDisplayNames',
@@ -221,15 +229,16 @@ function harness({ view = 'static-routes', result = { applied: true }, error = n
     'nodeParent', 'dnsField', 'dnsAddressList', 'dnsAddressInputs', 'updateDnsAddressList', 'renderDnsAddressList', 'addDnsAddressInput',
     'svgNode', 'setRowIcon', 'inlineAction', 'hasInlineEditor', 'canOpenInlineEditor', 'openConfigRowEditor',
     'renderStaticRoutes', 'updateEmptyRoutes', 'updateEmptyLeases', 'collectRoutes', 'collectDhcpStatic',
-    'saveConfiguration', 'collectConfiguration', 'collectDhcpBlacklist', 'dnsSubscriptionButton',
+     'saveConfiguration', 'activeConfigKey', 'natConfigKey', 'collectConfiguration', 'collectDhcpBlacklist', 'dnsSubscriptionButton',
     'validIPv4RouteMask', 'validIPv6RouteMask', 'canonicalRouteTarget', 'ipv6Words',
     'dhcpConfigBase', 'validMask', 'dhcpClientHostIP', 'validDhcpLeaseDNS', 'validDhcpLeaseDNSSlots', 'validDNS', 'configWritePayload',
     'addFormRow', 'option', 'makeSelect', 'selectValue', 'configAction', 'writeBlocked', 'markDirty',
-    'requireApplied', 'immediateDraftClear', 'mergeDhcpRowChange', 'commitImmediateToggle', 'confirmDynamicDelete', 'confirmImmediateDelete',
+    'requireApplied', 'uncertainCommit', 'commitWarning', 'immediateDraftClear', 'mergeDhcpRowChange', 'commitImmediateToggle', 'confirmDynamicDelete', 'confirmImmediateDelete',
     'appendRoute', 'toggleStaticRouteStatus',
     'validDdnsFqdn', 'ddnsDomainHost', 'ddnsPayload', 'toggleDdnsStatus',
     'appendLease', 'appendDhcpServer', 'appendBlacklistRow', 'updateEmptyBlacklist', 'appendDnsRule', 'appendDnsOverride',
-    'dnsPayloadFromBaseline', 'commitDns', 'appendDdnsRow', 'appendNatRule', 'natPortRange', 'collectNatRules', 'collectNat', 'syncNatControls',
+    'timeGroupChoices', 'natPolicyChoices', 'addCreateGroupChoice',
+    'dnsPayloadFromBaseline', 'readAfterWrite', 'readDnsAfterWrite', 'commitDns', 'appendDdnsRow', 'appendNatRule', 'natPortRange', 'collectNatRules', 'collectNat', 'syncNatControls',
     'arpInterfaceLabel', 'appendArpRow', 'updateArpRow', 'removeArpRow', 'arpEditorControl',
     'populateArpInterfaces', 'editArpRow', 'clearArpEditor', 'bindArpControls', 'stageArpEntry', 'validArpName', 'arpHostIPValid',
     'dnsJoinActions', 'dnsSubscriptionControl', 'openDnsSubscriptionEditor', 'closeDnsSubscriptionEditor'];
@@ -354,8 +363,8 @@ const deleteRenderers = [
   {
     label: 'DHCP service', name: 'appendDhcpServer', view: 'dhcp', configKey: 'dhcp',
     rows: 'dhcpServerRows', baseline: dhcpFixture,
-    render: (h, base) => h.f.appendDhcpServer(base.servers[0]),
-    expected: base => ({ ...copy(base), servers: base.servers.filter(item => item.id !== 'lan') })
+    render: (h, base) => h.f.appendDhcpServer(base.servers[1]),
+    expected: base => ({ ...copy(base), servers: base.servers.filter(item => item.id !== 'lan2') })
   },
   {
     label: 'IPv4 blacklist', name: 'appendBlacklistRow', view: 'dhcp-blacklist',
@@ -419,7 +428,8 @@ const expectedDhcpWrite = body => {
   // The fixture includes a persisted IPv6 server DNS address. The CGI retains
   // that unchanged legacy value when the field is omitted from the POST.
   const legacyServer = payload.servers.find(server => server.id === 'lan2');
-  if (legacyServer) delete legacyServer.dns;
+  if (legacyServer?.disabled) delete payload.servers;
+  else if (legacyServer) delete legacyServer.dns;
   return payload;
 };
 
@@ -446,6 +456,24 @@ async function assertDraftGuard(h, saved, active) {
     assert.equal(h.state.dirty.has(view), dirty);
   }
 }
+
+test('NAT port mapping controls are disabled on the policy subview and enabled on the mapping subview', async () => {
+  const h = harness({ view: 'nat', natSubview: 'rules' });
+  const saved = h.f.appendNatRule(natFixture().rules[0]);
+  const edit = natButton(saved.tr, '编辑');
+  h.f.syncNatControls();
+  assert.equal(edit.disabled, true);
+  assert.equal(h.$('nat-add-rule').disabled, true);
+  await edit.click();
+  assert.equal(h.state.inlineEditors.nat, undefined);
+
+  h.state.natSubview = 'ports';
+  h.f.syncNatControls();
+  assert.equal(h.$('nat-add-rule').disabled, false);
+  assert.equal(edit.disabled, false);
+  await edit.click();
+  checkEditorIcons(saved.tr, '更新条目');
+});
 
 test('NAT editor stages a blank row at the top, validates it and saves only after joining the list', async () => {
   const h = harness({ view: 'nat' });
@@ -548,7 +576,7 @@ function checkIcon(button, action) {
   return path;
 }
 
-function checkEditorIcons(container, caption) {
+function checkEditorIcons(container, caption, adding = caption === '加入列表') {
   const buttons = container.querySelectorAll('button');
   assert.deepEqual(buttons.map(button => button.textContent), [caption, '取消']);
   for (const button of buttons) {
@@ -556,8 +584,9 @@ function checkEditorIcons(container, caption) {
     assert.equal(button.querySelector('svg').getAttribute('stroke'), 'currentColor');
     assert.equal(button.title, button.textContent);
   }
-  assert.equal(checkIcon(buttons[0], caption), 'M3.5 12l5.5 5.5L20.5 6');
-  assert.equal(checkIcon(buttons[1], '取消'), 'M4.5 4.5l15 15M19.5 4.5l-15 15');
+  const minus = 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12h8';
+  assert.equal(checkIcon(buttons[0], caption), adding ? minus + 'M12 8v8' : 'M3.5 12l5.5 5.5L20.5 6');
+  assert.equal(checkIcon(buttons[1], '取消'), minus);
 }
 
 test('native status controls announce the next action and expose the current pressed state', () => {
@@ -591,9 +620,9 @@ test('row icons share geometry, preserve accessible labels and expose focus and 
   for (const property of ['width', 'height']) assert.match(shared, new RegExp(`(?:^|;)\\s*${property}:\\s*34px`));
   assert.match(shared, /background:\s*transparent/);
   assert.match(shared, /color:\s*#717981/);
-  for (const rule of rules.filter(rule => rule.selectors.some(selector => /data-row-icon="(?:加入列表|更新条目|保存订阅|取消)"/.test(selector)))) {
-    assert.doesNotMatch(rule.body, /(?:^|;)\s*color\s*:/, 'Editor icons inherit the shared gray button color.');
-  }
+  assert.match(style('.data-table button.table-action-button[data-row-icon] svg'), /width:20px;height:20px/);
+  assert.match(css, /\[data-row-icon="加入列表"\][^{]+\{color:#2479c4\}/);
+  assert.match(style('.data-table button.table-action-button[data-row-icon="取消"]'), /color:#657483/);
   assert.match(style('.row-icon-label'), /clip-path:\s*inset\(50%\)/);
   assert.doesNotMatch(style('.row-icon-label'), /display:\s*none|visibility:\s*hidden/);
   assert.match(style('.data-table button[data-row-icon="删除"]'), /color:\s*#e55733/);
@@ -636,7 +665,7 @@ test('DNS rule, override and subscription editors expose labeled check and cance
     editor.append(actions);
     h.f.openDnsSubscriptionEditor(list);
     assert.equal(editor.hidden, false);
-    checkEditorIcons(editor, '保存订阅');
+    checkEditorIcons(editor, '保存订阅', true);
     h.f.closeDnsSubscriptionEditor(list);
     assert.equal(editor.hidden, true);
     h.f.openDnsSubscriptionEditor(list, row);
@@ -655,7 +684,7 @@ test('DHCP service deletion preserves unsaved changes and cancellation of a new 
   const h = harness({ view: 'dhcp' });
   const baseline = dhcpFixture();
   h.state.config.dhcp = copy(baseline);
-  const saved = h.f.appendDhcpServer(baseline.servers[0]);
+  const saved = h.f.appendDhcpServer(baseline.servers[1]);
   assert.equal(saved.panel.querySelector('.dhcp-cancel-add'), null);
   assert.equal(saved.panel.querySelector('.table-delete-toggle').textContent, '删除服务');
   const draft = h.f.appendDhcpServer();
@@ -866,6 +895,7 @@ for (const kind of ['route', 'lease', 'ipv4', 'ipv6']) {
       const saved = kind === 'route' ? baseline.routes[0] :
         kind === 'lease' ? baseline.leases[0] : baseline.blacklist[kind][0];
       if (kind === 'route') saved.enabled = enabled; else saved.disabled = !enabled;
+      if (kind === 'ipv4' || kind === 'ipv6') saved.time_group = '夜间';
       h.state.config[view] = copy(baseline);
       const expected = kind === 'route' ? { routes: copy(baseline.routes) } : copy(baseline);
       if (kind === 'route') expected.routes[0].enabled = !enabled;
@@ -922,7 +952,7 @@ test('DDNS status icon immediately POSTs the full services payload from the save
 });
 
 test('DDNS table has explicit record type and update result columns and distinct action icons', () => {
-  assert.deepEqual(headers('ddns-body'), ['选择', '序号', '名称', '服务商', '域名', '记录类型',
+  assert.deepEqual(headers('ddns-body'), ['序号', '名称', '服务商', '域名', '记录类型',
     '地址来源接口', 'MAC 地址', '更新结果', '操作']);
   const h = harness({ view: 'ddns' });
   h.state.ddnsProviders = ddnsConfig().providers;
@@ -1019,6 +1049,52 @@ test('immediate toggles fail closed on unknown, legacy-pending and failed writes
     assert.equal(h.state.ready.has('static-routes'), !['TIMEOUT', 'NETWORK_ERROR', 'INVALID_RESPONSE'].includes(code), code);
     assert.equal(h.state.pending, null, code);
   }
+});
+
+test('DHCP generated IDs cannot lock out edits to either collection near the request limit', async () => {
+  for (const view of ['dhcp-static', 'dhcp-blacklist']) {
+    const h = harness({ view });
+    const saved = dhcpFixture();
+    const mac = i => '02:00:00:00:01:' + i.toString(16).padStart(2, '0');
+    saved.leases = Array.from({ length: 64 }, (_, i) => ({ ...saved.leases[0], id: 'r3g_lease_' + String(i).padStart(16, '0'),
+      name: 'desk-' + i, mac: mac(i), ip: `192.168.8.${i + 10}`, netmask: '' }));
+    for (const family of ['ipv4', 'ipv6']) saved.blacklist[family] = Array.from({ length: 64 }, (_, i) =>
+      ({ mac: mac(i), disabled: false, time_group: 'Evening' }));
+    h.state.config[view] = saved;
+    const change = copy(saved);
+    const [edited, retained] = view === 'dhcp-static' ? ['leases', 'blacklist'] : ['blacklist', 'leases'];
+    (edited === 'leases' ? change.leases : change.blacklist.ipv4).pop();
+    assert(Buffer.byteLength(JSON.stringify(change)) > 16384);
+    assert.equal(await h.f.commitImmediateToggle(view, change, 'saved'), true);
+    assert.equal(h.calls.posts.length, 1);
+    const body = h.calls.posts[0].body;
+    assert(Buffer.byteLength(JSON.stringify(body)) <= 16384);
+    assert.deepEqual(body[edited], change[edited]);
+    assert.equal(Object.hasOwn(body, retained), false);
+    assert.equal(Object.hasOwn(change, retained), true);
+  }
+});
+
+test('long static reservations omit unchanged server data only when still over budget', async () => {
+  const view = 'dhcp-static', h = harness({ view }), data = dhcpFixture();
+  data.servers[1].disabled = false;
+  for (const [i, server] of data.servers.entries()) {
+    server.name = 'pool'.padEnd(31, 'a') + i;
+    server.dns = ['192.168.100.251', '192.168.100.252', '192.168.100.253', '192.168.100.254'];
+    server.ipaddr = server.gateway = `192.168.${100 + i}.1`;
+  }
+  data.leases = Array.from({ length: 64 }, (_, i) => ({ id: 'r3g_lease_' + String(i).padStart(22, '0'),
+    mac: '02:00:00:00:02:' + i.toString(16).padStart(2, '0'), ip: `192.168.100.${i + 100}`,
+    name: 'l'.repeat(63), dns: ['192.168.100.251', '192.168.100.252'], netmask: '255.255.255.0', disabled: false }));
+  const size = () => Buffer.byteLength(JSON.stringify({ ...data, blacklist: undefined }));
+  while (size() > 16448 && data.leases[0].name) for (const lease of data.leases) lease.name = lease.name.slice(1);
+  assert(size() > 16384);
+  h.state.config[view] = data;
+  const changed = copy(data);
+  changed.leases[0].disabled = true;
+  assert.equal(await h.f.commitImmediateToggle(view, changed, 'saved'), true);
+  assert.equal(Object.hasOwn(h.calls.posts[0].body, 'servers'), false);
+  assert.deepEqual(h.calls.posts[0].body.leases, changed.leases);
 });
 
 test('blocked, unread, wrong-view and oversized toggles do not send requests', async () => {
@@ -1157,39 +1233,45 @@ for (const view of ['static-routes', 'dhcp-static']) {
   });
 }
 
-test('blacklist rows show the derived name first and edit the MAC only through the row editor', async () => {
+test('DHCP blacklist rows show the derived name first and edit MAC and time group through the row editor', async () => {
   for (const family of ['ipv4', 'ipv6']) {
-    assert.deepEqual(headers(`blacklist-${family}-body`), ['设备名称', 'MAC 地址', '操作']);
+    assert.deepEqual(headers(`blacklist-${family}-body`), ['设备名称', 'MAC 地址', '时间分组', '操作']);
     const h = harness({ view: 'dhcp-blacklist' });
     const baseline = dhcpFixture();
     h.state.config['dhcp-blacklist'] = copy(baseline);
     const saved = baseline.blacklist[family][0];
     h.state.dhcpClientNames.set(saved.mac, 'actual-client');
     const row = h.f.appendBlacklistRow(family, saved);
-    assert.equal(row.row.children.length, 3, 'A standalone 状态 column must not be generated.');
+    assert.equal(row.row.children.length, 4, 'A standalone 状态 column must not be generated.');
     assert.equal(row.row.children[0].children[0], row.name);
     assert.equal(row.row.children[1].textContent, saved.mac);
-    assert.equal(row.row.querySelector('input'), null);
+    assert.equal(row.row.children[2].textContent, '全天');
+    assert.equal(row.row.querySelector('input,select'), null);
     assert.equal(row.name.textContent, 'actual-client');
-    const actions = row.row.children[2];
+    const actions = row.row.children[3];
     const edit = actions.querySelector('.table-edit-toggle');
     assert.equal(actions.querySelector('.table-status-toggle'), row.enabled);
     assert(actions.querySelector('.table-delete-toggle'));
     await edit.click();
     assert.equal(row.row.children[1].querySelector('input'), row.mac);
+    assert.equal(row.row.children[2].querySelector('select'), row.timeGroup);
+    assert.deepEqual(row.timeGroup.options.map(item => item.textContent), ['全天', '夜间', '新建分组']);
+    row.timeGroup.value = '夜间';
     assert.equal(row.mac.focused, true);
     row.mac.value = '02:00:00:00:00:99';
     await row.mac.emit('input');
     assert.equal(row.name.textContent, '—');
     await row.row.querySelector('[data-row-icon="取消"]').click();
-    assert.equal(row.row.querySelector('input'), null);
+    assert.equal(row.row.querySelector('input,select'), null);
     assert.equal(row.row.children[1].textContent, saved.mac);
+    assert.equal(row.row.children[2].textContent, '全天');
+    assert.equal(row.timeGroup.value, '');
     assert.equal(row.name.textContent, 'actual-client');
     assert.deepEqual(h.calls.posts, []);
     assert.equal(h.state.dirty.has('dhcp-blacklist'), false);
   }
   assert.match(productionFunction('renderDhcpBlacklist'),
-    /replaceTableHeader\(table,\s*\['设备名称',\s*'MAC 地址',\s*'操作'\]\)/);
+    /replaceTableHeader\(table,\s*\['设备名称',\s*'MAC 地址',\s*'时间分组',\s*'操作'\]\)/);
 });
 
 test('device-name cells truncate at grapheme boundaries and clear full-name metadata on update', () => {

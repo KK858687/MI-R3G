@@ -13,7 +13,8 @@ const startup = /\r?\n  createCharts\(\);\r?\n  bindEvents\(\);\r?\n  void boots
 assert(startup.test(appSource), 'Find and strip the explicit production startup tail.');
 const exposedSource = appSource.replace(startup, `
   globalThis.demoContract = {
-    CONFIG_VIEWS, configAction, validConfig, validNtpConfig, demoData, demoRequest, api, state
+    CONFIG_VIEWS, configAction, configWritePayload, validConfig, validNtpConfig, validUpnpStatus,
+    demoData, demoRequest, api, state
   };`);
 const copy = value => JSON.parse(JSON.stringify(value));
 
@@ -48,6 +49,9 @@ function postPayload(view, data) {
     }
     case 'ddns': return { services: [] };
     case 'nat': return { rules: [], dmz: copy(data.dmz) };
+    case 'nat.policies': case 'connection-limits': case 'mac-access': return { rules: copy(data.rules) };
+    case 'ip-groups': case 'ipv6-groups': case 'mac-groups': case 'time-groups': return { groups: copy(data.groups) };
+    case 'upnp-settings': return copy(data.settings);
     case 'static-routes': return { routes: copy(data.routes) };
     case 'ntp': {
       const { enabled, use_dhcp, enable_server, interface: iface, servers, dhcp_interface } = data;
@@ -66,7 +70,7 @@ test('?demo=1 routes all API actions locally, including unknown actions, without
   const actions = new Set([
     ...app.CONFIG_VIEWS.map(view => apiAction(app, view)),
     'session', 'login', 'setup', 'logout', 'password', 'reboot', 'status', 'logs',
-    'ntp.sync', 'wol', 'mac.clone', 'apply.confirm', 'definitely-not-an-action'
+    'ntp.sync', 'wol', 'mac.clone', 'upnp.status', 'upnp.delete', 'upnp.cleanup', 'apply.confirm', 'definitely-not-an-action'
   ]);
   for (const action of actions) {
     app.state.session = { authenticated: true, csrf: 'demo-test-token', timeout: 900 };
@@ -85,8 +89,9 @@ test('?demo=1 routes all API actions locally, including unknown actions, without
 test('every CONFIG_VIEWS page has a local GET fixture and shape-correct in-memory POST', async () => {
   const { app, fetchCalls } = demoHarness();
   const expectedActions = new Set([
-    'network', 'wifi', 'dhcp', 'vlan', 'ipv6', 'routes', 'dns', 'nat',
-    'ddns', 'firewall', 'system', 'arp'
+    'network', 'wifi', 'dhcp', 'vlan', 'ipv6', 'routes', 'dns', 'nat', 'nat.policies',
+    'ddns', 'firewall', 'system', 'arp', 'ip.groups', 'ipv6.groups', 'mac.groups', 'time.groups', 'upnp',
+    'connection.limits', 'mac.access'
   ]);
   assert.deepEqual([...new Set(app.CONFIG_VIEWS.map(view => apiAction(app, view)))].sort(),
     [...expectedActions].sort(), 'All editable views must map to the expected real config actions.');
@@ -110,7 +115,12 @@ test('every CONFIG_VIEWS page has a local GET fixture and shape-correct in-memor
     } else if (view === 'nat') {
       assert.deepEqual(Object.keys(payload).sort(), ['dmz', 'rules']);
       assert.equal(app.validConfig('nat', { ...payload, upnp: get.upnp }), true,
-        'NAT writable rules/DMZ must validate with the separately read unsupported UPnP capability.');
+        'Port mappings and DMZ must validate with the legacy UPnP metadata.');
+    } else if (['connection-limits', 'mac-access'].includes(view)) {
+      assert.deepEqual(Object.keys(get).sort(), ['available', 'reason', 'rules']);
+      assert.deepEqual(Object.keys(payload), ['rules']);
+      assert.equal(get.available, true);
+      assert(Array.isArray(payload.rules));
     } else if (view === 'ntp') {
       assert.equal(app.validNtpConfig(get), true, 'NTP demo GET must carry its real capability schema.');
       assert.deepEqual(Object.keys(payload).sort(),
@@ -134,7 +144,7 @@ test('every CONFIG_VIEWS page has a local GET fixture and shape-correct in-memor
   }
 });
 
-test('NAT UPnP and unsupported DDNS providers stay explicitly unavailable', async () => {
+test('legacy NAT capability stays separate from the UPnP demo and unavailable DDNS providers', async () => {
   const { app, fetchCalls } = demoHarness();
   const nat = await app.api('nat');
   assert.equal(app.validConfig('nat', nat), true);
@@ -145,6 +155,8 @@ test('NAT UPnP and unsupported DDNS providers stay explicitly unavailable', asyn
   assert.equal(nat.upnp.installed, false);
   assert.equal(nat.upnp.status, 'unsupported');
   assert.match(nat.upnp.reason, /\S/, 'UPnP unavailability needs an honest explanation.');
+  assert.equal((await app.api('upnp')).available, true);
+  assert.equal((await app.api('upnp.status')).mappings.length, 6);
 
   const ddns = await app.api('ddns');
   assert.equal(app.validConfig('ddns', ddns), true);
@@ -162,6 +174,179 @@ test('NAT UPnP and unsupported DDNS providers stay explicitly unavailable', asyn
   assert.equal(fetchCalls(), 0);
 });
 
+test('demo time groups validate weekdays and protect each saved schedule, including disabled rules', async () => {
+  const { app, fetchCalls } = demoHarness();
+  const post = (action, body) => app.api(action, { method: 'POST', body });
+  const group = { name: '夜间', days: ['1', '3', '0'], start: '21:00', end: '06:00' };
+  const groups = { groups: [group, { ...group, name: '全天', start: '00:00', end: '24:00' }] };
+  const nine = Array.from({ length: 9 }, (_, i) => ({ ...group, name: `计划${i}` }));
+  await post('time.groups', { groups: nine.slice(0, 8) });
+  await assert.rejects(post('time.groups', { groups: nine }), { code: 'DEMO_INVALID_GROUPS' });
+  await post('time.groups', groups);
+  for (const changes of [{ days: [] }, { days: [1] }, { days: ['7'] }, { days: ['0', '0'] },
+    { start: '24:00' }, { end: '24:01' }, { end: group.start }, { name: '时'.repeat(17) }, { extra: true }]) {
+    await assert.rejects(post('time.groups', { groups: [{ ...group, ...changes }] }), { code: 'DEMO_INVALID_GROUPS' });
+  }
+  await assert.rejects(post('time.groups', { groups: [group, group] }), { code: 'DEMO_INVALID_GROUPS' });
+  assert.deepEqual(copy(await app.api('time.groups')), groups);
+  const common = { name: '示例', enabled: false, schedule: { mode: 'group', name: group.name } };
+  const mac = '02:11:22:33:44:55';
+  const nat = copy((await app.api('nat.policies')).rules[0]);
+  const dhcp = copy(await app.api('dhcp'));
+  const upnp = copy((await app.api('upnp')).settings);
+  const empty = { groups: [] };
+  const errors = { 'nat.policies': 'DEMO_INVALID_NAT_POLICIES', upnp: 'DEMO_INVALID_UPNP', dhcp: 'DEMO_INVALID_DHCP',
+    'connection.limits': 'DEMO_INVALID_RULES', 'mac.access': 'DEMO_INVALID_RULES' };
+  for (const [action, body, cleared] of [
+    ['nat.policies', { rules: [{ ...nat, enabled: false, time_group: group.name }] }, { rules: [] }],
+    ['upnp', { ...upnp, policies: [{ name: '夜间映射', addresses: ['192.168.8.10'], group: '', line: 'wan', remark: '', time_group: group.name }] }, upnp],
+    ...['ipv4', 'ipv6'].map(family => ['dhcp', { ...dhcp, blacklist: { ...dhcp.blacklist,
+      [family]: [{ mac, disabled: true, time_group: group.name }] } }, dhcp]),
+    ['connection.limits', { rules: [{ ...common, source_type: 'mac', addresses: [mac], group: '', tcp_limit: 1, udp_limit: 0 }] }, { rules: [] }],
+    ['mac.access', { rules: [{ ...common, mac }] }, { rules: [] }]
+  ]) {
+    assert.equal((await post(action, body)).applied, true);
+    await assert.rejects(post('time.groups', empty), { code: 'time_group_in_use' }, action);
+    assert.deepEqual(copy(await app.api('time.groups')), groups);
+    await post(action, cleared);
+    await post('time.groups', empty);
+    await assert.rejects(post(action, body), { code: errors[action] }, `Reject a dangling ${action} schedule.`);
+    await post('time.groups', groups);
+  }
+  assert.equal(fetchCalls(), 0);
+});
+
+test('DHCP writes strip read-only choices and distinguish inherited schedules from explicit clearing', async () => {
+  const { app, fetchCalls } = demoHarness();
+  const group = { name: '周末', days: ['6', '0'], start: '00:00', end: '24:00' };
+  await app.api('time.groups', { method: 'POST', body: { groups: [group] } });
+  const dhcp = copy(await app.api('dhcp'));
+  const entry = { mac: '02:11:22:33:44:AA', disabled: false };
+  const save = rule => app.api('dhcp', { method: 'POST', body: { ...dhcp, blacklist: { ipv4: [rule], ipv6: [rule] } } });
+  await save({ ...entry, time_group: group.name });
+  await save({ ...entry, mac: entry.mac.toLowerCase(), disabled: true });
+  const saved = copy(await app.api('dhcp'));
+  for (const family of ['ipv4', 'ipv6']) assert.equal(saved.blacklist[family][0].time_group, group.name);
+  const response = { ...saved, time_group_names: [group.name] };
+  for (const view of ['dhcp', 'dhcp-static', 'dhcp-blacklist', 'dhcp-clients']) {
+    assert.deepEqual(copy(app.configWritePayload(view, response)), saved, view);
+    assert.deepEqual(response.time_group_names, [group.name]);
+  }
+  await save({ ...entry, time_group: '' });
+  assert.deepEqual(copy((await app.api('dhcp')).blacklist), { ipv4: [entry], ipv6: [entry] });
+  await app.api('time.groups', { method: 'POST', body: { groups: [] } });
+  assert.equal(fetchCalls(), 0);
+});
+
+test('demo security rules enforce schedule shapes, per-page caps, capability and source group references', async () => {
+  const { app, fetchCalls } = demoHarness();
+  const post = (action, body) => app.api(action, { method: 'POST', body });
+  const weekly = { mode: 'weekly', days: ['0'], start: '22:00', end: '24:00' };
+  const period = { mode: 'period', start: '2028-02-29T08:00', end: '2028-03-01T12:00' };
+  const allDay = { mode: 'group', name: '' };
+  const mac = '02:11:22:33:44:AA';
+  const limit = { source_type: 'ipv4', addresses: ['192.168.8.10'], group: '', tcp_limit: 4096, udp_limit: 0 };
+  for (const [action, cap, fields, invalid] of [
+    ['connection.limits', 8, limit, [{ tcp_limit: -1 }, { udp_limit: 4097 }, { tcp_limit: 1.5 }, { udp_limit: '0' },
+      { protocol: 'tcp', limit: 1 }, { addresses: [] }, { source_type: 'mac' }]],
+    ['mac.access', 32, { mac, terminal: '示例' }, [{ mac: 'FF:FF:FF:FF:FF:FF' }, { terminal: '字'.repeat(22) }, { limit: 1 }]]
+  ]) {
+    const rules = Array.from({ length: cap }, (_, i) => ({ ...fields, name: `规则${i}`, enabled: i % 2 === 0, outlet: 'all',
+      schedule: [weekly, period, allDay][i % 3] }));
+    await post(action, { rules });
+    const saved = copy(await app.api(action));
+    assert.deepEqual(saved.rules, rules);
+    const reject = body => assert.rejects(post(action, body), { code: 'DEMO_INVALID_RULES' });
+    await reject(saved);
+    await reject({ rules: [...rules, { ...rules[0], name: '超限', enabled: false }] });
+    await reject({ rules: [rules[0], rules[0]] });
+    for (const change of [...invalid, { schedule: { ...weekly, days: ['1', '1'] } },
+      { schedule: { ...period, start: '2027-02-29T08:00' } }, { schedule: { ...period, end: period.start } },
+      { schedule: { ...allDay, days: ['0'] } }]) await reject({ rules: [{ ...rules[0], ...change }] });
+    assert.deepEqual(copy(await app.api(action)), saved);
+    app.demoData()[action].available = false;
+    await reject({ rules: [] });
+    assert.deepEqual(copy((await app.api(action)).rules), rules);
+    app.demoData()[action].available = true;
+  }
+  for (const [action, source_type, address] of [['ip.groups', 'ipv4', '192.168.8.20'], ['ipv6.groups', 'ipv6', '2001:db8::20'], ['mac.groups', 'mac', mac]]) {
+    const group = { name: '终端', addresses: [address] };
+    const rule = { ...limit, name: '分组限制', enabled: false, schedule: allDay, source_type, addresses: [],
+      group: group.name, tcp_limit: 0, udp_limit: 4096 };
+    await assert.rejects(post('connection.limits', { rules: [rule] }), { code: 'DEMO_INVALID_RULES' });
+    await post(action, { groups: [group] });
+    await post('connection.limits', { rules: [rule] });
+    for (const groups of [[], [{ ...group, addresses: [] }]])
+      await assert.rejects(post(action, { groups }), { code: 'DEMO_GROUP_IN_USE' });
+    await post('connection.limits', { rules: [] });
+    await post(action, { groups: [] });
+  }
+  assert.equal(fetchCalls(), 0);
+});
+
+test('demo UPnP protects mapping identities and accepts only current, bounded settings writes', async () => {
+  const { app, fetchCalls } = demoHarness();
+  const post = (action, body) => app.api(action, { method: 'POST', body });
+  const status = async () => copy(await app.api('upnp.status'));
+  const initial = await status();
+  assert.equal(app.validUpnpStatus(initial), true);
+  assert.equal(app.validUpnpStatus({ available: false, reason: '未安装', running: null,
+    mappings: [], can_delete: false, can_cleanup: false }), true);
+  assert.equal(app.validUpnpStatus({ ...initial, running: false }), false);
+  assert.equal(app.validUpnpStatus({ ...initial, mappings: [...initial.mappings, initial.mappings[0]] }), false);
+  await assert.rejects(post('upnp.cleanup', { all: true }), { code: 'DEMO_INVALID_UPNP_ACTION' });
+  const retained = initial.mappings.filter(item => item.offline !== true);
+  assert(retained.some(item => item.offline === null) && retained.length < initial.mappings.length);
+  assert.equal((await post('upnp.cleanup', {})).removed, initial.mappings.length - retained.length);
+  assert.deepEqual((await status()).mappings, retained);
+  const { protocol, external_port, internal_address, internal_port, remote_address } = retained[0];
+  const key = { protocol, external_port, internal_address, internal_port, remote_address };
+  for (const change of [{ internal_port: internal_port + 1 }, { remote_address: '203.0.113.11' }, { offline: true }])
+    await assert.rejects(post('upnp.delete', { ...key, ...change }), { code: 'DEMO_INVALID_UPNP_ACTION' });
+  assert.deepEqual((await status()).mappings, retained);
+  assert.equal((await post('upnp.delete', key)).removed, 1);
+  assert.deepEqual((await status()).mappings, retained.slice(1));
+  const before = copy(await app.api('upnp'));
+  assert.equal(app.validConfig('upnp-settings', { available: false, reason: '未安装', interfaces: [], settings: null }), true);
+  assert.equal(app.validConfig('upnp-settings', { ...before, available: false }), false);
+  const policy = { name: '终端', addresses: ['192.168.8.20-192.168.8.29'], group: '', line: 'wan', remark: '' };
+  const settings = { ...before.settings, scheduled_restart: true, restart_day: '130', restart_time: '01:30',
+    line_detection: true, excluded_ports: ['3074', '8000-8010'], policies: [policy] };
+  assert.equal(settings.allowed_start, '0.0.0.0');
+  assert.equal(settings.allowed_end, '255.255.255.255');
+  const legacy = [{ ...policy, addresses: ['192.168.8.20', '192.168.8.21'] }];
+  assert.equal(app.validConfig('upnp-settings', { ...before, settings: { ...settings, policies: legacy } }), true,
+    'A stored multi-address policy must be readable for repair.');
+  for (const change of [{ line_interval: 5 }, { restart_day: '' }, { restart_day: '7' }, { restart_day: '33' },
+    { restart_time: '24:00' }, { default_line: 'wan6' }, { excluded_ports: ['0'] }, { policies: legacy },
+    { excluded_ports: ['3074', '3074'] }, { excluded_ports: Array.from({ length: 17 }, (_, i) => String(i + 1)) },
+    { allowed_start: '192.168.8.1', allowed_end: '192.168.8.50' }, { policies: [{ ...policy, remark: '字'.repeat(65) }] },
+    { policies: [{ ...policy, group: 'missing' }] }, { policies: [{ ...policy, addresses: ['192.168.9.1'] }] }]) {
+    await assert.rejects(post('upnp', { ...settings, ...change }), { code: 'DEMO_INVALID_UPNP' });
+  }
+  assert.deepEqual(copy(await app.api('upnp')), before);
+  assert.deepEqual((await status()).mappings, retained.slice(1));
+  await post('upnp', settings);
+  assert.deepEqual(copy((await app.api('upnp')).settings), settings);
+  assert.deepEqual((await status()).mappings, []);
+  const group = { name: '客厅', addresses: ['192.168.8.21'] };
+  const changed = { ...group, addresses: ['192.168.8.22'] };
+  await post('ip.groups', { groups: [group] });
+  const grouped = { ...settings, restart_day: '0', allowed_start: '192.168.8.20', allowed_end: '192.168.8.29',
+    policies: [{ ...policy, addresses: [], group: group.name }] };
+  await post('upnp', grouped);
+  await assert.rejects(post('ip.groups', { groups: [changed] }), { code: 'DEMO_GROUP_IN_USE' });
+  assert.deepEqual(copy(await app.api('ip.groups')), { groups: [group] });
+  await post('upnp', { ...grouped, enabled: false });
+  const stopped = await status();
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.can_delete, false);
+  assert.equal(stopped.can_cleanup, false);
+  await post('ip.groups', { groups: [changed] });
+  await assert.rejects(post('ip.groups', { groups: [] }), { code: 'DEMO_GROUP_IN_USE' });
+  assert.equal(fetchCalls(), 0);
+});
+
 test('page-read actions resolve locally and do not fall through to the generic demo unknown-action error', async () => {
   const { app, fetchCalls } = demoHarness();
   const viewNames = [...html.matchAll(/\bdata-view="([^"]+)"/g)].map(match => match[1]);
@@ -170,6 +355,7 @@ test('page-read actions resolve locally and do not fall through to the generic d
     ['overview', ['status']],
     ['traffic', ['status']],
     ['network', ['network']],
+    ['multiwan', ['multiwan']],
     ['arp', ['arp', 'vlan']],
     ['wol', ['wol']],
     ['dns', ['dns']],
@@ -177,14 +363,20 @@ test('page-read actions resolve locally and do not fall through to the generic d
     ['vlan', ['vlan']],
     ['ipv6', ['ipv6']],
     ['routes', ['routes']],
-    ['static-routes', ['routes']],
+    ['static-routes', ['routes', 'vlan']],
     ['wifi', ['wifi']],
-    ['dhcp', ['dhcp']],
+    ['dhcp', ['dhcp', 'vlan']],
     ['dhcp-static', ['dhcp']],
-    ['dhcp-blacklist', ['dhcp']],
-    ['dhcp-clients', ['dhcp', 'status']],
+    ['dhcp-blacklist', ['dhcp', 'status']],
+    ['dhcp-clients', ['dhcp', 'status', 'arp', 'vlan']],
     ['firewall', ['firewall']],
-    ['nat', ['nat']],
+    ['connection-limits', ['connection.limits', 'time.groups', 'ip.groups', 'mac.groups']],
+    ['mac-access', ['mac.access', 'time.groups']],
+    ...['frp', 'pptp', 'l2tp', 'ikev2', 'wireguard', 'ipsec'].map(name => ['vpn-' + name, ['vpn.' + name]]),
+    ['nat', ['nat', 'nat.policies', 'ip.groups', 'upnp', 'upnp.status']],
+    ['ip-groups', ['ip.groups', 'ipv6.groups']],
+    ['mac-groups', ['mac.groups']],
+    ['time-groups', ['time.groups']],
     ['system', ['system', 'ntp']],
     ['logs', ['logs']]
   ]);

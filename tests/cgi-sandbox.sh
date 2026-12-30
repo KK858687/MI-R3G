@@ -87,7 +87,7 @@ trap 'printf "cgi-sandbox: retained diagnostics at %s (exit %s)\n" "$SANDBOX" "$
 # run as the original unprivileged builder, never as host root. No --version or
 # other backend entry point is executed during preparation.
 SH_REAL="$(readlink -f -- /bin/sh)"
-# Fixed offline commands used by the two DNS renderers and lock assertions.
+# Fixed offline commands used by DNS, service stubs and fixture assertions.
 # Do not add network clients, nft, or init programs to this list.
 DNS_TOOLS=(awk cat cmp flock head mkdir mktemp mv rm sed sha256sum sort wc)
 ELF_INPUTS=("$NATIVE" "$SH_REAL" "$PREFIX/bin/uci")
@@ -221,8 +221,9 @@ for absolute, source in copies.items():
     finally:
         os.close(read_fd)
 for relative in ('etc/config', 'etc/init.d', 'etc/r3g-ui/rollback', 'var/lock', 'var/run',
-                 'sbin', 'usr/bin', 'root', 'dev', 'proc/net', 'proc/sys/net/netfilter',
-                 'sys/class/net/eth0.2/statistics', 'sys/class/net/br-lan/statistics'):
+                 'var/run/mwan3', 'sbin', 'usr/bin', 'usr/sbin', 'lib/mwan3', 'root', 'dev', 'proc/net',
+                 'proc/sys/net/netfilter', 'sys/class/net/eth0.2/statistics',
+                 'sys/class/net/eth0.3/statistics', 'sys/class/net/br-lan/statistics'):
     directory(relative)
 for relative in ('tmp', 'etc/r3g-ui', 'etc/r3g-ui/rollback', 'root'):
     directory(relative).chmod(0o700)
@@ -264,6 +265,10 @@ config interface 'r3g_legacy'
  option proto 'static'
  option ipaddr '192.168.10.1'
  option netmask '255.255.255.0'
+config switch
+ option name 'switch0'
+ option reset '1'
+ option enable_vlan '1'
 config switch_vlan 'fixture_lan_vlan'
  option device 'switch0'
  option vlan '1'
@@ -334,7 +339,6 @@ config defaults
 config zone 'lan'
  option name 'lan'
  list network 'lan'
- list network 'r3g_lan2'
  option input 'ACCEPT'
  option output 'ACCEPT'
  option forward 'ACCEPT'
@@ -384,8 +388,20 @@ config system
  option zonename 'UTC'
  option description 'Isolated CGI test fixture'
 EOF
+cat > "$SANDBOX/etc/config/mwan3" <<'EOF'
+config globals 'globals'
+ option enabled '0'
+ option mmx_mask '0x3F00'
+EOF
+cat > "$SANDBOX/etc/config/ddns" <<'EOF'
+config ddns 'global'
+EOF
+cat > "$SANDBOX/etc/config/upnpd" <<'EOF'
+config upnpd 'config'
+ option enabled '0'
+EOF
 
-# Fixed shell stubs: no host commands, eval, network access, or external tools.
+# Fixed shell stubs: no host commands, eval or network access.
 for service in network uhttpd dnsmasq firewall system odhcpd; do
     cat > "$SANDBOX/etc/init.d/$service" <<'EOF'
 #!/bin/sh
@@ -397,6 +413,62 @@ esac
 EOF
     chmod 0755 "$SANDBOX/etc/init.d/$service"
 done
+
+cat > "$SANDBOX/etc/init.d/mwan3" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log || exit 64
+[ "$#" = 1 ] && [ "$1" = restart ] || exit 64
+enabled=$(/usr/sbin/uci -q get mwan3.globals.enabled) || exit 64
+case "$enabled" in
+ 0) /usr/bin/rm -f /var/run/mwan3/active ;;
+ 1) : > /var/run/mwan3/active ;;
+ *) exit 64 ;;
+esac
+EOF
+chmod 0755 "$SANDBOX/etc/init.d/mwan3"
+
+# Multi-WAN uses fixed capability paths. The trackers and ping are inert, and
+# the switch substitute only reads the committed fixture using staged libuci.
+for path in bin/ping usr/sbin/mwan3track usr/sbin/mwan3rtmon \
+    lib/mwan3/mwan3-manage-rules.uc lib/mwan3/mwan3-create-iface-route.uc; do
+    cat > "$SANDBOX/$path" <<'EOF'
+#!/bin/sh
+exit 64
+EOF
+    chmod 0755 "$SANDBOX/$path"
+done
+for path in lib/mwan3/mwan3-skeleton.nft lib/mwan3/libwrap_mwan3_sockopt.so.1.0; do
+    printf '# Presence fixture only.\n' > "$SANDBOX/$path"
+done
+printf 'ok\n' > "$SANDBOX/.multiwan-outcome"
+cat > "$SANDBOX/sbin/swconfig" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log || exit 64
+read -r outcome < /.multiwan-outcome || exit 64
+case "$*" in
+ 'dev switch0 vlan 1 get ports') exec /usr/sbin/uci -q get network.fixture_lan_vlan.ports ;;
+ 'dev switch0 vlan 2 get ports') exec /usr/sbin/uci -q get network.fixture_wan_vlan.ports ;;
+ 'dev switch0 vlan 3 get ports')
+    ports=$(/usr/sbin/uci -q get network.r3g_wan2_vlan.ports) || ports=''
+    printf '%s\n' "$ports" ;;
+ 'dev switch0 port 1 get pvid') printf '2\n' ;;
+ 'dev switch0 port 2 get link'|'dev switch0 port 3 get link')
+    if [ "$outcome" = cable-connected ]; then
+        printf 'port:%s link:up speed:1000baseT full-duplex\n' "$4"
+    else
+        printf 'port:%s link:down\n' "$4"
+    fi ;;
+ 'dev switch0 port 2 get pvid'|'dev switch0 port 3 get pvid')
+    port=$(/usr/sbin/uci -q get network.r3g_wan2_vlan.r3g_port) || port=''
+    case "$4:$port" in
+     2:lan2|3:lan1)
+        if [ "$outcome" = wrong-wan2-pvid ]; then printf '1\n'; else printf '3\n'; fi ;;
+     *) printf '1\n' ;;
+    esac ;;
+ *) exit 64 ;;
+esac
+EOF
+chmod 0755 "$SANDBOX/sbin/swconfig"
 
 # Keep SmartDNS unavailable at its active paths until the driver reaches the
 # dedicated capability case. The pinned init signatures are stubbed; the real
@@ -417,6 +489,8 @@ cat > "$SANDBOX/.smartdns-fixture/init" <<'EOF'
 # config_get_bool use_proxy "$section" "use_proxy"
 # config_list_foreach "$section" "conf_files"
 # config_foreach load_server "server"
+# config_get set_mark "$section" "set_mark"
+# -set-mark $set_mark
 printf '%s %s\n' "$0" "$*" >> /tmp/service-calls.log
 [ "$(cat /.smartdns-fixture/init.fail)" = 0 ] || exit 9
 case "$*" in reload|start|stop|restart) exit 0 ;; *) exit 64 ;; esac
@@ -487,8 +561,49 @@ cat > "$SANDBOX/bin/ubus" <<'EOF'
 case "$*" in
  '-t 3 call system board {}') printf '%s\n' '{"hostname":"R3G","model":"CGI fixture R3G","board_name":"xiaomi,mi-router-3g","kernel":"fixture","release":{"description":"isolated CGI fixture"}}' ;;
  '-t 3 call system info {}') printf '%s\n' '{"uptime":1234,"localtime":1700000000,"load":[65536,32768,0],"memory":{"total":268435456,"free":134217728}}' ;;
+ '-t 3 call service list {"name":"mwan3"}')
+    if [ -f /var/run/mwan3/active ]; then
+        read -r outcome < /.multiwan-outcome || exit 64
+        if [ "$outcome" = missing-wan2-tracker ]; then
+            printf '%s\n' '{"mwan3":{"instances":{"track_wan":{"running":true,"pid":1001},"rtmon_ipv4":{"running":true,"pid":1003}}}}'
+        else
+            printf '%s\n' '{"mwan3":{"instances":{"track_wan":{"running":true,"pid":1001},"track_wan2":{"running":true,"pid":1002},"rtmon_ipv4":{"running":true,"pid":1003}}}}'
+        fi
+    else
+        printf '{}\n'
+    fi ;;
  '-t 3 call network.interface.lan status {}') printf '%s\n' '{"up":true,"proto":"static","l3_device":"br-lan","uptime":1200,"ipv4-address":[{"address":"192.168.8.1","mask":24}],"ipv6-address":[]}' ;;
  '-t 3 call network.interface.wan status {}') printf '%s\n' '{"up":true,"proto":"dhcp","l3_device":"eth0.2","uptime":1100,"ipv4-address":[{"address":"203.0.113.2","mask":24}],"ipv6-address":[]}' ;;
+ '-t 3 call network.interface dump {}')
+    # A fixed netifd snapshot for Multi-WAN preflight. Consult isolated UCI
+    # only to decide whether WAN2 exists and which fixture protocol to show.
+    # Treat static WAN2 as explicitly down; no live static lease is simulated.
+    read -r outcome < /.multiwan-outcome || exit 64
+    lan='{"interface":"lan","up":true,"l3_device":"br-lan","ipv4-address":[{"address":"192.168.8.1","mask":24}]}'
+    if [ "$outcome" = links-down ]; then
+        wan='{"interface":"wan","up":false}'
+    else
+        wan='{"interface":"wan","up":true,"l3_device":"eth0.2","ipv4-address":[{"address":"203.0.113.2","mask":24}],"route":[{"target":"0.0.0.0","mask":0,"nexthop":"203.0.113.1"}]}'
+    fi
+    wan2=''
+    if [ "$outcome" != wan2-missing ] && /usr/sbin/uci -q get network.wan2 >/dev/null; then
+        proto=$(/usr/sbin/uci -q get network.wan2.proto) || exit 64
+        case "$outcome:$proto" in
+         links-down:*|*:static) wan2='{"interface":"wan2","up":false}' ;;
+         wan2-no-default:dhcp) wan2='{"interface":"wan2","up":true,"l3_device":"eth0.3","ipv4-address":[{"address":"198.51.100.2","mask":24}],"route":[]}' ;;
+         *:dhcp) wan2='{"interface":"wan2","up":true,"l3_device":"eth0.3","ipv4-address":[{"address":"198.51.100.2","mask":24}],"route":[{"target":"0.0.0.0","mask":0,"nexthop":"198.51.100.1"}]}' ;;
+         *:pppoe) wan2='{"interface":"wan2","up":true,"l3_device":"pppoe-wan2","ipv4-address":[{"address":"198.51.100.2","mask":32,"ptpaddress":"198.51.100.1"}],"route":[{"target":"0.0.0.0","mask":0,"nexthop":"0.0.0.0"}]}' ;;
+         *) exit 64 ;;
+        esac
+    fi
+    printf '{"interface":[%s,%s%s]}\n' "$lan" "$wan" "${wan2:+,$wan2}" ;;
+ '-t 3 call network.interface.wan2 status {}')
+    case "$(/usr/sbin/uci -q get network.wan2.proto)" in
+     dhcp) proto=dhcp; device=eth0.3; prefix=24 ;;
+     pppoe) proto=pppoe; device=pppoe-wan2; prefix=32 ;;
+     *) exit 64 ;;
+    esac
+    printf '{"up":true,"proto":"%s","device":"eth0.3","l3_device":"%s","uptime":50,"ipv4-address":[{"address":"198.51.100.2","mask":%s}],"ipv6-address":[]}\n' "$proto" "$device" "$prefix" ;;
  '-t 3 call network.interface.wan6 status {}') printf '%s\n' '{"up":true,"proto":"dhcpv6","l3_device":"eth0.2","ipv4-address":[],"ipv6-address":[{"address":"2001:db8::2","mask":64}]}' ;;
  *) exit 64 ;;
 esac
@@ -510,7 +625,7 @@ cat > "$SANDBOX/proc/net/ipv6_route" <<'EOF'
 EOF
 printf '10\n' > "$SANDBOX/proc/sys/net/netfilter/nf_conntrack_count"
 printf '16384\n' > "$SANDBOX/proc/sys/net/netfilter/nf_conntrack_max"
-for device in eth0.2 br-lan; do
+for device in eth0.2 eth0.3 br-lan; do
     printf '100000\n' > "$SANDBOX/sys/class/net/$device/statistics/rx_bytes"
     printf '200000\n' > "$SANDBOX/sys/class/net/$device/statistics/tx_bytes"
 done

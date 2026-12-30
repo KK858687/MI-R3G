@@ -514,12 +514,12 @@ static void test_json_limits(void)
         json_object_put(object);
     }
 
-    /* Eight root keys plus 8*63 children = 512 keys in the entire request. */
+    /* Sixteen root keys plus 16*63 children = 1024 keys in the entire request. */
     for (unsigned extra = 0; extra <= 1; extra++) {
         json_object *object = json_object_new_object();
         CHECK(object != NULL);
         if (!object) continue;
-        for (unsigned group = 0; group < 8; group++) {
+        for (unsigned group = 0; group < 16; group++) {
             char key[16];
             json_object *child = json_object_new_object();
             CHECK(child != NULL);

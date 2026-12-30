@@ -92,7 +92,7 @@ test('ARP bindings are tied to physical VLANs, logical interfaces and non-overla
   const values = definition('arp_vlan_port_values');
   const interfaces = definition('arp_vlan_interfaces');
 
-  assert.match(values, /size_t index = !strcmp\(id,\s*"lan1"\) \? 0 : 1/);
+  assert.match(values, /size_t index = !strcmp\(id,\s*"lan1"\) && strcmp\(wan2_port\(ctx, network\), "lan1"\) \? 0 : 1/);
   assert.match(values, /named_section\(ctx,\s*network,\s*"lan",\s*"interface"\)/);
   assert.match(values, /named_section\(ctx,\s*network,\s*"r3g_lan2",\s*"interface"\)/);
   assert.match(values, /strcmp\(jstr\(port,\s*"ipaddr"\),\s*option\(ctx,\s*logical,\s*"ipaddr"/);

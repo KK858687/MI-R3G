@@ -128,13 +128,16 @@ function deriveSafeInit(source) {
         replace(command, 'fixture_start');
         break;
       case 'procd_open_instance':
-        if (values.length !== 1 || values[0] !== 'watchdog') unsafe('unexpected procd instance');
+        if (values.length !== 1 || !['watchdog', 'upnp-timer'].includes(values[0])) unsafe('unexpected procd instance');
         replace(command, 'fixture_procd_open_instance');
         break;
       case 'procd_set_param':
         if (values[0] === 'command') {
-          if (values.length !== 3 || values[1] !== '/usr/sbin/r3g-api' || values[2] !== '--watchdog') unsafe('unexpected procd command');
-          replace(args[1], 'fixture_api');
+          if (values.length === 3 && values[1] === '/usr/sbin/r3g-api' && values[2] === '--watchdog') {
+            replace(args[1], 'fixture_api');
+          } else if (values.length === 2 && values[1] === '/usr/sbin/r3g-upnp-timer') {
+            replace(args[1], 'fixture_upnp_timer');
+          } else unsafe('unexpected procd command');
         } else if (values[0] === 'respawn') {
           if (values.length !== 4 || !values.slice(1).every(value => /^[0-9]{1,6}$/.test(value))) unsafe('unexpected respawn arguments');
         } else if (!['stdout', 'stderr'].includes(values[0]) || values.length !== 2 || values[1] !== '1') unsafe('unexpected procd parameter');
@@ -226,7 +229,7 @@ function deriveSafeInit(source) {
   // replacement-only source. Drop comments too, for an unambiguous final audit.
   safe = safe.split('\n').map(line => /^\s*#/.test(line) ? '' : line).join('\n');
   const executable = lex(safe);
-  if (executable.some(token => ['/usr/sbin/r3g-api', '/usr/bin/logger', 'logger', 'sleep', 'start',
+  if (executable.some(token => ['/usr/sbin/r3g-api', '/usr/sbin/r3g-upnp-timer', '/usr/bin/logger', 'logger', 'sleep', 'start',
     'procd_open_instance', 'procd_set_param', 'procd_close_instance'].includes(token.value))) unsafe('unreplaced production command');
   return safe;
 }
@@ -343,8 +346,7 @@ function remainsBlocked(result) {
   assert.equal(result.waiting, true, 'Expected a controlled fixture wait before cancellation:\n' + result.output);
   assert.equal(result.reason, 'timeout', result.output);
   assert.notEqual(result.code, 0, 'A blocked boot must not finish successfully.');
-  // Keep runtime --watchdog out of the recovery barrier: its service reloads
-  // could race recovery. Only the recover-only boot loop may run before release.
+  // Service registration and subsequent init scripts must wait for recovery.
   assert(!events.some(line => /^(?:NETWORK_START|READ_CONFIG_SENTINEL)/.test(line)), result.output);
   assert(!events.includes('START'), result.output);
   assert(!events.some(line => /^PROCD_/.test(line)), result.output);
@@ -353,10 +355,20 @@ function remainsBlocked(result) {
 function ordered(events, expected) {
   let previous = -1;
   for (const event of expected) {
-    const index = events.indexOf(event);
+    const index = events.indexOf(event, previous + 1);
     assert(index > previous, 'Missing/out-of-order ' + event + ':\n' + events.join('\n'));
     previous = index;
   }
+}
+
+const SERVICE_REGISTRATIONS = [
+  'PROCD_OPEN:watchdog', 'PROCD_PARAM:command fixture_api --watchdog', 'PROCD_CLOSE',
+  'PROCD_OPEN:upnp-timer', 'PROCD_PARAM:command fixture_upnp_timer', 'PROCD_CLOSE'
+];
+
+function assertServiceRegistrations(events) {
+  const registrations = events.filter(line => /^PROCD_(?:OPEN:|PARAM:command |CLOSE$)/.test(line));
+  assert.deepEqual(registrations, SERVICE_REGISTRATIONS);
 }
 
 test('safe init derivation replaces every production side-effect site before shell execution', () => {
@@ -365,8 +377,9 @@ test('safe init derivation replaces every production side-effect site before she
   const safe = deriveSafeInit(INIT);
   assert.match(safe, /fixture_api --recover/);
   assert.match(safe, /fixture_procd_set_param command fixture_api --watchdog/);
+  assert.match(safe, /fixture_procd_set_param command fixture_upnp_timer/);
   assert.match(safe, /fixture_sleep "\$RECOVERY_RETRY_SECONDS"/);
-  assert.doesNotMatch(safe, /\/etc\/rc\.common|\/usr\/sbin\/r3g-api|\/usr\/bin\/logger/);
+  assert.doesNotMatch(safe, /\/etc\/rc\.common|\/usr\/sbin\/(?:r3g-api|r3g-upnp-timer)|\/usr\/bin\/logger/);
 });
 
 test('source validator fails closed on unmapped commands, expansions, redirections and top-level effects', () => {
@@ -375,7 +388,9 @@ test('source validator fails closed on unmapped commands, expansions, redirectio
   for (const command of ['touch /etc/r3g-fixture-forbidden', '. /etc/rc.common', 'eval true', 'exec /usr/sbin/r3g-api --recover',
     'command logger x', 'PATH=/bin logger x', 'logger -t r3g-ui "$(id)"', 'logger -t r3g-ui "`id`"',
     'logger -t r3g-ui "$HOME"', 'logger -t r3g-ui x > /etc/r3g-fixture-forbidden', 'sleep 1 &', 'sleep 1 | logger',
-    '( /usr/sbin/r3g-api --recover )', 'fixture_api --recover', 'procd_set_param command /bin/sh -c true']) {
+    '( /usr/sbin/r3g-api --recover )', 'fixture_api --recover', 'procd_set_param command /bin/sh -c true',
+    '/usr/sbin/r3g-upnp-timer', 'procd_open_instance unknown', 'procd_set_param command /usr/sbin/r3g-upnp-timer --unexpected',
+    'procd_set_param command "$@"', 'procd_set_param command /usr/sbin/r3g-upnp-timer "$@"']) {
     assert.throws(() => deriveSafeInit(sample.replace('/usr/sbin/r3g-api --recover;', command + ';')), /Unsafe or unsupported/, command);
   }
   for (const suffix of ['logger -t r3g-ui x\n', 'fixture_api() { :; }\n', 'boot() { :; }\n', 'START=19\n']) {
@@ -401,10 +416,11 @@ test('repeated recovery failures remain blocked, in a bounded cancellable shell 
   ordered(events, ['RECOVER_FAILED:1', 'RECOVER_FAILED:2', 'RETRY_WAIT:1', 'RECOVER_FAILED:3', 'FIXTURE_WAITING']);
 });
 
-test('successful recovery releases the watchdog and only then sequential network sentinels', SHELL_TEST, async t => {
+test('successful recovery registers runtime services before sequential network sentinels', SHELL_TEST, async t => {
   const events = completed(await runFixture({ signal: t.signal }));
-  ordered(events, ['RECOVER:1', 'RECOVER_OK:1', 'START', 'PROCD_OPEN:watchdog',
-    'PROCD_PARAM:command fixture_api --watchdog', 'PROCD_CLOSE', 'NETWORK_START', 'READ_CONFIG_SENTINEL']);
+  assertServiceRegistrations(events);
+  ordered(events, ['RECOVER:1', 'RECOVER_OK:1', 'START', ...SERVICE_REGISTRATIONS,
+    'NETWORK_START', 'READ_CONFIG_SENTINEL']);
   assert.equal(events.filter(line => line.startsWith('RECOVER:')).length, 1);
   assert.equal(events.filter(line => line.startsWith('RETRY_WAIT:')).length, 0);
 });
@@ -412,17 +428,18 @@ test('successful recovery releases the watchdog and only then sequential network
 test('a failed first recovery followed by success releases startup exactly once', SHELL_TEST, async t => {
   const result = await runFixture({ recovery: 'retry-success', signal: t.signal });
   const events = completed(result);
+  assertServiceRegistrations(events);
   ordered(events, ['RECOVER:1', 'RECOVER_FAILED:1', 'RECOVER:2', 'RECOVER_OK:2',
-    'START', 'PROCD_PARAM:command fixture_api --watchdog', 'NETWORK_START', 'READ_CONFIG_SENTINEL']);
+    'START', ...SERVICE_REGISTRATIONS, 'NETWORK_START', 'READ_CONFIG_SENTINEL']);
   assert.equal(events.filter(line => line.startsWith('RETRY_WAIT:')).length, 0);
   for (const event of ['START', 'NETWORK_START', 'READ_CONFIG_SENTINEL']) assert.equal(events.filter(line => line === event).length, 1, result.output);
 });
 
-test('manual start registers the watchdog without running boot recovery', SHELL_TEST, async t => {
+test('manual start registers both runtime services without running boot recovery', SHELL_TEST, async t => {
   const result = await runFixture({ recovery: 'failure', mode: 'manual', holdSleep: 1, signal: t.signal });
   const events = completed(result);
   assert(!events.some(line => /^(?:RECOVER|RETRY_WAIT|LOG):/.test(line)), result.output);
-  ordered(events, ['PROCD_OPEN:watchdog', 'PROCD_PARAM:command fixture_api --watchdog', 'PROCD_CLOSE']);
+  assertServiceRegistrations(events);
 });
 
 test('a blocked fixture child also accepts explicit cancellation and is reaped', SHELL_TEST, async t => {

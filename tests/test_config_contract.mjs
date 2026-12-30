@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const source = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/config.c'), 'utf8');
+const source = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/config.c'), 'utf8')
+  .replace('#include "multiwan_apply.inc"', () => fs.readFileSync(path.join(ROOT, 'package/r3g-ui/src/multiwan_apply.inc'), 'utf8'));
 const defaults = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/files/etc/uci-defaults/95-r3g-ui'), 'utf8');
 const init = fs.readFileSync(path.join(ROOT, 'package/r3g-ui/files/etc/init.d/r3g-ui'), 'utf8');
 const WINDOWS = process.platform === 'win32';
@@ -220,7 +221,7 @@ test('ARP validates every entry against its selected VLAN subnet and suppresses 
   assert.match(prepare, /set_option\(ctx,\s*section,\s*"ipaddr",\s*entries\[i\]\.ip/);
 });
 
-test('config_set performs direct commit/reload without pending metadata or rollback snapshots', () => {
+test('config_set keeps the shared direct commit/reload path separate from Multi-WAN recovery', () => {
   const set = withoutComments(definition('config_set').text);
   assert.doesNotMatch(set, /\bguarded\b/);
   for (const symbol of ['restore_snapshot', 'confirm_snapshot', 'save_pending', 'pending_description',
@@ -246,7 +247,7 @@ test('config_set performs direct commit/reload without pending metadata or rollb
     'Direct config saves must not create a 90-second countdown or token.');
 });
 
-test('extracted C reloads remain bounded and legacy recovery handles only injected pre-existing transactions', t => {
+test('extracted C reloads, four-package Multi-WAN saves, and watchdog/boot recovery use virtual files and services', t => {
   const zig = path.join(TOOLROOT, 'zig-x86_64-windows-0.14.1/zig.exe');
   const jsonPrefix = path.join(TOOLROOT, 'staging-win');
   if (WINDOWS && (!fs.existsSync(zig) || !fs.existsSync(path.join(jsonPrefix, 'lib/libjson-c.a')))) {
@@ -264,7 +265,7 @@ test('extracted C reloads remain bounded and legacy recovery handles only inject
   }
   const functions = ['fail', 'invalid', 'object_keys', 'string_value', 'string_field', 'hex_id',
     'ipv4_number', 'pool_valid', 'host_ip_valid',
-    'snapshot_included', 'snapshot_required',
+    'snapshot_included', 'snapshot_required', 'config_path',
     'save_marker', 'load_marker', 'confirm_snapshot', 'save_pending', 'metadata_integer', 'metadata_string',
     'load_pending', 'restore_snapshot', 'finish_snapshot', 'finish_restored', 'reload_pending',
     'sync_committed_config',
@@ -273,11 +274,12 @@ test('extracted C reloads remain bounded and legacy recovery handles only inject
     .map(definition).sort((a, b) => a.start - b.start).map(item => item.text).join('\n\n');
   const snapshots = /static const struct \{[\s\S]*?\} snapshot_files\[\] = \{[\s\S]*?^\};/m.exec(source)?.[0];
   assert(snapshots, 'Missing fixed snapshot table');
-  const macros = source.split(/\r?\n/).filter(line => /^#define (?:APPLY_FILE|SNAP_MARKER|ORDINARY_BACKUP|MAX_CONFIG_SIZE|MAX_DNS_RULE_TEXT|MAX_LEASES|MAX_RADIOS|MAX_WIFI_IFACES|RELOAD_TIMEOUT|WORKER_GRACE)\b/.test(line)).join('\n');
+  const macros = source.split(/\r?\n/).filter(line => /^#define (?:APPLY_FILE|SNAP_MARKER|ORDINARY_BACKUP|MAX_CONFIG_SIZE|MAX_DNS_RULE_TEXT|MAX_LEASES|MAX_RADIOS|MAX_WIFI_IFACES|RELOAD_TIMEOUT|WORKER_GRACE|DNS_FILTER_SCRIPT|DNS_RELOAD_DUE|DDNS_CONFIG_PATH)\b/.test(line)).join('\n');
   const harness = `
 #include "r3g.h"
 #undef NDEBUG
 #include <assert.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -309,6 +311,7 @@ ${macros}
 ${snapshots}
 ${struct('snapshot')}
 ${struct('pending')}
+${struct('changes')}
 
 /* Virtual files only: no open(), unlink(), /etc access, child processes or
  * production random/constant-time primitives are linked into this unit. */
@@ -317,8 +320,19 @@ static struct fixture_file files[] = {
  { SNAP_MARKER, false, NULL, NULL }, { APPLY_FILE, false, NULL, NULL },
  { "/etc/config/network", false, NULL, NULL }, { "/etc/config/wireless", false, NULL, NULL },
  { "/etc/config/uhttpd", false, NULL, NULL }, { R3G_ROLLBACK "/network", false, NULL, NULL },
- { R3G_ROLLBACK "/wireless", false, NULL, NULL }, { R3G_ROLLBACK "/uhttpd", false, NULL, NULL }
+ { R3G_ROLLBACK "/wireless", false, NULL, NULL }, { R3G_ROLLBACK "/uhttpd", false, NULL, NULL },
+ { "/etc/config/firewall", false, NULL, NULL }, { R3G_ROLLBACK "/firewall", false, NULL, NULL },
+ { "/etc/config/dhcp", false, NULL, NULL }, { R3G_ROLLBACK "/dhcp", false, NULL, NULL },
+ { "/etc/config/mwan3", false, NULL, NULL }, { R3G_ROLLBACK "/mwan3", false, NULL, NULL },
+ { DNS_RELOAD_DUE, false, NULL, NULL }
 };
+static struct {
+ bool active, fail_confirm, link_up, detach_ref;
+ const char *fail_copy, *fail_dir_sync;
+ unsigned commits, fail_commit, fail_readbacks, fail_intercepts, fail_service_readbacks, disconnect_checks, prepares;
+ bool dns_unavailable;
+ char trace[64];
+} mw;
 static long long now = 110;
 static const char *fail_unlink, *fail_save, *fail_command;
 static unsigned fail_commands, copies, ncalls;
@@ -340,7 +354,7 @@ static void erase(struct fixture_file *f) {
 }
 static bool path_exists(const char *p) { struct fixture_file *f = file(p); return f && f->exists; }
 static bool regular_config(const char *p) { return path_exists(p); }
-static bool sync_directory(const char *p) { (void)p; return true; }
+static bool sync_directory(const char *p) { return !mw.fail_dir_sync || strcmp(mw.fail_dir_sync, p); }
 static bool runtime_directory(void) { return true; }
 static bool rollback_directory(void) { return true; }
 static bool unlink_known(const char *p) {
@@ -354,6 +368,9 @@ static json_object *load_json(const char *p) {
 }
 static bool save_json(const char *p, const char *directory, json_object *o) {
  struct fixture_file *f = file(p); bool failed = fail_save && !strcmp(fail_save, p);
+ json_object *confirmed;
+ if (mw.fail_confirm && !strcmp(p, SNAP_MARKER) && json_object_object_get_ex(o, "confirmed", &confirmed) &&
+     json_object_get_boolean(confirmed)) failed = true;
  (void)directory;
  if (!f || (failed && !save_visible)) return false;
  erase(f); f->exists = true;
@@ -391,7 +408,7 @@ static int fixture_access(const char *p, int mode) {
 #define access fixture_access
 bool copy_private(const char *from, const char *to) {
  struct fixture_file *a = file(from), *b = file(to);
- if (!a || !a->exists || !b) return false;
+ if (!a || !a->exists || !b || (mw.fail_copy && !strcmp(mw.fail_copy, to))) return false;
  copies++; b->exists = true; b->text = a->text; return true;
 }
 long long monotime(void) { return now; }
@@ -411,10 +428,15 @@ void set_error(struct api_error *e, int status, const char *code, const char *me
 void add_int(json_object *o, const char *k, int64_t v) { json_object_object_add(o, k, json_object_new_int64(v)); }
 void add_bool(json_object *o, const char *k, bool v) { json_object_object_add(o, k, json_object_new_boolean(v)); }
 void add_string(json_object *o, const char *k, const char *v) { json_object_object_add(o, k, json_object_new_string(v)); }
+static unsigned assertions;
+#define CHECK(x) do { assertions++; if (!(x)) { fprintf(stderr, "line %d: %s\\n", __LINE__, #x); exit(1); } } while (0)
+static void check_mw_command(const char *command, unsigned timeout);
 int run_command(const char *const argv[], char *out, size_t capacity, unsigned timeout) {
- assert(!out && !capacity && timeout == RELOAD_TIMEOUT); assert(ncalls < 40);
+ assert(!out && !capacity); assert(ncalls < 40);
  assert(argv && argv[0] && argv[1] && !argv[2]);
  snprintf(calls[ncalls++], sizeof(calls[0]), "%s %s", argv[0], argv[1]);
+ if (mw.active) check_mw_command(calls[ncalls - 1], timeout);
+ else assert(timeout == RELOAD_TIMEOUT);
  if (fail_command && fail_commands && !strcmp(fail_command, argv[0])) { fail_commands--; return 1; }
   return 0;
 }
@@ -424,24 +446,27 @@ static bool watchdog_heartbeat_write(void) {
 }
 static bool watchdog_lease_acquire(void) { return lease_available; }
 
-/* The nftables renderer and real UCI are covered in the Linux sandbox. */
+/* Rendering, service state and native UCI are outside this fixture. */
 static bool prepare_dns_interception(bool *reload) { *reload = false; return true; }
+static bool reload_multiwan(void);
 
 ${functions}
 
-static unsigned assertions;
-#define CHECK(x) do { assertions++; if (!(x)) { fprintf(stderr, "line %d: %s\\n", __LINE__, #x); exit(1); } } while (0)
 static bool field_bool(json_object *o, const char *key) {
  json_object *v; return json_object_object_get_ex(o, key, &v) && json_object_get_boolean(v);
 }
-static struct snapshot fixture(void) {
- struct snapshot snap = { .present = {true, true, true}, .confirmed = false, .kind = "network", .created = 100 };
+static void reset_files(void) {
+ memset(&mw, 0, sizeof(mw));
  for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) erase(&files[i]);
   fail_save = fail_unlink = fail_command = NULL; fail_commands = copies = ncalls = 0;
   heartbeat_calls = 0; heartbeat_error = false; lease_available = true;
  save_visible = alive = false; now = 110;
  opened = NULL; read_position = read_chunk = 0;
  open_error = stat_error = read_error = read_interrupt = sync_error = close_error = false;
+}
+static struct snapshot fixture(void) {
+ struct snapshot snap = { .present = {true, true, true}, .confirmed = false, .kind = "network", .created = 100 };
+ reset_files();
  for (size_t i = 0; i < 3; i++) {
   file(snapshot_files[i].saved)->exists = true; file(snapshot_files[i].saved)->text = "old";
   file(snapshot_files[i].live)->exists = true; file(snapshot_files[i].live)->text = "new";
@@ -464,18 +489,294 @@ static json_object *request(const struct pending *p) {
 static void check_live(const char *value) {
  for (size_t i = 0; i < 3; i++) CHECK(file(snapshot_files[i].live)->text && !strcmp(file(snapshot_files[i].live)->text, value));
 }
+
+/* The Multi-WAN preparer supplies four staged UCI packages. Distinct contents
+ * make cross-package copies observable even after a partial commit/restore. */
+struct uci_package {
+ struct { const char *name; } e;
+ const char *saved, *before, *after;
+};
+static struct uci_package packages[] = {
+ { {"network"}, R3G_ROLLBACK "/network", "old network", "new network" },
+ { {"firewall"}, R3G_ROLLBACK "/firewall", "old firewall", "new firewall" },
+ { {"dhcp"}, R3G_ROLLBACK "/dhcp", "old dhcp", "new dhcp" },
+ { {"mwan3"}, R3G_ROLLBACK "/mwan3", "old mwan3", "new mwan3" }
+};
+struct uci_context { size_t count; };
+static struct fixture_file *mw_live(size_t i) { return file(config_path(packages[i].e.name)); }
+static void mw_fixture(void) {
+ reset_files(); mw.active = true;
+ for (size_t i = 0; i < 4; i++) {
+  CHECK(mw_live(i)); mw_live(i)->exists = true; mw_live(i)->text = packages[i].before;
+ }
+}
+static void check_mw_live(bool changed) {
+ for (size_t i = 0; i < 4; i++) {
+  CHECK(mw_live(i)->exists && mw_live(i)->text);
+  CHECK(!strcmp(mw_live(i)->text, changed ? packages[i].after : packages[i].before));
+ }
+}
+static void check_mw_marker(bool confirmed) {
+ struct snapshot snap;
+ long long version;
+ CHECK(load_marker(&snap) && !strcmp(snap.kind, "multiwan") && snap.confirmed == confirmed);
+ CHECK(metadata_integer(file(SNAP_MARKER)->json, "version", &version) && version == 4);
+ for (size_t i = 0; i < 4; i++) {
+  struct fixture_file *backup = file(packages[i].saved);
+  CHECK(backup && backup->exists && backup->text && !strcmp(backup->text, packages[i].before));
+ }
+}
+static void check_mw_done(bool changed, unsigned commits, const char *trace) {
+ CHECK(!apply_is_pending() && mw.commits == commits);
+ if (strcmp(mw.trace, trace)) fprintf(stderr, "Multi-WAN steps: expected %s, saw %s\\n", trace, mw.trace);
+ CHECK(!strcmp(mw.trace, trace)); check_mw_live(changed);
+ for (size_t i = 0; i < 4; i++) CHECK(!path_exists(packages[i].saved));
+}
+
+/* Uppercase service events see the new configuration; lowercase events see
+ * the restored configuration. A mixed set must never reach a service. */
+static void mw_step(char event) {
+ size_t pos = strlen(mw.trace);
+ CHECK(pos + 1 < sizeof(mw.trace));
+ if (event != 'E') {
+  bool changed = !strcmp(mw_live(0)->text, packages[0].after);
+  check_mw_marker(false); check_mw_live(changed);
+  if (!changed) event = (char)tolower(event);
+ }
+ mw.trace[pos] = event;
+}
+static void check_mw_command(const char *command, unsigned timeout) {
+ static const struct { const char *command; unsigned timeout; char event; } commands[] = {
+  { "/etc/init.d/firewall enabled", 3, 'E' }, { "/etc/init.d/network reload", 7, 'N' },
+  { "/sbin/fw4 reload", 8, 'F' }, { "/etc/init.d/dnsmasq reload", 5, 'D' },
+  { "/etc/init.d/mwan3 restart", 14, 'M' }
+ };
+ for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+  if (strcmp(command, commands[i].command)) continue;
+  CHECK(timeout == commands[i].timeout); mw_step(commands[i].event); return;
+ }
+ CHECK(false);
+}
+static bool mw_readback(void) {
+ mw_step('V');
+ if (!mw.fail_readbacks) return true;
+ mw.fail_readbacks--; return false;
+}
+static bool mw_service_readback(void) {
+ mw_step('S');
+ if (!mw.fail_service_readbacks) return true;
+ mw.fail_service_readbacks--; return false;
+}
+static bool prepare_dns_interception_bounded(bool *reload, unsigned timeout) {
+ CHECK(timeout == 5); mw_step('I'); *reload = true;
+ if (!mw.fail_intercepts) return true;
+ mw.fail_intercepts--; return false;
+}
+${definition('reload_multiwan').text}
+${definition('mw_backup').text}
+
+json_object *jget(json_object *o, const char *key) {
+ json_object *v; return o && json_object_object_get_ex(o, key, &v) ? v : NULL;
+}
+bool jbool(json_object *o, const char *key, bool fallback) {
+ json_object *v = jget(o, key);
+ return json_object_is_type(v, json_type_boolean) ? json_object_get_boolean(v) : fallback;
+}
+static bool prepare_multiwan(struct uci_context *ctx, json_object *body, struct changes *ch, struct api_error *e) {
+ CHECK(body && e && !ch->count && ctx->count <= 4);
+ mw.prepares++;
+ for (size_t i = 0; i < ctx->count; i++) ch->packages[ch->count++] = &packages[i];
+ return true;
+}
+static bool mw_port_is_disconnected(struct uci_context *ctx, struct api_error *e) {
+ CHECK(ctx && !mw.prepares); mw.disconnect_checks++;
+ return !mw.link_up || fail(e, 409, "wan2_cable", "Fixture: WAN2 link is up.");
+}
+static bool mw_can_detach(struct uci_context *ctx, struct api_error *e) {
+ CHECK(ctx); return !mw.detach_ref || fail(e, 409, "wan2_ddns", "Fixture: still referenced.");
+}
+static bool dns_prepare_multiwan(struct uci_context *ctx, const struct changes *ch, struct api_error *e) {
+ CHECK(ctx && ch->count == ctx->count && !copies && !mw.commits);
+ return !mw.dns_unavailable || fail(e, 409, "dns_acceleration_unavailable", "Fixture: missing set_mark.");
+}
+
+/* In-memory libuci and export stream doubles for the real commit loop.
+ * No native FILE or filesystem operations, including on Windows. */
+#define UCI_OK 0
+struct export_stream { char **data; size_t *length; };
+static struct export_stream *fixture_stream(char **data, size_t *length) {
+ static struct export_stream stream;
+ stream.data = data; stream.length = length; return &stream;
+}
+static int uci_export(struct uci_context *ctx, struct export_stream *stream, struct uci_package *pkg, bool header) {
+ CHECK(ctx && !header && mw.commits < 4 && pkg == &packages[mw.commits]);
+ *stream->length = strlen(pkg->after);
+ *stream->data = malloc(*stream->length + 1); CHECK(*stream->data);
+ memcpy(*stream->data, pkg->after, *stream->length + 1); return UCI_OK;
+}
+static int uci_commit(struct uci_context *ctx, struct uci_package **pkg, bool overwrite) {
+ CHECK(ctx && overwrite && mw.commits < 4 && *pkg == &packages[mw.commits]);
+ CHECK(!strcmp(mw.trace, "E") && !path_exists(APPLY_FILE)); check_mw_marker(false);
+ mw_live(mw.commits)->text = (*pkg)->after;
+ /* A failure may occur after the replacement has become visible. */
+ return ++mw.commits == mw.fail_commit ? 1 : UCI_OK;
+}
+static bool safe_fixed_directory(const char *p) { (void)p; CHECK(false); return false; }
+bool write_atomic(const char *path, const char *data, size_t size, unsigned mode) {
+ (void)path; (void)data; (void)size; (void)mode; CHECK(false); return false;
+}
+#define clear_detached_redial(ctx, ch, e) true
+#define FILE struct export_stream
+#define open_memstream fixture_stream
+#undef ferror
+#define ferror(stream) 0
+#define fclose(stream) 0
+${definition('commit_changes').text}
+#undef fclose
+#undef ferror
+#undef open_memstream
+#undef FILE
+#undef clear_detached_redial
+${definition('set_multiwan').text}
+
+static void mw_apply(bool enabled, size_t count, int status, const char *code) {
+ struct api_error e = {0}; struct uci_context ctx = { count };
+ json_object *body = json_object_new_object(); add_bool(body, "enabled", enabled);
+ json_object *out = set_multiwan(&ctx, body, &e);
+ if (e.status != status || strcmp(e.code, code))
+  fprintf(stderr, "Multi-WAN result: expected %d %s, saw %d %s\\n", status, code, e.status, e.code);
+ CHECK(e.status == status && !strcmp(e.code, code));
+ if (status) CHECK(!out);
+ else { CHECK(out && field_bool(out, "applied")); json_object_put(out); }
+ CHECK(!path_exists(APPLY_FILE)); json_object_put(body);
+}
+static void test_multiwan(void) {
+ struct pending pending;
+ mw_fixture(); mw_apply(true, 4, 0, "");
+ CHECK(copies == 4 && !mw.disconnect_checks && mw.prepares == 1);
+ check_mw_done(true, 4, "ENVIFDMS");
+ mw_fixture(); mw_apply(false, 4, 0, "");
+ CHECK(copies == 4 && mw.disconnect_checks == 1 && mw.prepares == 1);
+ check_mw_done(true, 4, "ENVIFDMS");
+
+ /* Preflight and backup errors must not reach UCI or service reloads. */
+ mw_fixture(); mw.link_up = true;
+ mw_apply(false, 4, 409, "wan2_cable");
+ CHECK(!mw.prepares && mw.disconnect_checks == 1 && !copies); check_mw_done(false, 0, "");
+ mw_fixture(); mw.detach_ref = true;
+ mw_apply(false, 4, 409, "wan2_ddns"); check_mw_done(false, 0, "");
+ mw_fixture(); mw.dns_unavailable = true;
+ mw_apply(true, 4, 409, "dns_acceleration_unavailable"); check_mw_done(false, 0, "");
+ mw_fixture(); mw_apply(true, 3, 409, "multiwan_firewall"); check_mw_done(false, 0, "");
+ mw_fixture(); fail_command = "/etc/init.d/firewall"; fail_commands = 1;
+ mw_apply(true, 4, 409, "multiwan_firewall"); check_mw_done(false, 0, "E");
+ mw_fixture(); mw.fail_copy = R3G_ROLLBACK "/mwan3";
+ mw_apply(true, 4, 500, "multiwan_backup");
+ CHECK(copies == 3 && !apply_is_pending() && apply_boot_restore() == 0);
+ check_mw_done(false, 0, "E");
+ mw_fixture(); mw.fail_dir_sync = R3G_ROLLBACK;
+ mw_apply(true, 4, 500, "multiwan_backup");
+ CHECK(copies == 4 && !apply_is_pending()); mw.fail_dir_sync = NULL;
+ CHECK(apply_boot_restore() == 0); check_mw_done(false, 0, "E");
+
+ for (unsigned i = 1; i <= 4; i++) {
+  mw_fixture(); mw.fail_commit = i; mw_apply(true, 4, 500, "multiwan_restored");
+  CHECK(copies == 8); check_mw_done(false, i, "Envifdms");
+ }
+ mw_fixture(); sync_error = true; mw_apply(true, 4, 500, "multiwan_restored");
+ check_mw_done(false, 1, "Envifdms");
+ const struct { const char *command, *trace; bool switch_readback, intercept, service_readback; } failures[] = {
+  { "/etc/init.d/network", "ENnvifdms", false, false, false }, { NULL, "ENVnvifdms", true, false, false },
+  { NULL, "ENVInvifdms", false, true, false },
+  { "/sbin/fw4", "ENVIFnvifdms", false, false, false }, { "/etc/init.d/dnsmasq", "ENVIFDnvifdms", false, false, false },
+  { "/etc/init.d/mwan3", "ENVIFDMnvifdms", false, false, false }, { NULL, "ENVIFDMSnvifdms", false, false, true }
+ };
+ for (size_t i = 0; i < sizeof(failures) / sizeof(failures[0]); i++) {
+  mw_fixture(); fail_command = failures[i].command;
+  fail_commands = fail_command ? 1 : 0;
+   mw.fail_readbacks = failures[i].switch_readback;
+   mw.fail_intercepts = failures[i].intercept;
+  mw.fail_service_readbacks = failures[i].service_readback;
+  mw_apply(true, 4, 500, "multiwan_restored");
+  CHECK(copies == 8); check_mw_done(false, 4, failures[i].trace);
+ }
+
+ /* Neither a failed render nor its failed recovery may publish fw4 input. */
+ mw_fixture(); mw.fail_intercepts = 2;
+ mw_apply(true, 4, 500, "multiwan_recovery"); check_mw_marker(false);
+ CHECK(!strcmp(mw.trace, "ENVInvi") && copies == 8);
+ CHECK(apply_watchdog() == 0 && copies == 12); check_mw_done(false, 4, "ENVInvinvifdms");
+
+ /* A crash after part of the commit leaves only the durable marker. */
+ mw_fixture(); struct snapshot snap = { .kind = "multiwan", .created = now };
+ CHECK(mw_backup(&snap)); check_mw_marker(false);
+ CHECK(!mw_backup(&snap) && copies == 4);
+ mw_live(0)->text = packages[0].after; mw_live(1)->text = packages[1].after;
+ CHECK(apply_boot_restore() == 0 && copies == 8); check_mw_done(false, 0, "");
+
+ /* Budget for the four service commands, six switch probes (2 s each),
+  * the DNS intercept render (5 s) and one procd probe (4 s). Wait for a live worker during that grace
+  * period and take over immediately after a crash or at expiry. */
+ CHECK(WORKER_GRACE > 7 + 6 * 2 + 5 + 8 + 5 + 14 + 4);
+ for (unsigned expired = 0; expired < 2; expired++) {
+  mw_fixture(); CHECK(mw_backup(&snap)); mw_live(3)->text = packages[3].after;
+  pending = transaction("restoring", "multiwan"); pending.recovery = true;
+  pending.worker = 123; pending.worker_started = now; CHECK(save_pending(&pending));
+  alive = true; now += WORKER_GRACE - 1;
+  CHECK(apply_watchdog() == 0 && copies == 4 && !ncalls && apply_is_pending());
+  if (expired) now++; else alive = false;
+  CHECK(apply_watchdog() == 0 && copies == 8); check_mw_done(false, 0, "nvifdms");
+ }
+
+ /* A missing fourth backup must prevent even the first restore copy. */
+ mw_fixture(); CHECK(mw_backup(&snap));
+ for (size_t i = 0; i < 4; i++) mw_live(i)->text = packages[i].after;
+ erase(file(R3G_ROLLBACK "/mwan3"));
+ CHECK(apply_watchdog() == 1 && apply_boot_restore() == 1 && path_exists(SNAP_MARKER));
+ CHECK(copies == 4 && !ncalls); check_mw_live(true);
+
+ /* Recovery copies can fail partway through. Keep the complete undo set and
+  * suppress reloads until a later watchdog tick restores all four packages. */
+ mw_fixture(); mw.fail_commit = 4; mw.fail_copy = "/etc/config/dhcp";
+ mw_apply(true, 4, 500, "multiwan_recovery"); check_mw_marker(false);
+ CHECK(copies == 5 && apply_watchdog() == 1 && copies == 6);
+ CHECK(load_pending(&pending) && pending.recovery && !strcmp(pending.kind, "multiwan") &&
+       !strcmp(pending.phase, "rollback_failed") && !strcmp(pending.error, "restore_failed"));
+ mw.fail_copy = NULL; now += 4; CHECK(apply_watchdog() == 0 && copies == 6 && ncalls == 1);
+ now++; CHECK(apply_watchdog() == 0 && copies == 10); check_mw_done(false, 4, "Envifdms");
+
+ /* Failed readback on both the new and restored switch, then a failed
+  * watchdog service readback, must all retain the recovery marker. */
+ mw_fixture(); mw.fail_readbacks = 2; mw_apply(true, 4, 500, "multiwan_recovery");
+ check_mw_marker(false); check_mw_live(false);
+ mw.fail_service_readbacks = 1;
+ CHECK(apply_watchdog() == 1 && load_pending(&pending) && pending.recovery);
+ CHECK(!strcmp(pending.phase, "rollback_failed") && !strcmp(pending.error, "rollback_reload_failed"));
+ check_mw_marker(false); now += 5; CHECK(apply_watchdog() == 0);
+ check_mw_done(false, 4, "ENVnvnvifdmsnvifdms");
+
+ /* Confirmation persistence and cleanup are separate crash boundaries. */
+ for (unsigned visible = 0; visible < 2; visible++) {
+  mw_fixture(); mw.fail_confirm = true; save_visible = visible != 0;
+  mw_apply(true, 4, 500, "commit_failed_may_be_applied");
+  check_mw_marker(save_visible); CHECK(apply_boot_restore() == 0);
+  check_mw_done(save_visible, 4, "ENVIFDMS");
+ }
+ mw_fixture(); fail_unlink = SNAP_MARKER; mw_apply(true, 4, 500, "commit_failed_may_be_applied");
+ check_mw_marker(true); fail_unlink = NULL;
+ CHECK(apply_watchdog() == 0 && copies == 4); check_mw_done(true, 4, "ENVIFDMS");
+}
 int main(void) {
  struct snapshot snap, loaded; struct pending p, current; struct session s = owner();
  struct api_error e; json_object *body, *out;
 
-  /* Historical marker kinds retain their exact file coverage. These records
-   * are explicitly injected; new config_set saves must never create them. */
+  /* Historical marker kinds and the Multi-WAN undo record have fixed coverage. */
  const struct { const char *action; unsigned included, required; } coverage[] = {
   { "network", 7, 5 }, { "wifi", 7, 5 }, { "vlan", 21, 21 },
   { "ipv6", 9, 9 }, { "routes", 1, 1 }, { "dhcp", 29, 29 },
-  { "dns", 104, 8 }, { "nat", 16, 16 }
+  { "dns", 104, 8 }, { "nat", 16, 16 }, { "multiwan", 153, 153 }
  };
- CHECK(sizeof(snapshot_files) / sizeof(snapshot_files[0]) == 7);
+ CHECK(sizeof(snapshot_files) / sizeof(snapshot_files[0]) == 8);
  for (size_t i = 0; i < sizeof(coverage) / sizeof(coverage[0]); i++) {
   for (size_t index = 0; index <= sizeof(snapshot_files) / sizeof(snapshot_files[0]); index++) {
    CHECK(snapshot_included(coverage[i].action, index) == !!(coverage[i].included & (1U << index)));
@@ -483,6 +784,7 @@ int main(void) {
   }
  }
   CHECK(!snapshot_included("unknown", 0) && !snapshot_required("unknown", 0));
+  test_multiwan();
   for (size_t index = 0; index <= sizeof(snapshot_files) / sizeof(snapshot_files[0]); index++) {
    CHECK(!snapshot_included("ntp", index) && !snapshot_required("ntp", index));
    CHECK(!snapshot_included("arp", index) && !snapshot_required("arp", index));
@@ -506,6 +808,11 @@ int main(void) {
    CHECK(ncalls == 1 && !strcmp(calls[0], expected) && fail_commands == 0);
   }
 
+ fixture(); file(DNS_RELOAD_DUE)->exists = true;
+ fail_command = "/etc/init.d/firewall"; fail_commands = 1;
+ CHECK(!reload_pending("dns") && path_exists(DNS_RELOAD_DUE) && ncalls == 2);
+ CHECK(reload_pending("dns") && !path_exists(DNS_RELOAD_DUE) && ncalls == 4);
+ CHECK(reload_pending("dns") && ncalls == 5);
  CHECK(pool_valid("192.168.8.1", "255.255.255.0", 100, 150));
  CHECK(!pool_valid("192.168.8.1", "255.255.255.0", 1, 10));
  CHECK(!pool_valid("192.168.8.1", "255.255.255.128", 100, 150));
@@ -536,10 +843,20 @@ int main(void) {
  stat_error = true; CHECK(!sync_committed_config("/etc/config/network", "new", 3)); stat_error = false;
  open_error = true; CHECK(!sync_committed_config("/etc/config/network", "new", 3)); open_error = false;
 
- snap = fixture(); CHECK(load_marker(&loaded)); CHECK(!loaded.confirmed && loaded.created == 100);
- json_object_object_del(file(SNAP_MARKER)->json, "confirmed");
- CHECK(load_marker(&loaded) && !loaded.confirmed); /* Existing v1 marker. */
- add_string(file(SNAP_MARKER)->json, "confirmed", "false"); CHECK(!load_marker(&loaded));
+  snap = fixture(); CHECK(load_marker(&loaded)); CHECK(!loaded.confirmed && loaded.created == 100);
+  for (int version = 1; version <= 3; version++) {
+   const size_t count = (size_t)(version * 2 + 1);
+   json_object *record, *entries;
+   snap = fixture(); record = file(SNAP_MARKER)->json;
+   CHECK(json_object_object_get_ex(record, "files", &entries));
+   for (size_t i = count; i < sizeof(snapshot_files) / sizeof(snapshot_files[0]); i++)
+    json_object_object_del(entries, snapshot_files[i].name);
+   add_int(record, "version", version);
+   if (version == 1) json_object_object_del(record, "confirmed");
+   CHECK(load_marker(&loaded) && !loaded.confirmed && !strcmp(loaded.kind, "network"));
+   add_string(record, "kind", "multiwan"); CHECK(!load_marker(&loaded));
+  }
+  snap = fixture(); add_string(file(SNAP_MARKER)->json, "confirmed", "false"); CHECK(!load_marker(&loaded));
 
  snap = fixture(); p = transaction("active", "network"); p.created = 99;
  CHECK(!confirm_snapshot(&p)); CHECK(load_marker(&loaded) && !loaded.confirmed);
@@ -644,7 +961,7 @@ int main(void) {
   t.diagnostic(output.trim());
 });
 
-test('actual extracted config_set covers every direct action with one direct commit/reload', t => {
+test('actual extracted config_set commits and reloads prepared actions once and delegates independent writes', t => {
   const setSource = definition('config_set').text;
   const executable = withoutComments(setSource);
   assert.doesNotMatch(executable, /\b(?:guarded|restore_snapshot|finish_restored|save_pending|pending_description|random_hex|watchdog_healthy|watchdog_still_healthy|R3G_APPLY_SECONDS)\b/,
@@ -652,7 +969,7 @@ test('actual extracted config_set covers every direct action with one direct com
   assert.doesNotMatch(executable, /\b(?:create_snapshot|finish_snapshot|restore_snapshot)\s*\(/);
   const preparers = [...executable.matchAll(/!strcmp\(action,\s*"([^"]+)"\)\)\s*prepared\s*=\s*prepare_(\w+)\(/g)];
   assert.deepEqual(preparers.map(match => match[1]).sort(), [...CONFIG_ACTIONS].sort(),
-    'Every implemented action, including NTP, ARP, DDNS and backend-only NAT, must prepare exactly once.');
+     'Every action using the shared UCI preparation path must prepare exactly once.');
   for (const [, action, handler] of preparers)
     assert.equal(handler, action, `${action} must call its own preparer.`);
   const zig = path.join(TOOLROOT, 'zig-x86_64-windows-0.14.1/zig.exe');
@@ -814,6 +1131,68 @@ void add_bool(json_object *o, const char *key, bool value)
     json_object_object_add(o, key, json_object_new_boolean(value));
 }
 
+static json_object *set_nat_policies(struct uci_context *ctx, json_object *body, struct api_error *e)
+{
+    CHECK(state.held && ctx && body && state.pending_checks == 1 && state.reboot_checks == 1);
+    CHECK(!state.commits && !state.reloads && !state.prepares);
+    CHECK(!strcmp(state.action, "nat.policies"));
+    fail(e, 409, "nat_policy_unavailable", "Fixture: independent policy handler.");
+    return NULL;
+}
+static json_object *independent_fixture(const char *action, json_object *body, struct api_error *e)
+{
+    CHECK(state.held && body && state.pending_checks == 1 && state.reboot_checks == 1);
+    CHECK(!state.commits && !state.reloads && !state.prepares && state.active == 1);
+    CHECK(!strcmp(state.action, action));
+    step('I');
+    fail(e, 409, "fixture_independent", "Fixture: independent configuration handler.");
+    return NULL;
+}
+static json_object *set_ip_groups(struct uci_context *ctx, json_object *body, struct api_error *e)
+{
+    CHECK(ctx);
+    return independent_fixture("ip.groups", body, e);
+}
+static json_object *set_multiwan(struct uci_context *ctx, json_object *body, struct api_error *e)
+{
+    CHECK(ctx);
+    return independent_fixture("multiwan", body, e);
+}
+static json_object *set_ipv6_groups(json_object *body, struct api_error *e)
+{
+    return independent_fixture("ipv6.groups", body, e);
+}
+static json_object *set_mac_groups(json_object *body, struct api_error *e)
+{
+    return independent_fixture("mac.groups", body, e);
+}
+static json_object *set_time_groups(struct uci_context *ctx, json_object *body, struct api_error *e)
+{
+    CHECK(ctx);
+    return independent_fixture("time.groups", body, e);
+}
+static json_object *set_mac_access(json_object *body, struct api_error *e)
+{
+    return independent_fixture("mac.access", body, e);
+}
+static json_object *set_connection_limits(json_object *body, struct api_error *e)
+{
+    return independent_fixture("connection.limits", body, e);
+}
+static json_object *set_vpn(const char *action, json_object *body, struct api_error *e)
+{
+    return independent_fixture(action, body, e);
+}
+static json_object *set_upnp(struct uci_context *ctx, json_object *body, struct api_error *e)
+{
+    CHECK(ctx);
+    return independent_fixture("upnp", body, e);
+}
+static json_object *change_upnp_mapping(const char *action, json_object *body, struct api_error *e)
+{
+    CHECK(!strcmp(action, "upnp.delete") || !strcmp(action, "upnp.cleanup"));
+    return independent_fixture(action, body, e);
+}
 ${setSource}
 
 static void reset(void)
@@ -860,7 +1239,19 @@ int main(void)
     reset(); request("unknown", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
     reset(); request("wol", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
     reset(); request("ntp.sync", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
+    reset(); request("upnp.status", &s, 404, "unknown_config"); unchanged(); CHECK(!state.prepares);
+    reset(); request("nat.policies", &s, 409, "nat_policy_unavailable"); unchanged(); CHECK(!state.prepares);
     reset(); state.fail_lock = 1; request("network", &s, 503, "busy"); unchanged(); CHECK(!state.allocations);
+    const char *independent[] = {"multiwan", "ip.groups", "ipv6.groups", "mac.groups", "time.groups", "mac.access", "connection.limits", "upnp", "upnp.delete", "upnp.cleanup"};
+    for (size_t i = 0; i < sizeof(independent) / sizeof(independent[0]); i++) {
+        reset(); request(independent[i], NULL, 401, "auth_required"); unchanged(); CHECK(!state.locks);
+        reset(); state.pending = true; request(independent[i], &s, 409, "apply_pending"); unchanged();
+        CHECK(!state.allocations && !strcmp(state.trace, "LU"));
+        reset(); state.reboot = true; request(independent[i], &s, 409, "apply_pending"); unchanged();
+        CHECK(!state.allocations && !strcmp(state.trace, "LU"));
+        reset(); request(independent[i], &s, 409, "fixture_independent"); unchanged();
+        CHECK(!strcmp(state.trace, "LAIFU"));
+    }
     const char *actions[] = { ${CONFIG_ACTIONS.map(action => `"${action}"`).join(', ')} };
     for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++) {
         reset(); request(actions[i], NULL, 401, "auth_required"); unchanged();
@@ -912,19 +1303,30 @@ int main(void)
   t.diagnostic(output.trim());
 });
 
+test('UI declares swconfig and keeps only user SmartDNS rules across upgrades', () => {
+  const pkg = path.join(ROOT, 'package/r3g-ui');
+  const recipe = fs.readFileSync(path.join(pkg, 'Makefile'), 'utf8').replace(/\\\r?\n/g, ' ');
+  assert.match(recipe, /^\s*DEPENDS:=.*\s\+swconfig(?:\s|$)/m);
+  const keep = fs.readFileSync(path.join(pkg, 'files/lib/upgrade/keep.d/r3g-ui'), 'utf8').split(/\r?\n/);
+  assert.deepEqual(keep.filter(line => line.startsWith('/etc/smartdns')), ['/etc/smartdns/conf.d/r3g-ui.conf']);
+});
+
 const shell = WINDOWS ? path.join(TOOLROOT, 'git/usr/bin/dash.exe') : '/bin/sh';
 const shellAvailable = fs.existsSync(shell);
-function defaultsFixture({ ip = '192.168.8.1', proto = 'static', failSet = '', failDelete = '', failEnable = '' } = {}) {
+function defaultsFixture({ ip = '192.168.8.1', proto = 'static', failSet = '', failDelete = '', failEnable = '',
+  failCommit = '', committed = {}, linkDir } = {}) {
   // Replace fixed production side-effect sites with shell functions. Never
   // install anything under /etc, invoke real UCI/services, or source host files.
   const safe = defaults.replace('. /lib/functions.sh', ': # fixture functions supplied below')
     .replace('[ -s /etc/config/wireless ]', '[ "$fixture_wireless" = 1 ]')
     .replace('mkdir -p /etc/r3g-ui', 'fixture_mkdir')
     .replace('chmod 700 /etc/r3g-ui', 'fixture_chmod')
+    .replaceAll('readlink /etc/rc.d/', linkDir ? 'readlink ./' : 'fixture_readlink ')
     .replace('/etc/init.d/r3g-ui enable', 'fixture_enable r3g-ui')
     .replace('/etc/init.d/uhttpd enable', 'fixture_enable uhttpd');
-  assert(!/^\s*(?:\. \/lib|mkdir |chmod |\/etc\/init\.d)/m.test(safe), 'Unmocked shell side effect');
+  assert(!/^\s*(?:\. \/lib|mkdir |chmod |\/etc\/init\.d)|\/etc\/rc\.d\//m.test(safe), 'Unmocked shell side effect');
   const prelude = `
+PATH=/usr/bin:$PATH
 main_enabled=1 inherited_enabled=1 http_deleted=0 fixture_wireless=1 loaded=
 trap 'printf "STATE:main=%s inherited=%s http_deleted=%s\\n" "$main_enabled" "$inherited_enabled" "$http_deleted"' 0
 logger() { printf 'LOG:%s\\n' "$*"; }
@@ -933,26 +1335,30 @@ uci() {
  case "$1" in
  get)
   case "$2" in
+   /etc/config/uhttpd.main.r3g_install_pending) printf '%s' "$PENDING" ;;
+   /etc/config/uhttpd.main.json_script) printf '%s' "$HEADERS" ;;
+   /etc/config/uhttpd.main.cgi_prefix) printf '%s' "$PREFIX_CGI" ;;
+   /etc/config/uhttpd.main.home) printf '%s' "$WEBROOT" ;;
    network.lan.ipaddr) printf '%s\\n' "$FIXTURE_IP" ;;
    network.lan.proto) printf '%s\\n' "$FIXTURE_PROTO" ;;
    uhttpd.main.listen_http) [ "$http_deleted" = 0 ] || return 1; printf '0.0.0.0:80\\n' ;;
    uhttpd.main.listen_https) printf '0.0.0.0:443\\n' ;;
-   uhttpd.main.json_script) return 1 ;;
+   uhttpd.main.json_script) [ -n "$HEADERS" ] || return 1; printf '%s' "$HEADERS" ;;
    *) return 65 ;;
   esac ;;
  set)
-  printf 'SET:%s\\n' "$2"
   [ "$2" != "$FAIL_SET" ] || return 1
+  printf 'SET:%s\\n' "$2"
   case "$2" in
    uhttpd.main.enabled=0) main_enabled=0 ;;
    uhttpd.main.enabled=1) main_enabled=1 ;;
    uhttpd.inherited.enabled=0) inherited_enabled=0 ;;
   esac ;;
  delete)
-  printf 'DELETE:%s\\n' "$2"
   [ "$2" != "$FAIL_DELETE" ] || return 1
+  printf 'DELETE:%s\\n' "$2"
   [ "$2" != uhttpd.main.listen_http ] || http_deleted=1 ;;
- commit) printf 'COMMIT:%s\\n' "$2" ;;
+ commit) [ "$2" != "$FAIL_COMMIT" ] || return 1; printf 'COMMIT:%s\\n' "$2" ;;
  *) printf 'Unexpected UCI command\\n' >&2; return 65 ;;
  esac
 }
@@ -973,9 +1379,19 @@ config_get() {
 fixture_mkdir() { return 0; }
 fixture_chmod() { return 0; }
 fixture_enable() { printf 'ENABLE:%s\\n' "$1"; [ "$1" != "$FAIL_ENABLE" ]; }
+fixture_readlink() { printf '../init.d/%s\\n' "\${1#???}"; }
 `;
-  return spawnSync(shell, ['-c', prelude + '\n' + safe], { encoding: 'utf8', timeout: 10000, windowsHide: true,
-    env: { ...process.env, FIXTURE_IP: ip, FIXTURE_PROTO: proto, FAIL_SET: failSet, FAIL_DELETE: failDelete, FAIL_ENABLE: failEnable } });
+  const result = spawnSync(shell, ['-c', prelude + '\n' + safe], { cwd: linkDir, encoding: 'utf8', timeout: 10000, windowsHide: true,
+    env: { ...process.env, FIXTURE_IP: ip, FIXTURE_PROTO: proto, FAIL_SET: failSet, FAIL_DELETE: failDelete,
+      FAIL_ENABLE: failEnable, FAIL_COMMIT: failCommit, PENDING: committed.r3g_install_pending || '',
+      HEADERS: committed.json_script || '', PREFIX_CGI: committed.cgi_prefix || '', WEBROOT: committed.home || '' } });
+  assert.ifError(result.error);
+  // Model the enclosing boot/postinst global commit, including after a failed default.
+  for (const [, op, key, value] of result.stdout.matchAll(/^(SET|DELETE):uhttpd\.main\.(\w+)(?:=(.*))?$/gm)) {
+    if (op === 'DELETE') delete committed[key];
+    else committed[key] = value;
+  }
+  return result;
 }
 
 test('defaults reject wildcard, malformed, loopback/multicast and nonstatic LANs with every listener disabled', { skip: !shellAvailable }, () => {
@@ -1005,17 +1421,70 @@ test('defaults check individual writes/deletes and keep secondary HTTP/IPv6 inst
   assert.match(success.stdout, /STATE:main=1 inherited=0 http_deleted=1/);
   assert.match(success.stdout, /SET:wireless\.radio[01]\.disabled=1/);
   assert.match(success.stdout, /SET:firewall.wan.input=REJECT/);
-  for (const failSet of ['uhttpd.main.home=/www', 'uhttpd.main.listen_https=192.168.8.1:443']) {
-    const result = defaultsFixture({ failSet });
+  for (const fault of [{ failSet: 'uhttpd.main.r3g_install_pending=1' }, { failCommit: 'uhttpd' }]) {
+    const result = defaultsFixture(fault);
     assert.equal(result.status, 1);
     assert.match(result.stdout, /STATE:main=0 inherited=0/);
-    assert(!result.stdout.includes('COMMIT:uhttpd'));
+    assert.doesNotMatch(result.stdout, /COMMIT:uhttpd|SET:uhttpd\.main\.(home|cgi_prefix|json_script)=/);
   }
   const deletion = defaultsFixture({ failDelete: 'uhttpd.main.listen_http' });
   assert.equal(deletion.status, 1);
   assert.match(deletion.stdout, /STATE:main=0 inherited=0 http_deleted=0/);
   assert(!deletion.stdout.includes('COMMIT:uhttpd'));
-  assert.equal(defaultsFixture({ failEnable: 'r3g-ui' }).status, 1);
+  const interrupted = defaultsFixture({ failEnable: 'r3g-ui' });
+  assert.equal(interrupted.status, 1);
+  assert.match(interrupted.stdout, /SET:uhttpd.main.r3g_install_pending=1[\s\S]*COMMIT:uhttpd/);
+  assert.doesNotMatch(interrupted.stdout, /DELETE:uhttpd.main.r3g_install_pending/);
+  assert.match(success.stdout, /ENABLE:uhttpd[\s\S]*DELETE:uhttpd.main.r3g_install_pending[\s\S]*COMMIT:uhttpd/);
+});
+
+test('defaults resume after a failed write and outer commit, then preserve completed installs', { skip: !shellAvailable }, () => {
+  for (const failSet of ['uhttpd.main.home=/www', 'uhttpd.main.listen_https=192.168.8.1:443']) {
+    const committed = {};
+    const first = defaultsFixture({ failSet, committed });
+    assert.equal(first.status, 1);
+    assert.match(first.stdout, /STATE:main=0 inherited=0/);
+    assert.equal(committed.r3g_install_pending, '1');
+    if (failSet.includes('listen_https')) assert.equal(committed.json_script, '/etc/r3g-ui/headers.json');
+    const retry = defaultsFixture({ committed });
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.match(retry.stdout, /SET:uhttpd.main.r3g_install_pending=1\nCOMMIT:uhttpd\nSET:uhttpd.main.home=\/www/);
+    assert.match(retry.stdout, /COMMIT:firewall[\s\S]*ENABLE:r3g-ui\nENABLE:uhttpd/);
+    assert.equal(committed.r3g_install_pending, undefined);
+    const upgrade = defaultsFixture({ committed });
+    assert.equal(upgrade.status, 0);
+    assert.doesNotMatch(upgrade.stdout, /SET:|DELETE:|COMMIT:|ENABLE:/);
+  }
+});
+
+test('defaults require both recovery links and the uhttpd startup link before clearing pending', { skip: !shellAvailable }, t => {
+  const linkDir = fs.mkdtempSync(path.join(WINDOWS ? path.dirname(TOOLROOT) : os.tmpdir(), 'r3g-rc-'));
+  const links = ['K89r3g-ui', 'S18r3g-ui', 'S50uhttpd'];
+  t.after(() => {
+    for (const link of links) fs.rmSync(path.join(linkDir, link), { force: true });
+    fs.rmdirSync(linkDir);
+  });
+  const committed = {};
+  for (const link of links) {
+    try { fs.symlinkSync('../init.d/' + link.slice(3), path.join(linkDir, link), 'file'); }
+    catch (error) {
+      if (WINDOWS && error.code === 'EPERM') return t.skip('Windows symlink creation unavailable');
+      throw error;
+    }
+  }
+  for (const link of links) {
+    const file = path.join(linkDir, link);
+    fs.unlinkSync(file);
+    if (link === 'S50uhttpd') fs.symlinkSync('../init.d/wrong', file, 'file');
+    const interrupted = defaultsFixture({ committed, linkDir });
+    assert.equal(interrupted.status, 1, link);
+    assert.equal(committed.r3g_install_pending, '1');
+    if (link === 'S50uhttpd') fs.unlinkSync(file);
+    fs.symlinkSync('../init.d/' + link.slice(3), file, 'file');
+  }
+  const complete = defaultsFixture({ committed, linkDir });
+  assert.equal(complete.status, 0, complete.stderr);
+  assert.equal(committed.r3g_install_pending, undefined);
 });
 
 test('init blocks later boot services until recovery succeeds and preserves manual-restart transactions', { skip: !shellAvailable }, () => {

@@ -660,7 +660,9 @@ test('DNS confirmed removal of a saved forward rule or override keeps other draf
   const h = harness({ dns: true, modal: true, fetchImpl: ({ action, method, body }) => {
     assert.equal(action, 'dns');
     if (method === 'GET') {
-      assert([...h.timers.values()].some(timer => timer.delay === 12000));
+      const delays = [...h.timers.values()].map(timer => timer.delay);
+      assert(delays.includes(h.calls.length === 1 ? 12000 : 3000));
+      if (h.calls.length > 1) assert(delays.includes(8000));
       return reply(copy(saved));
     }
     assert.equal(method, 'POST');

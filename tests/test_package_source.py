@@ -32,11 +32,14 @@ class SourcePackageTests(unittest.TestCase):
         (self.root / ".github/workflows").mkdir()
         (self.root / ".github/workflows/test.yml").write_text("name: synthetic\n", encoding="utf-8")
         (self.root / "scripts/test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (self.root / "patches/firewall4").mkdir()
         for name in (
             "config/r3g.config",
             "config/sources.lock.json",
             "docs/DESIGN.md",
             "docs/VALIDATION.md",
+            "patches/firewall4/900-r3g-nat.patch",
+            "patches/firewall4/901-r3g-dhcp.patch",
         ):
             shutil.copyfile(ROOT / name, self.root / name)
         self.output = self.root / "dist/source.zip"
@@ -46,13 +49,13 @@ class SourcePackageTests(unittest.TestCase):
         helper_name = "scripts/apply-odhcpd-patches.py"
         self.assertFalse((ROOT / patch_name).exists())
         self.assertFalse((ROOT / helper_name).exists())
-        self.assertNotIn("patches", PACKAGE.SOURCE_DIRS)
         records = PACKAGE.snapshot(ROOT)
+        self.assertIn("patches/firewall4/900-r3g-nat.patch", records)
+        self.assertIn("patches/firewall4/901-r3g-dhcp.patch", records)
         self.assertNotIn(patch_name, records)
         self.assertNotIn(helper_name, records)
 
     def test_archive_contains_current_lock_docs_and_config_without_patch_placeholders(self):
-        self.assertFalse((self.root / "patches").exists())
         report = PACKAGE.package_source(self.root, self.output)
         records = {record["path"]: record for record in report["files"]}
         current_files = (
@@ -60,6 +63,8 @@ class SourcePackageTests(unittest.TestCase):
             "config/sources.lock.json",
             "docs/DESIGN.md",
             "docs/VALIDATION.md",
+            "patches/firewall4/900-r3g-nat.patch",
+            "patches/firewall4/901-r3g-dhcp.patch",
         )
         for name in current_files:
             with self.subTest(name=name):
@@ -88,6 +93,11 @@ class SourcePackageTests(unittest.TestCase):
         self.assertEqual(manifest, first)
         self.assertEqual(self.output.with_suffix(".sha256").read_text().split()[0],
                          first["archive_sha256"])
+
+    def test_parent_traversal_is_rejected_before_creating_directories(self):
+        with self.assertRaises(ValueError):
+            PACKAGE.package_source(self.root, self.root / 'dist/../escaped/input.zip')
+        self.assertFalse((self.root / 'escaped').exists())
 
     def test_existing_output_is_never_overwritten(self):
         PACKAGE.package_source(self.root, self.output)

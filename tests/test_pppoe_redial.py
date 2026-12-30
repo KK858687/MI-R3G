@@ -57,22 +57,43 @@ class Redial(unittest.TestCase):
                 '-q show /etc/config/network.wan.proto') value=$PROTO ;;
                 '-q show /etc/config/network.wan.r3g_redial') value=$ENABLED ;;
                 '-q show /etc/config/network.wan.r3g_redial_time') value=$WHEN ;;
+                '-q show /etc/config/network.wan.r3g_wan2_redial') value=${ENABLED2:-0} ;;
+                '-q show /etc/config/network.wan.r3g_wan2_redial_time') value=${WHEN2:-01:30} ;;
+                '-q get /etc/config/network.wan2') echo "${TYPE2:-interface}" ;;
+                '-q show /etc/config/network.wan2.r3g_wan2') value=${OWNED2:-1} ;;
+                '-q show /etc/config/network.wan2.device') value=${DEVICE2:-eth0.3} ;;
+                '-q show /etc/config/network.wan2.proto') value=${PROTO2:-pppoe} ;;
+                '-q show /etc/config/network.r3g_wan2_vlan.r3g_wan2') value=${VLAN_OWNED:-1} ;;
+                '-q show /etc/config/network.r3g_wan2_vlan.device') value=switch0 ;;
+                '-q show /etc/config/network.r3g_wan2_vlan.vlan') value=${VID:-3} ;;
+                '-q show /etc/config/mwan3.globals.r3g_managed') value=${MANAGED:-1} ;;
+                '-q show /etc/config/mwan3.globals.enabled') value=${MULTIWAN:-1} ;;
                 *) exit 2 ;;
             esac
             if [ "$2" = show ]; then printf "%s='%s'\\n" "${3##*/}" "$value"; fi
         ''')
         self.stub('ubus', '''
-            [ "$#" = 5 ] && [ "$1 $2 $3 $4" = '-t 2 call network.interface.wan' ] || exit 2
-            echo "$5" >> "$ROOT/calls"
+            [ "$#" = 5 ] && [ "$1 $2 $3" = '-t 2 call' ] || exit 2
+            case "$4" in
+                network.interface.wan) suffix= ;;
+                network.interface.wan2) suffix=.wan2 ;;
+                *) exit 2 ;;
+            esac
+            echo "$5$suffix" >> "$ROOT/calls"
             [ "${FAIL:-}" != "$5" ] || exit 1
             case "$5" in
-                status) echo status ;;
-                down|up) [ -s "$ROOT/stamp" ] || exit 3 ;;
+                status) echo "status$suffix" ;;
+                down|up) [ -s "$ROOT/stamp$suffix" ] || exit 3 ;;
                 *) exit 4 ;;
             esac
         ''')
         self.stub('jsonfilter', '''
-            [ "$*" = '-s status -e @.proto -e @.up -e @.autostart' ] || exit 1
+            case "$*" in
+                '-s status -e @.up'|'-s status.wan2 -e @.up') echo "${PEER_UP:-true}"; exit 0 ;;
+                '-s status.wan2 -e @.l3_device') echo "${L3:-pppoe-wan2}"; exit 0 ;;
+                '-s status -e @.proto -e @.up -e @.autostart'|'-s status.wan2 -e @.proto -e @.up -e @.autostart') ;;
+                *) exit 1 ;;
+            esac
             printf '%s\\n' "${LIVE:-pppoe}" "${UP:-true}" "${AUTO:-true}"
         ''')
         self.stub('logger', 'echo log >> "$ROOT/calls"')
@@ -163,3 +184,29 @@ class Redial(unittest.TestCase):
             self.assertEqual(self.invoke(FAIL=command, rc=1), ['status', 'down', 'up', 'log'])
             self.assertEqual(self.invoke(), [])
             (self.root / 'stamp').unlink()
+
+    def test_wan2_only_never_cycles_wan_and_requires_managed_pppoe(self):
+        self.env.update(ENABLED='0', ENABLED2='1', PROTO='dhcp')
+        for edit in ({'TYPE2': 'alias'}, {'WHEN2': '01:31'}, {'ENABLED2': '1\n'}, {'PROTO2': 'dhcp'},
+                     {'OWNED2': '0'}, {'DEVICE2': 'eth0.2'}, {'VLAN_OWNED': '0'}, {'VID': '2'},
+                     {'MANAGED': '0'}, {'MULTIWAN': '0'}):
+            self.assertEqual(self.invoke(**edit), [], edit)
+        for edit in ({'LIVE': 'dhcp'}, {'AUTO': 'false'}, {'UP': 'false'}, {'FAIL': 'status'}, {'L3': 'pppoe-wan'}):
+            self.assertEqual(self.invoke(**edit), ['status.wan2'], edit)
+        self.assertEqual(self.invoke(FAIL='down', rc=1), ['status.wan2', 'down.wan2', 'up.wan2', 'log'])
+        self.assertEqual(self.invoke(), [])
+        self.assertEqual((self.root / 'stamp.wan2').read_text(), '2026-11-01\n')
+        self.assertFalse((self.root / 'stamp').exists())
+
+    def test_two_clocks_skip_unrecovered_peer_and_have_separate_daily_stamps(self):
+        self.env.update(ENABLED2='1', WHEN2='01:31')
+        self.assertEqual(self.invoke(PEER_UP='false'), ['status.wan2'])
+        self.assertEqual(self.invoke(), ['status.wan2', 'status', 'down', 'up', 'log'])
+        # A second cron run with manually colliding times cannot cycle WAN2.
+        self.assertEqual(self.invoke(WHEN2='01:30'), [])
+        self.env.update(NOW='2026-11-01 01:31')
+        self.assertEqual(self.invoke(PEER_UP='false'), ['status'])
+        self.assertEqual(self.invoke(FAIL='status'), ['status'])
+        self.assertEqual(self.invoke(), ['status', 'status.wan2', 'down.wan2', 'up.wan2', 'log'])
+        self.assertEqual(self.invoke(), [])
+        self.assertEqual((self.root / 'stamp').read_text(), (self.root / 'stamp.wan2').read_text())

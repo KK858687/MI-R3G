@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -150,12 +151,14 @@ class BuildPolicyTests(unittest.TestCase):
             self.assertEqual(set(parsed), {"test", "next"})
             self.assertEqual(parsed["test"]["Depends"], "+libc")
             self.assertEqual(parsed["test"]["Repository"], "base")
+            self.assertEqual(parsed["next"]["Source-Makefile"], "package/test/Makefile")
 
     def test_non_ascii_package_policy_fields_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / ".packageinfo"
             for line in (b"Package: bad\xa1", b"Depends: libc\xa1", b"Provides: libc\xa1",
-                         b"Repository: base\xa1", b"Source-Makefile: bad\xa1/Makefile"):
+                         b"Repository: base\xa1", b"Source-Makefile: bad\xa1/Makefile",
+                         b"Version: 1.0-\xa1", b"Build-Variant: nft\xa1", b"Kernel-Config: CONFIG_BAD\xa1"):
                 with self.subTest(line=line), self.assertRaises(ValueError):
                     path.write_bytes(b"Package: test\n" + line + b"\n@@\n")
                     self.policy.parse_packageinfo(path)
@@ -238,6 +241,179 @@ class BuildPolicyTests(unittest.TestCase):
             with self.subTest(expression=expression), self.assertRaises(ValueError):
                 self.policy.condition_value(expression, {})
 
+    def test_upnp_keeps_only_the_nftables_variant(self):
+        seed = self.policy.parse_config(ROOT / "config/r3g.config")
+        self.assertEqual(seed.get("CONFIG_PACKAGE_" + self.policy.MINIUPNPD_PACKAGE), "y")
+        for name in ("miniupnpd", "miniupnpd-iptables", "miniupnpd-nftables-extra", "upnpd"):
+            with self.subTest(name=name):
+                self.assertTrue(self.policy.forbidden_package(name))
+                self.assertIn(f"forbidden package selected: {name}",
+                              self.policy.verify({**seed, "CONFIG_PACKAGE_" + name: "m"})["errors"])
+
+    def reviewed_packages(self):
+        policy = self.policy
+        daemon = policy.MINIUPNPD_PACKAGE
+        names = policy.REQUIRED_CONFIG_PACKAGES | policy.MINIUPNPD_DEPS
+        config = dict.fromkeys(("CONFIG_PACKAGE_" + name for name in names), "y")
+        packages = {name: {"Repository": "packages" if name in policy.FEED_PACKAGES else "base"}
+                    for name in names}
+        for name, (repo, makefile) in policy.MINIUPNPD_PACKAGE_ORIGINS.items():
+            packages[name].update({"Repository": repo, "Source-Makefile": makefile})
+        for name, recipe in {**policy.VPN_PACKAGE_RECIPES, **policy.MWAN_RECIPES}.items():
+            packages[name]["Source-Makefile"] = recipe
+        for name, version in policy.VPN_PACKAGE_VERSIONS.items():
+            packages[name]["Version"] = version
+        packages[policy.MWAN_PACKAGE]["Version"] = policy.MWAN_SOURCE["version"]
+        packages["ip-full"]["Provides"] = "ip"
+        packages["kmod-nft-xfrm"]["Kernel-Config"] = "CONFIG_NFT_XFRM"
+        for name in policy.CONNLIMIT_PACKAGES:
+            packages[name] = {"Source-Makefile": "package/kernel/linux/Makefile"}
+        packages["kmod-nf-conncount"]["Kernel-Config"] = "CONFIG_NETFILTER_CONNCOUNT"
+        packages["kmod-nft-connlimit"]["Kernel-Config"] = "CONFIG_NFT_CONNLIMIT"
+        for name, dependencies in policy.REQUIRED_RUNTIME_DEPENDENCIES.items():
+            packages[name]["Depends"] = " ".join("+" + dep for dep in sorted(dependencies))
+        packages[daemon].update({"Version": "2.3.11-1", "Build-Variant": "nftables", "Provides": "miniupnpd"})
+        self.assertEqual(policy.audit_package_origins(config, packages), [])
+        self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
+        return config, packages
+
+    def test_vpn_selection_versions_and_exact_exceptions(self):
+        policy = self.policy
+        config, packages = self.reviewed_packages()
+        seed = policy.parse_config(ROOT / "config/r3g.config")
+        for name in policy.VPN_PACKAGES:
+            key = "CONFIG_PACKAGE_" + name
+            self.assertEqual(seed[key], "y")
+            with self.subTest(name=name):
+                self.assertIn(f"required package {name} must be y, not m/n/absent",
+                              policy.verify({**policy.REQUIRED_FLAGS, **config, key: "m"}, packages)["errors"])
+        for name in ("wireguard-tools", "kmod-wireguard"):
+            self.assertTrue(policy.FORBIDDEN.match(name))
+            self.assertFalse(policy.forbidden_package(name))
+        for name in ("wireguard", "wireguard-tools-extra", "kmod-wireguard-extra", "strongswan-full",
+                     "strongswan-mod-stroke", "strongswan-ipsec", "strongswan-mod-updown", "openvpn",
+                     "ip-tiny", "strongswan-mod-attr", "ppp-multilink", "node", "python3"):
+            self.assertTrue(policy.forbidden_package(name), name)
+        for name in policy.VPN_PACKAGE_VERSIONS:
+            for key in ("Version", "Source-Makefile"):
+                changed = {**packages, name: {**packages[name], key: "wrong"}}
+                self.assertTrue(any(name in e for e in policy.audit_package_origins(config, changed)))
+
+    def test_vpn_conditional_deps_ip_provider_and_xfrm(self):
+        policy = self.policy
+        config, packages = self.reviewed_packages()
+        config["CONFIG_IPV6"] = "y"
+        packages["strongswan"]["Depends"] = ("+libpthread +!TARGET_airoha_an7581:ip +TARGET_airoha_an7581:ip-full "
+                                             "+kmod-ipsec +kmod-ipsec4 +IPV6:kmod-ipsec6")
+        packages["wireguard-tools"]["Depends"] = "+!BUSYBOX_CONFIG_IP:ip +!BUSYBOX_CONFIG_FEATURE_IP_LINK:ip +kmod-wireguard"
+        packages["strongswan-mod-openssl"]["Depends"] = "strongswan +PACKAGE_strongswan-mod-openssl:libopenssl"
+        self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
+        packages["ip-full"].pop("Provides")
+        self.assertTrue(any("requires ip=y" in e for e in policy.audit_dependencies(config, packages)[1]))
+        packages["kmod-nft-xfrm"]["Kernel-Config"] = "CONFIG_XFRM_USER"
+        self.assertIn("VPN Kernel-Config mismatch: kmod-nft-xfrm", policy.audit_package_origins(config, packages))
+
+    def test_mwan3_selection_and_package_origins(self):
+        p = self.policy
+        config, packages = self.reviewed_packages()
+        seed = p.parse_config(ROOT / "config/r3g.config")
+        self.assertEqual(p.MWAN_UCODE, {"ucode-mod-" + module for module in
+                                      ("rtnl", "uloop", "uci", "ubus", "fs", "socket", "log")})
+        for name in p.MWAN_PACKAGES | {"kmod-ipt-offload", "coreutils-stat"}:
+            self.assertEqual(seed["CONFIG_PACKAGE_" + name], "y")
+            self.assertFalse(p.forbidden_package(name))
+        for name in ("mwan3", "mwan3-nft", "rpcd", "rpcd-mod-ucode", "iptables", "ip6tables",
+                     "iptables-nft", "iptables-mod-extra", "xtables-nft", "libiptext-nft", "libip4tc",
+                     "libip6tc", "libxtables", "ip-tiny", "strongswan-mod-attr"):
+            self.assertIn(f"forbidden package selected: {name}",
+                          p.verify({**config, **p.REQUIRED_FLAGS, "CONFIG_PACKAGE_" + name: "m"})["errors"])
+        for name in p.MWAN_RECIPES:
+            changed = {**packages, name: {**packages[name], "Source-Makefile": "package/feeds/packages/mwan3/Makefile"}}
+            self.assertTrue(any(f"origin mismatch: {name}:" in e for e in p.audit_package_origins(config, changed)))
+        packages[p.MWAN_PACKAGE]["Version"] = "3.6.12-2"
+        self.assertIn("r3g-mwan3 version mismatch", p.audit_package_origins(config, packages))
+        packages["netifd"]["Provides"] = "mwan3"
+        self.assertIn("unexpected mwan3 provider selected: netifd", p.audit_package_origins(config, packages))
+
+    def test_mwan3_recipe_pins_and_exact_dependencies(self):
+        p = self.policy
+        lock = p.load_lock(ROOT / "config/sources.lock.json")["mwan3"]
+        source = (ROOT / lock["recipe"]).read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            recipe = Path(tmp) / lock["recipe"]
+            recipe.parent.mkdir(parents=True)
+            recipe.write_bytes(source.encode())
+            self.assertEqual(p.verify_mwan3_recipe(tmp), {**lock, "recipe_sha256": p.sha256(recipe)})
+            for original, changed in ((lock["commit"], "0" * 40), (lock["source_sha256"], "0" * 64),
+                                      ("PKG_VERSION:=3.6.12", "PKG_VERSION:=3.6.13"), ("PKG_RELEASE:=1", "PKG_RELEASE:=2"),
+                                      ("codeload.github.com", "example.invalid"), ("CONFLICTS:=mwan3", ""),
+                                      ("+ip-full", "+ip-tiny"), ("+ucode-mod-socket", ""), ("+jshn", "+jshn +rpcd"),
+                                      ("PKG_HASH:=", "PKG_HASH:=skip\nPKG_HASH:=")):
+                self.assertIn(original, source)
+                recipe.write_bytes(source.replace(original, changed).encode())
+                with self.subTest(original=original), self.assertRaisesRegex(ValueError, "r3g-mwan3"):
+                    p.verify_mwan3_recipe(tmp)
+
+    def test_connlimit_requires_concrete_kmods_and_scanned_kconfig(self):
+        policy = self.policy
+        config, packages = self.reviewed_packages()
+        seed = policy.parse_config(ROOT / "config/r3g.config")
+        for name in ("kmod-nft-connlimit", "kmod-nf-conncount", "kmod-nft-core", "kmod-nf-conntrack"):
+            key = "CONFIG_PACKAGE_" + name
+            self.assertEqual(seed[key], "y")
+            for value in ("n", "m"):
+                with self.subTest(name=name, value=value):
+                    result = policy.verify({**policy.REQUIRED_FLAGS, **config, key: value}, packages)
+                    self.assertIn(f"required package {name} must be y, not m/n/absent", result["errors"])
+            for field, value in (("Repository", "packages"), ("Source-Makefile", "package/other/Makefile")):
+                changed = {**packages, name: {**packages[name], field: value}}
+                self.assertTrue(any(name in e for e in policy.audit_package_origins(config, changed)))
+        for name, deps in (("kmod-nft-connlimit", {"kmod-nft-core", "kmod-nf-conncount"}),
+                           ("kmod-nf-conncount", {"kmod-nf-conntrack"})):
+            for value in ("", "CONFIG_NFT_LIMIT", packages[name]["Kernel-Config"] + "=n"):
+                changed = {**packages, name: {**packages[name], "Kernel-Config": value}}
+                self.assertIn(f"ct count Kernel-Config mismatch: {name}", policy.audit_package_origins(config, changed))
+            for dep in deps:
+                changed = {**packages, name: {**packages[name], "Depends": " ".join(deps - {dep})}}
+                self.assertIn(f"runtime dependency declaration missing: {name} requires {dep}",
+                              policy.audit_dependencies(config, changed)[1])
+
+    def test_connlimit_rejects_stale_xtables_mapping_from_package_scan(self):
+        config, packages = self.reviewed_packages()
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".packageinfo"
+            for shared, depends, valid in (("", "+kmod-nf-conncount", True),
+                                           (" CONFIG_NETFILTER_CONNCOUNT", "+kmod-nf-conncount", False),
+                                           ("", "", False)):
+                path.write_text(f"Source-Makefile: package/kernel/linux/Makefile\nPackage: kmod-ipt-conntrack-extra\n"
+                                f"Depends: +kmod-ipt-conntrack {depends}\n"
+                                f"Kernel-Config: CONFIG_NETFILTER_XT_MATCH_CONNLIMIT{shared}\n@@\n")
+                scan = {**packages, **self.policy.parse_packageinfo(path)}
+                self.assertEqual(not self.policy.audit_package_origins(config, scan), valid)
+
+    def test_upnp_requires_exact_metadata_and_concrete_dependency_edges(self):
+        policy = self.policy
+        daemon = policy.MINIUPNPD_PACKAGE
+        config, packages = self.reviewed_packages()
+        for field, value in (("Version", "2.3.11-2"), ("Build-Variant", "iptables"), ("Provides", ""),
+                             ("Source-Makefile", "package/network/services/miniupnpd/Makefile")):
+            with self.subTest(field=field):
+                changed = {**packages, daemon: {**packages[daemon], field: value}}
+                self.assertTrue(any(daemon in e for e in policy.audit_package_origins(config, changed)))
+        for dep in policy.MINIUPNPD_DEPS:
+            with self.subTest(dependency=dep):
+                changed = {**packages, daemon: {**packages[daemon], "Depends": " ".join(
+                    "+" + name for name in sorted(policy.MINIUPNPD_DEPS - {dep}))}}
+                self.assertIn(f"runtime dependency declaration missing: {daemon} requires {dep}",
+                              policy.audit_dependencies(config, changed)[1])
+                alternative = {**config, "CONFIG_PACKAGE_" + dep: "m", "CONFIG_PACKAGE_other": "y"}
+                changed = {**packages, "other": {"Provides": f"{dep} @miniupnpd"}}
+                errors = policy.audit_package_origins(alternative, changed)
+                self.assertIn(f"miniupnpd requires the concrete package {dep}=y", errors)
+                self.assertIn("unexpected miniupnpd provider selected: other", errors)
+        self.assertIn("unexpected miniupnpd provider selected: other", policy.audit_package_origins(
+            {**config, "CONFIG_PACKAGE_other": "m"}, {**packages, "other": {"Provides": "miniupnpd"}}))
+
 
 class NetworkRetryTests(unittest.TestCase):
     @classmethod
@@ -259,6 +435,7 @@ class NetworkRetryTests(unittest.TestCase):
                   "fatal: couldn't find remote ref 0123", "fatal: invalid refspec 'bad'",
                   "Hash of the downloaded file does not match (file: bad, requested: good)",
                   "Hash of the local file x does not match", "Checksum mismatch",
+                  "sha256sum: WARNING: 1 computed checksum did NOT match",
                   "Could not generate file hash", "Failed to generate hash for file.tar.xz",
                   "fatal: unable to access url: The requested URL returned error: 404",
                   "fatal: Authentication failed", "SSL certificate problem: certificate has expired",
@@ -464,6 +641,396 @@ class ArtifactGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version"):
             self.artifacts.check_installed(manifest, parsed)
 
+    def reviewed_status(self):
+        policy = self.artifacts.POLICY
+        daemon = policy.MINIUPNPD_PACKAGE
+        suffixes = {"libmnl": "0", "libnftnl": "11", "libuuid": "1", "libnetfilter-conntrack": "3",
+                    "libnfnetlink": "0", "libbpf": "1", "libucode": "20230711"}
+        status = {name + suffixes.get(name, ""): {"Version": "1-test", "ABIVersion": suffixes.get(name, "")}
+                  for name in policy.REQUIRED_PACKAGES | policy.MINIUPNPD_DEPS}
+        dependencies = {name: name + suffixes.get(name, "") for name in policy.MINIUPNPD_DEPS}
+        status[daemon] = {"Version": "2.3.11-1", "Provides": "miniupnpd",
+                          "Depends": ", ".join(sorted(dependencies.values()))}
+        for name, deps in policy.CONNLIMIT_DEPS.items():
+            status[name]["Depends"] = ", ".join(sorted(deps | {"kernel"}))
+        for name, version in policy.VPN_PACKAGE_VERSIONS.items():
+            status[name]["Version"] = version
+        status[policy.MWAN_PACKAGE]["Version"] = policy.MWAN_SOURCE["version"]
+        status["ip-full"]["Provides"] = "ip"
+        for name, deps in {**policy.VPN_DEPS, **policy.MWAN_RUNTIME_DEPS,
+                           "r3g-ui": policy.VPN_UI_DEPS | {policy.MWAN_PACKAGE}}.items():
+            status[name + suffixes.get(name, "")]["Depends"] = ", ".join(
+                dep + suffixes.get(dep, "") for dep in sorted(deps))
+        return status, dependencies
+
+    def test_installed_vpn_requires_exact_versions_and_dependencies(self):
+        policy = self.artifacts.POLICY
+        status, _ = self.reviewed_status()
+
+        def check(packages):
+            return self.artifacts.check_installed({name: fields["Version"] for name, fields in packages.items()}, packages)
+
+        self.assertTrue(policy.VPN_PACKAGES <= check(status))
+        for name in policy.VPN_PACKAGE_VERSIONS:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "VPN installed package version"):
+                check({**status, name: {**status[name], "Version": "wrong"}})
+        for name, deps in {**policy.VPN_DEPS, "r3g-ui": policy.VPN_UI_DEPS | {policy.MWAN_PACKAGE}}.items():
+            for dep in deps:
+                with self.subTest(name=name, dep=dep), self.assertRaisesRegex(ValueError, f"{name}: {dep}"):
+                    check({**status, name: {**status[name], "Depends": ", ".join(deps - {dep})}})
+
+    def test_installed_upnp_version_provider_and_dependency_declarations(self):
+        policy = self.artifacts.POLICY
+        daemon = policy.MINIUPNPD_PACKAGE
+        status, dependencies = self.reviewed_status()
+
+        def check(packages):
+            return self.artifacts.check_installed({name: fields["Version"] for name, fields in packages.items()}, packages)
+
+        self.assertTrue(policy.MINIUPNPD_DEPS <= check(status))
+        for name, deps in policy.CONNLIMIT_DEPS.items():
+            for dep in deps | {"kernel"}:
+                with self.subTest(name=name, missing=dep), self.assertRaisesRegex(ValueError, f"{name}: {dep}"):
+                    check({**status, name: {**status[name], "Depends": ", ".join(sorted((deps | {"kernel"}) - {dep}))}})
+        for field, value in (("Version", "2.3.11-2"), ("Provides", "")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "miniupnpd"):
+                check({**status, daemon: {**status[daemon], field: value}})
+        for dep, installed in dependencies.items():
+            with self.subTest(dependency=dep), self.assertRaisesRegex(ValueError, f"dependency declaration missing: {dep}"):
+                check({**status, daemon: {**status[daemon], "Depends": ", ".join(
+                    sorted(set(dependencies.values()) - {installed}))}})
+        with self.assertRaisesRegex(ValueError, "unexpected installed miniupnpd provider"):
+            check({**status, "other-daemon": {"Version": "1-test", "Provides": "miniupnpd"}})
+
+    def test_mwan3_installed_version_provider_and_abi_dependencies(self):
+        a = self.artifacts
+        status, _ = self.reviewed_status()
+
+        def check(packages):
+            return a.check_installed({name: fields["Version"] for name, fields in packages.items()}, packages)
+
+        self.assertTrue(a.POLICY.MWAN_PACKAGES <= check(status))
+        with self.assertRaisesRegex(ValueError, "r3g-mwan3 installed version"):
+            check({**status, "r3g-mwan3": {**status["r3g-mwan3"], "Version": "3.6.12-2"}})
+        with self.assertRaisesRegex(ValueError, "unexpected installed mwan3 provider"):
+            check({**status, "other-daemon": {"Version": "1", "Provides": "mwan3"}})
+        for name in ("r3g-mwan3", "libnetfilter-conntrack3", "ip-full", "ucode", *a.POLICY.MWAN_UCODE):
+            deps = set(status[name]["Depends"].split(", "))
+            for dep in deps:
+                with self.subTest(name=name, missing=dep), self.assertRaisesRegex(ValueError, "dependency declaration missing"):
+                    check({**status, name: {**status[name], "Depends": ", ".join(deps - {dep})}})
+
+    def test_mwan3_archive_content_and_package_inventory(self):
+        a = self.artifacts
+        build = self.root.resolve()
+        archive = build / "dl" / a.POLICY.MWAN_ARCHIVE
+        archive.parent.mkdir()
+        with self.assertRaisesRegex(ValueError, "missing/nonregular"):
+            a.check_mwan3_archive(build)
+        archive.write_bytes(b"synthetic archive fixture")
+        with self.assertRaisesRegex(ValueError, "source archive hash mismatch"):
+            a.check_mwan3_archive(build)
+        with mock.patch.dict(a.POLICY.MWAN_SOURCE, source_sha256=a.POLICY.sha256(archive)):
+            a.check_mwan3_archive(build)
+        package = build / "package/r3g-mwan3"
+        shutil.copytree(ROOT / "package/r3g-mwan3", package)
+        self.assertEqual(a.mwan3_provenance(build), a.mwan3_provenance(ROOT))
+        (package / "files/etc/config/mwan3").unlink()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            a.mwan3_provenance(build)
+
+    def test_vpn_init_rejects_stock_scripts_links_and_defaults_drift(self):
+        a = self.artifacts
+        root = self.root / "root-ramips"
+        rc = root / "etc/rc.d"
+        rc.mkdir(parents=True)
+        project = self.root / "package/r3g-ui/files"
+        for base in (root, project):
+            for relative, executable in a.VPN_PROJECT_FILES.items():
+                file = base / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"# synthetic project file\n")
+                file.chmod(0o755 if executable else 0o644)
+        ownership = root / "usr/lib/opkg/info/r3g-ui.list"
+        ownership.parent.mkdir(parents=True)
+        ownership.write_text("".join(f"/{relative}\n" for relative in a.VPN_PROJECT_FILES))
+        for name in a.POLICY.VPN_STOCK_INIT:
+            (root / "etc/init.d" / name).write_bytes(a.vpn_init_blocker(name))
+            self.assertNotIn(b"#!/bin/sh /etc/rc.common", a.vpn_init_blocker(name))
+        for name in ("S96r3g-vpn", "K10r3g-vpn"):
+            (rc / name).symlink_to("../init.d/r3g-vpn")
+        a.check_vpn_init(root, self.root)
+        (rc / "S96r3g-vpn").unlink()
+        with self.assertRaisesRegex(ValueError, "VPN startup entry"):
+            a.check_vpn_init(root, self.root)
+        (rc / "S96r3g-vpn").symlink_to("../init.d/r3g-vpn")
+        profile = root / "etc/r3g-ui/vpn-frp-server.json"
+        profile.parent.mkdir()
+        profile.write_bytes(b'{"enabled":true}')
+        with self.assertRaisesRegex(ValueError, "preconfigured VPN profile"):
+            a.check_vpn_init(root, self.root)
+        profile.unlink()
+        for name in a.POLICY.VPN_STOCK_INIT:
+            path = root / "etc/init.d" / name
+            path.write_bytes(b"#!/bin/sh /etc/rc.common\nSTART=99\n")
+            with self.assertRaisesRegex(ValueError, "not blocked"):
+                a.check_vpn_init(root, self.root)
+            path.write_bytes(a.vpn_init_blocker(name))
+            for prefix in ("S60", "S99", "K10"):
+                link = rc / (prefix + name)
+                link.write_bytes(b"bad startup entry")
+                with self.assertRaisesRegex(ValueError, "stock VPN rc.d"):
+                    a.check_vpn_init(root, self.root)
+                link.unlink()
+        (project / "etc/uci-defaults/99-r3g-vpn").write_bytes(b"changed\n")
+        with self.assertRaisesRegex(ValueError, "VPN file differs.*first|VPN file differs.*99-r3g-vpn"):
+            a.check_vpn_init(root, self.root)
+
+    def test_vpn_provenance_rejects_recipe_feed_link_or_overlay_drift(self):
+        a = self.artifacts
+        build = self.root.resolve()
+        lock = a.POLICY.load_lock(ROOT / "config/sources.lock.json")
+        for relative in a.POLICY.VPN_RECIPES:
+            recipe = build / relative
+            recipe.parent.mkdir(parents=True, exist_ok=True)
+            recipe.write_bytes(relative.encode())
+            lock["vpn"]["recipes_sha256"][relative] = a.POLICY.sha256(recipe)
+        init = build / "files/etc/init.d"
+        init.mkdir(parents=True)
+        for name in a.POLICY.VPN_STOCK_INIT:
+            (init / name).write_bytes(a.vpn_init_blocker(name))
+        links = build / "package/feeds/packages"
+        links.mkdir(parents=True)
+        for name in a.POLICY.VPN_FEED_DIRS:
+            target = build / "feeds/packages" / name
+            try:
+                (links / target.name).symlink_to(target, target_is_directory=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("Windows developer mode or symlink permission required")
+                raise
+        self.assertEqual(a.vpn_provenance(build, lock), lock["vpn"])
+        for changed in (init / "frps", build / "feeds/packages/net/frp/Makefile"):
+            original = changed.read_bytes()
+            changed.write_bytes(b"drift")
+            with self.assertRaisesRegex(ValueError, "VPN"):
+                a.vpn_provenance(build, lock)
+            changed.write_bytes(original)
+        (links / "frp").unlink()
+        with self.assertRaisesRegex(ValueError, "VPN feed link"):
+            a.vpn_provenance(build, lock)
+
+    @unittest.skipUnless(shutil.which("sh"), "POSIX shell needed for isolated overlay check")
+    def test_vpn_blockers_disable_offline_postinst_and_refuse_start(self):
+        rc = self.root / "etc/rc.d"
+        rc.mkdir(parents=True)
+        other = rc / "S99r3g-vpn"
+        other.touch()
+        for name in self.artifacts.POLICY.VPN_STOCK_INIT:
+            script = self.root / name
+            script.write_bytes(self.artifacts.vpn_init_blocker(name))
+            for cmd in (f'action=enable; . ./{name}', f'sh ./{name} disable'):
+                for prefix in ("S99", "K10"):
+                    (rc / (prefix + name)).touch()
+                subprocess.run(["sh", "-c", 'export IPKG_INSTROOT="$PWD"; ' + cmd], cwd=self.root, check=True)
+                self.assertEqual(list(rc.iterdir()), [other])
+            for action in ("start", "boot", "reload", "restart", "enabled"):
+                result = subprocess.run(["sh", "-c", f'export IPKG_INSTROOT="$PWD"; sh ./{name} {action}'], cwd=self.root)
+                self.assertEqual(result.returncode, 1)
+
+    def test_vpn_modules_accept_builtin_gcm_but_require_aes_and_xfrm_module(self):
+        a = self.artifacts
+        root = self.root / "root-ramips"
+        config = root.parent / "linux-ramips_mt7621/linux-6.18.68/.config"
+        config.parent.mkdir(parents=True)
+        gcm = {"kmod-crypto-gcm": a.VPN_MODULES["kmod-crypto-gcm"]}
+        config.write_bytes(b"CONFIG_CRYPTO_GCM=y\n")
+        with self.assertRaisesRegex(ValueError, "AES"):
+            a.check_modules(root, "6.18.68", "VPN", gcm)
+        config.write_bytes(b"CONFIG_CRYPTO_GCM=y\nCONFIG_CRYPTO_AES=y\nCONFIG_NFT_XFRM=m\n")
+        self.assertEqual(a.check_modules(root, "6.18.68", "VPN", gcm)["kmod-crypto-gcm"]["kconfig"], "CONFIG_CRYPTO_GCM=y")
+        with self.assertRaisesRegex(ValueError, "nft_xfrm.ko"):
+            a.check_modules(root, "6.18.68", "VPN", {"kmod-nft-xfrm": a.VPN_MODULES["kmod-nft-xfrm"]})
+
+    def test_connlimit_rootfs_requires_kernel_symbols_mips_objects_and_ownership(self):
+        root = self.root / "root-ramips"
+        config = root.parent / "linux-ramips_mt7621/linux-6.18.68/.config"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(b"CONFIG_NFT_CONNLIMIT=m\nCONFIG_NETFILTER_CONNCOUNT=m\n")
+        check = self.artifacts.check_connlimit_modules
+        bad_files = [(config, config.read_bytes().replace(b"=m", b"=y"))]
+        for name, filename in (("kmod-nft-connlimit", "nft_connlimit.ko"), ("kmod-nf-conncount", "nf_conncount.ko")):
+            obj = root / "lib/modules/6.18.68" / filename
+            obj.parent.mkdir(parents=True, exist_ok=True)
+            obj.write_bytes(struct.pack("<16sHH32x", b"\x7fELF\x01\x01\x01", 1, 8))
+            listing = root / "usr/lib/opkg/info" / (name + ".list")
+            listing.parent.mkdir(parents=True, exist_ok=True)
+            listing.write_bytes(("/lib/modules/6.18.68/" + filename + "\n").encode())
+            bad_files.extend(((obj, b"empty kmod"), (obj, struct.pack("<16sHH32x", b"\x7fELF\x01\x01\x01", 1, 3)),
+                              (listing, b"/lib/modules/6.18.68/other.ko\n")))
+        self.assertEqual(set(check(root, "6.18.68")), {"kmod-nft-connlimit", "kmod-nf-conncount"})
+        for path, wrong in bad_files:
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaises(ValueError):
+                    check(root, "6.18.68")
+                path.write_bytes(wrong)
+                with self.assertRaises(ValueError):
+                    check(root, "6.18.68")
+                path.write_bytes(original)
+
+    @unittest.skipUnless(shutil.which("git"), "Git is needed for the firewall4 patch series check")
+    def test_firewall4_provenance_requires_both_patches_after_the_pinned_series(self):
+        artifacts = self.artifacts
+        build = self.root / "build"
+        directory = build / artifacts.FW4_PATCH_DIR
+        directory.mkdir(parents=True)
+        (directory / "001-pinned.patch").write_bytes(b"upstream patch fixture\n")
+        git = artifacts.git
+        git(build, "init", "--quiet")
+
+        def commit_fixture():
+            git(build, "-c", "core.autocrlf=false", "add", ".")
+            git(build, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture")
+
+        commit_fixture()
+        targets = artifacts.firewall4_patches(build, ROOT, installed=False)
+        self.assertEqual([target.name for target in targets.values()],
+                         ["900-r3g-nat.patch", "901-r3g-dhcp.patch"])
+        expected = {}
+        for key, target in targets.items():
+            with self.assertRaisesRegex(ValueError, "missing or unexpected firewall4"):
+                artifacts.firewall4_provenance(build, ROOT)
+            source = ROOT / "patches/firewall4" / target.name
+            shutil.copyfile(source, target)
+            expected[key] = {"path": target.relative_to(build).as_posix(), "sha256": artifacts.POLICY.sha256(source)}
+        self.assertEqual(artifacts.firewall4_provenance(build, ROOT), expected)
+        with self.assertRaisesRegex(ValueError, "missing or unexpected firewall4"):
+            artifacts.firewall4_patches(build, ROOT, installed=False)
+        for target in targets.values():
+            target.unlink()
+        (directory / "900-upstream.patch").write_bytes(b"out of order\n")
+        commit_fixture()
+        with self.assertRaisesRegex(ValueError, "unexpected pinned firewall4 patch order"):
+            artifacts.firewall4_patches(build, ROOT, installed=False)
+
+    @unittest.skipUnless(shutil.which("git"), "Git is needed for the LEDE working tree check")
+    def test_connlimit_preparation_accepts_only_reviewed_unstaged_diff(self):
+        artifacts = self.artifacts
+        git = artifacts.git
+        build = self.root / "build"
+        build.mkdir()
+        git(build, "init", "--quiet")
+        git(build, "config", "core.autocrlf", "false")
+        record = artifacts.POLICY.load_lock(ROOT / "config/sources.lock.json")["connlimit"]
+        # Derive a minimal offline input from the actual patch context, then
+        # exercise git apply and reuse without embedding the two full recipes.
+        patch = (ROOT / record["patch"]).read_text(encoding="ascii")
+        chunks = re.split(r"(?m)^--- a/([^\n]+)\n\+\+\+ b/[^\n]+\n", patch)
+        self.assertEqual(set(chunks[1::2]), set(record["files"]))
+        for name, diff in zip(chunks[1::2], chunks[2::2]):
+            path = build / name
+            path.parent.mkdir(parents=True)
+            before, after = [], []
+            for line in diff.splitlines():
+                if line.startswith("@@"):
+                    continue
+                if not line.startswith("+"):
+                    before.append(line[1:])
+                if not line.startswith("-"):
+                    after.append(line[1:])
+            for state, lines in (("after", after), ("before", before)):
+                path.write_bytes(("\n".join(lines) + "\n").encode())
+                record["files"][name][state + "_sha256"] = artifacts.POLICY.sha256(path)
+        other = build / "other"
+        other.write_bytes(b"original\n")
+        git(build, "add", ".")
+        git(build, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture")
+        with mock.patch.object(artifacts.POLICY, "load_lock", return_value={"connlimit": record}):
+            verify = artifacts.connlimit_provenance
+            verify(build, ROOT, installed=False)
+            with self.assertRaises(ValueError):
+                verify(build, ROOT)
+            self.assertEqual(artifacts.apply_connlimit_patch(build, ROOT), record)
+            self.assertEqual(verify(build, ROOT), record)
+            with self.assertRaises(ValueError):
+                artifacts.apply_connlimit_patch(build, ROOT)
+            for path in (other, *(build / name for name in record["files"])):
+                original = path.read_bytes()
+                path.write_bytes(original + b"edited\n")
+                with self.assertRaises(ValueError):
+                    verify(build, ROOT)
+                path.write_bytes(original)
+            git(build, "add", "include/netfilter.mk")
+            with self.assertRaises(ValueError):
+                verify(build, ROOT)
+
+    def test_upnp_rootfs_must_keep_disabled_feed_default(self):
+        build, root = self.root / "build", self.root / "root"
+        pinned = build / self.artifacts.POLICY.MINIUPNPD_FEED_DIR / "files/upnpd.config"
+        installed = root / "etc/config/upnpd"
+        for path in (pinned, installed):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"config upnpd config\n\toption enabled\t\t0\n\toption enable_natpmp 1\n")
+        self.artifacts.check_miniupnpd_default(build, root)
+        for modified in (b"\toption enabled 1\n", b"\toption enabled 0\n\toption enabled 1\n",
+                         b"\toption enable_upnp 1\n"):
+            with self.subTest(modified=modified):
+                installed.write_bytes(b"config upnpd config\n" + modified)
+                with self.assertRaisesRegex(ValueError, "pinned disabled configuration"):
+                    self.artifacts.check_miniupnpd_default(build, root)
+                pinned.write_bytes(installed.read_bytes())
+                with self.assertRaisesRegex(ValueError, "pinned disabled configuration"):
+                    self.artifacts.check_miniupnpd_default(build, root)
+
+    @unittest.skipUnless(shutil.which("git"), "Git is needed for the feed working tree check")
+    def test_upnp_preparation_allows_only_the_exact_extra_feed_patch(self):
+        build, project = self.root / "build", self.root / "project"
+        feed = build / "feeds/packages"
+        patch_dir = build / self.artifacts.MINIUPNPD_PATCH_DIR
+        patch_dir.mkdir(parents=True)
+        recipe = patch_dir.parent / "Makefile"
+        shutil.copyfile(ROOT / "tests/fixtures/miniupnpd-pinned.Makefile", recipe)
+        for name in self.artifacts.MINIUPNPD_PINNED_PATCHES:
+            (patch_dir / name).write_bytes(b"pinned patch fixture\n")
+        ignore = feed / ".gitignore"
+        ignore.write_bytes(b"*.scratch\n")
+        source = project / self.artifacts.MINIUPNPD_PATCH
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"local patch fixture\n")
+        git = self.artifacts.git
+        git(feed, "init", "--quiet")
+        git(feed, "-c", "core.autocrlf=false", "add", ".")
+        git(feed, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture")
+        fn = self.artifacts.miniupnpd_patch
+        target = fn(build, project, installed=False)
+        self.assertEqual(target, patch_dir / source.name)
+        self.assertFalse(target.exists())
+        with self.assertRaisesRegex(ValueError, "patch is missing"):
+            fn(build, project)
+        shutil.copyfile(source, target)
+        self.assertEqual(fn(build, project), target)
+        with self.assertRaisesRegex(ValueError, "outside the managed"):
+            fn(build, project, installed=False)
+        for name in ("other.patch", "unexpected.scratch"):
+            with self.subTest(file=name):
+                extra = feed / name
+                extra.write_bytes(b"unexpected artifact\n")
+                with self.assertRaisesRegex(ValueError, "outside the managed"):
+                    fn(build, project)
+                extra.unlink()
+        target.write_bytes(b"changed patch\n")
+        with self.assertRaisesRegex(ValueError, "installed miniupnpd patch changed"):
+            fn(build, project)
+        shutil.copyfile(source, target)
+        ignore.write_bytes(b"*.scratch\nseries\n")
+        with self.assertRaisesRegex(ValueError, "outside the managed"):
+            fn(build, project)
+
     def test_actual_uimage_header_and_payload_crc(self):
         self.artifacts.check_uimage(self.kernel)
         for offset in (4, 17, 64):
@@ -626,11 +1193,20 @@ class BuildScriptContractTests(unittest.TestCase):
             package = project / "package/r3g-ui"
             package.mkdir(parents=True)
             (package / "Makefile").write_text("# Synthetic package fixture only\n", encoding="utf-8")
+            shutil.copytree(ROOT / "package/r3g-mwan3", project / "package/r3g-mwan3")
+            (project / "scripts").mkdir()
+            for name in ("verify-config.py", "verify-artifacts.py"):
+                shutil.copyfile(ROOT / "scripts" / name, project / "scripts" / name)
             build.mkdir()
             # Execute only this file-generation snippet against private fixtures;
             # it does not invoke shell/UCI, make, Git or any router/development /etc.
             with mock.patch.object(sys, "argv", ["fixture", str(project), str(build)]):
                 exec(compile(snippets[0], "prepare.sh:overlay-fixture", "exec"), {})
+            a = load_script("verify-artifacts")
+            init = build / "files/etc/init.d"
+            self.assertEqual({p.name for p in init.iterdir()}, {"frpc", "frps", "pptpd", "swanctl", "xl2tpd"})
+            for path in init.iterdir():
+                self.assertEqual(path.read_bytes(), a.vpn_init_blocker(path.name))
             defaults = (build / "files/etc/uci-defaults/99-r3g-build-offload").read_bytes()
             self.assertIn(b".flow_offloading=0", defaults)
             self.assertIn(b".flow_offloading_hw=0", defaults)
@@ -638,6 +1214,7 @@ class BuildScriptContractTests(unittest.TestCase):
             self.assertTrue(repository)
             self.assertTrue(all(not line.strip() or line.startswith("#") for line in repository.splitlines()))
             self.assertTrue((build / "package/r3g-ui/Makefile").is_file())
+            self.assertEqual(a.mwan3_provenance(project), a.mwan3_provenance(build))
 
     def test_python_shell_heredocs_and_lf_are_parseable(self):
         names = ["scripts/prepare.sh", "scripts/build.sh", "tests/host.sh", "scripts/network-retry.py",
