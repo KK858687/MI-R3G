@@ -1,0 +1,59 @@
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -2386,7 +2386,16 @@
+ 	},
+ 
+ 	parse_rule: function(data) {
++		let dhcp_blacklist = data.r3g_managed === '1' &&
++			(data.r3g_kind === 'dhcp4-blacklist' || data.r3g_kind === 'dhcp6-blacklist');
++
+ 		let rule = this.parse_options(data, {
++			...(dhcp_blacklist ? {
++				r3g_managed: [ "string" ],
++				r3g_kind: [ "string" ],
++				r3g_zone: [ "string" ],
++				r3g_time_group: [ "string" ]
++			} : {}),
+ 			enabled: [ "bool", "1" ],
+ 
+ 			name: [ "string", this.section_id(data[".name"]) ],
+@@ -2608,6 +2617,18 @@
+ 			if (r.device)
+ 				r[r.direction ? "oifnames" : "iifnames"] = [ r.device.device ];
+ 
++			if (length(r.r3g_time_group)) {
++				let v4 = r.r3g_kind === 'dhcp4-blacklist';
++
++				if (!r.src?.zone || r.dest || r.target != 'reject' ||
++				    r.family != (v4 ? 4 : 6) || r.proto.name != 'udp' ||
++				    length(r.dports_pos) != 1 || r.dports_pos[0] != (v4 ? '67' : '547') ||
++				    length(r.dports_neg) || !length(r.smacs_pos) || length(r.smacs_neg)) {
++					this.warn_section(data, 'invalid timed DHCP blacklist rule, skipping');
++					return;
++				}
++			}
++
+ 			push(this.state.rules ||= [], r);
+ 		};
+ 
+--- a/root/usr/share/firewall4/templates/rule.uc
++++ b/root/usr/share/firewall4/templates/rule.uc
+@@ -1,3 +1,18 @@
++{%+
++	if (length(rule.r3g_time_group)) {
++		if (!fw4.r3g_schedule)
++			include('/usr/share/firewall4/templates/r3g-schedule.uc', { fw4 });
++
++		let schedule = { mode: 'group', name: rule.r3g_time_group };
++		for (let condition in fw4.r3g_schedule(schedule))
++			include('rule.uc', { fw4, zone, rule: {
++				...rule, r3g_time_group: null, r3g_dhcp_condition: condition
++			} });
++		return;
++	}
++-%}
++{%+ if (rule.r3g_dhcp_condition): -%}
++	{{ rule.r3g_dhcp_condition }} {%+ endif -%}
+ {%+ if (rule.family && !rule.has_addrs): -%}
+ 	meta nfproto {{ fw4.nfproto(rule.family) }} {%+ endif -%}
+ {%+ if (!rule.proto.any && !rule.has_ports && !rule.icmp_types && !rule.icmp_codes): -%}

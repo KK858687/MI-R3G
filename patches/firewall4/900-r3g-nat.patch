@@ -1,0 +1,879 @@
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -1,4 +1,30 @@
+ {%
++	let fs = require("fs");
++	let r3g_template = "/usr/share/firewall4/templates/r3g-nat.uc";
++	let r3g_enabled = fs.access(r3g_template);
++	let r3g_mac = "/usr/share/firewall4/templates/r3g-mac-access.uc";
++	let r3g_cl = "/usr/share/firewall4/templates/r3g-connection-limit.uc";
++	include('wan-inlets.uc', { fw4 });
++	let w2 = fw4.r3g_wan2;
++	include('lan-ipv6.uc', { fw4 });
++	let lan6 = fw4.r3g_lan_ipv6;
++	let r3g_schedule = "/usr/share/firewall4/templates/r3g-schedule.uc";
++	if (fs.access(r3g_schedule))
++		include(r3g_schedule, { fw4 });
++	// MAC and connection limits also validate disabled schedules. Only
++	// count the time conditions actually emitted by these two templates.
++	function r3g_emit(path, scope) {
++		let used = fw4.r3g_schedule_used;
++		let text = render(path, scope);
++		fw4.r3g_schedule_used = used || index(text, 'meta time >= ') >= 0;
++		print(text);
++	}
++	if (fs.access(r3g_mac))
++		r3g_emit(r3g_mac, { fw4, mode: 'init' });
++	let r3g_vpn = "/usr/share/firewall4/templates/r3g-vpn.uc";
++	if (fs.access(r3g_vpn))
++		include(r3g_vpn, { fw4 });
+-	let flowtable_devices = fw4.resolve_offload_devices();
++	let flowtable_devices = (w2?.managed || lan6 || fw4.r3g_mac_access_enabled || fw4.r3g_vpn?.xfrm)
++		? [] : fw4.resolve_offload_devices();
+ 	let available_helpers = filter(fw4.helpers(), h => h.available);
+ 	let defined_ipsets = fw4.ipsets();
+@@ -9,7 +35,13 @@
+ flush table inet fw4
+ {% if (fw4.check_flowtable()): %}
+ delete flowtable inet fw4 ft
+ {% endif %}
++{% if (r3g_enabled): %}
++{%  include(r3g_template, { fw4, mode: 'cleanup' }) %}
++{% endif %}
++{% if (fs.access(r3g_cl)): %}
++{%  r3g_emit(r3g_cl, { fw4 }) %}
++{% endif %}
+ {% fw4.includes('ruleset-prepend') %}
+ 
+ table inet fw4 {
+@@ -103,6 +135,86 @@
+ 
+ 	include "/etc/nftables.d/*.nft"
+ {% fw4.includes('table-prepend') %}
++{% if (r3g_enabled): %}
++{%  include(r3g_template, { fw4, mode: 'table' }) %}
++{% endif %}
++{% if (w2): %}
++	# Keep the normal prepend order on other paths. Never invoke UPnP
++	# or another shared WAN NAT include on the secondary interface.
++	chain r3g_dstnat_pre {
++		iifname {{ w2.devices }} return
++{%  fw4.includes('chain-prepend', 'dstnat') %}
++	}
++	chain r3g_srcnat_pre {
++		oifname {{ w2.devices }} return
++{%  fw4.includes('chain-prepend', 'srcnat') %}
++	}
++{%  if (w2.ipv6_bootstrap): %}
++	chain r3g_wan2_ip6_input {
++{%   for (let expr in w2.ipv6_bootstrap.input): %}
++		iifname "{{ w2.ipv6_bootstrap.device }}" {{ expr }} {{ w2.ipv6_bootstrap.boot ? 'jump input_wan' : 'return' }}
++{%   endfor %}
++		drop
++	}
++	chain r3g_wan2_ip6_output {
++{%   for (let expr in w2.ipv6_bootstrap.output): %}
++		oifname "{{ w2.ipv6_bootstrap.device }}" {{ expr }} return
++{%   endfor %}
++		drop
++	}
++{%  endif %}
++	chain r3g_wan2_input {
++		ct status dnat drop
++		ct direction reply ct state { established, related } return
++		udp sport 67 udp dport 68 return
++		ip protocol icmp return
++{%  for (let expr in fw4.r3g_vpn?.secondary): %}
++		{{ expr }}
++{%  endfor %}
++		drop
++	}
++	chain r3g_wan2_mapping {
++		ct status ! dnat drop
++{%  for (let expr in w2.guard): %}
++		{{ expr }}
++{%  endfor %}
++		drop
++	}
++	chain r3g_wan2_forward {
++{%  if (r3g_enabled): %}
++		ct mark & 0xa0000000 == 0xa0000000 ct status dnat return
++{%  endif %}
++		ct mark & 0x40000000 != 0 ct status dnat return
++		ct status dnat drop
++		ct direction reply ct state { established, related } return
++		drop
++	}
++{% endif %}
++{% if (lan6): %}
++	chain r3g_lan_ipv6 {
++{%  if (lan6.relay): %}
++		oifname "{{ lan6.device }}" return
++{%  endif %}
++{%  for (let prefix in lan6.prefixes): %}
++		oifname "{{ lan6.device }}" ip6 saddr {{ prefix }} return
++{%  endfor %}
++		drop
++	}
++{% endif %}
++{% if (fw4.r3g_vpn): %}
++	chain r3g_vpn_output {
++{%  for (let expr in fw4.r3g_vpn.outbound): %}
++		{{ expr }}
++{%  endfor %}
++	}
++{% endif %}
++{% if (fw4.r3g_vpn?.xfrm): %}
++	chain r3g_vpn_guard {
++{%  for (let expr in fw4.r3g_vpn.guard): %}
++		{{ expr }}
++{%  endfor %}
++	}
++{% endif %}
+ 
+ 
+ 	#
+@@ -111,6 +223,17 @@
+ 
+ 	chain input {
+ 		type filter hook input priority filter; policy {{ fw4.input_policy(true) }};
++{% if (r3g_enabled): %}
++{%  include(r3g_template, { fw4, mode: 'input' }) %}
++{% endif %}
++{% if (w2): %}
++		ct mark & 0x40000000 != 0 drop
++		iifname {{ w2.ipv6_blocked }} meta nfproto ipv6 {{ w2.ipv6_bootstrap ? 'jump r3g_wan2_ip6_input' : 'drop' }}
++		iifname {{ w2.devices }} meta nfproto ipv4 jump r3g_wan2_input
++{% endif %}
++{% for (let expr in fw4.r3g_vpn?.inbound): %}
++		{{ expr }}
++{% endfor %}
+ 
+ 		iif "lo" accept comment "!fw4: Accept traffic from loopback"
+ 
+@@ -133,9 +256,34 @@
+ 
+ 	chain forward {
+ 		type filter hook forward priority filter; policy {{ fw4.forward_policy(true) }};
++{% if (lan6): %}
++		meta nfproto ipv6 iifname "br-lan" oifname {{ lan6.uplinks }} jump r3g_lan_ipv6
++{%  for (let rule in lan6.wan_rules): %}
++		meta nfproto ipv6 iifname "br-lan" {%+ include('zone-match.uc', { fw4, rule, egress: true }) %}jump r3g_lan_ipv6
++{%  endfor %}
++{% endif %}
++{% if (fw4.r3g_mac_access_enabled): %}
++{%  r3g_emit(r3g_mac, { fw4, mode: 'forward-guard' }) %}
++{% endif %}
++{% if (r3g_enabled): %}
++{%  include(r3g_template, { fw4, mode: 'forward-guard' }) %}
++{% endif %}
++{% if (w2): %}
++		iifname {{ w2.ipv6_blocked }} meta nfproto ipv6 drop
++		oifname {{ w2.ipv6_blocked }} meta nfproto ipv6 drop
++		ct mark & 0x40000000 != 0 jump r3g_wan2_mapping
++		iifname {{ w2.devices }} meta nfproto ipv4 jump r3g_wan2_forward
++		oifname {{ w2.devices }} meta nfproto ipv4 ct direction reply ct status dnat ct mark & 0xc0000000 == 0 drop
++{% endif %}
++{% for (let expr in fw4.r3g_vpn?.transit): %}
++		{{ expr }}
++{% endfor %}
++{% if (fw4.r3g_vpn?.xfrm): %}
++		meta nfproto ipv4 jump r3g_vpn_guard
++{% endif %}
+ 
+ {% if (length(flowtable_devices) > 0): %}
+-		meta l4proto { tcp, udp } flow offload @ft;
++		ct mark & 0x80000000 == 0 meta l4proto { tcp, udp } flow offload @ft;
+ {% endif %}
+ {% fw4.includes('chain-prepend', 'forward') %}
+ 		ct state vmap { established : accept, related : accept{% if (fw4.default_option("drop_invalid")): %}, invalid : drop{% endif %} } comment "!fw4: Handle forwarded flows"
+@@ -153,6 +301,12 @@
+ 
+ 	chain output {
+ 		type filter hook output priority filter; policy {{ fw4.output_policy(true) }};
++{% if (w2): %}
++		oifname {{ w2.ipv6_blocked }} meta nfproto ipv6 {{ w2.ipv6_bootstrap ? 'jump r3g_wan2_ip6_output' : 'drop' }}
++{% endif %}
++{% if (fw4.r3g_vpn): %}
++		jump r3g_vpn_output
++{% endif %}
+ 
+ 		oif "lo" accept comment "!fw4: Accept traffic towards loopback"
+ 
+@@ -224,6 +378,14 @@
+ {%  for (let rule in fw4.rules(`input_${zone.name}`)): %}
+ 		{%+ include("rule.uc", { fw4, zone, rule }) %}
+ {%  endfor %}
++{%  if (zone.name == 'wan' && fw4.r3g_vpn): %}
++{%   for (let expr in fw4.r3g_vpn.input): %}
++		{{ expr }}
++{%   endfor %}
++{%  endif %}
++{%  if (zone.name == 'wan' && fw4.r3g_ipv6_relay_device): %}
++		meta nfproto ipv6 iifname "{{ fw4.r3g_ipv6_relay_device }}" fib daddr . iif type local udp sport 547 udp dport 547 @th,64,8 13 accept comment "!r3g: Allow DHCPv6 Relay-reply"
++{%  endif %}
+ {%  if (zone.dflags.dnat): %}
+ 		ct status dnat accept comment "!fw4: Accept port redirections"
+ {%  endif %}
+@@ -245,6 +407,15 @@
+ {%  for (let rule in fw4.rules(`forward_${zone.name}`)): %}
+ 		{%+ include("rule.uc", { fw4, zone, rule }) %}
+ {%  endfor %}
++{%  if (r3g_enabled): %}
++{%   include(r3g_template, { fw4, zone, mode: 'forward' }) %}
++{%  endif %}
++{%  if (fw4.r3g_vpn && fw4.r3g_vpn.forward[zone.name]): %}
++		{{ fw4.r3g_vpn.forward[zone.name] }}
++{%  endif %}
++{%  if (w2 && zone.name == 'wan'): %}
++		ct mark & 0x40000000 != 0 ct direction original ct state new accept
++{%  endif %}
+ {%  if (zone.dflags.dnat): %}
+ 		ct status dnat accept comment "!fw4: Accept port forwards"
+ {%  endif %}
+@@ -294,6 +465,19 @@
+ 	chain dstnat {
+ 		type nat hook prerouting priority dstnat; policy accept;
+-{% fw4.includes('chain-prepend', 'dstnat') %}
++{% if (w2): %}
++		jump r3g_dstnat_pre
++{% else %}
++{%  fw4.includes('chain-prepend', 'dstnat') %}
++{% endif %}
++{% if (r3g_enabled): %}
++{%  include(r3g_template, { fw4, mode: 'dstnat' }) %}
++{% endif %}
++{% if (w2): %}
++{%  for (let expr in w2.dnat): %}
++		{{ expr }}
++{%  endfor %}
++		iifname {{ w2.devices }} meta nfproto ipv4 accept
++{% endif %}
+ {% for (let zone in fw4.zones()): %}
+ {%  if (zone.dflags.dnat): %}
+ {%   for (let rule in zone.match_rules): %}
+@@ -307,6 +491,27 @@
+ 	chain srcnat {
+ 		type nat hook postrouting priority srcnat; policy accept;
++{% for (let expr in fw4.r3g_vpn?.srcnat): %}
++		{{ expr }}
++{% endfor %}
+-{% fw4.includes('chain-prepend', 'srcnat') %}
++{% if (w2): %}
++		jump r3g_srcnat_pre
++{% else %}
++{%  fw4.includes('chain-prepend', 'srcnat') %}
++{% endif %}
++{% if (r3g_enabled): %}
++{%  include(r3g_template, { fw4, mode: 'srcnat' }) %}
++{% endif %}
++{% if (w2): %}
++{%  for (let expr in w2.snat): %}
++		{{ expr }}
++{%  endfor %}
++{%  for (let zone in fw4.zones()): if (zone.name == 'wan' && zone.masq && w2.device): %}
++{%   for (let saddrs in zone.masq4_src_subnets): for (let daddrs in zone.masq4_dest_subnets): %}
++		oifname "{{ w2.device }}" {%+ include('zone-masq.uc', { fw4, zone, family: 4, saddrs, daddrs, fullcone: false }) %}
++{%   endfor; endfor %}
++{%  endif; endfor %}
++		oifname {{ w2.devices }} meta nfproto ipv4 accept
++{% endif %}
+ {% for (let redirect in fw4.redirects("srcnat")): %}
+ 		{%+ include("redirect.uc", { fw4, zone: null, redirect }) %}
+ {% endfor %}
+@@ -482,3 +687,6 @@
+ {% fw4.includes('table-append') %}
+ }
+ {% fw4.includes('ruleset-append') %}
++{% if (getenv('ACTION') == 'start' && fw4.r3g_schedule_stage): %}
++{%  fw4.r3g_schedule_stage() %}
++{% endif %}
+--- a/root/sbin/fw4
++++ b/root/sbin/fw4
+@@ -5,6 +5,7 @@
+ MAIN=/usr/share/firewall4/main.uc
+ LOCK=/var/run/fw4.lock
+ STATE=/var/run/fw4.state
++SCHEDULE=/var/run/r3g-schedule.state
+ VERBOSE=
+ 
+ [ -e /dev/stdin ] && STDIN=/dev/stdin || STDIN=/proc/self/fd/0
+@@ -18,7 +19,11 @@
+ 
+ start() {
++	local rules failed
+ 	{
+-		flock -x 1000
++		flock -x 1000 || return 1
++
++		# One writer under fw4.lock; discard any stale marker stage.
++		rm -f "$SCHEDULE.new" || return 1
+ 
+ 		case "$1" in
+ 			start)
+@@ -32,11 +37,29 @@
+ 			;;
+ 		esac
+ 
+-		ACTION=start \
+-			utpl -S $MAIN | nft $VERBOSE -f $STDIN
+-
+-		ACTION=includes \
+-			utpl -S $MAIN
++		rules=$(mktemp /var/run/fw4.ruleset.XXXXXX) || return 1
++		failed=0
++		# A late template error can follow a complete nft batch on stdout.
++		# With pipefail, cat also reports writes that utpl does not check.
++		if ! ACTION=start utpl -S "$MAIN" | cat >"$rules" ||
++		   ! nft $VERBOSE -f "$STDIN" <"$rules"; then
++			failed=1
++		fi
++		rm -f "$rules" || failed=1
++
++		# main.uc only warns on individual script include failures.
++		# An includes or marker publication error can leave the old marker
++		# while the new rules are already active.
++		if [ "$failed" = 0 ] && ACTION=includes utpl -S "$MAIN"; then
++			if [ -f "$SCHEDULE.new" ]; then
++				mv -f "$SCHEDULE.new" "$SCHEDULE" || { rm -f "$SCHEDULE.new"; return 1; }
++			else
++				rm -f "$SCHEDULE" || return 1
++			fi
++		else
++			rm -f "$SCHEDULE.new"
++			return 1
++		fi
+ 	} 1000>$LOCK
+ }
+ 
+@@ -47,11 +70,11 @@
+ 
+ stop() {
+ 	{
+-		flock -x 1000
++		flock -x 1000 || return 1
+ 
+ 		if nft list tables inet | grep -sq "table inet fw4"; then
+-			nft delete table inet fw4
+-			rm -f $STATE
++			nft delete table inet fw4 || return 1
++			rm -f $STATE && rm -f "$SCHEDULE"
+ 		else
+ 			return 1
+ 		fi
+--- a/root/etc/hotplug.d/iface/20-firewall
++++ b/root/etc/hotplug.d/iface/20-firewall
+@@ -6,12 +6,48 @@
+ 	fw4 -q zone "$ZONE" >/dev/null
+ }
+ 
+-[ "$ACTION" = ifup -o "$ACTION" = ifupdate ] || exit 0
+-[ "$ACTION" = ifupdate -a -z "$IFUPDATE_ADDRESSES" -a -z "$IFUPDATE_DATA" ] && exit 0
++# R3G policies can depend on live networks without a firewall zone.
++# Compare DEVICE with the last fw4 render because netifd has no device-change flag.
++r3g_refresh=
++r3g_ipv6_watch=
++case "$INTERFACE" in
++	lan|r3g_lan2|wan|wan6|wan2|wan2v6)
++		case "$INTERFACE" in
++			wan2|wan2v6) r3g_ipv6_watch=1 ;;
++			lan|wan|wan6)
++				if [ -n "$(uci -q get network.lan.r3g_ipv6_uplink)" ] ||
++				   [ "$(uci -q get dhcp.lan.ra)" = relay ]; then r3g_ipv6_watch=1; fi ;;
++		esac
++		if [ "$r3g_ipv6_watch" = 1 ] || [ "$(uci -q get network.wan2.r3g_wan2)" = 1 ] ||
++		   [ -f /etc/r3g-ui/nat-policies.json ] || [ -f /etc/r3g-ui/mac-access.json ] ||
++		   [ -f /etc/r3g-ui/connection-limits.json ] || [ -f /etc/r3g-ui/vpn-frp-server.json ] ||
++		   [ -f /etc/r3g-ui/vpn-pptp-server.json ] || [ -f /etc/r3g-ui/vpn-l2tp-server.json ] ||
++		   [ -f /etc/r3g-ui/vpn-wireguard-server.json ] || [ -f /etc/r3g-ui/vpn-wireguard-client.json ] ||
++		   [ -f /etc/r3g-ui/vpn-ikev2-server.json ] || [ -f /etc/r3g-ui/vpn-ikev2-client.json ] ||
++		   [ -f /etc/r3g-ui/vpn-ipsec-server.json ] || [ -f /etc/r3g-ui/vpn-ipsec-client.json ]; then
++			case "$ACTION" in
++				ifup|ifdown) r3g_refresh=1 ;;
++				ifupdate)
++					[ -z "$IFUPDATE_ADDRESSES$IFUPDATE_DATA" ] || r3g_refresh=1
++					case "$INTERFACE" in
++						lan|wan6|wan2v6)
++							[ -z "$IFUPDATE_PREFIXES$IFUPDATE_ROUTES" ] || r3g_refresh=1 ;;
++					esac
++					old_device=$(jsonfilter -i /var/run/fw4.state -e "@.networks.$INTERFACE.device" 2>/dev/null)
++					[ "$DEVICE" = "$old_device" ] || r3g_refresh=1 ;;
++			esac
++		fi
++	;;
++esac
++
++if [ -z "$r3g_refresh" ]; then
++	[ "$ACTION" = ifup -o "$ACTION" = ifupdate ] || exit 0
++	[ "$ACTION" = ifupdate -a -z "$IFUPDATE_ADDRESSES" -a -z "$IFUPDATE_DATA" ] && exit 0
++fi
+ 
+ /etc/init.d/firewall enabled || exit 0
+ 
+-has_zone || exit 0
++[ -n "$r3g_refresh" ] || has_zone || exit 0
+ 
+ logger -t firewall "Reloading firewall due to $ACTION of $INTERFACE ($DEVICE)"
+ fw4 -q reload
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -656,6 +656,11 @@
+ 					up: ifc.up,
+ 					device: ifc.l3_device ?? ifc.device,
+ 					physdev: ifc.device,
++					l3dev: ifc.l3_device,
++					proto: ifc.proto,
++					ipv6_prefixes: ifc["ipv6-prefix"],
++					ipv6_assignments: ifc["ipv6-prefix-assignment"],
++					ipv6_addresses: ifc.interface === 'lan' ? ifc["ipv6-address"] : null,
+ 					zone: ifc.data?.zone
+ 				};
+ 
+@@ -2065,7 +2070,34 @@
+ 
++	r3g_wan2_ipv6_binding: function() {
++		let nets = this.state.networks || {}, cfg = this.cursor.get_all('network', 'wan2');
++		let child = this.cursor.get_all('network', 'wan2v6');
++		if (cfg?.['.type'] !== 'interface' || cfg.r3g_wan2 !== '1' ||
++		    (cfg.disabled ?? '0') !== '0' || cfg.device !== 'eth0.3' ||
++		    !(cfg.proto in ['dhcp', 'static', 'pppoe']) || nets.r3g_lan2 ||
++		    child?.['.type'] !== 'interface' || child.r3g_uplink !== 'wan2' ||
++		    !(child.disabled in ['0', '1']) || !(child.proto in ['dhcpv6', 'static']) ||
++		    length(filter(['ifname', 'type', 'ports', 'network', 'ipaddr', 'netmask', 'gateway', 'ip4table'],
++		                  k => exists(child, k)))) return null;
++		let ppp = cfg.proto === 'pppoe', dev = ppp ? 'pppoe-wan2' : 'eth0.3';
++		if (child.device !== (ppp ? '@wan2' : dev)) return null;
++		let carrier = nets.wan2, runtime = nets.wan2v6;
++		let alias = runtime?.device === dev && runtime.proto === child.proto &&
++			(runtime.physdev ?? dev) === dev &&
++			(runtime.up === true ? runtime.l3dev === dev : runtime.up === false && runtime.physdev === dev) &&
++			!length(filter(runtime.ipaddrs || [], a => a.family === 4));
++		// A direct child can own the VLAN while netifd has no device or lease to
++		// report for wan2. A PPPoE alias needs the live parent session.
++		let compatible = (carrier?.proto ?? cfg.proto) === cfg.proto &&
++			(carrier?.physdev ?? 'eth0.3') === 'eth0.3';
++		let ready = compatible && (ppp ? carrier?.up === true && carrier.l3dev === dev :
++			(carrier?.device ?? dev) === dev);
++		let enabled = child.disabled === '0' && (ppp ? cfg.ipv6 === '1' : (cfg.ipv6 ?? 'auto') in ['auto', '1']);
++		return { ppp, dev, alias, ready, enabled };
++	},
++
+ 	parse_zone: function(data) {
+ 		let zone = this.parse_options(data, {
+ 			enabled: [ "bool", "1" ],
+ 
+ 			name: [ "identifier", null, REQUIRED ],
+ 			family: [ "family" ],
+@@ -2138,6 +2170,11 @@
+ 		zone.network = [ ...to_array(zone.network), ...related_ubus_networks ];
+ 
+ 		for (let e in zone.network) {
++			// The managed IPv6 alias shares wan2's L3 device. Keep its logical
++			// membership for validation without expanding the zone to a stale
++			// device or importing addresses from a misconfigured alias.
++			if (e.device === 'wan2v6')
++				continue;
+ 			if (exists(this.state.networks, e.device)) {
+ 				let net = this.state.networks[e.device];
+ 
+@@ -2265,6 +2302,19 @@
+ 		zone.family = family;
+ 
++		// Include a verified direct wan2v6 when netifd has no parent device yet.
++		// Keep the extra match IPv6-only and omit it if the normal WAN rule
++		// already contains the shared device. The template checks zone conflicts.
++		if (zone.name === 'wan' && (!family || family === 6) && !length(zone.device) && !length(zone.subnet)) {
++			let v6 = this.r3g_wan2_ipv6_binding();
++			let members = name => filter(zone.network, n => n.device === name);
++			let owned = name => length(members(name)) === 1 && !members(name)[0].invert;
++			if (v6?.enabled && !v6.ppp && v6.ready && v6.alias &&
++			    owned('wan') && owned('wan2') && owned('wan2v6') &&
++			    !length(filter(match_devices, n => n.device === v6.dev)))
++				add_rule(6, [[ v6.dev ], [], []], [], zone);
++		}
++
+ 		zone.match_rules = match_rules;
+ 
+ 		zone.masq4_src_subnets = subnets_group_by_masking(masq_src_subnets[0]);
+ 		zone.masq4_dest_subnets = subnets_group_by_masking(masq_dest_subnets[0]);
+@@ -2707,4 +2757,16 @@
+ 	parse_redirect: function(data) {
++		// Never let an invalid or unavailable secondary inlet fall through
++		// to fw4's shared-zone redirect or reflection generation.
++		if (exists(data, 'r3g_inlet') && data.r3g_inlet !== 'wan' && data.r3g_inlet !== 'wan2')
++			return this.warn_section(data, 'invalid R3G inlet, skipping');
++		if (data.r3g_inlet === 'wan2') {
++			push(this.r3g_wan2_maps ||= [], data);
++			return;
++		}
++
+ 		let redir = this.parse_options(data, {
++			r3g_inlet: [ "string" ],
++			r3g_managed: [ "string" ],
++			r3g_kind: [ "string" ],
+ 			enabled: [ "bool", "1" ],
+ 
+@@ -3011,6 +3073,17 @@
+ 				};
+ 
+ 				let eaddrs = length(dip) ? dip : subnets_split_af({ addrs: map(redir.src.zone.related_subnets, to_hostaddr) });
++				if (redir.src.zone.name == 'wan' && this.state.networks.wan2) {
++					// Reflect primary IPv4 addresses only, never the union of both
++					// uplinks. An explicit external selector must be an exact host.
++					let nets = this.state.networks;
++					let other = map(nets.wan2.ipaddrs || [], a => a.addr);
++					let primary = filter(nets.wan?.ipaddrs || [], a => nets.wan.up === true &&
++						a.family == 4 && !(a.addr in other) && nets.wan.device != nets.wan2.device);
++					let hosts = map(primary, a => a.addr);
++					eaddrs[0] = filter(eaddrs[0] || [], a => !a.invert && !a.range &&
++						a.bits == 32 && a.addr in hosts);
++				}
+ 				let rzones = length(redir.reflection_zone) ? redir.reflection_zone : [ redir.dest ];
+ 
+ 				for (let rzone in rzones) {
+--- /dev/null
++++ b/root/usr/share/firewall4/templates/wan-inlets.uc
+@@ -0,0 +1,187 @@
++{%-
++// SPDX-License-Identifier: GPL-2.0-only
++// Reserve the secondary physical and PPPoE names even between netifd events.
++// Only a live, uniquely zoned L3 interface can receive new mappings.
++let nets = fw4.state.networks || {}, zones = fw4.zones();
++function member(z, name) {
++	let entries = filter(z.network || [], n => n.device === name);
++	return length(entries) == 1 && !entries[0].invert;
++}
++let wan = filter(zones, z => z.name == 'wan' && member(z, 'wan2'))[0];
++let cfg6 = fw4.cursor.get_all('network', 'wan2v6');
++let alias_present = cfg6 || nets.wan2v6 || length(filter(zones, z =>
++	length(filter(z.network || [], n => n.device === 'wan2v6'))));
++fw4.r3g_wan2_ipv6_configured = !!alias_present;
++let cfg = wan || nets.wan2 || alias_present ? fw4.cursor.get_all('network', 'wan2') : null;
++let managed = cfg?.['.type'] === 'interface' && cfg.r3g_wan2 === '1' &&
++	(!exists(cfg, 'disabled') || cfg.disabled === '0') && cfg.device === 'eth0.3' &&
++	cfg.proto in ['dhcp', 'static', 'pppoe'];
++if (!wan && !managed)
++	return;
++let devices = ['eth0.3', 'pppoe-wan2'], runtime_dev = nets.wan2?.device;
++function safe(s) {
++	return type(s) == 'string' && s != 'lo' && match(s, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/)?.[0] === s;
++}
++if (safe(runtime_dev) && !(runtime_dev in ['eth0.2', 'pppoe-wan', nets.lan?.device, nets.r3g_lan2?.device,
++		nets.wan?.device, nets.wan?.physdev, nets.wan6?.device, nets.wan6?.physdev]) && !(runtime_dev in devices))
++	push(devices, runtime_dev);
++let w = { managed, dnat: [], snat: [], guard: [], devices: fw4.set(devices, true) };
++fw4.r3g_wan2 = w;
++let ppp = cfg?.proto === 'pppoe';
++let dev = ppp ? 'pppoe-wan2' : 'eth0.3';
++let parent_config = managed && wan && member(wan, 'wan') && !nets.r3g_lan2;
++let parent = parent_config && nets.wan2?.physdev === 'eth0.3' && runtime_dev === dev;
++let v6 = nets.wan2v6;
++let binding = parent_config && member(wan, 'wan2v6') ? fw4.r3g_wan2_ipv6_binding() : null;
++w.ipv4_alias = !!(binding?.alias && parent);
++function matches(p) {
++	return p === dev || (substr(p, -1) == '*' && index(dev, substr(p, 0, -1)) == 0);
++}
++function wan2v6_zone() {
++	let exact = false;
++	for (let zone in zones) {
++		if (zone !== wan && length(filter(zone.network || [], n => n.device in ['wan2', 'wan2v6'])))
++			return null;
++		for (let rule in zone.match_rules) {
++			let pos = rule.devices_pos || [];
++			if (!(rule.family in [0, 6]) || (length(pos) && !length(filter(pos, matches))) ||
++			    dev in (rule.devices_neg || []) || length(filter(rule.devices_neg_wildcard || [], matches))) continue;
++			if (zone !== wan) return null;
++			if (dev in pos && !length(rule.devices_neg) && !length(rule.devices_neg_wildcard) &&
++			    !length(rule.subnets_pos) && !length(rule.subnets_neg) && !length(rule.subnets_masked)) exact = true;
++		}
++	}
++	for (let name, net in nets)
++		if (!(name in ['wan2', 'wan2v6']) && (net.device === dev || net.physdev === dev)) return null;
++	return exact ? 'live' : (!length(wan.device) && !length(wan.subnet) && (!wan.family || wan.family === 6) &&
++		wan.output === 'accept' ? 'boot' : null);
++}
++let blocked6 = [...devices];
++if (binding?.enabled && binding.ready) {
++	let zone = wan2v6_zone();
++	if (zone === 'live' && binding.alias && v6.up === true) {
++		w.ipv6 = dev;
++		blocked6 = filter(blocked6, d => d !== dev);
++	} else if (zone && (!v6 || (binding.alias && v6.up === false))) {
++		// odhcp6c reports the logical interface up after processing a reply or RA.
++		// Until then, only local link setup can reach the ordinary WAN zone rules.
++		// At cold boot fw4 starts before netifd publishes the Ethernet device.
++		let nd = 'ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert }';
++		let input = [nd], output = [nd];
++		if (cfg6.proto === 'dhcpv6') {
++			push(input, 'meta nfproto ipv6 udp sport 547 udp dport 546',
++			     'ip6 saddr fe80::/10 ip6 hoplimit 255 icmpv6 type nd-router-advert');
++			push(output, 'meta nfproto ipv6 udp sport 546 udp dport 547',
++			     'ip6 hoplimit 255 icmpv6 type nd-router-solicit');
++		}
++		w.ipv6_bootstrap = { device: dev, input, output, boot: zone === 'boot' };
++	}
++}
++w.ipv6_blocked = fw4.set(blocked6, true);
++function ipv4(s) {
++	let a = type(s) == 'string' ? iptoarr(s) : null;
++	if (length(a) != 4 || arrtoip(a) !== s || !a[0] || a[0] == 127 || a[0] >= 224) return null;
++	return (a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3];
++}
++function usable(name, expected) {
++	let n = nets[name], d = n?.device;
++	if (n?.up !== true || !safe(d)) return null;
++	for (let alias, net in nets)
++		if (alias != name && net.up === true && net.device === d &&
++		    !(name === 'wan2' && alias === 'wan2v6' && w.ipv4_alias)) return null;
++	let claims = 0, exact = false;
++	for (let zone in zones) {
++		for (let r in zone.match_rules) {
++			let pos = r.devices_pos || [];
++			if (r.family == 6 || (length(pos) && !length(filter(pos, p => p === d ||
++			    (substr(p, -1) == '*' && index(d, substr(p, 0, -1)) == 0))))) continue;
++			claims++;
++			if (zone.name == expected && member(zone, name) && d in pos &&
++			    !length(r.devices_neg) && !length(r.devices_neg_wildcard) &&
++			    !length(r.subnets_pos) && !length(r.subnets_neg) && !length(r.subnets_masked)) exact = true;
++		}
++	}
++	let addrs = filter(n.ipaddrs || [], a => a.family == 4);
++	if (!exact || claims != 1 || length(addrs) != 1 || !ipv4(addrs[0].addr)) return null;
++	for (let other, net in nets)
++		if (other != name && length(filter(net.ipaddrs || [], a => a.addr === addrs[0].addr))) return null;
++	return addrs[0];
++}
++if (!parent) return;
++let external = usable('wan2', 'wan');
++if (!external) return;
++w.device = dev;
++w.address = external.addr;
++let internal = usable('lan', 'lan');
++if (!internal || type(internal.bits) != 'int' || internal.bits < 1 || internal.bits > 30) return;
++let lan = nets.lan.device, size = 1 << (32 - internal.bits);
++let base = ipv4(internal.addr) & ~(size - 1);
++function port(s) {
++	if (type(s) != 'string' || match(s, /^[0-9]{1,5}(-[0-9]{1,5})?$/)?.[0] !== s) return null;
++	let p = fw4.parse_port(s);
++	return p?.min > 0 ? fw4.port(p) : null;
++}
++let allowed = ['name','enabled','target','family','src','dest','src_dport','dest_ip','dest_port',
++               'reflection','proto','r3g_managed','r3g_kind','r3g_inlet'];
++function redirect(row) {
++	if (row.src !== 'wan' || row.dest !== 'lan' || (row.target ?? 'DNAT') !== 'DNAT' ||
++	    (row.family ?? 'ipv4') !== 'ipv4' || type(row.enabled ?? '1') != 'string' ||
++	    type(row.reflection ?? '0') != 'string' || !(type(row.proto) in ['array', 'string']) ||
++	    length(filter(keys(row), k => substr(k, 0, 1) != '.' && !(k in allowed)))) return null;
++	let enabled = fw4.parse_bool(row.enabled ?? '1'), reflection = fw4.parse_bool(row.reflection ?? '0');
++	let host = ipv4(row.dest_ip), src = port(row.src_dport), dst = port(row.dest_port);
++	let protos = type(row.proto) == 'array' ? row.proto : split(trim(row.proto || ''), /[ \t]+/);
++	if (length(protos) == 1 && protos[0] === 'tcpudp') protos = ['tcp', 'udp'];
++	if (enabled == null || reflection == null || !src || !dst || !host || host <= base || host >= base + size - 1 ||
++	    row.dest_ip === internal.addr || row.dest_ip === w.address ||
++	    !length(protos) || length(protos) > 2 || protos[0] === protos[1] ||
++	    length(filter(protos, p => p !== 'tcp' && p !== 'udp'))) return null;
++	for (let _, net in nets)
++		if (length(filter(net.ipaddrs || [], a => a.addr === row.dest_ip))) return null;
++	return { ip: row.dest_ip, src, dst, enabled, reflection, protos };
++}
++let incoming = `iifname "${dev}" meta nfproto ipv4 fib daddr . iif type local`;
++function emit(r) {
++	for (let proto in r.protos) {
++		// The mapping bit is outside both mwan3's 0x3f00 and custom DNAT's
++		// 0x80000000. Recheck both directions before the established shortcut.
++		let tuple = `meta l4proto ${proto} ct original ip daddr ${w.address} ct original proto-dst ${r.src}`;
++		let target = `ip daddr ${r.ip} ${proto} dport ${r.dst}`;
++		let rewrite = `ip daddr ${w.address} ${proto} dport ${r.src} ct mark set ct mark | 0x40000000 dnat ip to ${r.ip}:${r.dst}`;
++		push(w.dnat, `${incoming} ${rewrite}`);
++		let ingress = `"${dev}"`;
++		if (wan.masq && r.reflection) {
++			let local = `iifname "${lan}" ip saddr ${fw4.cidr(internal)}`;
++			push(w.dnat, `${local} ${rewrite}`);
++			push(w.snat, `${local} oifname "${lan}" ct mark & 0x40000000 != 0 ${tuple} ${target} snat ip to ${internal.addr}`);
++			ingress = fw4.set([dev, lan], true);
++		}
++		push(w.guard, `${tuple} ct direction original iifname ${ingress} oifname "${lan}" ${target} return`);
++		push(w.guard, `${tuple} ct direction reply iifname "${lan}" oifname ${ingress} ip saddr ${r.ip} ${proto} sport ${r.dst} return`);
++	}
++}
++let dmz, invalid_dmz = false;
++for (let row in fw4.r3g_wan2_maps) {
++	if (row.r3g_managed !== '1' || !(row.r3g_kind in ['nat','nat-rule','dmz'])) continue;
++	let r = redirect(row);
++	if (row.r3g_kind !== 'dmz') {
++		if (r?.enabled) emit(r);
++		continue;
++	}
++	// Accept one TCP+UDP section or two agreeing sections, without reflection.
++	if (!r || r.src !== '1-65535' || r.dst !== '1-65535' || r.reflection ||
++	    (dmz && (r.ip !== dmz.ip || r.enabled !== dmz.enabled || length(filter(r.protos, p => p in dmz.protos))))) {
++		invalid_dmz = true;
++		continue;
++	}
++	if (dmz) push(dmz.protos, ...r.protos);
++	else dmz = r;
++}
++// Explicit WAN2 redirects always precede the catch-all, independent of UCI ordering.
++if (!invalid_dmz && dmz?.enabled && length(dmz.protos) == 2) {
++	// Keep unicast DHCP renewals on the existing router input path.
++	if (cfg.proto === 'dhcp')
++		push(w.dnat, `${incoming} ip daddr ${w.address} udp sport 67 udp dport 68 accept`);
++	emit(dmz);
++}
++-%}
+--- /dev/null
++++ b/root/usr/share/firewall4/templates/lan-ipv6.uc
+@@ -0,0 +1,153 @@
++{%-
++// SPDX-License-Identifier: GPL-2.0-only
++let config = fw4.cursor.get_all('network', 'lan');
++let outlet = config?.r3g_ipv6_uplink, classes = config?.ip6class;
++let dhcp = fw4.cursor.get_all('dhcp', 'lan'), modes = ['ra', 'dhcpv6', 'ndp'];
++let relay_requested = length(filter(modes, k => dhcp?.[k] === 'relay')) > 0;
++let managed = outlet != null || fw4.r3g_wan2_ipv6_configured;
++if (!managed && !relay_requested) return;
++let selected = (outlet ?? 'wan') === 'wan' ? 'wan6' : (outlet === 'wan2' ? 'wan2v6' : null);
++let nets = fw4.state.networks || {}, zones = fw4.zones(), w2 = fw4.r3g_wan2;
++let uplinks = ['eth0.2', 'pppoe-wan', 'eth0.3', 'pppoe-wan2'];
++for (let name in ['wan', 'wan6', 'wan2', 'wan2v6']) {
++	for (let dev in [nets[name]?.device, nets[name]?.physdev])
++		if (type(dev) === 'string' && match(dev, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/)?.[0] === dev &&
++		    !(dev in ['lo', 'br-lan', nets.r3g_lan2?.device]) && !(dev in uplinks)) push(uplinks, dev);
++}
++let wan_rules = [];
++for (let zone in zones)
++	if (zone.name === 'wan')
++		for (let rule in zone.match_rules)
++			if (rule.family in [0, 6]) push(wan_rules, rule);
++let guard = { uplinks: fw4.set(uplinks, true), wan_rules, prefixes: [] };
++if (managed) fw4.r3g_lan_ipv6 = guard;
++if (!selected || config?.r3g_ipv6_lan_disabled === '1' || nets.lan?.up !== true || nets.lan.device !== 'br-lan')
++	return;
++if (outlet != null && classes != null &&
++    (type(classes) !== 'array' || length(classes) !== 1 || classes[0] !== selected)) return;
++let net = nets[selected], dev = net?.l3dev;
++if (net?.up !== true || type(dev) !== 'string' || !(dev in uplinks) || net.device !== dev) return;
++if (selected === 'wan2v6') {
++	if (dev !== w2?.ipv6) return;
++} else {
++	// Keep WAN1 on its existing logical interface and WAN zone device.
++	if (dev in ['eth0.3', 'pppoe-wan2'] || !(dev in ['eth0.2', 'pppoe-wan', nets.wan?.device, nets.wan?.physdev]))
++		return;
++	let exact = false;
++	for (let zone in zones) {
++		if (zone.name !== 'wan') continue;
++		let members = filter(zone.network || [], n => n.device === 'wan6');
++		if (length(members) !== 1 || members[0].invert) continue;
++		for (let rule in zone.match_rules)
++			if (rule.family in [0, 6] && dev in (rule.devices_pos || []) && !length(rule.devices_neg) &&
++			    !length(rule.devices_neg_wildcard) && !length(rule.subnets_pos) && !length(rule.subnets_neg) &&
++			    !length(rule.subnets_masked)) exact = true;
++	}
++	if (!exact) return;
++}
++guard.device = dev;
++function relay() {
++	let uci = fw4.cursor;
++	let child = uci.get_all('network', selected);
++	let mode = child?.r3g_ipv6_saved_mode;
++	let relay_mode = mode === 'relay' || (selected === 'wan6' && mode == null);
++	if (!relay_mode || !uci.foreach || classes != null || config?.ip6addr != null ||
++	    (outlet != null && config?.ip6assign != null) || dhcp?.['.type'] !== 'dhcp' ||
++	    (dhcp.interface ?? 'lan') !== 'lan' || exists(dhcp, 'ifname') || exists(dhcp, 'networkid') ||
++	    exists(dhcp, 'r3g_ipv6_relay') || fw4.parse_bool(dhcp.master) === true ||
++	    length(filter(modes, k => dhcp[k] !== 'relay')) ||
++	    child?.['.type'] !== 'interface' || (child.disabled ?? '0') !== '0' || child.reqprefix !== 'no' ||
++	    child.proto !== 'dhcpv6' || net.proto !== child.proto || (net.physdev ?? dev) !== dev) return false;
++	if (selected === 'wan6') {
++		let parent = uci.get_all('network', 'wan');
++		if (parent?.['.type'] !== 'interface' || (parent.disabled ?? '0') !== '0' || parent.ipv6 === '0' ||
++		    !(parent.proto in ['dhcp', 'static', 'pppoe']) || !(parent.device in uplinks) ||
++		    (nets.wan?.proto ?? parent.proto) !== parent.proto || (nets.wan?.physdev ?? parent.device) !== parent.device ||
++		    length(filter(['ifname', 'type', 'ports', 'network', 'ipaddr', 'netmask', 'gateway', 'ip4table'],
++		                  k => exists(child, k))) || length(filter(net.ipaddrs || [], a => a.family === 4))) return false;
++		if (parent.proto === 'pppoe') {
++			if (child.device !== '@wan' || dev !== 'pppoe-wan' || nets.wan?.up !== true ||
++			    nets.wan.l3dev !== dev) return false;
++		} else if (!(child.device in [parent.device, '@wan']) || dev !== parent.device) return false;
++		for (let name, row in nets)
++			if (!(name in ['wan', 'wan6']) && (row.device === dev || row.physdev === dev)) return false;
++		let matches = p => p === dev || (substr(p, -1) === '*' && index(dev, substr(p, 0, -1)) === 0);
++		for (let zone in zones) {
++			if (zone.name === 'wan') continue;
++			if (length(filter(zone.network || [], n => n.device === 'wan6'))) return false;
++			for (let rule in zone.match_rules) {
++				let pos = rule.devices_pos || [];
++				if (rule.family in [0, 6] && (!length(pos) || length(filter(pos, matches))) &&
++				    !(dev in (rule.devices_neg || [])) && !length(filter(rule.devices_neg_wildcard || [], matches)))
++					return false;
++			}
++		}
++	}
++	let masters = [], conflicts = false;
++	let keys_ok = ['.name', '.anonymous', '.type', '.index', 'interface', 'master', 'r3g_ipv6_relay', ...modes];
++	let read = uci.foreach('dhcp', null, row => {
++		if (row['.name'] === 'lan') return;
++		if (row['.name'] === selected) conflicts = true;
++		if (exists(row, 'r3g_ipv6_relay')) push(masters, row);
++		else if (row['.type'] === 'dhcp' && ((row.interface ?? row['.name']) in ['lan', selected] ||
++		         fw4.parse_bool(row.master) === true || length(filter(modes, k => row[k] in ['relay', 'hybrid']))))
++			conflicts = true;
++	});
++	let master = masters[0];
++	return read === true && !conflicts && length(masters) === 1 && master['.type'] === 'dhcp' && master['.anonymous'] === true &&
++		master.interface === selected && master.master === '1' && master.r3g_ipv6_relay === '1' &&
++		!length(filter(modes, k => master[k] !== 'relay')) && !length(filter(keys(master), k => !(k in keys_ok)));
++}
++if (relay_requested) {
++	guard.relay = relay();
++	if (guard.relay) fw4.r3g_ipv6_relay_device = dev;
++	return;
++}
++if (!managed) return;
++if (fw4.cursor.get_all('network', selected)?.r3g_ipv6_saved_mode === 'relay') return;
++if (classes != null && config?.ip6addr != null) return;
++function prefix(row) {
++	if (type(row?.address) !== 'string' || type(row.mask) !== 'int' || row.mask < 3 || row.mask > 64)
++		return null;
++	let addr = iptoarr(row.address);
++	if (length(addr) !== 16 || (addr[0] & 0xe0) !== 0x20) return null;
++	for (let i = 0; i < length(addr); i++)
++		addr[i] &= (255 << (8 - min(8, max(0, row.mask - 8 * i)))) & 255;
++	return { addr, bits: row.mask, cidr: `${arrtoip(addr)}/${row.mask}` };
++}
++function overlaps(a, b) {
++	let bits = min(a.bits, b.bits);
++	for (let i = 0; i * 8 < bits; i++)
++		if ((a.addr[i] ^ b.addr[i]) >> max(0, 8 - bits + 8 * i)) return false;
++	return true;
++}
++let other = selected === 'wan6' ? 'wan2v6' : 'wan6';
++let foreign = filter(map(nets[other]?.ipv6_prefixes || [], prefix), p => p);
++let static_addrs = type(config?.ip6addr) === 'array' ? config.ip6addr : [config?.ip6addr];
++if (classes == null && config?.ip6addr != null) {
++	for (let value in static_addrs) {
++		if (type(value) !== 'string') continue;
++		let parts = split(value, '/');
++		if (length(parts) !== 2 || !(parts[1] in ['60', '62', '64'])) continue;
++		let assigned = prefix({ address: parts[0], mask: int(parts[1], 10) });
++		if (!assigned || length(filter(foreign, p => overlaps(p, assigned)))) continue;
++		let address = arrtoip(iptoarr(parts[0]));
++		if (length(filter(nets.lan.ipv6_addresses || [], a => a?.address === address &&
++		    a.mask === assigned.bits && a.preferred !== 0 && a.valid !== 0)) &&
++		    !(assigned.cidr in guard.prefixes)) push(guard.prefixes, assigned.cidr);
++	}
++	return;
++}
++if (selected === 'wan2v6' && classes == null) return;
++let active = filter(nets.lan.ipv6_assignments || [], p => p?.['local-address']?.address &&
++	p.preferred !== 0 && p.valid !== 0);
++for (let pd in net.ipv6_prefixes) {
++	if (pd?.class !== selected || pd.preferred === 0 || pd.valid === 0) continue;
++	let parent = prefix(pd), assigned = prefix(pd.assigned?.lan);
++	if (!parent || !assigned || assigned.bits < parent.bits || !overlaps(parent, assigned) ||
++	    length(filter(foreign, p => overlaps(p, assigned)))) continue;
++	// netifd reports the owning uplink and the LAN's live assignment separately.
++	if (length(filter(active, p => prefix(p)?.cidr === assigned.cidr)) && !(assigned.cidr in guard.prefixes))
++		push(guard.prefixes, assigned.cidr);
++}
++-%}
