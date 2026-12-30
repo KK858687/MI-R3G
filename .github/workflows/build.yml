@@ -84,6 +84,9 @@ jobs:
     needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 275
+    outputs:
+      verified: ${{ steps.build.outputs.verified }}
+      artifact_id: ${{ steps.firmware_assets.outputs.artifact-id }}
     env:
       R3G_OUTPUT_DIR: ${{ github.workspace }}/artifacts/run
       R3G_FETCH_ATTEMPTS: '0'
@@ -122,6 +125,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Upload only verified firmware and reproducibility metadata
+        id: firmware_assets
         if: success() && steps.build.outputs.verified == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -129,3 +133,125 @@ jobs:
           path: artifacts/run/firmware/
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: Publish verified R3G v1 development release
+    needs: firmware
+    if: github.event_name == 'workflow_dispatch' && success() && needs.firmware.outputs.verified == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      FIRMWARE_ARTIFACT_ID: ${{ needs.firmware.outputs.artifact_id }}
+    steps:
+      - name: Require the verified firmware artifact ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$FIRMWARE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+      - name: Download only the verified firmware artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.firmware.outputs.artifact_id }}
+          merge-multiple: true
+          path: release-assets
+      - name: Publish verified firmware to GitHub Releases
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import stat
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit("Release preflight failed: " + message)
+
+          def unique_object(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result, "duplicate JSON key: " + key)
+                  result[key] = value
+              return result
+
+          def safe_name(name):
+              return isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", name) is not None
+
+          def sha256(path):
+              digest = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          root = pathlib.Path("release-assets")
+          require(stat.S_ISDIR(root.lstat().st_mode), "release-assets must be a real directory, not a symlink")
+          entries = list(root.iterdir())
+          for entry in entries:
+              require(safe_name(entry.name), "unsafe asset filename: " + repr(entry.name))
+              require(stat.S_ISREG(entry.lstat().st_mode), "asset must be a regular file, not a symlink/directory: " + entry.name)
+          report = json.loads((root / "verification.json").read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+          require(isinstance(report, dict), "verification.json must be an object")
+          require(report.get("ok") is True, "verification.json ok must be true")
+          require(report.get("profile") == "xiaomi_mi-router-3g", "incorrect device profile")
+          files = report.get("files_sha256")
+          require(isinstance(files, dict) and files, "files_sha256 must be a nonempty object")
+          reserved = {"verification.json", "SHA256SUMS"}
+          require(not reserved.intersection(files), "files_sha256 contains a reserved filename")
+          for name, expected_digest in files.items():
+              require(safe_name(name), "unsafe report filename: " + repr(name))
+              require(isinstance(expected_digest, str) and re.fullmatch(r"[0-9a-f]{64}", expected_digest) is not None,
+                      "invalid SHA-256 for " + name)
+          expected_files = set(files) | reserved
+          require({entry.name for entry in entries} == expected_files, "asset set differs from files_sha256 plus verification.json and SHA256SUMS")
+          actual = {name: sha256(root / name) for name in sorted(expected_files - {"SHA256SUMS"})}
+          for name, expected_digest in files.items():
+              require(actual[name] == expected_digest, "report SHA-256 mismatch: " + name)
+          # stage() emits sorted lowercase digests, two spaces and LF, without hashing SHA256SUMS itself.
+          manifest = "".join(f"{actual[name]}  {name}\n" for name in sorted(actual)).encode("ascii")
+          require((root / "SHA256SUMS").read_bytes() == manifest, "SHA256SUMS is incomplete, malformed or mismatched")
+          print(f"Release preflight passed for {len(expected_files)} flat regular files; structural checks only.")
+          PY
+          assets=(release-assets/*)
+          notes_file="$(mktemp "$RUNNER_TEMP/r3g-v1-release-notes.XXXXXX")"
+          cat > "$notes_file" <<EOF
+          # 小米 R3G v1 开发固件
+
+          - 仅适用于小米 R3G v1（MT7621 / 128 MiB NAND / 256 MiB RAM）；不支持 R3G v2。
+          - 已通过构建产物结构检查和发布前摘要核对，不是硬件验收，不代表可安全刷写，也不提供官方稳定保证。
+          - 刷写前备份完整 NAND 与校准/EEPROM 数据并离线保存，核对原厂/Breed 启动偏移及恢复方法。
+          - initramfs 仅用于 RAM boot，不可作为 NAND 刷写镜像。
+
+          源码提交：$GITHUB_SHA
+          Actions 构建记录：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          发布 attempt：$GITHUB_RUN_ATTEMPT（run ID：$GITHUB_RUN_ID）
+          固件 artifact ID：$FIRMWARE_ARTIFACT_ID
+          部分重跑（例如仅重跑 release job）可能复用较早 attempt 的已验证构建结果；本次发布 attempt 不代表固件重新编译。
+          EOF
+          tag="r3g-v1-dev-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf '### Planned R3G v1 development release\n\n- Tag: `%s`\n- Publication attempt: `%s`\n- Verified artifact ID: `%s`\n- Source commit: `%s`\n\nCheck this tag manually if publication is interrupted.\n' \
+            "$tag" "$GITHUB_RUN_ATTEMPT" "$FIRMWARE_ARTIFACT_ID" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          existing_refs="$(gh api --method GET --paginate \
+            "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+            --jq '.[].ref')"
+          while IFS= read -r existing_ref; do
+            if [[ "$existing_ref" == "refs/tags/$tag" ]]; then
+              printf 'Refusing to publish: tag already exists: %s\n' "$existing_ref" >&2
+              exit 1
+            fi
+          done <<< "$existing_refs"
+          release_url="$(gh release create "$tag" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "小米 R3G v1 development ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --prerelease --latest=false \
+            --notes-file "$notes_file")"
+          printf 'url=%s\n' "$release_url" >> "$GITHUB_OUTPUT"
+          printf '### Verified R3G v1 development release\n\n%s\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"
