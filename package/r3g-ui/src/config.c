@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "r3g.h"
+#include "maintenance.h"
 #include <uci.h>
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -43,10 +44,13 @@
 #define MAX_IPV6_GROUP_NAME 48
 #define MAX_DDNS_SERVICES 8
 #define MAX_DNS_RULES 32
+/* Include fully JSON-escaped domain keys and 64-byte labels, not just the
+ * compact encoding emitted by json-c. The request parser rejects duplicates. */
+#define MAX_DNS_RULE_NAMES (2U + MAX_DNS_RULES * (6U * (253U + 64U) + 8U))
 #define MAX_DNS_OVERRIDES 32
 #define MAX_DNS_UPSTREAMS 4
 #define MAX_NETWORK_DNS 4
-#define MAX_DNS_SUBSCRIPTIONS 4
+#define MAX_DNS_SUBSCRIPTIONS 15
 #define MAX_DNS_SUBSCRIPTION_URL 512
 #define MAX_DNS_SUBSCRIPTION_NAME 64
 #define DNS_SMART_PORT 6053
@@ -1233,6 +1237,55 @@ static bool switch_port_has(struct uci_context *ctx, struct uci_section *s,
 
 static bool nat_policy_name(const char *name);
 
+/* UI labels are metadata, never native hostnames, rule names or section IDs.
+ * Bound UTF-8 bytes and reject malformed sequences and C0/C1 controls. */
+static bool dhcp_route_label_valid(const char *value)
+{
+    const unsigned char *p = (const unsigned char *)value;
+    size_t length;
+    if (!value || (length = strnlen(value, 65)) > 64) return false;
+    for (size_t i = 0; i < length;) {
+        uint32_t code;
+        unsigned continuation;
+        unsigned char first = p[i++];
+        if (first < 0x80) { code = first; continuation = 0; }
+        else if (first >= 0xc2 && first <= 0xdf) { code = first & 0x1f; continuation = 1; }
+        else if (first >= 0xe0 && first <= 0xef) { code = first & 0x0f; continuation = 2; }
+        else if (first >= 0xf0 && first <= 0xf4) { code = first & 0x07; continuation = 3; }
+        else return false;
+        if (continuation > length - i) return false;
+        for (unsigned j = 0; j < continuation; j++) {
+            if ((p[i] & 0xc0) != 0x80) return false;
+            code = (code << 6) | (p[i++] & 0x3f);
+        }
+        if ((continuation == 2 && code < 0x800) ||
+            (continuation == 3 && code < 0x10000) ||
+            code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ||
+            code < 0x20 || (code >= 0x7f && code <= 0x9f)) return false;
+    }
+    return true;
+}
+
+static bool dhcp_route_label_field(json_object *item, const char *key,
+                                    const char **out, struct api_error *e)
+{
+    if (!string_field(item, key, NULL, out, e)) return false;
+    return !*out || dhcp_route_label_valid(*out) ||
+           invalid(e, "A table name must contain at most 64 UTF-8 bytes without control characters.");
+}
+
+static bool dhcp_route_label_get(struct uci_context *ctx, struct uci_section *section,
+                                  const char **out, struct api_error *e)
+{
+    struct uci_option *label = uci_lookup_option(ctx, section, "r3g_name");
+    *out = "";
+    if (!label) return true;
+    if (label->type != UCI_TYPE_STRING || !dhcp_route_label_valid(label->v.string))
+        return fail(e, 409, "table_name_invalid", "A saved table name is not a valid UTF-8 label.");
+    *out = label->v.string;
+    return true;
+}
+
 static json_object *blacklist_find(json_object *array, const char *mac)
 {
     for (size_t i = 0; i < json_object_array_length(array); i++) {
@@ -1251,7 +1304,8 @@ static bool blacklist_add_time_group(json_object *item, const char *time_group, 
 }
 
 static bool blacklist_append(json_object *array, const char *mac, bool disabled,
-                             const char *time_group, bool require_complete, struct api_error *e)
+                             const char *time_group, const char *name,
+                             bool require_complete, struct api_error *e)
 {
     json_object *item;
     if (!v_mac(mac))
@@ -1265,6 +1319,9 @@ static bool blacklist_append(json_object *array, const char *mac, bool disabled,
         if (strcmp(jstr(item, "time_group"), time_group))
             return fail(e, 409, "blacklist_state_conflict",
                         "A DHCP blacklist MAC has conflicting time groups across firewall zones.");
+        if (strcmp(jstr(item, "name"), name))
+            return fail(e, 409, "blacklist_state_conflict",
+                        "A DHCP blacklist MAC has conflicting names across firewall zones.");
         return true;
     }
     if (json_object_array_length(array) >= MAX_LEASES)
@@ -1273,6 +1330,7 @@ static bool blacklist_append(json_object *array, const char *mac, bool disabled,
     item = json_object_new_object();
     if (!item) return fail(e, 500, "out_of_memory", "Cannot allocate DHCP blacklist entry.");
     add_string(item, "mac", mac);
+    add_string(item, "name", name);
     add_bool(item, "disabled", disabled);
     if (*time_group && !blacklist_add_time_group(item, time_group, e)) {
         json_object_put(item);
@@ -1291,10 +1349,11 @@ static bool read_blacklist_kind(struct uci_context *ctx, struct uci_package *fir
     uci_foreach_element(&firewall->sections, el) {
         struct uci_section *rule = uci_to_section(el);
         struct uci_option *mac, *ref;
-        const char *time_group = "";
+        const char *time_group = "", *name;
         bool disabled;
         if (strcmp(rule->type, "rule") || strcmp(option(ctx, rule, "r3g_managed", ""), "1") ||
             strcmp(option(ctx, rule, "r3g_kind", ""), kind)) continue;
+        if (!dhcp_route_label_get(ctx, rule, &name, e)) return false;
         mac = uci_lookup_option(ctx, rule, "src_mac");
         /* An implicit rebuild must never prune a rule we could not read. */
         if (!mac || (mac->type != UCI_TYPE_STRING && mac->type != UCI_TYPE_LIST) ||
@@ -1312,11 +1371,11 @@ static bool read_blacklist_kind(struct uci_context *ctx, struct uci_package *fir
         }
         disabled = !option_bool(ctx, rule, "enabled", true);
         if (mac->type == UCI_TYPE_STRING) {
-            if (!blacklist_append(array, mac->v.string, disabled, time_group, require_complete, e)) return false;
+            if (!blacklist_append(array, mac->v.string, disabled, time_group, name, require_complete, e)) return false;
         } else if (mac->type == UCI_TYPE_LIST) {
             struct uci_element *entry;
             uci_foreach_element(&mac->v.list, entry)
-                if (!blacklist_append(array, entry->name, disabled, time_group, require_complete, e)) return false;
+                if (!blacklist_append(array, entry->name, disabled, time_group, name, require_complete, e)) return false;
         }
     }
     return true;
@@ -1533,7 +1592,7 @@ static json_object *get_routes(struct uci_context *ctx, struct api_error *e)
     configured = json_object_new_array();
     uci_foreach_element(&network->sections, el) {
         struct uci_section *s = uci_to_section(el);
-        const char *family;
+        const char *family, *name;
         json_object *route;
         if (strcmp(s->type, "route") && strcmp(s->type, "route6")) continue;
         if (strcmp(option(ctx, s, "r3g_managed", ""), "1")) continue;
@@ -1543,9 +1602,15 @@ static json_object *get_routes(struct uci_context *ctx, struct api_error *e)
             fail(e, 409, "too_many_routes", "At most 32 managed static routes are supported.");
             return NULL;
         }
+        if (!dhcp_route_label_get(ctx, s, &name, e)) {
+            json_object_put(root);
+            json_object_put(configured);
+            return NULL;
+        }
         family = !strcmp(s->type, "route6") ? "ipv6" : "ipv4";
         route = json_object_new_object();
         add_string(route, "id", s->e.name);
+        add_string(route, "name", name);
         add_string(route, "family", family);
         add_string(route, "protocol", "static");
         add_string(route, "target", option(ctx, s, "target", ""));
@@ -2016,11 +2081,16 @@ static json_object *get_dhcp(struct uci_context *ctx, struct api_error *e)
     uci_foreach_element(&p->sections, el) {
         struct uci_section *host = uci_to_section(el);
         json_object *h, *host_dns;
+        const char *display_name;
         char host_mask[INET_ADDRSTRLEN];
         if (!host_visible(ctx, host, ip, mask)) continue;
         if (++n > MAX_LEASES) {
             json_object_put(root);
             fail(e, 409, "too_many_leases", "At most 64 LAN reservations can be managed.");
+            return NULL;
+        }
+        if (!dhcp_route_label_get(ctx, host, &display_name, e)) {
+            json_object_put(root);
             return NULL;
         }
         h = json_object_new_object();
@@ -2040,6 +2110,7 @@ static json_object *get_dhcp(struct uci_context *ctx, struct api_error *e)
         }
         add_string(h, "id", host->e.name);
         add_string(h, "name", option(ctx, host, "name", ""));
+        add_string(h, "display_name", display_name);
         add_string(h, "mac", option(ctx, host, "mac", ""));
         add_string(h, "ip", option(ctx, host, "ip", ""));
         add_string(h, "netmask", host_mask);
@@ -2367,7 +2438,7 @@ static bool dns_subscriptions_get(struct uci_context *ctx, struct uci_section *m
         const size_t limit = 2 + MAX_DNS_SUBSCRIPTIONS *
             (2 * MAX_DNS_SUBSCRIPTION_URL + 2 * MAX_DNS_SUBSCRIPTION_NAME + 8);
         if (o->type != UCI_TYPE_STRING || strlen(o->v.string) > limit) goto bad;
-        names = parse_json_request(o->v.string, strlen(o->v.string));
+        names = parse_json_request_limit(o->v.string, strlen(o->v.string), R3G_MAX_DNS_BODY);
         if (!names || json_object_object_length(names) > MAX_DNS_SUBSCRIPTIONS) goto bad;
         json_object_object_foreach(names, url, name) {
             const char *label;
@@ -2490,7 +2561,7 @@ static bool dns_subscriptions_prepare(struct uci_context *ctx, struct uci_sectio
     if (legacy_supplied) array = legacy;
     if (!array || !json_object_is_type(array, json_type_array) ||
         json_object_array_length(array) > MAX_DNS_SUBSCRIPTIONS)
-        return invalid(e, "Each DNS filter supports up to 4 subscriptions, including disabled entries.");
+        return invalid(e, "Each DNS filter supports up to 15 subscriptions, including disabled entries.");
     for (size_t i = 0; i < json_object_array_length(array); i++) {
         json_object *item = json_object_array_get_idx(array, i);
         struct dns_subscription_value entry = { .enabled = true };
@@ -2528,7 +2599,7 @@ static bool dns_subscriptions_prepare(struct uci_context *ctx, struct uci_sectio
             for (j = 0; j < count && strcmp(entries[j].url, url); j++) {}
             if (j != count) continue;
             if (count == MAX_DNS_SUBSCRIPTIONS)
-                return invalid(e, "Each DNS filter supports up to 4 subscriptions, including disabled entries.");
+                return invalid(e, "Each DNS filter supports up to 15 subscriptions, including disabled entries.");
             entries[count++] = (struct dns_subscription_value){ url, jstr(item, "name"), false };
         }
     }
@@ -2558,7 +2629,8 @@ static bool dns_subscriptions_prepare(struct uci_context *ctx, struct uci_sectio
         add_string(names, entry->url, name);
     }
     bool ok = set_option(ctx, main, fields->names,
-                         json_object_to_json_string_ext(names, JSON_C_TO_STRING_PLAIN), e);
+                         json_object_to_json_string_ext(names,
+                             JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE), e);
     json_object_put(names);
     return ok;
 }
@@ -2620,6 +2692,7 @@ static bool dns_option_string(struct uci_context *ctx, struct uci_section *secti
 struct dns_override_value {
     const char *domain;
     const char *ip;
+    char name[65];
 };
 
 static bool dns_override_address_valid(const char *ip)
@@ -2630,7 +2703,7 @@ static bool dns_override_address_valid(const char *ip)
 static bool dns_overrides_get(struct uci_context *ctx, struct uci_package *dhcp,
                               json_object *array, struct api_error *e)
 {
-    static const char *const managed_keys[] = { "r3g_managed", "name", "ip", NULL };
+    static const char *const managed_keys[] = { "r3g_managed", "name", "ip", "r3g_name", NULL };
     struct dns_override_value values[MAX_DNS_OVERRIDES];
     struct uci_element *el;
     size_t count = 0;
@@ -2639,6 +2712,7 @@ static bool dns_overrides_get(struct uci_context *ctx, struct uci_package *dhcp,
         struct uci_option *name, *ip;
         struct uci_element *option_el;
         json_object *item;
+        const char *label;
         if (strcmp(section->type, "domain") ||
             strcmp(option(ctx, section, "r3g_managed", ""), "1")) continue;
         if (count >= MAX_DNS_OVERRIDES)
@@ -2651,6 +2725,7 @@ static bool dns_overrides_get(struct uci_context *ctx, struct uci_package *dhcp,
             !dns_rule_domain(name->v.string) || !dns_override_address_valid(ip->v.string))
             return fail(e, 409, "unsupported_dns_overrides",
                         "A managed dnsmasq domain override is malformed or outside the supported unicast format.");
+        if (!dhcp_route_label_get(ctx, section, &label, e)) return false;
         uci_foreach_element(&section->options, option_el) {
             struct uci_option *value = uci_to_option(option_el);
             size_t k;
@@ -2684,6 +2759,7 @@ static bool dns_overrides_get(struct uci_context *ctx, struct uci_package *dhcp,
         values[count].ip = ip->v.string;
         count++;
         item = json_object_new_object();
+        add_string(item, "name", label);
         add_string(item, "domain", name->v.string);
         add_string(item, "ip", ip->v.string);
         json_object_array_add(array, item);
@@ -2696,7 +2772,7 @@ static bool dns_overrides_prepare(struct uci_context *ctx, struct uci_package *d
                                   struct dns_override_value values[MAX_DNS_OVERRIDES],
                                   size_t *count, struct api_error *e)
 {
-    static const char *const keys[] = { "domain", "ip", NULL };
+    static const char *const keys[] = { "domain", "ip", "name", NULL };
     struct uci_element *el;
     *count = 0;
     if (!array || !json_object_is_type(array, json_type_array) ||
@@ -2704,10 +2780,11 @@ static bool dns_overrides_prepare(struct uci_context *ctx, struct uci_package *d
         return invalid(e, "At most 32 DNS domain-to-IP overrides are supported.");
     for (size_t i = 0; i < json_object_array_length(array); i++) {
         json_object *item = json_object_array_get_idx(array, i);
-        const char *domain, *ip;
+        const char *domain, *ip, *label;
         if (!object_keys(item, keys, e) ||
             !string_field(item, "domain", "", &domain, e) ||
-            !string_field(item, "ip", "", &ip, e)) return false;
+            !string_field(item, "ip", "", &ip, e) ||
+            !dhcp_route_label_field(item, "name", &label, e)) return false;
         if (!dns_rule_domain(domain) || !dns_override_address_valid(ip))
             return invalid(e, "DNS overrides require a valid domain and a unicast IPv4 or unscoped IPv6 address.");
         for (size_t j = 0; j < *count; j++)
@@ -2716,6 +2793,21 @@ static bool dns_overrides_prepare(struct uci_context *ctx, struct uci_package *d
                 return invalid(e, "DNS override domains must not overlap or be parent/child domains.");
         values[*count].domain = domain;
         values[*count].ip = ip;
+        if (!label) {
+            /* Older clients identify the same override by DNS domain, not by
+             * row position or its newly allocated anonymous UCI section. */
+            uci_foreach_element(&dhcp->sections, el) {
+                struct uci_section *section = uci_to_section(el);
+                if (strcmp(section->type, "domain") ||
+                    strcmp(option(ctx, section, "r3g_managed", ""), "1") ||
+                    strcasecmp(option(ctx, section, "name", ""), domain)) continue;
+                if (!dhcp_route_label_get(ctx, section, &label, e)) return false;
+                break;
+            }
+        }
+        /* replace() deletes every old section before writing. Never retain a
+         * borrowed pointer into a freed UCI option, including inherited names. */
+        snprintf(values[*count].name, sizeof(values[*count].name), "%s", label ? label : "");
         (*count)++;
     }
     /* An unmanaged native domain remains untouched. Refuse a new managed
@@ -2763,7 +2855,8 @@ static bool dns_overrides_replace(struct uci_context *ctx, struct uci_package *d
             return fail(e, 500, "uci_set_failed", "Cannot create a dnsmasq domain override.");
         if (!set_option(ctx, section, "r3g_managed", "1", e) ||
             !set_option(ctx, section, "name", values[i].domain, e) ||
-            !set_option(ctx, section, "ip", values[i].ip, e)) return false;
+            !set_option(ctx, section, "ip", values[i].ip, e) ||
+            !set_option(ctx, section, "r3g_name", values[i].name, e)) return false;
     }
     return true;
 }
@@ -2824,6 +2917,112 @@ next:
     return true;
 bad:
     return fail(e, 409, "unsupported_dns_rules", "Unrecognized managed SmartDNS rules cannot be replaced by this page.");
+}
+
+static json_object *dns_rule_find(json_object *array, const char *domain)
+{
+    for (size_t i = 0; i < json_object_array_length(array); i++) {
+        json_object *item = json_object_array_get_idx(array, i);
+        if (!strcasecmp(jstr(item, "domain"), domain)) return item;
+    }
+    return NULL;
+}
+
+static bool dns_rule_names_get(struct uci_context *ctx, struct uci_section *main,
+                                json_object *rules, struct api_error *e)
+{
+    struct uci_option *o = main ? uci_lookup_option(ctx, main, "r3g_rule_names") : NULL;
+    json_object *names = NULL;
+    const char *domains[MAX_DNS_RULES];
+    size_t count = 0, length;
+    if (o) {
+        if (o->type != UCI_TYPE_STRING ||
+            (length = strnlen(o->v.string, MAX_DNS_RULE_NAMES + 1)) > MAX_DNS_RULE_NAMES) goto bad;
+        names = parse_json_request_limit(o->v.string, length, MAX_DNS_RULE_NAMES);
+        if (!names || !json_object_is_type(names, json_type_object) ||
+            json_object_object_length(names) > MAX_DNS_RULES) goto bad;
+        json_object_object_foreach(names, domain, value) {
+            const char *label;
+            if (!dns_rule_domain(domain) || !value ||
+                !json_object_is_type(value, json_type_string)) goto bad;
+            label = json_object_get_string(value);
+            if (strlen(label) != (size_t)json_object_get_string_len(value) ||
+                !dhcp_route_label_valid(label)) goto bad;
+            for (size_t i = 0; i < count; i++)
+                if (!strcasecmp(domains[i], domain)) goto bad;
+            domains[count++] = domain;
+        }
+    }
+    for (size_t i = 0; i < json_object_array_length(rules); i++)
+        add_string(json_object_array_get_idx(rules, i), "name", "");
+    if (names) {
+        json_object_object_foreach(names, domain, value) {
+            json_object *item = dns_rule_find(rules, domain);
+            /* Stale metadata from a local rule deletion must never invent a
+             * runnable rule. A later explicit rules save prunes these keys. */
+            if (item) add_string(item, "name", json_object_get_string(value));
+        }
+    }
+    json_object_put(names);
+    return true;
+bad:
+    json_object_put(names);
+    return fail(e, 409, "unsupported_dns_rule_names", "Stored SmartDNS rule names are malformed or exceed their bounded UTF-8 map format.");
+}
+
+static bool dns_rule_names_prepare(struct uci_context *ctx, struct uci_section *main,
+                                    json_object *rules, json_object *current,
+                                    struct api_error *e)
+{
+    json_object *names = json_object_new_object();
+    bool ok;
+    if (!names) return fail(e, 500, "out_of_memory", "Cannot allocate DNS rule names.");
+    for (size_t i = 0; i < json_object_array_length(rules); i++) {
+        json_object *item = json_object_array_get_idx(rules, i), *value;
+        const char *domain = jstr(item, "domain"), *label;
+        char canonical[254];
+        size_t length = strlen(domain);
+        if (!dhcp_route_label_field(item, "name", &label, e)) {
+            json_object_put(names);
+            return false;
+        }
+        if (!label) label = jstr(dns_rule_find(current, domain), "name");
+        if (!*label) continue;
+        if (!main) {
+            json_object_put(names);
+            return fail(e, 409, "dns_acceleration_unavailable", "Rule names require the SmartDNS UCI configuration.");
+        }
+        for (size_t j = 0; j <= length; j++)
+            canonical[j] = (char)tolower((unsigned char)domain[j]);
+        value = json_object_new_string(label);
+        if (!value || json_object_object_add(names, canonical, value) != 0) {
+            json_object_put(value);
+            json_object_put(names);
+            return fail(e, 500, "out_of_memory", "Cannot allocate a DNS rule name.");
+        }
+    }
+    /* Names are presentation-only UCI metadata. They never enter the managed
+     * SmartDNS directive file, server groups, domains or proxy markers. */
+    ok = !main || (!json_object_object_length(names)
+        ? delete_option(ctx, main, "r3g_rule_names", e)
+        : set_option(ctx, main, "r3g_rule_names",
+                     json_object_to_json_string_ext(names,
+                         JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE), e));
+    json_object_put(names);
+    return ok;
+}
+
+static bool dns_rule_values_equal(json_object *first, json_object *second)
+{
+    if (json_object_array_length(first) != json_object_array_length(second)) return false;
+    for (size_t i = 0; i < json_object_array_length(first); i++) {
+        json_object *a = json_object_array_get_idx(first, i), *b = json_object_array_get_idx(second, i);
+        const char *mode = has_key(a, "mode") ? jstr(a, "mode") : "forward";
+        const char *target = has_key(a, "target") ? jstr(a, "target") : "default";
+        if (strcmp(jstr(a, "domain"), jstr(b, "domain")) ||
+            strcmp(mode, jstr(b, "mode")) || strcmp(target, jstr(b, "target"))) return false;
+    }
+    return true;
 }
 
 static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
@@ -2974,7 +3173,22 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
         return NULL;
     }
     rules = json_object_new_array();
-    if (!dns_rules_get(rules, rules_proxy, e)) {
+    /* Keep saved labels readable even when the SmartDNS executable is absent.
+     * This does not advertise its runtime as installed or enabled. */
+    struct uci_section *rule_main = main;
+    if (!rule_main && regular_config(R3G_SMARTDNS_CONFIG)) {
+        smartdns = load_optional_package(ctx, "smartdns");
+        if (!smartdns) {
+            fail(e, 409, "unsupported_dns_rule_names", "The stored SmartDNS rule names cannot be read safely.");
+            json_object_put(root); json_object_put(rules); return NULL;
+        }
+        rule_main = smartdns_main_section(ctx, smartdns, e);
+        if (!rule_main) {
+            json_object_put(root); json_object_put(rules); return NULL;
+        }
+    }
+    if (!dns_rules_get(rules, rules_proxy, e) ||
+        !dns_rule_names_get(ctx, rule_main, rules, e)) {
         json_object_put(root); json_object_put(rules); return NULL;
     }
     json_object_object_add(root, "rules", rules);
@@ -7832,20 +8046,21 @@ static bool lease_dns_set(struct uci_context *ctx, struct uci_package *dhcp,
 
 static bool mac_array_validate(json_object *array, struct api_error *e)
 {
-    static const char *const mac_keys[] = { "mac", "disabled", "time_group", NULL };
+    static const char *const mac_keys[] = { "mac", "disabled", "time_group", "name", NULL };
     if (!array || !json_object_is_type(array, json_type_array) ||
         json_object_array_length(array) > MAX_LEASES)
         return invalid(e, "Each DHCP blacklist supports at most 64 MAC addresses.");
     for (size_t i = 0; i < json_object_array_length(array); i++) {
         json_object *item = json_object_array_get_idx(array, i);
         json_object *disabled_value;
-        const char *mac;
+        const char *mac, *name;
         bool disabled;
         if (!object_keys(item, mac_keys, e) ||
             !json_object_object_get_ex(item, "disabled", &disabled_value) ||
             !string_field(item, "mac", "", &mac, e) ||
             !bool_field(item, "disabled", false, &disabled, e) || !v_mac(mac))
             return invalid(e, "DHCP blacklist entries require a valid unicast MAC address.");
+        if (!dhcp_route_label_field(item, "name", &name, e)) return false;
         if (!time_group_ref_valid(item, e)) return false;
         for (size_t j = 0; j < i; j++)
             if (!strcasecmp(mac, jstr(json_object_array_get_idx(array, j), "mac")))
@@ -7854,7 +8069,7 @@ static bool mac_array_validate(json_object *array, struct api_error *e)
     return true;
 }
 
-/* Older clients can toggle an existing MAC without knowing its time group.
+/* Older clients can toggle an existing MAC without knowing its time group/name.
  * Resolve omissions before regenerating the zone copies, since the set of
  * zones and the section IDs can change in the same request. */
 static bool blacklist_inherit_time_groups(struct uci_context *ctx, struct uci_package *firewall,
@@ -7867,12 +8082,19 @@ static bool blacklist_inherit_time_groups(struct uci_context *ctx, struct uci_pa
     for (size_t i = 0; ok && i < json_object_array_length(array); i++) {
         json_object *item = json_object_array_get_idx(array, i);
         json_object *prior;
-        const char *time_group;
-        if (has_key(item, "time_group")) continue;
+        const char *time_group, *name;
         prior = blacklist_find(saved, jstr(item, "mac"));
         time_group = jstr(prior, "time_group");
-        if (*time_group)
+        if (!has_key(item, "time_group") && *time_group)
             ok = blacklist_add_time_group(item, time_group, e) && time_group_ref_valid(item, e);
+        name = jstr(prior, "name");
+        if (ok && !has_key(item, "name") && *name) {
+            json_object *label = json_object_new_string(name);
+            if (!label || json_object_object_add(item, "name", label) != 0) {
+                json_object_put(label);
+                ok = fail(e, 500, "out_of_memory", "Cannot preserve a DHCP blacklist name.");
+            }
+        }
     }
     json_object_put(saved);
     return ok;
@@ -7905,6 +8127,7 @@ static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *f
         json_object *item = json_object_array_get_idx(array, i);
         const char *mac = jstr(item, "mac");
         const char *time_group = jstr(item, "time_group");
+        const char *name = jstr(item, "name");
         bool disabled = json_object_get_boolean(json_object_object_get(item, "disabled"));
         for (unsigned int zi = 0; zi < zone_count; zi++) {
             char id[DHCP_BLACKLIST_ID_SIZE];
@@ -7953,6 +8176,7 @@ static bool update_blacklist_kind(struct uci_context *ctx, struct uci_package *f
                     return fail(e, 500, "uci_set_failed", "Cannot assign a stable DHCP blacklist firewall rule ID.");
             }
             if (!set_option(ctx, rule, "name", id, e) ||
+                !set_option(ctx, rule, "r3g_name", name, e) ||
                 !set_option(ctx, rule, "r3g_managed", "1", e) ||
                 !set_option(ctx, rule, "r3g_kind", kind, e) ||
                 !set_option(ctx, rule, "r3g_zone", zones[zi], e) ||
@@ -7994,7 +8218,7 @@ static bool prepare_routes(struct uci_context *ctx, json_object *body,
 {
     static const char *const topkeys[] = { "routes", NULL };
     static const char *const routekeys[] = {
-        "id", "family", "target", "mask", "gateway", "metric", "interface", "enabled", NULL
+        "id", "family", "target", "mask", "gateway", "metric", "interface", "enabled", "name", NULL
     };
     struct uci_package *network = load_package(ctx, "network", e);
     struct uci_section *seen[MAX_ROUTES];
@@ -8017,7 +8241,7 @@ static bool prepare_routes(struct uci_context *ctx, json_object *body,
     }
     for (size_t i = 0; i < count; i++) {
         json_object *item = json_object_array_get_idx(array, i);
-        const char *id, *family, *target, *mask, *gateway, *iface;
+        const char *id, *family, *target, *mask, *gateway, *iface, *name;
         int64_t metric;
         bool enabled;
         struct uci_section *route = NULL;
@@ -8030,7 +8254,8 @@ static bool prepare_routes(struct uci_context *ctx, json_object *body,
             !string_field(item, "gateway", "", &gateway, e) ||
             !string_field(item, "interface", "", &iface, e) ||
             !int_field(item, "metric", 0, &metric, e) ||
-            !bool_field(item, "enabled", true, &enabled, e)) return false;
+            !bool_field(item, "enabled", true, &enabled, e) ||
+            !dhcp_route_label_field(item, "name", &name, e)) return false;
         if ((strcmp(family, "ipv4") && strcmp(family, "ipv6")) || !*target ||
             !v_identifier(iface) || metric < 0 || metric > 65535 ||
             !named_section(ctx, network, iface, "interface"))
@@ -8066,12 +8291,17 @@ static bool prepare_routes(struct uci_context *ctx, json_object *body,
                 return invalid(e, "Only an existing managed static route may be updated.");
             for (size_t j = 0; j < i; j++)
                 if (seen[j] == route) return invalid(e, "Duplicate static route identifier.");
+            if (!name) {
+                const char *saved_name;
+                if (!dhcp_route_label_get(ctx, route, &saved_name, e)) return false;
+            }
         } else if (uci_add_section(ctx, network, !strcmp(family, "ipv4") ? "route" : "route6", &route) != UCI_OK)
             return fail(e, 500, "uci_set_failed", "Cannot create a static route.");
         seen[i] = route;
         seen_target[i] = target; seen_mask[i] = mask; seen_iface[i] = iface; seen_family[i] = family;
         snprintf(metric_text, sizeof(metric_text), "%lld", (long long)metric);
         if (!set_option(ctx, route, "r3g_managed", "1", e) ||
+            (name && !set_option(ctx, route, "r3g_name", name, e)) ||
             !set_option(ctx, route, "target", target, e) ||
             !set_option(ctx, route, "netmask", mask, e) ||
             !set_option(ctx, route, "interface", iface, e) ||
@@ -8129,7 +8359,7 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
         "start", "limit", "leasetime", "disabled", "leases", "servers", "blacklist", NULL
     };
     static const char *const hostkeys[] = {
-        "id", "name", "mac", "ip", "netmask", "dns", "disabled", NULL
+        "id", "name", "mac", "ip", "netmask", "dns", "disabled", "display_name", NULL
     };
     static const char *const serverkeys[] = {
         "id", "name", "interface", "ipaddr", "netmask", "gateway", "dns", "start", "limit", "leasetime", "disabled", NULL
@@ -8137,7 +8367,7 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
     static const char *const blacklistkeys[] = { "ipv4", "ipv6", NULL };
     struct reservation {
         struct uci_section *section;
-        const char *name, *mac, *ip;
+        const char *name, *mac, *ip, *display_name;
         bool disabled;
         json_object *dns;
         bool dns_present, netmask_present;
@@ -8235,12 +8465,26 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             if (!object_keys(h, hostkeys, e) || !string_field(h, "id", "", &id, e) ||
                 !string_field(h, "name", "", &r->name, e) ||
                 !string_field(h, "mac", "", &r->mac, e) ||
-                !string_field(h, "ip", "", &r->ip, e)) return false;
+                !string_field(h, "ip", "", &r->ip, e) ||
+                !dhcp_route_label_field(h, "display_name", &r->display_name, e)) return false;
             if (*id) {
                 if (!v_identifier(id)) return invalid(e, "Invalid reservation identifier.");
                 for (size_t j = 0; j < nw; j++)
                     if (!strcmp(whitelist[j]->e.name, id)) r->section = whitelist[j];
                 if (!r->section) return invalid(e, "Reservation identifier is not an existing LAN host.");
+            } else if (v_mac(r->mac) && v_ipv4(r->ip)) {
+                /* Legacy clients may omit IDs. Keep the same host (and its
+                 * optional metadata) only for an exact MAC/address identity. */
+                for (size_t j = 0; j < nw; j++)
+                    if (!strcasecmp(option(ctx, whitelist[j], "mac", ""), r->mac) &&
+                        ipv4_number(option(ctx, whitelist[j], "ip", "")) == ipv4_number(r->ip)) {
+                        if (r->section) return invalid(e, "A legacy reservation matches multiple LAN hosts.");
+                        r->section = whitelist[j];
+                    }
+            }
+            if (r->section && !r->display_name) {
+                const char *saved_name;
+                if (!dhcp_route_label_get(ctx, r->section, &saved_name, e)) return false;
             }
             if (r->section &&
                 !dhcp_host_mask_get(ctx, p, r->section, r->netmask,
@@ -8311,6 +8555,7 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
             if (!r->section && uci_add_section(ctx, p, "host", &r->section) != UCI_OK)
                 return fail(e, 500, "uci_set_failed", "Cannot create DHCP reservation.");
             if (!set_option(ctx, r->section, "name", r->name, e) ||
+                (r->display_name && !set_option(ctx, r->section, "r3g_name", r->display_name, e)) ||
                 !set_option(ctx, r->section, "mac", r->mac, e) ||
                 !set_option(ctx, r->section, "ip", r->ip, e) ||
                 !set_option(ctx, r->section, "r3g_managed", "1", e) ||
@@ -9340,13 +9585,16 @@ static json_object *read_mac_groups(struct api_error *e)
     return NULL;
 }
 
+static bool mac_access_keep_mac_refs(json_object *groups, bool *reload, struct api_error *e);
+
 static json_object *set_mac_groups(json_object *body, struct api_error *e)
 {
     json_object *out;
     bool reload = false;
     if (!object_keys(body, group_document_keys, e) || !mac_groups_validate(jget(body, "groups"), e))
         return NULL;
-    if (!cl_keep_refs("mac", jget(body, "groups"), &reload, e)) return NULL;
+    if (!cl_keep_refs("mac", jget(body, "groups"), &reload, e) ||
+        !mac_access_keep_mac_refs(jget(body, "groups"), &reload, e)) return NULL;
     if (reload) return cl_apply_document(body, CL_MAC_GROUPS, e);
     if (!private_directory("/etc/r3g-ui", "/etc")) {
         fail(e, 500, "mac_groups_stage_failed", "Cannot prepare the persistent MAC group directory.");
@@ -9826,7 +10074,7 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
         "overrides", "dualstack", "intercept", "blacklist_urls", "whitelist_urls",
         "blacklist_subscriptions", "whitelist_subscriptions", "blacklist_domains", "whitelist_domains", NULL
     };
-    static const char *const rulekeys[] = { "domain", "mode", "target", NULL };
+    static const char *const rulekeys[] = { "domain", "mode", "target", "name", NULL };
     struct uci_package *network, *dhcp, *smartdns = NULL;
     struct uci_section *dnsmasq, *main = NULL;
     struct uci_element *el, *tmp;
@@ -10145,10 +10393,15 @@ static bool prepare_dns(struct uci_context *ctx, json_object *body,
             json_object_put(current);
             return false;
         }
+        if (rules_present && !dns_rule_names_prepare(ctx, main, rules, jget(current, "rules"), e)) {
+            json_object_put(current);
+            return false;
+        }
         /* A deletion can be submitted while SmartDNS is stopped. Preserve
-         * an omitted/unchanged file, including its generated directives. */
+         * an omitted/unchanged file, including its generated directives. A
+         * label-only edit or an old client's omitted names is not a rule edit. */
         ch->dns_rules_set = advanced || (rules_present &&
-            !json_object_equal(rules, jget(current, "rules")));
+            !dns_rule_values_equal(rules, jget(current, "rules")));
         if (advanced && (!delete_option(ctx, main, "conf_files", e) ||
                         !add_list(ctx, main, "conf_files", R3G_SMARTDNS_RULES, e))) {
             json_object_put(current);
@@ -11473,6 +11726,10 @@ json_object *config_set(const char *action, json_object *body,
         fail(e, 503, "busy", "Configuration is busy; retry shortly.");
         return NULL;
     }
+    if (maintenance_is_pending()) {
+        fail(e, 409, "maintenance_pending", "A maintenance operation is pending; configuration cannot be changed.");
+        goto done;
+    }
     if (apply_is_pending() || path_exists(R3G_RUNTIME "/reboot")) {
         fail(e, 409, "apply_pending", "Confirm or revert the pending change before writing configuration.");
         goto done;
@@ -11585,6 +11842,11 @@ json_object *dns_refresh(json_object *body, struct api_error *e)
         fail(e, 503, "busy", "Configuration is busy; retry shortly.");
         return NULL;
     }
+    if (maintenance_is_pending()) {
+        fail(e, 409, "maintenance_pending", "A maintenance operation is pending; DNS subscriptions cannot be refreshed.");
+        global_unlock(lock);
+        return NULL;
+    }
     if (apply_is_pending() || path_exists(R3G_RUNTIME "/reboot")) {
         fail(e, 409, "apply_pending", "Confirm or revert the pending change before refreshing DNS subscriptions.");
         global_unlock(lock);
@@ -11652,6 +11914,10 @@ json_object *ntp_sync(json_object *body, struct api_error *e)
     if (lock < 0) {
         fail(e, 503, "busy", "Configuration is busy; retry shortly.");
         return NULL;
+    }
+    if (maintenance_is_pending()) {
+        fail(e, 409, "maintenance_pending", "A maintenance operation is pending; time cannot be synchronized.");
+        goto done;
     }
     if (apply_is_pending() || path_exists(R3G_RUNTIME "/reboot")) {
         fail(e, 409, "apply_pending", "Confirm or revert the pending change before synchronizing time.");

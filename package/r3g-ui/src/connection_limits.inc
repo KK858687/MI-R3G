@@ -6,6 +6,8 @@
 #define CL_CANDIDATE R3G_RUNTIME "/connection-limits.candidate"
 #define CL_MAC_CANDIDATE R3G_RUNTIME "/mac-groups.candidate"
 #define CL_IPV6_CANDIDATE R3G_RUNTIME "/ipv6-groups.candidate"
+#define CL_MAX_RULES_PER_FAMILY 20
+#define CL_MAX_RULES (3 * CL_MAX_RULES_PER_FAMILY)
 
 /* nft 1.1.6 parses numeric meta time operands with strtoul() on this 32-bit
  * target. Reject normalized dates, DST gaps and ambiguous fall-back minutes. */
@@ -61,7 +63,7 @@ static bool cl_addresses(json_object *list, const char *kind, struct api_error *
 {
     if (!strcmp(kind, "ipv6")) {
         if (!nat_policy_array(list, 1)) return invalid(e, "Supply at most one direct IPv6 source per rule.");
-        return !json_object_array_length(list) || ipv6_selector_address(json_object_array_get_idx(list, 0), false, e);
+        return !json_object_array_length(list) || ipv6_selector_address(json_object_array_get_idx(list, 0), true, e);
     }
     if (!nat_policy_array(list, 16)) return invalid(e, "Supply at most 16 source addresses per rule.");
     for (size_t i = 0; i < json_object_array_length(list); i++) {
@@ -112,8 +114,10 @@ static bool cl_validate(json_object *body, bool saved, struct api_error *e)
     static const char *const fields[] = {"name", "enabled", "source_type", "addresses", "group",
                                           "tcp_limit", "udp_limit", "schedule", "outlet", NULL};
     json_object *rules = jget(body, "rules");
+    size_t counts[3] = {0};
     if (!object_keys(body, keys, e)) return false;
-    if (!nat_policy_array(rules, 8)) return invalid(e, "Supply at most 8 connection limit rules, including disabled rules.");
+    if (!nat_policy_array(rules, CL_MAX_RULES))
+        return invalid(e, "Supply at most 20 connection limit rules per source family (60 total), including disabled rules.");
     for (size_t i = 0; i < json_object_array_length(rules); i++) {
         json_object *rule = json_object_array_get_idx(rules, i), *addresses = jget(rule, "addresses");
         const char *name, *source, *group, *outlet;
@@ -131,6 +135,9 @@ static bool cl_validate(json_object *body, bool saved, struct api_error *e)
         if (!has_key(rule, "enabled") || (strcmp(source, "ipv4") && strcmp(source, "ipv6") && strcmp(source, "mac")) ||
             (*group && !nat_policy_name(group)))
             return invalid(e, "Invalid source type, group or enable flag.");
+        size_t family = !strcmp(source, "ipv4") ? 0 : !strcmp(source, "ipv6") ? 1 : 2;
+        if (++counts[family] > CL_MAX_RULES_PER_FAMILY)
+            return invalid(e, "Supply at most 20 connection limit rules per source family (60 total), including disabled rules.");
         /* Keep the selection while WAN2 is detached. The renderer requires
          * a verified live egress before activating a rule for it. */
         if (strcmp(outlet, "all") && strcmp(outlet, "wan") && strcmp(outlet, "wan2"))
@@ -151,11 +158,12 @@ static json_object *cl_read(struct api_error *e)
     struct stat st;
     json_object *out = NULL;
     if (!lstat(CL_FILE, &st)) {
-        char text[R3G_MAX_BODY + 1];
+        char text[R3G_MAX_CONNECTION_LIMIT_BODY + 1];
         struct api_error validation = {0};
         if (S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_nlink == 1 &&
             (st.st_mode & 07777) == 0600 && safe_fixed_directory("/etc/r3g-ui") &&
-            read_text(CL_FILE, text, sizeof(text))) out = parse_json_request(text, strlen(text));
+            read_text(CL_FILE, text, sizeof(text)))
+            out = parse_json_request_limit(text, strlen(text), R3G_MAX_CONNECTION_LIMIT_BODY);
         if (out && cl_validate(out, true, &validation)) return out;
         json_object_put(out);
     } else if (errno == ENOENT) {
@@ -171,15 +179,21 @@ static json_object *cl_read(struct api_error *e)
     return NULL;
 }
 
-/* A rule's unique name is its identity. Allow a legacy IPv4 or MAC list only
- * while its normalized addresses (in order) and same-family group are unchanged.
- * Read the baseline only when a submission needs this compatibility path. */
+/* A rule's unique name is its identity. Allow a legacy direct-address list or
+ * direct-address-plus-group selection only while its normalized addresses (in
+ * order) and same-family group are unchanged.
+ * Keep old weekly/period schedules only when unchanged; new schedules use a
+ * named time group or its empty-name all-day option. Read the baseline only
+ * when a submission needs either compatibility path. */
 static bool cl_keep_legacy_selectors(json_object *body, struct api_error *e)
 {
     json_object *rules = jget(body, "rules"), *stored = NULL, *previous = NULL;
     for (size_t i = 0; i < json_object_array_length(rules); i++) {
         json_object *rule = json_object_array_get_idx(rules, i), *addresses = jget(rule, "addresses");
-        if (json_object_array_length(addresses) <= 1) continue;
+        size_t address_count = json_object_array_length(addresses);
+        bool legacy_addresses = address_count > 1 || (address_count && *jstr(rule, "group"));
+        bool legacy_schedule = strcmp(jstr(jget(rule, "schedule"), "mode"), "group") != 0;
+        if (!legacy_addresses && !legacy_schedule) continue;
         if (!stored) {
             stored = cl_read(e);
             if (!stored) return false;
@@ -187,11 +201,15 @@ static bool cl_keep_legacy_selectors(json_object *body, struct api_error *e)
         }
         int index = nat_policy_name_index(previous, jstr(rule, "name"));
         json_object *old = index < 0 ? NULL : json_object_array_get_idx(previous, (size_t)index);
-        if (!old || strcmp(jstr(old, "source_type"), jstr(rule, "source_type")) ||
+        if (legacy_addresses && (!old || strcmp(jstr(old, "source_type"), jstr(rule, "source_type")) ||
             strcmp(jstr(old, "group"), jstr(rule, "group")) ||
-            !json_object_equal(jget(old, "addresses"), addresses)) {
+            !json_object_equal(jget(old, "addresses"), addresses))) {
             json_object_put(stored);
-            return invalid(e, "New or changed source selectors accept at most one direct address. Use a source group for multiple addresses.");
+            return invalid(e, "New or changed source selectors accept one direct address or a source group, not both.");
+        }
+        if (legacy_schedule && (!old || !json_object_equal(jget(old, "schedule"), jget(rule, "schedule")))) {
+            json_object_put(stored);
+            return invalid(e, "New or changed schedules must select a time group or all day.");
         }
     }
     json_object_put(stored);
@@ -317,7 +335,8 @@ static json_object *cl_apply_document(json_object *body, enum cl_document docume
     const char *path = files[document].path;
     const char *candidate = files[document].candidate;
     const char *data = json_object_to_json_string_ext(body, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
-    if (!data || strlen(data) > R3G_MAX_BODY) {
+    size_t limit = document == CL_RULES ? R3G_MAX_CONNECTION_LIMIT_BODY : R3G_MAX_BODY;
+    if (!data || strlen(data) > limit) {
         invalid(e, "Normalized configuration exceeds the storage limit.");
         return NULL;
     }

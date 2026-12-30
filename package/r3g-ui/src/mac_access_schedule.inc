@@ -10,17 +10,18 @@
 static bool mac_access_validate(json_object *document, bool normalize, struct api_error *e)
 {
     static const char *const root_keys[] = {"rules", NULL};
-    static const char *const rule_keys[] = {"name", "terminal", "mac", "enabled", "schedule", "outlet", NULL};
+    static const char *const rule_keys[] = {"name", "terminal", "mac", "group", "enabled", "schedule", "outlet", NULL};
     json_object *rules = jget(document, "rules");
     if (!object_keys(document, root_keys, e)) return false;
     if (!nat_policy_array(rules, MAX_MAC_ACCESS_RULES))
         return invalid(e, "Supply an array of at most 32 MAC access rules.");
     for (size_t i = 0; i < json_object_array_length(rules); i++) {
         json_object *rule = json_object_array_get_idx(rules, i);
-        const char *name, *terminal, *mac, *outlet;
+        const char *name, *terminal, *mac, *group, *outlet;
         char canonical[18];
         if (!object_keys(rule, rule_keys, e) || !string_value(jget(rule, "name"), &name, e) ||
             !string_field(rule, "terminal", "", &terminal, e) ||
+            !string_field(rule, "group", "", &group, e) ||
             !string_field(rule, "outlet", "all", &outlet, e) ||
             !string_value(jget(rule, "mac"), &mac, e)) return false;
         if (strcmp(outlet, "all") && strcmp(outlet, "wan") && strcmp(outlet, "wan2"))
@@ -29,11 +30,13 @@ static bool mac_access_validate(json_object *document, bool normalize, struct ap
             return invalid(e, "MAC access rule names must be unique and use 1 to 48 bytes.");
         if (!v_clean_string(terminal, 0, MAX_MAC_ACCESS_TERMINAL))
             return invalid(e, "A terminal name may use at most 64 bytes without control characters.");
-        if (!v_mac(mac)) return invalid(e, "Enter a nonzero unicast MAC address.");
+        if ((*mac && *group) || (!*mac && !*group) || (*mac && !v_mac(mac)) ||
+            (*group && !nat_policy_name(group)))
+            return invalid(e, "Select exactly one nonzero unicast MAC address or one MAC group, not both.");
         if (!json_object_is_type(jget(rule, "enabled"), json_type_boolean))
             return invalid(e, "Each MAC access rule requires a boolean enabled field.");
         if (!cl_schedule(jget(rule, "schedule"), e)) return false;
-        for (size_t j = 0; j < sizeof(canonical); j++)
+        for (size_t j = 0; j <= strlen(mac); j++)
             canonical[j] = (char)toupper((unsigned char)mac[j]);
         if (normalize) {
             if (strcmp(mac, canonical) && !json_object_set_string(jget(rule, "mac"), canonical))
@@ -132,6 +135,45 @@ done:
     return valid;
 }
 
+/* A MAC group must remain nonempty even when all referring rules are disabled.
+ * Check references without requiring the old group document when replacing it,
+ * so a group save can repair a missing or invalid group file. */
+static bool mac_access_mac_refs(json_object *document, json_object *replacement, bool *reload,
+                                struct api_error *e)
+{
+    json_object *rules = jget(document, "rules"), *stored = NULL;
+    bool changed = false, valid = false;
+    for (size_t i = 0; i < json_object_array_length(rules); i++) {
+        json_object *rule = json_object_array_get_idx(rules, i);
+        const char *name = jstr(rule, "group");
+        if (!*name) continue;
+        if (!replacement && !stored && !(stored = read_mac_groups(e))) goto done;
+        json_object *groups = replacement ? replacement : jget(stored, "groups");
+        int index = nat_policy_name_index(groups, name);
+        json_object *group = index < 0 ? NULL : json_object_array_get_idx(groups, (size_t)index);
+        if (!group || !json_object_array_length(jget(group, "addresses"))) {
+            if (replacement)
+                fail(e, 409, "mac_group_in_use", "A saved MAC access rule still uses this group. Keep its name and at least one MAC address.");
+            else
+                invalid(e, "A MAC access rule references a missing or empty MAC group.");
+            goto done;
+        }
+        if (replacement && jbool(rule, "enabled", false)) changed = true;
+    }
+    if (changed) {
+        const char *reason = mac_access_unavailable();
+        if (reason) {
+            fail(e, 409, "mac_access_unavailable", reason);
+            goto done;
+        }
+        if (reload) *reload = true;
+    }
+    valid = true;
+done:
+    json_object_put(stored);
+    return valid;
+}
+
 static json_object *get_mac_access(struct api_error *e)
 {
     char source[R3G_MAX_BODY + 1];
@@ -141,6 +183,7 @@ static json_object *get_mac_access(struct api_error *e)
         struct api_error refs = {0};
         const char *reason = mac_access_unavailable();
         if (!reason && !mac_access_refs(out, NULL, NULL, &refs)) reason = refs.message;
+        if (!reason && !mac_access_mac_refs(out, NULL, NULL, &refs)) reason = refs.message;
         add_bool(out, "available", !reason);
         add_string(out, "reason", reason ? reason : "");
     }
@@ -156,6 +199,32 @@ static bool mac_access_keep_time_refs(json_object *groups, bool *reload, struct 
     valid = mac_access_refs(document, groups, reload, e);
     json_object_put(document);
     return valid;
+}
+
+static bool mac_access_keep_mac_refs(json_object *groups, bool *reload, struct api_error *e)
+{
+    char source[R3G_MAX_BODY + 1];
+    bool present, valid;
+    json_object *document = read_mac_access(source, &present, e);
+    if (!document) return false;
+    valid = mac_access_mac_refs(document, groups, reload, e);
+    json_object_put(document);
+    return valid;
+}
+
+static bool mac_access_keep_legacy_schedules(json_object *document, json_object *previous,
+                                           struct api_error *e)
+{
+    json_object *rules = jget(document, "rules"), *old_rules = jget(previous, "rules");
+    for (size_t i = 0; i < json_object_array_length(rules); i++) {
+        json_object *rule = json_object_array_get_idx(rules, i), *schedule = jget(rule, "schedule");
+        if (!strcmp(jstr(schedule, "mode"), "group")) continue;
+        int index = nat_policy_name_index(old_rules, jstr(rule, "name"));
+        json_object *old = index < 0 ? NULL : json_object_array_get_idx(old_rules, (size_t)index);
+        if (!old || !json_object_equal(jget(old, "schedule"), schedule))
+            return invalid(e, "New or changed schedules must select a time group or all day.");
+    }
+    return true;
 }
 
 static bool mac_access_restore(const char *previous, bool had_previous)
@@ -179,10 +248,13 @@ static json_object *set_mac_access(json_object *body, struct api_error *e)
         fail(e, 409, "mac_access_unavailable", reason);
         return NULL;
     }
-    if (!mac_access_validate(body, true, e) || !mac_access_refs(body, NULL, NULL, e)) return NULL;
+    if (!mac_access_validate(body, true, e) || !mac_access_refs(body, NULL, NULL, e) ||
+        !mac_access_mac_refs(body, NULL, NULL, e)) return NULL;
     old = read_mac_access(previous, &had_previous, e);
     if (!old) return NULL;
+    bool keep_legacy = mac_access_keep_legacy_schedules(body, old, e);
     json_object_put(old);
+    if (!keep_legacy) return NULL;
     data = json_object_to_json_string_ext(body, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
     if (!data || (length = strlen(data)) > R3G_MAX_BODY) {
         invalid(e, "The normalized MAC access document exceeds the size limit.");

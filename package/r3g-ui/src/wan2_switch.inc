@@ -165,10 +165,10 @@ static bool w2_dns4_valid(const char *value)
            net != 0xc612 && net != 0xc613 && subnet != 0xc63364 && subnet != 0xcb0071;
 }
 
-static bool w2_dns4_owned(struct uci_context *ctx, struct uci_section *s, struct uci_option *list)
+static bool w2_dns4_list_valid(struct uci_option *list)
 {
     if (!list) return true;
-    if (list->type != UCI_TYPE_LIST || strcmp(option(ctx, s, "peerdns", ""), "0")) return false;
+    if (list->type != UCI_TYPE_LIST) return false;
     struct uci_element *el;
     const char *seen[4];
     size_t count = 0;
@@ -178,6 +178,27 @@ static bool w2_dns4_owned(struct uci_context *ctx, struct uci_section *s, struct
         seen[count++] = el->name;
     }
     return count > 0;
+}
+
+/* Native DNS is owned only as an exact ordered copy of our metadata. Keep
+ * accepting the old metadata-only peerdns=0 profile, but never adopt an
+ * administrator's native-only or mismatched DNS list when detaching WAN2. */
+static bool w2_dns4_owned(struct uci_context *ctx, struct uci_section *s, struct uci_option *stored)
+{
+    struct uci_option *native = uci_lookup_option(ctx, s, "dns");
+    const char *peer = option(ctx, s, "peerdns", NULL);
+    if ((peer && strcmp(peer, "0") && strcmp(peer, "1")) ||
+        (peer && !strcmp(peer, "1") && !strcmp(option(ctx, s, "proto", ""), "static")) ||
+        !w2_dns4_list_valid(stored) || !w2_dns4_list_valid(native)) return false;
+    if (!native) return !stored || (peer && !strcmp(peer, "0"));
+    if (!stored || !peer) return false;
+    struct uci_element *el;
+    struct uci_list *item = native->v.list.next;
+    uci_foreach_element(&stored->v.list, el) {
+        if (item == &native->v.list || strcmp(el->name, list_to_element(item)->name)) return false;
+        item = item->next;
+    }
+    return item == &native->v.list;
 }
 
 /* netifd's config_init_devices() marks an explicit eth0.3 as non-default,
@@ -223,11 +244,12 @@ static bool w2_owned(struct uci_context *ctx, struct w2_layout *w)
         strcmp(option(ctx, w->vlan, "ports", ""), w2_pair(port)) ||
         !w2_device_owned(ctx, w, !strcmp(proto, "pppoe"))) return false;
     struct uci_option *dns = uci_lookup_option(ctx, w->iface, "r3g_dns");
+    struct uci_option *native_dns = uci_lookup_option(ctx, w->iface, "dns");
     struct uci_element *el;
     if (!w2_dns4_owned(ctx, w->iface, dns)) return false;
     uci_foreach_element(&w->iface->options, el) {
         size_t i;
-        if (uci_to_option(el) == dns) continue;
+        if (uci_to_option(el) == dns || uci_to_option(el) == native_dns) continue;
         for (i = 0; iface_keys[i] && strcmp(iface_keys[i], el->name); ++i) {}
         if (!iface_keys[i] || uci_to_option(el)->type != UCI_TYPE_STRING) return false;
     }

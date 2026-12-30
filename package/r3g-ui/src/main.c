@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "r3g.h"
+#include "maintenance.h"
+#include "vpn_accounts.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
@@ -76,8 +78,10 @@ static bool get_action(char *out, size_t size)
     return true;
 }
 
-static json_object *read_body(struct api_error *e)
+static json_object *read_body(const char *action, struct api_error *e)
 {
+    size_t limit = !strcmp(action, "connection.limits") ? R3G_MAX_CONNECTION_LIMIT_BODY :
+                   !strcmp(action, "dns") ? R3G_MAX_DNS_BODY : R3G_MAX_BODY;
     const char *length = env("CONTENT_LENGTH"), *type = env("CONTENT_TYPE");
     if (strcmp(env("HTTP_X_R3G_REQUEST"), "1")) {
         set_error(e, 403, "REQUEST_HEADER", "缺少管理请求标记。"); return NULL;
@@ -93,11 +97,11 @@ static json_object *read_body(struct api_error *e)
     errno = 0;
     char *end;
     unsigned long n = strtoul(length, &end, 10);
-    if (errno || *end || n > R3G_MAX_BODY) {
-        set_error(e, 413, "BODY_LIMIT", "请求不能超过 16 KiB。"); return NULL;
+    if (errno || *end || n > limit) {
+        set_error(e, 413, "BODY_LIMIT", "请求超过此操作允许的大小。"); return NULL;
     }
     if (!n) { set_error(e, 400, "JSON", "请求不能为空。"); return NULL; }
-    char body[R3G_MAX_BODY + 1];
+    char body[R3G_MAX_CONNECTION_LIMIT_BODY + 1];
     size_t used = 0;
     while (used < n) {
         ssize_t got = read(STDIN_FILENO, body + used, n - used);
@@ -106,7 +110,7 @@ static json_object *read_body(struct api_error *e)
         used += (size_t)got;
     }
     body[n] = 0;
-    json_object *result = parse_json_request(body, n);
+    json_object *result = parse_json_request_limit(body, n, limit);
     /* Do not leave a second password copy in this stack buffer. */
     volatile char *p = body;
     for (size_t i = 0; i <= n; i++) p[i] = 0;
@@ -151,7 +155,7 @@ static json_object *queue_reboot(struct api_error *e)
 {
     int lock = global_lock();
     if (lock < 0) { set_error(e, 503, "BUSY", "系统正忙。"); return NULL; }
-    if (apply_is_pending()) {
+    if (apply_is_pending() || maintenance_is_pending()) {
         global_unlock(lock);
         set_error(e, 409, "APPLY_PENDING", "请先确认或撤销待应用设置。"); return NULL;
     }
@@ -176,7 +180,9 @@ static int watchdog_loop(void)
     signal(SIGINT, stop_watchdog);
     long long reboot_at = 0;
     while (!stopping) {
-        apply_watchdog();
+        /* Only the healthy lease-owning watchdog may consume maintenance.
+         * A second daemon must not proceed after apply_watchdog rejects it. */
+        if (apply_watchdog() == 0) maintenance_watchdog();
         if (access(R3G_RUNTIME "/reboot", F_OK) == 0) {
             if (!reboot_at) reboot_at = monotime() + 3;
             if (monotime() >= reboot_at) {
@@ -220,8 +226,11 @@ int main(int argc, char **argv)
     if (!get_action(action, sizeof(action))) {
         set_error(&error, 400, "ACTION", "无效的 API 操作。"); goto done;
     }
-    if (post && !(body = read_body(&error))) goto done;
-    if (post && !config_action(action) && strcmp(action, "dns.refresh")) {
+    bool upload = post && !strcmp(action, "maintenance.upload");
+    bool accounts = !strcmp(action, "vpn.accounts") || !strcmp(action, "vpn.accounts.reveal");
+    bool maintenance = !strncmp(action, "maintenance", 11);
+    if (post && !upload && !(body = read_body(action, &error))) goto done;
+    if (post && !config_action(action) && strcmp(action, "dns.refresh") && !accounts && !maintenance) {
         const char *const *allowed;
         const char *none[] = {NULL};
         const char *login[] = {"password", NULL};
@@ -254,13 +263,31 @@ int main(int argc, char **argv)
     if (post && !secure_equal(session.csrf, env("HTTP_X_CSRF_TOKEN"))) {
         set_error(&error, 403, "CSRF", "会话校验失败，请刷新页面后重试。"); goto done;
     }
+    if (upload && strcmp(env("HTTP_X_R3G_REQUEST"), "1")) {
+        set_error(&error, 403, "REQUEST_HEADER", "缺少管理请求标记。"); goto done;
+    }
+    if (post && maintenance_is_pending() && strcmp(action, "logout") &&
+        strcmp(action, "maintenance.cancel")) {
+        set_error(&error, 409, "MAINTENANCE_PENDING", "设备维护已排队，请先核对维护状态。"); goto done;
+    }
     if (post && !strcmp(action, "logout")) {
         cookie = -1;
         if (!auth_logout(&session)) set_error(&error, 503, "LOGOUT_FAILED", "无法撤销服务器会话，请重试退出。");
         else data = json_object_new_object();
         goto done;
     }
-    if (!post && !strcmp(action, "mac.clone")) data = clone_mac_get(env("REMOTE_ADDR"), &error);
+    if (!strcmp(action, "vpn.accounts"))
+        data = post ? vpn_accounts_set(body, &session, &error) : vpn_accounts_get(&error);
+    else if (post && !strcmp(action, "vpn.accounts.reveal")) data = vpn_accounts_reveal(body, &session, &error);
+    else if (!post && !strcmp(action, "maintenance")) data = maintenance_get(&session, &error);
+    else if (post && !strcmp(action, "maintenance.backup")) {
+        const char *none[] = {NULL};
+        if (keys_only(body, none, &error)) { alarm(100); data = maintenance_backup(&session, &error); }
+    }
+    else if (upload) { alarm(115); data = maintenance_upload(&session, &error); }
+    else if (post && !strcmp(action, "maintenance.commit")) { alarm(115); data = maintenance_commit(body, &session, &error); }
+    else if (post && !strcmp(action, "maintenance.cancel")) data = maintenance_cancel(body, &session, &error);
+    else if (!post && !strcmp(action, "mac.clone")) data = clone_mac_get(env("REMOTE_ADDR"), &error);
     else if (!post && !strcmp(action, "status")) data = status_get(&error);
     else if (!post && !strcmp(action, "logs")) data = logs_get(&error);
     else if (!post && !strcmp(action, "apply.status")) data = apply_status(&session, &error);

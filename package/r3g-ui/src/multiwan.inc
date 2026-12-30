@@ -6,6 +6,7 @@
 struct mw_profile {
     bool enabled, legacy_probes, legacy_policy;
     bool failover_wan, failover_wan2, legacy_failover;
+    bool peerdns, peerdns_provided;
     const char *port, *proto, *mode, *primary;
     const char *username, *password, *ip, *mask, *gateway;
     const char *mtu, *macaddr;
@@ -21,7 +22,7 @@ static const struct mw_profile mw_defaults = {
     .username = "", .password = "", .ip = "", .mask = "", .gateway = "",
     .mtu = "", .macaddr = "",
     .weight1 = 1, .weight2 = 1, .original_metric = "absent",
-    .failover_wan = true, .failover_wan2 = true
+    .failover_wan = true, .failover_wan2 = true, .peerdns = true
 };
 
 static bool mw_conflict(struct api_error *e)
@@ -187,10 +188,7 @@ static bool mw_read(struct uci_context *ctx, struct uci_package *network, struct
          * exact match of every other policy section. */
         m->legacy_policy = !uci_lookup_section(ctx, pkg, mw_smartdns_rule);
         const char *peerdns = option(ctx, second, "peerdns", "");
-        /* Accept the previous managed dynamic-WAN2 value for migration.
-         * The DNS rule and the rest of the profile must still match. */
-        bool old_peer_dns = !m->legacy_policy && strcmp(m->proto, "static") && !strcmp(peerdns, "1") &&
-                           !uci_lookup_option(ctx, second, "r3g_dns");
+        m->peerdns = !strcmp(peerdns, "1");
         m->mode = option(ctx, globals, "r3g_mode", "");
         m->primary = option(ctx, globals, "r3g_primary", "");
         m->legacy_failover = !uci_lookup_option(ctx, globals, "r3g_failover_wan") &&
@@ -209,7 +207,8 @@ static bool mw_read(struct uci_context *ctx, struct uci_package *network, struct
         metric = option(ctx, globals, "r3g_saved_metric", "");
         if (!strcmp(metric, "absent")) metric = NULL;
         if (!mw_choices(m) || strcmp(option(ctx, second, "r3g_wan2", ""), "1") ||
-            (strcmp(peerdns, "0") && !old_peer_dns) ||
+            (strcmp(peerdns, "0") && strcmp(peerdns, "1")) ||
+            (m->peerdns && (m->legacy_policy || !strcmp(m->proto, "static"))) ||
             strcmp(option(ctx, second, "ipv6", ""),
                    w2_ipv6_parent_mode(ctx, named_section(ctx, network, "wan2v6", "interface"), m->proto)) ||
             strcmp(option(ctx, wan, "metric", ""), first_metric ? "10" : "20") ||
@@ -329,6 +328,7 @@ static json_object *get_multiwan(struct uci_context *ctx, struct api_error *e)
     add_bool(out, "available", !*reason);
     add_string(out, "reason", reason);
     add_bool(out, "enabled", m.enabled);
+    add_bool(out, "peerdns", m.peerdns);
     add_string(out, "port", m.port);
     add_string(out, "proto", m.proto);
     add_string(out, "username", m.username);
@@ -370,7 +370,7 @@ static bool mw_dns_request(json_object *body, struct mw_profile *m, struct api_e
 
 static bool mw_request(json_object *body, struct mw_profile *m, struct api_error *e)
 {
-#define MW_COMMON "enabled", "port", "proto", "mode", "primary", "weight1", "weight2", "mtu", "macaddr", "dns", "failover_wan", "failover_wan2"
+#define MW_COMMON "enabled", "port", "proto", "mode", "primary", "weight1", "weight2", "mtu", "macaddr", "dns", "peerdns", "failover_wan", "failover_wan2"
     static const char *const dhcp[] = {MW_COMMON, NULL};
     static const char *const ppp[] = {MW_COMMON, "username", "password", NULL};
     static const char *const fixed[] = {MW_COMMON, "ipaddr", "netmask", "gateway", NULL};
@@ -386,6 +386,13 @@ static bool mw_request(json_object *body, struct mw_profile *m, struct api_error
         return false;
     if (!mw_choices(m)) return invalid(e, "Choose a WAN2 port, protocol, mode, primary WAN and weights from 1 to 100.");
     json_object *flag;
+    m->peerdns_provided = json_object_object_get_ex(body, "peerdns", &flag);
+    if (m->peerdns_provided) {
+        if (!json_object_is_type(flag, json_type_boolean)) return invalid(e, "WAN2 automatic DNS must be a boolean.");
+        m->peerdns = json_object_get_boolean(flag);
+        if (m->peerdns && !strcmp(m->proto, "static"))
+            return invalid(e, "Static WAN2 cannot negotiate peer DNS; disable automatic DNS and supply an IPv4 DNS address.");
+    }
     if (json_object_object_get_ex(body, "failover_wan", &flag)) {
         if (!json_object_is_type(flag, json_type_boolean)) return invalid(e, "WAN failover must be a boolean.");
         m->failover_wan = json_object_get_boolean(flag);
@@ -556,10 +563,20 @@ static bool mw_network_set(struct uci_context *ctx, struct uci_package *network,
         !set_option(ctx, second, "metric", first ? "20" : "10", e) ||
         !set_option(ctx, second, "proto", m->proto, e) ||
         !set_option(ctx, second, "ipv6", w2_ipv6_parent_mode(ctx, v6, m->proto), e) ||
-        !set_option(ctx, second, "peerdns", "0", e)) return false;
-    /* Keep WAN2 DNS separate from netifd's shared resolver file. Omission
-     * leaves the option intact; an empty array removes it. */
-    if (m->dns && !replace_list(ctx, second, "r3g_dns", m->dns, e)) return false;
+        !set_option(ctx, second, "peerdns", m->peerdns ? "1" : "0", e)) return false;
+    /* netifd consumes dns/peerdns. r3g_dns remains the ordered ownership
+     * record, not a dedicated resolver or a guarantee of per-line routing.
+     * Policy-only saves must not activate old metadata-only DNS entries. */
+    if (m->dns) {
+        if (!replace_list(ctx, second, "r3g_dns", m->dns, e) ||
+            !replace_list(ctx, second, "dns", m->dns, e)) return false;
+    } else if (m->peerdns_provided) {
+        struct uci_option *stored = uci_lookup_option(ctx, second, "r3g_dns");
+        struct uci_element *el;
+        if (!delete_option(ctx, second, "dns", e)) return false;
+        if (stored) uci_foreach_element(&stored->v.list, el)
+            if (!add_list(ctx, second, "dns", el->name, e)) return false;
+    }
     if (w2_ipv6_selected(ctx, v6) &&
         !set_option(ctx, v6, "device", !strcmp(m->proto, "pppoe") ? "@wan2" : "eth0.3", e)) return false;
     if (!mw_link_set(ctx, network, second, m, e)) return false;
@@ -587,6 +604,19 @@ static bool prepare_multiwan(struct uci_context *ctx, json_object *body, struct 
         !(dhcp = load_package(ctx, "dhcp", e)) || !(pkg = load_package(ctx, "mwan3", e))) return false;
     if (!mw_read(ctx, network, pkg, &current, e)) return false;
     if (next.enabled) {
+        if (!next.peerdns_provided)
+            next.peerdns = current.enabled ? current.peerdns : strcmp(next.proto, "static") != 0;
+        if (next.peerdns && !strcmp(next.proto, "static"))
+            return invalid(e, "Static WAN2 cannot negotiate peer DNS; disable automatic DNS and supply an IPv4 DNS address.");
+        struct uci_section *second = uci_lookup_section(ctx, network, "wan2");
+        bool has_dns = next.dns ? json_object_array_length(next.dns) != 0 :
+                       second && uci_lookup_option(ctx, second, "r3g_dns") != NULL;
+        /* Grandfather an unchanged old empty manual-DNS profile only when
+         * neither DNS field nor its protocol is being edited. */
+        bool preserve_empty = current.enabled && !current.peerdns && !next.peerdns_provided &&
+                              !next.dns && !strcmp(next.proto, current.proto);
+        if (!next.peerdns && !has_dns && !preserve_empty)
+            return invalid(e, "WAN2 requires at least one manual IPv4 DNS address when automatic DNS is disabled.");
         if (!jget(body, "failover_wan")) next.failover_wan = current.failover_wan;
         if (!jget(body, "failover_wan2")) next.failover_wan2 = current.failover_wan2;
         if (!next.mtu) next.mtu = current.mtu;

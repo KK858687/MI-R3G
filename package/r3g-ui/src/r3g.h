@@ -22,6 +22,8 @@
 #define R3G_SMARTDNS_RULES "/etc/smartdns/conf.d/r3g-ui.conf"
 #define R3G_DNS_REFRESH_TIMEOUT 75
 #define R3G_MAX_BODY 16384
+#define R3G_MAX_CONNECTION_LIMIT_BODY 65536
+#define R3G_MAX_DNS_BODY 65536
 #define R3G_MAX_JSON_KEYS 1024 /* leases and both DHCP blacklists share one request */
 #define R3G_SESSION_IDLE 900
 #define R3G_SESSION_MAX 28800
@@ -60,6 +62,7 @@ void add_string(json_object *o, const char *key, const char *value);
 void add_bool(json_object *o, const char *key, bool value);
 void add_int(json_object *o, const char *key, int64_t value);
 json_object *parse_json_request(const char *body, size_t length);
+json_object *parse_json_request_limit(const char *body, size_t length, size_t limit);
 
 bool v_ipv4(const char *s);
 bool v_netmask(const char *s);

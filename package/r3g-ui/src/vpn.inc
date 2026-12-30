@@ -575,6 +575,7 @@ static json_object *get_vpn(const char *action, struct api_error *e)
             profile = json_object_new_object();
             if (!profile) goto memory;
             add_bool(profile, "enabled", false);
+            if (role == VPN_SERVER) add_bool(profile, "allow_wan", true);
             for (size_t i = 3; p->keys[role][i]; i++) {
                 const char *key = p->keys[role][i];
                 if (!strcmp(key, "port")) add_int(profile, key, !strcmp(p->name, "wireguard") ? 51820 : 7000);
@@ -682,10 +683,10 @@ static json_object *set_vpn(const char *action, json_object *body, struct api_er
 {
     const struct vpn_protocol *p = vpn_protocol_for(action, e);
     enum vpn_role role;
-    char previous[R3G_MAX_BODY + 1];
+    char previous[R3G_MAX_BODY + 1], scratch[R3G_MAX_BODY + 1];
     const char *name, *data = NULL;
     json_object *old = NULL, *profile = NULL, *out = NULL;
-    bool enabled, stop_only;
+    bool enabled, state_only;
     if (!p || !string_value(jget(body, "role"), &name, e)) return NULL;
     if (!strcmp(name, "server")) role = VPN_SERVER;
     else if (!strcmp(name, "client")) role = VPN_CLIENT;
@@ -699,12 +700,17 @@ static json_object *set_vpn(const char *action, json_object *body, struct api_er
         return NULL;
     }
     enabled = jbool(body, "enabled", false);
-    stop_only = !enabled && json_object_object_length(body) == 2;
-    if (enabled && !vpn_can_enable(p, role, previous, e)) goto done;
+    state_only = json_object_object_length(body) == 2;
     if (!vpn_read(p, role, previous, &old, e)) goto done;
-    if (stop_only) {
+    /* Start/stop uses only the committed profile, never a form draft or a
+     * newly supplied secret. An absent profile can be stopped, not started. */
+    if (state_only) {
+        if (enabled && !old) {
+            fail(e, 409, "vpn_profile_required", "Save the VPN profile before starting it.");
+            goto done;
+        }
         profile = json_object_get(old);
-        if (profile) json_object_set_boolean(jget(profile, "enabled"), false);
+        if (profile) json_object_set_boolean(jget(profile, "enabled"), enabled);
     } else {
         if (!has_key(body, "inlet") && !strcmp(jstr(old, "inlet"), "wan2")) {
             fail(e, 409, "vpn_inlet_required", "Confirm the inbound interface before changing this WAN2 profile.");
@@ -719,15 +725,18 @@ static json_object *set_vpn(const char *action, json_object *body, struct api_er
                 goto memory;
             }
         }
-        if (role == VPN_SERVER && !has_key(profile, "allow_wan")) add_bool(profile, "allow_wan", false);
+        if (role == VPN_SERVER && !has_key(profile, "allow_wan")) add_bool(profile, "allow_wan", true);
         if (!has_key(profile, "outlet") && has_key(old, "outlet"))
             add_string(profile, "outlet", jstr(old, "outlet"));
     }
     if (profile) {
         if (!vpn_validate(p, role, profile, e)) goto done;
-        if (!stop_only && (!strcmp(jstr(profile, "inlet"), "wan2") ||
-                           !strcmp(jstr(profile, "outlet"), "wan2")) && !vpn_wan2_available()) {
-            fail(e, 409, "vpn_wan2_unavailable", "Enable the managed WAN2 interface before assigning the VPN to it.");
+        /* WAN access is fixed on for server saves and explicit starts. Reads
+         * and stop-only requests keep legacy files unchanged until then. */
+        if (role == VPN_SERVER && (!state_only || enabled)) add_bool(profile, "allow_wan", true);
+        if (enabled && (!strcmp(jstr(profile, "inlet"), "wan2") ||
+                        !strcmp(jstr(profile, "outlet"), "wan2")) && !vpn_wan2_available()) {
+            fail(e, 409, "vpn_wan2_unavailable", "Enable the managed WAN2 interface before running this VPN on it.");
             goto done;
         }
         data = json_object_to_json_string_ext(profile, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
@@ -737,6 +746,7 @@ static json_object *set_vpn(const char *action, json_object *body, struct api_er
         fail(e, 409, "vpn_unavailable", "The VPN init service is unavailable.");
         goto done;
     }
+    if (enabled && !vpn_can_enable(p, role, scratch, e)) goto done;
     if (enabled && role == VPN_CLIENT && !strcmp(p->name, "frp") && !vpn_lan_host(jstr(profile, "local_ip"))) {
         invalid(e, "The FRP destination must be a host on an active LAN.");
         goto done;

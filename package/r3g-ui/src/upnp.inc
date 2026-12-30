@@ -1260,7 +1260,7 @@ int upnp_tick(void)
     if (!upnp_installed()) return 0;
     lock = global_lock();
     if (lock < 0) return 0;
-    if (apply_is_pending() || path_exists(R3G_RUNTIME "/reboot")) goto done;
+    if (maintenance_is_pending() || apply_is_pending() || path_exists(R3G_RUNTIME "/reboot")) goto done;
     ctx = uci_alloc_context();
     if (!ctx || !(settings = upnp_read_settings(ctx, &error)) || !jbool(settings, "enabled", false)) goto done;
     detection = jbool(settings, "line_detection", false);

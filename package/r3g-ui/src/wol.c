@@ -369,7 +369,7 @@ static bool wol_host_simple(struct uci_context *context, struct uci_section *hos
 {
     static const char *const allowed[] = {
         "name", "mac", "ip", "network", "interface", "enable", "disabled",
-        "r3g_managed", "tag", "r3g_dns_tag", "r3g_mask_tag", NULL
+        "r3g_managed", "r3g_name", "tag", "r3g_dns_tag", "r3g_mask_tag", NULL
     };
     struct uci_element *element;
     struct uci_option *managed;

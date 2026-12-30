@@ -158,9 +158,9 @@ static bool scan_value(struct scan *s, unsigned depth)
     return valid;
 }
 
-json_object *parse_json_request(const char *body, size_t length)
+json_object *parse_json_request_limit(const char *body, size_t length, size_t limit)
 {
-    if (!body || !length || length > R3G_MAX_BODY || memchr(body, 0, length) ||
+    if (!body || !length || !limit || limit > 2097152U || length > limit || memchr(body, 0, length) ||
         !utf8_valid(body, length)) return NULL;
     struct scan s = { body, body + length, 0 };
     if (!scan_value(&s, 0)) return NULL;
@@ -178,4 +178,9 @@ json_object *parse_json_request(const char *body, size_t length)
     json_tokener_free(tok);
     if (!valid) { if (v) json_object_put(v); return NULL; }
     return v;
+}
+
+json_object *parse_json_request(const char *body, size_t length)
+{
+    return parse_json_request_limit(body, length, R3G_MAX_BODY);
 }

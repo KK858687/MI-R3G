@@ -46,7 +46,7 @@ int schedule_tick(void)
     if (!path_exists(SCHEDULE_STATE)) return 0;
     lock = global_lock();
     if (lock < 0) return 1;
-    if (apply_is_pending() || path_exists(R3G_RUNTIME "/reboot") ||
+    if (maintenance_is_pending() || apply_is_pending() || path_exists(R3G_RUNTIME "/reboot") ||
         !read_text(SCHEDULE_STATE, state, sizeof(state)) || !schedule_due(state)) goto done;
     if (clock_gettime(CLOCK_BOOTTIME, &elapsed) || elapsed.tv_sec < 0 ||
         (uint64_t)elapsed.tv_sec > UINT32_MAX) { result = 1; goto done; }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "r3g.h"
+#include "maintenance.h"
 #include <arpa/inet.h>
 #include <crypt.h>
 #include <dirent.h>
@@ -1035,6 +1036,11 @@ json_object *auth_setup(json_object *body, struct session *s, struct api_error *
     if (!password) return NULL;
     lock = global_lock();
     if (lock < 0) { io_error(e); return NULL; }
+    if (maintenance_is_pending()) {
+        global_unlock(lock);
+        set_error(e, 409, "maintenance_pending", "Inspect the queued maintenance job before setting the password.");
+        return NULL;
+    }
     if (apply_is_pending()) {
         global_unlock(lock);
         set_error(e, 409, "apply_pending", "Confirm or revert pending configuration before setting the password.");
@@ -1096,6 +1102,11 @@ json_object *auth_change_password(json_object *body, struct session *s, struct a
     }
     lock = global_lock();
     if (lock < 0) { io_error(e); return NULL; }
+    if (maintenance_is_pending()) {
+        global_unlock(lock);
+        set_error(e, 409, "maintenance_pending", "Inspect the queued maintenance job before changing the password.");
+        return NULL;
+    }
     if (apply_is_pending()) {
         global_unlock(lock);
         set_error(e, 409, "apply_pending", "Confirm or revert pending configuration before changing the password.");
