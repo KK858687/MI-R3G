@@ -287,6 +287,15 @@ repositories.write_bytes(b'''# No public feeds are enabled for this custom R3G L
 repositories.chmod(0o644)
 PY
 cd -- "$BUILD_DIR"
+# Kconfig can report a cycle and still write .config with exit status 0.
+# Keep all diagnostics, and let pipefail propagate make/timeout failures too.
+checked_defconfig() {
+    timeout --kill-after=15s 15m make -j1 defconfig 2>&1 | awk '
+        { print }
+        /error: recursive dependency detected/ { cycle = 1 }
+        END { if (cycle) exit 1 }
+    '
+}
 # Index only after applying the kernel package mapping. Reuse requires the same
 # patched recipes, project inputs and byte-identical generated package metadata.
 if [[ ! -f "$STATE/prepared.json" ]]; then
@@ -295,9 +304,9 @@ if [[ ! -f "$STATE/prepared.json" ]]; then
     timeout --kill-after=15s 20m ./scripts/feeds install -a -p packages
     timeout --kill-after=15s 15m make -j1 prepare-tmpinfo
     python3 "$VERIFY" .config --initialize --package-info tmp/.packageinfo --lock "$LOCK"
-    timeout --kill-after=15s 15m make -j1 defconfig
+    checked_defconfig
     python3 "$VERIFY" .config --prune --package-info tmp/.packageinfo --lock "$LOCK"
-    timeout --kill-after=15s 15m make -j1 defconfig
+    checked_defconfig
 fi
 python3 "$VERIFY" .config --package-info tmp/.packageinfo --lock "$LOCK" \
     --report "$STATE/config-verification.json"

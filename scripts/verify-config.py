@@ -584,6 +584,13 @@ def audit_dependencies(config, packages):
     return checked, errors
 
 
+def exact_provider(packages, name, virtual):
+    # LEDE include/package.mk prepends @$(1)-any to the recipe's PROVIDES
+    # before dumping .packageinfo. Only the package's own generated alias is OK.
+    tokens = packages.get(name, {}).get("Provides", "").split()
+    return tokens in ([virtual], [f"@{name}-any", virtual])
+
+
 def audit_package_origins(config, packages):
     """The packages feed must never override reviewed base package definitions."""
     errors = []
@@ -622,7 +629,7 @@ def audit_package_origins(config, packages):
             errors.append(f"VPN package origin mismatch: {name}: expected {recipe}")
         if name in VPN_PACKAGE_VERSIONS and fields.get("Version") != VPN_PACKAGE_VERSIONS[name]:
             errors.append(f"VPN package version mismatch: {name}")
-    if packages.get("ip-full", {}).get("Provides", "").split() != ["ip"]:
+    if not exact_provider(packages, "ip-full", "ip"):
         errors.append("ip-full must provide ip for strongswan")
     for name, recipe in MWAN_RECIPES.items():
         if packages.get(name, {}).get("Source-Makefile") != recipe:
@@ -643,10 +650,11 @@ def audit_package_origins(config, packages):
                               "CONFIG_NETFILTER_CONNCOUNT" in extra.get("Kernel-Config", "").split()):
         errors.append("kmod-ipt-conntrack-extra must use the separate kmod-nf-conncount package")
     daemon = packages.get(MINIUPNPD_PACKAGE, {})
-    for field, expected in (("Version", MINIUPNPD_VERSION), ("Build-Variant", "nftables"),
-                            ("Provides", "miniupnpd")):
+    for field, expected in (("Version", MINIUPNPD_VERSION), ("Build-Variant", "nftables")):
         if daemon.get(field) != expected:
             errors.append(f"{MINIUPNPD_PACKAGE} metadata {field} must be {expected}")
+    if not exact_provider(packages, MINIUPNPD_PACKAGE, "miniupnpd"):
+        errors.append(f"{MINIUPNPD_PACKAGE} metadata Provides must be miniupnpd")
     return errors
 
 
@@ -761,7 +769,11 @@ def self_test():
     stanza = re.search(r"^define Package/r3g-ui\n(.*?)^endef$", makefile, re.M | re.S)
     assert stanza, "r3g-ui package definition missing"
     declaration = re.search(r"^\s*DEPENDS:=(.*)$", stanza[1].replace("\\\n", " "), re.M)
-    assert declaration and set(declaration[1].split()) == {"+" + name for name in ui_depends}
+    # PPP modules propagate a PPP prerequisite to r3g-ui. Selecting ppp
+    # directly or through pptpd would create a recursive Kconfig dependency.
+    prerequisites = {"ppp", "pptpd"}
+    expected = prerequisites | {"+" + name for name in ui_depends - prerequisites}
+    assert declaration and sorted(declaration[1].split()) == sorted(expected)
     assert not any(token.lstrip("+").startswith(("ntpd", "ntpclient"))
                    for token in declaration[1].split())
     packages = {
@@ -769,13 +781,14 @@ def self_test():
                "Depends": " ".join("+" + dep for dep in sorted(REQUIRED_RUNTIME_DEPENDENCIES.get(name, set())))}
         for name in REQUIRED_CONFIG_PACKAGES
     }
+    packages["r3g-ui"]["Depends"] = declaration[1]
     packages["libcurl"]["Depends"] = "+LIBCURL_OPENSSL:libopenssl +ca-bundle"
     for name, recipe in {**VPN_PACKAGE_RECIPES, **MWAN_RECIPES}.items():
         packages[name]["Source-Makefile"] = recipe
     for name, version in VPN_PACKAGE_VERSIONS.items():
         packages[name]["Version"] = version
     packages[MWAN_PACKAGE]["Version"] = MWAN_SOURCE["version"]
-    packages["ip-full"]["Provides"] = "ip"
+    packages["ip-full"]["Provides"] = "@ip-full-any ip"
     packages["kmod-nft-xfrm"]["Kernel-Config"] = "CONFIG_NFT_XFRM"
     for name in CONNLIMIT_PACKAGES:
         packages[name].pop("Repository")
@@ -785,7 +798,7 @@ def self_test():
     for name, (repository, recipe) in MINIUPNPD_PACKAGE_ORIGINS.items():
         packages.setdefault(name, {}).update({"Repository": repository, "Source-Makefile": recipe})
     packages[MINIUPNPD_PACKAGE].update({"Version": MINIUPNPD_VERSION, "Build-Variant": "nftables",
-                                       "Provides": "miniupnpd"})
+                                       "Provides": "@miniupnpd-nftables-any miniupnpd"})
     good.update({"CONFIG_PACKAGE_" + name: "y" for name in MINIUPNPD_DEPS})
     assert verify(good, packages)["ok"]
     for name, dependencies in REQUIRED_RUNTIME_DEPENDENCIES.items():
