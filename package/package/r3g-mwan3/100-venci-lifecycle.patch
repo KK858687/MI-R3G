@@ -1,0 +1,185 @@
+Only an explicitly enabled service may create routing state. Keep the
+cleanup token separate from the shared runtime directory: even a status
+query used to create that directory. Preserve the token across UCI edits
+so that disabling and restarting can still tear down the previous instance.
+
+--- a/files/lib/mwan3/common.sh
++++ b/files/lib/mwan3/common.sh
+@@ -13,6 +13,14 @@
+ MWAN3_STATUS_DIR="/var/run/mwan3"
+ MWAN3TRACK_STATUS_DIR="/var/run/mwan3track"
+ 
++mwan3_enabled() {
++	[ "$(uci -q get mwan3.globals.enabled)" = 1 ]
++}
++
++mwan3_active() {
++	[ -f "$MWAN3_STATUS_DIR/active" ] && mwan3_enabled
++}
++
+ MWAN3_INTERFACE_MAX=""
+ 
+ MMX_MASK=""
+--- a/files/etc/init.d/mwan3
++++ b/files/etc/init.d/mwan3
+@@ -8,7 +8,13 @@
+ SCRIPTNAME="mwan3-init"
+ 
++boot() {
++	mwan3_enabled || return 0
++	start "$@"
++}
++
+ service_running() {
+-	[ -d "$MWAN3_STATUS_DIR" ]
++	# Stop must work after globals.enabled has already been cleared.
++	[ -f "$MWAN3_STATUS_DIR/active" ]
+ }
+ 
+ start_tracker() {
+@@ -32,19 +38,26 @@
+ 	procd_close_instance
+ }
+ 
+-start_service() {
+-	local enabled hotplug_pids
+-
+-	mwan3_init
+-
++mwan3_should_start() {
+ 	local _any_enabled=0
++	mwan3_enabled || return 1
++	config_load mwan3 || return 1
+ 	_check_iface_enabled() {
+ 		local _e
+ 		config_get_bool _e "$1" enabled 0
+ 		[ "$_e" -eq 1 ] && _any_enabled=1
+ 	}
+ 	config_foreach _check_iface_enabled interface
+-	[ "$_any_enabled" -eq 0 ] && return 0
++	[ "$_any_enabled" -eq 1 ]
++}
++
++start_service() {
++	local enabled hotplug_pids
++	if ! mwan3_should_start; then
++		stop_service
++		return 0
++	fi
++	mwan3_init
+ 
+ 	# Load the standalone mwan3 nftables table skeleton. This creates
+ 	# (or atomically re-creates) `table inet mwan3` with its base chains
+@@ -55,6 +68,10 @@
+ 		LOG error "failed to load /lib/mwan3/mwan3-skeleton.nft; aborting start"
+ 		return 1
+ 	fi
++	if ! touch "$MWAN3_STATUS_DIR/active"; then
++		$NFT delete table inet mwan3
++		return 1
++	fi
+ 
+ 	mwan3_ensure_nft_framework
+ 	mwan3_render_config_ipsets
+@@ -98,7 +115,7 @@
+ }
+ 
+ stop_service() {
+-	service_running || exit 0
++	service_running || return 0
+ 
+ 	# Stop mwan3track instances before tearing down routing
+ 	# infrastructure. procd sends TERM only after stop_service returns,
+@@ -128,9 +145,11 @@
+ 			IP="$IP6"
+ 		fi
+ 
+-		for tid in $($IP route list table all | sed -ne 's/.*table \([0-9]\+\).*/\1/p' | sort -u); do
+-			[ $tid -gt $MWAN3_INTERFACE_MAX ] && continue
+-			$IP route flush table $tid &> /dev/null
++		# Flush only tables allocated by this instance, even after a UCI edit.
++		for _f in "$MWAN3_STATUS_DIR/table.$family."*; do
++			[ -f "$_f" ] || continue
++			tid=${_f##*.}
++			$IP route flush table "$tid" &> /dev/null
+ 		done
+ 
+ 		# Delete ip rules created by this mwan3 instance. A rule must pass
+@@ -189,8 +208,8 @@
+ 					case "$tbl" in
+ 						''|*[!0-9]*) continue ;;
+ 					esac
+-					[ "$tbl" -ge 1 ] && [ "$tbl" -le "$MWAN3_INTERFACE_MAX" ] && \
+-						$IP rule del pref "$pref" &> /dev/null
++					[ -f "$MWAN3_STATUS_DIR/table.$family.$tbl" ] && \
++						$IP rule del pref "$pref" lookup "$tbl" &> /dev/null
+ 					;;
+ 			esac
+ 		done
+@@ -206,6 +225,14 @@
+ }
+ 
+ reload_service() {
++	if ! mwan3_should_start; then
++		stop
++		return
++	fi
++	if ! service_running; then
++		start
++		return
++	fi
+ 	mwan3_init
+ 
+ 	# The nft table is created only by the skeleton load in start_service,
+@@ -305,5 +332,6 @@
+ }
+ 
+ service_triggers() {
++	mwan3_active || return 0
+ 	procd_add_reload_trigger 'mwan3'
+ }
+--- a/files/etc/hotplug.d/iface/25-mwan3
++++ b/files/etc/hotplug.d/iface/25-mwan3
+@@ -19,6 +19,7 @@
+ fi
+ 
+ [ "$MWAN3_STARTUP" = "init" ] || procd_lock
++mwan3_active || exit 0
+ 
+ # Exit silently if the nft table is not yet set up. This covers the boot
+ # race where an external ifup hotplug fires before start_service completes,
+--- a/files/lib/mwan3/mwan3.sh
++++ b/files/lib/mwan3/mwan3.sh
+@@ -515,6 +515,10 @@
+ 			return 0
+ 		fi
+ 
++		local enabled
++		config_get_bool enabled "$1" enabled 0
++		[ "$enabled" -eq 0 ] || touch "$MWAN3_STATUS_DIR/table.$family.$id"
++
+ 		${MWAN3_MANAGE_RULES} add-backstop "$fam" \
+ 			"$((id+MWAN3_UNREACHABLE_RULE_BASE))" \
+ 			"$(mwan3_id2mask id MMX_MASK)" "$MMX_MASK"
+--- a/files/usr/sbin/mwan3track
++++ b/files/usr/sbin/mwan3track
+@@ -273,6 +273,7 @@
+ 
+ 	local max_ttl httping_ssl track_ips do_log
+ 
++	mwan3_active || return 0
+ 	INTERFACE=$1
+ 	STATUS=""
+ 	mkdir -p $MWAN3TRACK_STATUS_DIR/$INTERFACE
+--- a/files/usr/sbin/mwan3rtmon
++++ b/files/usr/sbin/mwan3rtmon
+@@ -53,6 +53,9 @@
+ 
+ 	let cur = uci.cursor();
+ 	cur.load("mwan3");
++	if (cur.get("mwan3", "globals", "enabled") !== "1" ||
++	    !stat("/var/run/mwan3/active"))
++		exit(0);
+ 
+ 	// Verbose logging gate
+ 
