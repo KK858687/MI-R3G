@@ -98,6 +98,9 @@
 .data-table tbody td>.client-quick-actions{justify-content:center}
 .overview-clients-table{min-width:620px}
 .interfaces-table{min-width:760px}
+.wan2-details{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:14px;margin:0;padding:14px 17px;font-size:var(--table-font-size);line-height:1.5}
+.wan2-details dt{color:#68737d}
+.wan2-details dd{margin:4px 0 0;overflow-wrap:anywhere}
 .route-status-table thead th,.route-status-table td{padding-inline:8px}
 #routes-ipv4-panel .route-status-table{min-width:860px}
 #routes-ipv4-panel .route-status-table th:is(:nth-child(2),:nth-child(3),:nth-child(6)){width:140px}
@@ -105,6 +108,7 @@
 #routes-ipv6-panel .route-status-table{min-width:0;table-layout:auto}
 #routes-ipv6-panel .route-status-table :is(th,td){padding-inline:6px;white-space:nowrap;max-width:none}
 #routes-ipv6-panel .route-status-table th:not(:nth-child(2),:nth-child(6)){width:1%}
+#routes-ipv6-panel .route-status-table :is(th,td):is(:first-child,:last-child):not([colspan]){min-width:64px;text-align:center}
 .route-status-table td:nth-child(2),.route-status-table td:nth-child(6){white-space:nowrap;overflow-wrap:normal;max-width:none}
 .route-status-table td:first-child,.route-status-table td:last-child{white-space:normal;overflow-wrap:anywhere}
 .dns-rule-table{min-width:620px}
@@ -131,20 +135,19 @@
 .blacklist-section .lease-table>thead>tr>th:nth-child(3),.blacklist-section .lease-table>tbody>tr>td:nth-child(3){width:auto;min-width:0}
 
 /* DDNS keeps unsupported controls visible but disabled, never simulated. */
-.ddns-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .ddns-capabilities{padding:12px 17px;border-bottom:1px solid var(--line);background:#fafbfc;color:#687580;font-size:11px;line-height:1.7}
 .ddns-capabilities strong{font-weight:600;color:#596671}
 .ddns-capabilities ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 24px;margin:6px 0 0;padding-left:18px;color:#7d8790}
-.ddns-table{min-width:1070px}
-.ddns-table th:is(:nth-child(1),:nth-child(2)){width:50px}
-.ddns-table th:nth-child(3){width:126px}
-.ddns-table th:nth-child(4){width:108px}
-.ddns-table th:nth-child(6){width:112px}
-.ddns-table th:nth-child(7){width:110px}
-.ddns-table th:nth-child(8){width:154px}
-.ddns-table th:nth-child(9){width:90px}
-.ddns-table th:nth-child(10){width:136px}
-.ddns-table td:nth-child(3),.ddns-table td:nth-child(4),.ddns-table td:nth-child(5),.ddns-table td:nth-child(9){white-space:normal;overflow-wrap:anywhere}
+.ddns-table{min-width:1020px}
+.ddns-table th:first-child{width:50px}
+.ddns-table th:nth-child(2){width:126px}
+.ddns-table th:nth-child(3){width:108px}
+.ddns-table th:nth-child(5){width:112px}
+.ddns-table th:nth-child(6){width:110px}
+.ddns-table th:nth-child(7){width:154px}
+.ddns-table th:nth-child(8){width:90px}
+.ddns-table th:nth-child(9){width:136px}
+.ddns-table td:is(:nth-child(2),:nth-child(3),:nth-child(4),:nth-child(8)){white-space:normal;overflow-wrap:anywhere}
 .ddns-row-actions{display:flex;align-items:center;justify-content:center;gap:4px}
 .ddns-provider-note{display:block;font-size:10px;line-height:1.6;color:var(--muted)}
 .ddns-capabilities{display:block;line-height:1.8;white-space:normal}
@@ -212,6 +215,16 @@
 
 /* ARP bindings use the same centered, full-width data-table treatment as other status tables. */
 .arp-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.line-switch{position:relative;display:inline-flex;align-items:center;min-height:32px;cursor:pointer}
+.line-switch>input[type=checkbox]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+.line-switch>span{width:44px;height:24px;border:1px solid #7a858f;border-radius:14px;background:#7a858f;pointer-events:none}
+.line-switch>span::before{content:"";display:block;width:16px;height:16px;margin:3px;border-radius:50%;background:#fff}
+.line-switch>input:checked+span{border-color:#357fcd;background:#357fcd}
+.line-switch>input:checked+span::before{transform:translateX(20px)}
+.line-switch>input:focus-visible+span{outline:2px solid #27598b;outline-offset:3px}
+.line-switch>input:disabled{cursor:default}
+.line-switch>input:disabled+span{opacity:.45}
+@media(forced-colors:active){.line-switch>input[type=checkbox]{position:static;width:20px;height:20px;opacity:1}.line-switch>span{display:none}}
 .arp-table{min-width:1040px;table-layout:fixed}
 .arp-table th,.arp-table td{vertical-align:middle;text-align:center!important;padding-inline:8px}
 .arp-table th:nth-child(2),.arp-table td:nth-child(2){width:148px}
@@ -244,9 +257,65 @@
 .device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(7){width:9%}
 .device-traffic-table[data-device-traffic-table="ipv6"] th:nth-child(8),
 .device-traffic-table[data-device-traffic-table="ipv6"] td:nth-child(8){width:10%}
-.ddns-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:7px;flex-wrap:wrap}
 .table-scroll{min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain}
 .table-scroll:focus-visible{outline:2px solid var(--focus-color);outline-offset:-2px}
+.nat-policy-table,.nat-policy-groups-table{table-layout:fixed}
+.nat-policy-table{min-width:1000px}
+.time-group-weekdays{display:flex;flex-wrap:wrap;gap:6px 16px}
+.time-group-weekdays .check-line{display:flex;align-items:center;gap:4px}
+.nat-policy-groups-table{min-width:380px}
+#nat-policy-form .data-table tbody td{max-width:none;white-space:normal;overflow-wrap:anywhere}
+.nat-policy-table th:nth-child(2){width:96px}
+.nat-policy-table th:is(:nth-child(3),:nth-child(4)){width:106px}
+.nat-policy-table th:nth-child(7){width:128px}
+.nat-policy-table .action-column{width:156px}
+.nat-policy-groups-table th:first-child{width:25%}
+.nat-policy-groups-table .action-column{width:116px}
+#nat-policy-form .nat-policy-row-actions .table-action-button:not(.table-status-toggle){width:43px;min-width:43px;padding-inline:4px}
+.nat-policy-editor{padding:16px clamp(12px,2vw,22px);border-top:1px solid var(--line);background:#f8fafc}
+.nat-policy-editor-heading,.nat-policy-editor-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.nat-policy-editor-heading{justify-content:space-between;margin-bottom:12px}
+.nat-policy-editor-heading h3{margin:0}
+.nat-policy-editor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:12px}
+.nat-policy-editor-grid label:not(.check-line){display:grid;align-content:start;gap:4px;min-width:0}
+.nat-policy-matches{margin-top:12px}
+.nat-policy-editor fieldset{display:grid;gap:8px;min-width:0;margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:3px}
+.nat-policy-editor legend{padding-inline:4px;font-weight:600}
+.nat-policy-editor textarea{width:100%;min-width:0;min-height:72px;resize:vertical;padding:7px 10px;border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:var(--ink);line-height:1.5}
+.nat-policy-editor textarea:focus-visible{outline:2px solid var(--focus-color);outline-offset:2px}
+.nat-policy-editor textarea[aria-invalid=true]{border-color:#b84c52;background:#fff9f9}
+.nat-policy-editor textarea:disabled{cursor:not-allowed;opacity:.58}
+.nat-policy-editor .field-help{margin:8px 0 0}
+.nat-policy-editor-actions{margin-top:12px}
+#group-dialog{border-top:3px solid var(--banner-color);font-size:13px}
+#group-dialog-note{margin:0;padding:13px 20px;font-size:12px;line-height:1.7;color:#536779;background:#f1f7fd}
+#group-dialog-error{margin:12px 18px 0;overflow-wrap:anywhere}
+#group-dialog .address-groups-editor{padding:18px 20px;background:white;border:0}
+#group-dialog .nat-policy-editor-heading h3{font-size:17px;font-weight:500}
+#group-dialog .nat-policy-editor-grid{grid-template-columns:minmax(0,1fr)}
+#group-dialog :is(input:not([type=checkbox]),textarea){display:block;width:100%;min-width:0;max-width:100%;padding:8px 10px;border:1px solid #ccd2d8;border-radius:4px;background:#fff;color:inherit;font-size:14px}
+#group-dialog [aria-invalid=true]{border-color:#ba4949!important}
+#group-dialog fieldset{margin-top:12px}
+#group-dialog .nat-policy-editor-actions{justify-content:flex-end;gap:8px;margin-top:18px}
+#group-dialog .nat-policy-editor-actions button:first-child{order:1;background:var(--banner-color);color:white;border-color:transparent}
+#group-dialog .nat-policy-editor-actions button:first-child:hover:not(:disabled){filter:brightness(.92)}
+.nat-upnp-table{table-layout:fixed;min-width:850px}
+.upnp-line-status{display:flex;flex-wrap:wrap;gap:8px 20px;margin:0;padding:12px 14px;color:#596571;font-size:12px}
+.upnp-line-status>div{display:flex;align-items:center;gap:8px}
+.upnp-line-status dd{margin:0}
+.nat-upnp-table th:nth-child(1){width:68px}
+.nat-upnp-table th:is(:nth-child(2),:nth-child(4)){width:86px}
+.nat-upnp-table th:nth-child(3){width:138px}
+.nat-upnp-table th:nth-child(5){width:166px}
+.nat-upnp-table th:nth-child(7){width:65px}
+.nat-upnp-table .action-column{width:78px}
+.nat-upnp-table td:nth-child(6),.upnp-policy-table tbody td,.nat-policy-groups-table tbody td{max-width:none;white-space:normal;overflow-wrap:anywhere}
+.upnp-settings-fields{border:0;margin:0;padding:0;min-width:0}
+.upnp-policy-table{min-width:950px;table-layout:fixed}
+.upnp-policy-table th:is(:first-child,:nth-child(6)){width:88px}
+.upnp-policy-table th:is(:nth-child(3),:nth-child(4),:nth-child(5)){width:120px}
+.upnp-policy-table .action-column{width:128px}
+.upnp-address-item{display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}
 .nat-rule-table{min-width:940px;table-layout:fixed}
 .nat-rule-table thead th,.nat-rule-table td{padding-inline:8px}
 .nat-rule-table td:first-child{white-space:normal;overflow-wrap:anywhere}
@@ -259,7 +328,6 @@
 .nat-rule-table input[type=checkbox]{display:inline-block;width:15px;min-width:15px;height:15px;min-height:15px;margin:0;padding:0}
 .nat-rule-table td{vertical-align:middle}
 @media(max-width:700px){
-  .ddns-toolbar{justify-content:flex-start}
 }
 
 /* All row actions use one bordered geometry.  Delete/status controls do not
@@ -403,7 +471,9 @@
 .row-icon-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .count-badge[data-traffic-count]{font:inherit;font-size:12px;font-variant-numeric:tabular-nums;color:#56616b;white-space:nowrap;flex:none;padding:2px 8px}
 .data-table button[data-row-icon="删除"]{color:#e55733}
-.data-table button:is([data-row-icon="加入列表"],[data-row-icon="更新条目"],[data-row-icon="保存订阅"],[data-row-icon="取消"]) svg{width:22px;height:22px}
+.data-table button.table-action-button:is([data-row-icon="加入列表"],[data-row-icon="保存订阅"]){color:#2479c4}
+.data-table button.table-action-button[data-row-icon="取消"]{color:#657483}
+.data-table button.table-action-button[data-row-icon] svg{width:20px;height:20px}
 .data-table button[data-row-icon="立即更新"]{color:#3279aa}
 .data-table button[data-row-icon]:hover:not(:disabled){background:#edf1f4}
 .data-table button[data-row-icon="删除"]:hover:not(:disabled){background:#fff0e9;color:#c93e1d}
@@ -416,17 +486,19 @@
 .dns-subscription-table th:nth-child(4){width:168px}
 .dns-subscription-table{min-width:760px}
 .route-editor-table>tbody>tr>td.mono,#view-dhcp-static .dhcp-static-lease-table>tbody>tr>td.mono{font-size:12px;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
-/* Reserve a fixed MAC column and a compact action column; let names take the remaining space. */
+/* Keep MAC addresses on one line and allow long time group names to wrap. */
 .blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(1),
 .blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(1){width:auto;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(2),
-.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(2){width:178px;min-width:0;white-space:nowrap}
+.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(2){width:32%;min-width:0;white-space:nowrap}
 .blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(3),
-.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(3){width:116px;min-width:0}
+.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(3){width:auto;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(4),
+.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(4){width:132px;min-width:0}
 .blacklist-section .dhcp-blacklist-table td>input{font-family:Consolas,"Courier New",monospace;font-size:var(--table-font-size,13px);margin-inline:auto}
 
 /* Keep document scrolling for settings while the header and navigation stay in view. */
-:root{--topbar-height:60px;--sidebar-width:162px;--banner-color:#4794EB;--accent:#2566aa;--accent-dark:#1b5087;--accent-soft:#eaf3fd;--focus-color:var(--banner-color);scroll-padding-top:var(--topbar-height)}
+:root{--topbar-height:83px;--sidebar-width:162px;--banner-color:#4794EB;--accent:#2566aa;--accent-dark:#1b5087;--accent-soft:#eaf3fd;--focus-color:var(--banner-color);scroll-padding-top:var(--topbar-height)}
 .app-shell{grid-template-rows:var(--topbar-height) minmax(0,1fr)}
 .demo-active{display:flex;flex-direction:column;min-height:100vh}
 .demo-active .app-shell,.demo-active .auth-shell{flex:1 0 auto;min-height:0}
@@ -442,6 +514,7 @@
 .auth-card .eyebrow{color:var(--accent-dark)}
 #auth-message.notice-info{border-color:#b7d4f1;border-left-color:var(--accent);background:var(--accent-soft);color:var(--accent-dark)}
 .topbar .header-tools button,.topbar .menu-toggle{border-color:#1532516b}
+#logout-button{margin-inline-start:-12px}
 .brand-name{font-weight:600;white-space:nowrap}
 .brand-annotation{font-size:.58em;font-weight:400;opacity:.93}
 .nav-item.is-active{background:var(--banner-color);background:color-mix(in srgb,var(--banner-color) 45%,var(--sidebar));border-left-color:var(--banner-color);box-shadow:inset 0 0 12px color-mix(in srgb,var(--banner-color) 30%,transparent)}
@@ -466,7 +539,8 @@
 .sidebar>*{flex:none}
 .sidebar button:focus-visible{outline-offset:-3px}
 @media(max-width:700px){
-  :root{--topbar-height:58px}
+  :root{--topbar-height:81px}
+  #logout-button{margin-inline-start:-5px}
   .app-shell{grid-template-rows:var(--topbar-height) auto minmax(0,1fr)}
   .sidebar{height:auto;contain:none}
 }
@@ -541,15 +615,22 @@
 .route-editor-table > thead > tr > th:nth-child(3){width:146px}
 .route-editor-table > thead > tr > th:nth-child(5){width:94px}
 .route-editor-table > thead > tr > th:nth-child(7),.route-editor-table > tbody > tr > td:nth-child(7){width:132px}
-.nat-rule-table{min-width:850px}
+.nat-rule-table{min-width:874px}
 .nat-rule-table th:nth-child(2){width:104px}
 .nat-rule-table th:is(:nth-child(3),:nth-child(5)){width:128px}
-.nat-rule-table th:nth-child(4){width:158px}
+.nat-rule-table th:nth-child(4){width:auto}
 .nat-rule-table th:nth-child(6){width:68px}
 .nat-rule-table :is(th,td):nth-child(7){width:132px;padding-inline:var(--table-cell-padding)}
+.nat-rule-table:has(.nat-inlet-column){min-width:970px}
+.nat-rule-table:has(.nat-inlet-column) th:nth-child(3){width:96px}
+.nat-rule-table:has(.nat-inlet-column) th:is(:nth-child(4),:nth-child(6)){width:128px}
+.nat-rule-table:has(.nat-inlet-column) th:nth-child(5){width:auto}
+.nat-rule-table:has(.nat-inlet-column) :is(th,td):nth-child(7){width:68px}
+.nat-rule-table:has(.nat-inlet-column) :is(th,td):nth-child(8){width:132px;padding-inline:var(--table-cell-padding)}
 
 /* Keep device-name columns compact without changing the saved names. */
 :root{--device-name-column:156px}
+.nat-rule-table th:first-child{width:var(--device-name-column)}
 :is(.overview-clients-table,.traffic-family-table,.wol-devices-table) :is(th,td):first-child:not([colspan]),
 .arp-table :is(th,td):first-child:not([colspan]),
 .blacklist-section .dhcp-blacklist-table>thead>tr>th:first-child,
@@ -559,10 +640,8 @@
 .traffic-family-table td:nth-child(8),.wol-devices-table :is(th,td):nth-child(4),
 .arp-table :is(th,td):nth-child(5),.dhcp-clients-table th:nth-child(5){width:auto}
 .table-device-name,.blacklist-device-name{white-space:normal;overflow-wrap:anywhere;line-break:anywhere}
-.blacklist-section .dhcp-blacklist-table{width:100%;min-width:572px}
-.blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(2),.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(2){width:38%;min-width:0}
-.blacklist-section .dhcp-blacklist-table>thead>tr>th:nth-child(3),.blacklist-section .dhcp-blacklist-table>tbody>tr>td:nth-child(3){width:34%;min-width:0}
-.dhcp-blacklist-table td>input{max-width:260px}
+.blacklist-section .dhcp-blacklist-table{width:100%;min-width:660px}
+.blacklist-section .dhcp-blacklist-table td>:is(input,select){max-width:260px;margin-inline:auto}
 #view-dhcp-static .dhcp-static-lease-table th:nth-child(4){width:auto}
 
 .dns-address-list{display:grid;gap:6px}
@@ -587,6 +666,12 @@ input:focus,select:focus,#dns-panel-settings .field-control>input[type=url]:focu
 .dialog-heading,.metric-card.metric-wan{border-top-color:var(--banner-color)}
 .save-bar.has-changes{border-bottom-color:#a8c9eb}
 .loading-line{background:var(--accent-soft)}.loading-line::after{background:var(--banner-color)}
+
+/* Reboot uses the theme's information colors around the destructive action. */
+.reboot-panel .read-only,.reboot-content p{color:#596571}
+.reboot-symbol{background:var(--accent-soft);color:var(--accent-dark)}
+#reboot-result.notice-info{border-color:#b7d4f1;border-left-color:var(--accent);background:var(--accent-soft);color:var(--accent-dark)}
+
 .redial-clock{min-width:0}
 .redial-clock-field{position:relative;width:min(100%,10rem)}
 .redial-clock-field input{padding-right:38px;font-family:Consolas,"Courier New",monospace;font-variant-numeric:tabular-nums}
@@ -634,7 +719,8 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,.data-table b
   :is(input[role=switch],button.table-status-toggle)::after{forced-color-adjust:none;background:Canvas}
 }
 
-.topbar .brand{min-width:0;flex:0 1 auto}
+.topbar .brand{min-width:0;flex:0 1 auto;gap:12px;font-size:28px;line-height:1.1}
+.topbar .brand-mark{width:35px;height:35px;font-size:23px}
 .brand-line{display:flex;align-items:baseline;gap:16px;min-width:0}
 .topbar .header-device{display:block;padding:0;font-size:.58em;line-height:1.2;min-width:0}
 .topbar .brand-annotation{line-height:1.2}
@@ -668,11 +754,150 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,.data-table b
 }
 @media(max-width:700px){
   .brand-line{gap:8px}
-  .topbar .brand{padding-inline-end:6px}
+  .topbar .brand{padding-inline-end:6px;gap:9px;font-size:24px}
+  .topbar .brand-mark{width:30px;height:30px;font-size:20px}
   .sidebar .nav-group-toggle{min-height:39px}
   .sidebar nav>.nav-item{grid-column:1/-1}
   .sidebar .nav-group-items .nav-item{padding-inline-start:18px}
 }
+@media(max-width:360px){
+  .topbar .header-tools{gap:7px;padding-inline:4px 9px}
+  .topbar .header-tools button{padding-inline:7px}
+}
 
 .dns-list-panel textarea:focus{border-color:var(--focus-color)}
 .save-bar.has-changes{border-bottom-color:var(--focus-color)}
+
+#view-network .network-tabs{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-inline:contain}
+#view-network .network-tabs>.tab{flex:0 0 auto;white-space:nowrap}
+#view-network .network-tabs>.tab:focus-visible{outline-offset:-3px}
+#view-network .network-multiwan-notice{margin:12px 16px}
+#view-network .save-bar{flex-wrap:wrap;justify-content:flex-end}
+#view-network .save-bar>p{flex:1 1 14rem}
+#view-network.is-unavailable>.panel{display:block}
+@media(max-width:700px){
+  #view-network .network-multiwan-notice{margin:10px 13px}
+  #view-network .network-tabs>.tab{min-width:0;padding-inline:11px}
+}
+
+.multiwan-status{display:flex;align-items:center;flex-wrap:wrap;gap:10px 32px;padding:14px 17px;color:#354352;font-size:13px}
+#view-multiwan :is(.panel-foot,.field-help,.save-bar p){color:#526171;font-size:12px;line-height:1.6}
+#multiwan-form .save-bar{flex-wrap:wrap;justify-content:flex-end;gap:10px}
+#multiwan-form .save-bar p{flex:1 1 320px}
+@media(max-width:700px){
+  .multiwan-status{gap:8px 20px;padding:13px}
+  .multiwan-status strong,#multiwan-form .save-bar p{flex-basis:100%}
+  #multiwan-form .form-row{grid-template-columns:minmax(0,1fr)}
+  #multiwan-form .form-row>.field-help{grid-column:auto}
+  #multiwan-form :is(input,select){font-size:16px}
+  #multiwan-form .save-bar .button{min-width:90px}
+}
+
+/* VPN roles share the existing settings grid and horizontal tabs. */
+.vpn-tabs>.tab{min-width:110px;text-align:center;font-size:13px}
+.vpn-tabs~[role=tabpanel]>.panel{margin-bottom:0;border-bottom:0;border-radius:0}
+.vpn-status{flex-wrap:wrap;justify-content:flex-start;gap:6px 16px;border-bottom:0}
+.vpn-status>.vpn-reload{margin-inline-start:auto}
+.vpn-status+.notice{margin:0 16px 12px}
+.vpn-tabs~[role=tabpanel] .save-bar{justify-content:flex-end;flex-wrap:wrap;gap:10px}
+.vpn-tabs~[role=tabpanel] .save-bar p{flex:1 1 270px}
+.vpn-tabs~[role=tabpanel] :is(.field-help,.panel-note,.save-bar p){color:#526171;font-size:12px;line-height:1.6}
+@media(min-width:1151px){
+  #view-vpn-wireguard .form-row{grid-template-columns:165px minmax(260px,390px) minmax(130px,1fr)}
+  #view-vpn-wireguard input[id$="-peer_key"]{font:13px/1.5 monospace}
+}
+@media(max-width:700px){
+  .vpn-tabs~[role=tabpanel] .form-row{grid-template-columns:minmax(0,1fr)}
+  .vpn-tabs~[role=tabpanel] .form-row>.field-help{grid-column:auto}
+  .vpn-tabs~[role=tabpanel] .form-row input:not([type=checkbox]){font-size:16px}
+  .vpn-tabs~[role=tabpanel] .save-bar p{flex-basis:100%}
+  .vpn-tabs~[role=tabpanel] .save-bar .button{min-width:86px}
+}
+
+/* UPnP settings: layout and type are scoped to this form. */
+#upnp-settings-form{--upnp-gutter:clamp(14px,2vw,24px);--upnp-text:#293640;--upnp-help:#526171;color:var(--upnp-text);font-size:14px;line-height:1.5}
+#upnp-settings-form :is(.panel-heading,.upnp-policy-intro){padding-inline:var(--upnp-gutter)}
+#upnp-settings-form .panel-heading h2{font-size:16px;line-height:1.4}
+#upnp-settings-form .read-only,#upnp-settings-form .notice{font-size:13px;line-height:1.5}
+#nat-upnp-settings-notice{margin:14px var(--upnp-gutter) 0;overflow-wrap:anywhere}
+.upnp-settings-tabs{margin-top:14px}
+.upnp-settings-tabs>.tab{min-width:0;min-height:42px;font-size:13px;text-align:center}
+#upnp-settings-form [role=tabpanel]:focus-visible{outline:2px solid var(--focus-color);outline-offset:-2px}
+#upnp-settings-form .field-help,#upnp-settings-form .save-bar p{margin:0;color:var(--upnp-help);font-size:13px;line-height:1.55}
+#upnp-settings-form .upnp-policy-intro{padding-block:12px}
+.upnp-settings-fields{display:block;min-width:0;margin:0;padding:0;border:0}
+.upnp-setting{display:grid;grid-template-columns:160px minmax(180px,310px) minmax(0,1fr);align-items:center;gap:12px;min-width:0;padding:11px var(--upnp-gutter)}
+.upnp-setting+.upnp-setting{border-top:1px solid var(--line)}
+.upnp-setting-title{display:block;font-weight:600;line-height:1.4}
+.upnp-setting .check-line{justify-self:start;min-height:32px;color:inherit;font-size:14px}
+#upnp-settings-form .check-line input{width:16px;height:16px;flex:0 0 16px}
+#upnp-settings-form :is(input:not([type=checkbox]),select,textarea){display:block;width:100%;min-width:0;max-width:none;min-height:38px;padding:7px 10px;font:inherit;color:var(--upnp-text)}
+#upnp-settings-form #upnp-restart-time{height:38px;border:1px solid #ccd2d8;border-radius:3px;background:#fff;box-shadow:inset 0 1px 2px #26344205;line-height:normal}
+#upnp-settings-form #upnp-restart-time[aria-invalid=true]{border-color:#b84c52}
+#upnp-settings-form :is(input,textarea)::placeholder{color:#606f7e;opacity:1}
+#upnp-settings-form :is(input:not([type=checkbox]),select,textarea):disabled,
+#upnp-settings-form .upnp-settings-fields:disabled :is(input:not([type=checkbox]),select){background:#edf1f5;color:#596674;opacity:1}
+#upnp-settings-form .button{min-height:36px;font-size:13px}
+#upnp-settings-form .upnp-policy-table td{font-size:13px;color:var(--upnp-text)}
+#upnp-settings-form .table-empty{color:var(--upnp-help);white-space:normal}
+#upnp-policy-editor td{padding:8px 5px;vertical-align:top;background:#f2f8fd}
+#upnp-settings-form #upnp-policy-editor :is(input,select,textarea,.button){min-height:34px;padding:5px 6px}
+.upnp-ip-range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:5px}
+.upnp-week{display:flex;align-items:center;justify-content:space-between;max-width:268px;gap:4px}
+.upnp-week label{position:relative;display:grid;place-items:center;min-width:0;min-height:38px}
+#upnp-settings-form .upnp-week input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
+.upnp-week span{display:grid;place-items:center;width:clamp(28px,8.8vw,32px);aspect-ratio:1;border-radius:50%;background:#fff;color:#45627a;border:1px solid #c5d3df;line-height:1;font-weight:600}
+.upnp-week input:checked+span{background:#357fcd;color:#fff;border-color:#357fcd}
+.upnp-week input:enabled:hover+span,.upnp-week input:focus-visible+span{outline:2px solid #2864a0;outline-offset:2px}
+.upnp-week input:disabled+span{opacity:.58}
+#upnp-settings-form .upnp-week input:disabled{cursor:default}
+.upnp-clock{position:relative;max-width:268px}
+.upnp-clock svg{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:16px;height:16px;fill:none;stroke:#788898;stroke-width:1.6;stroke-linecap:round;pointer-events:none}
+.upnp-clock input::-webkit-calendar-picker-indicator{opacity:0;cursor:pointer;margin:0;padding:0}
+@supports not selector(input::-webkit-calendar-picker-indicator){.upnp-clock svg{display:none}}
+#upnp-settings-form .save-bar{margin:0 0 24px;padding:12px 0}
+.upnp-save-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;flex-shrink:0}
+#upnp-settings-form .save-bar .button{min-width:86px}
+@media(max-width:1000px){
+  .upnp-setting{grid-template-columns:150px minmax(0,1fr);gap:6px 12px}
+  .upnp-setting .field-help{grid-column:2}
+}
+@media(max-width:700px){
+  .upnp-setting{grid-template-columns:minmax(0,1fr)}
+  .upnp-setting .field-help{grid-column:auto}
+  #upnp-settings-form .save-bar{flex-direction:column;align-items:stretch;gap:10px}
+}
+@media(max-width:430px){
+  #upnp-settings-form input:not([type=checkbox]),#upnp-settings-form select,#upnp-settings-form textarea{font-size:16px;padding-inline:7px}
+  #upnp-settings-form .upnp-ip-range input{font-size:clamp(12px,3.8vw,15px);padding-inline:4px}
+  .upnp-setting{padding-inline:10px}
+}
+
+/* Security rule lists and their local schedule editors. */
+.security-rules .notice{margin:12px 16px;overflow-wrap:anywhere}
+.security-rules .data-table{min-width:740px}
+#connection-limits-form .data-table{min-width:900px}
+.security-rules .data-table tbody td{max-width:none;white-space:normal;overflow-wrap:anywhere}
+.security-rules .action-column{width:152px}
+#connection-limits-form th:nth-child(2){width:22%}
+#connection-limits-form th:is(:nth-child(4),:nth-child(5)){width:102px}
+#connection-limits-body input[type=number]{min-width:0}
+#connection-limits-body input[aria-invalid=true]{border-color:#b84c52}
+#connection-limits-body .inline-entry-editor td{background:#eaf3fc}
+#mac-access-form th:nth-child(3){width:180px}
+.security-rules .nat-policy-editor{font-size:13px;color:#354352}
+.security-rules :is(.security-addresses,fieldset){margin-top:14px}
+.security-rules .nat-policy-editor :is(input:not([type=checkbox]),textarea,select){
+  width:100%;min-width:0;max-width:100%;min-height:36px;padding:6px 9px;
+  font:inherit;border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:inherit
+}
+.security-rules .nat-policy-editor textarea{min-height:80px;line-height:1.5}
+.security-rules .nat-policy-editor :is(input,textarea,select)[aria-invalid=true]{border-color:#b84c52}
+.security-rules .nat-policy-editor .field-help{font-size:12px;line-height:1.6;color:#526171}
+.security-rules .security-days{display:flex;flex-wrap:wrap;gap:8px 18px}
+.security-rules .nat-policy-editor-grid .check-line{align-self:end;min-height:36px}
+.security-rules .nat-policy-editor [hidden]{display:none!important}
+@media(max-width:700px){
+  .security-rules .nat-policy-editor-grid{grid-template-columns:minmax(0,1fr)}
+  .security-rules .nat-policy-editor :is(input:not([type=checkbox]),textarea,select),#connection-limits-body input[type=number]{font-size:16px}
+}

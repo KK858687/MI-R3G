@@ -24,14 +24,20 @@
     ['dnspod', 'DNSPod'], ['aliyun', '阿里云'], ['custom', '自定义']
   ];
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const CONFIG_VIEWS = ['network', 'dns', 'ddns', 'nat', 'vlan', 'ipv6', 'static-routes', 'wifi', 'dhcp', 'dhcp-static', 'dhcp-blacklist', 'dhcp-clients', 'firewall', 'system', 'arp'];
+  const GROUP_CONFIGS = ['ip-groups', 'ipv6-groups', 'mac-groups', 'time-groups'];
+  const IP_GROUP_TABS = { ipv4: 'ip-groups', ipv6: 'ipv6-groups' };
+  const CONFIG_VIEWS = ['network', 'dns', 'ddns', 'nat', 'nat.policies', 'upnp-settings', ...GROUP_CONFIGS, 'vlan', 'ipv6', 'static-routes', 'wifi', 'dhcp', 'dhcp-static', 'dhcp-blacklist', 'dhcp-clients', 'firewall', 'connection-limits', 'mac-access', 'system', 'arp'];
   const PAGES = {
     overview: ['运行概览', '查看设备运行时间、内存、WAN 接口状态和 DHCP 租约。'],
-    traffic: ['实时流量', '查看已观测到的终端、接口收发统计和 WAN 近 5 分钟流量曲线。'],
-    network: ['上网设置', '设置上网方式、WAN 参数和 LAN 1 管理地址。'],
+    traffic: ['实时流量', '查看已观测到的终端、接口收发统计和各条外线近 5 分钟的流量曲线。'],
+    network: ['上网设置', '配置 WAN1、WAN2 和主 LAN 的管理地址。'],
+    multiwan: ['多WAN 策略', '查看两条 IPv4 外线状态，设置故障切换或负载均衡。'],
     dns: ['DNS 加速', '设置上游 DNS、本地解析和域名黑白名单。'],
     ddns: ['动态 DNS', '让域名记录随外网接口的 IP 地址变化，最多可配置 8 条。'],
-    nat: ['NAT设置', '配置 IPv4 端口映射和 DMZ。'],
+    nat: ['NAT设置', '配置 IPv4 地址转换。'],
+    'ip-groups': ['IP分组', '分别管理 IPv4 与 IPv6 地址分组。NAT 规则和 UPnP 映射策略使用 IPv4 分组。'],
+    'mac-groups': ['MAC分组', '将设备的单播 MAC 地址按组管理。'],
+    'time-groups': ['时间分组', '设置每周重复的时段，供多条规则共用。'],
     vlan: ['端口VLAN', '管理 LAN 与 WAN 物理端口的二层配置。'],
     ipv6: ['IPv6设置', '分别配置 WAN 获取方式与 LAN IPv6 通告。'],
     routes: ['路由表', '只读查看设备当前返回的 IPv4 与 IPv6 路由状态。'],
@@ -42,6 +48,14 @@
     'dhcp-blacklist': ['DHCP黑名单', '按客户端 MAC 地址管理 IPv4 DHCP 与 IPv6 DHCPv6 黑名单。'],
     'dhcp-clients': ['DHCP客户端', '查看租约与静态分配记录；加入立即提交，移除在确认后立即提交。'],
     firewall: ['防火墙与加速', '查看 WAN 默认策略，设置软件和硬件转发加速。'],
+    'connection-limits': ['连接数限制', '按源地址、出口和时间分别设置 TCP 和 UDP 并发连接数上限。'],
+    'mac-access': ['MAC访问限制', '按终端的 MAC 地址、出口和时间限制外网访问。'],
+    'vpn-frp': ['FRP', '将内网 TCP 服务映射到 FRP 服务端的指定端口。'],
+    'vpn-pptp': ['PPTP', '为旧设备配置 PPTP 点对点隧道。'],
+    'vpn-l2tp': ['L2TP', '配置不带 IPsec 的 L2TP 点对点隧道。'],
+    'vpn-ikev2': ['IKEv2/IPsec', '使用 IKEv2 和预共享密钥连接两个私有 IPv4 网段。'],
+    'vpn-wireguard': ['WireGuard', '使用密钥对建立点对点的 IPv4 隧道。'],
+    'vpn-ipsec': ['IPsec VPN', '配置基于 IKEv2 的远程接入。'],
     system: ['系统设置', '设置主机名、时区和 NTP 对时，或更改本机管理员密码。'],
     wol: ['网络唤醒', '仅向设备返回的已知 MAC 地址发送一次 Wake-on-LAN 请求。'],
     arp: ['ARP绑定', '管理局域网 IPv4 与 MAC 的一对一绑定策略；不等同于 ARP 防欺骗。'],
@@ -50,7 +64,7 @@
   };
   const $ = id => document.getElementById(id);
   const all = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-  const formId = key => (key === 'static-routes' ? 'routes' : key) + '-form';
+  const formId = key => (key === 'static-routes' ? 'routes' : key === 'nat.policies' ? 'nat-policy' : key) + '-form';
   const configForm = key => document.querySelector('[id="' + formId(key) + '"]');
   const str = value => value === undefined || value === null ? '' : String(value);
   const text = (id, value, fallback = '—') => { $(id).textContent = str(value) || fallback; };
@@ -99,26 +113,30 @@
   const modeText = (device, demo) => DEMO ? demo : device;
 
   const state = {
-    session: null, epoch: 0, view: 'overview', viewEpoch: 0, ready: new Set(), dirty: new Set(), config: {},
+    session: null, epoch: 0, view: 'overview', viewEpoch: 0, ready: new Set(), dirty: new Set(), config: {}, networkTab: 'wan',
     authBusy: false, writing: false, macCloneBusy: false, dialogOpen: false, dialogResolve: null, rebooting: false,
     status: null, statusEpoch: 0, statusError: '', statusPromise: null, statusController: null, statusTimer: null,
     viewController: null, viewLoading: false, logs: [], logsTimer: null, logsBusy: false,
     legacyPending: false,
     wifiRows: [], wifiCombinedRows: [], wifiCombinedAdd: null, wifiCombinedEnable: null, wifiCombinedActive: false, wifiTab: '', wifiCounter: 0, leaseRows: [], dhcpServerRows: [], dhcpInterfaces: [], blacklistRows: { ipv4: [], ipv6: [] },
     ddnsRows: [], ddnsProviders: [], ddnsDraft: [], ddnsEditor: null,
-    natRows: [], natSubview: 'rules', dnsSubscriptions: {}, dnsDirty: new Set(),
+    natRows: [], natSubview: 'rules', natPolicyDraft: { groups: [], rules: [] }, natPolicyEditor: null,
+    upnpPolicies: [], upnpPolicyEditor: null, upnpGroupNames: [], upnpStopOnly: false, groupDraft: [], groupEditor: null, ipGroupsTab: 'ipv4',
+    upnpStatus: null, upnpStatusRead: null,
+    dnsSubscriptions: {}, dnsDirty: new Set(),
     ntpAvailable: false, ntpSyncing: false, ntpPreset: 'manual',
     arpAvailable: false, arpRows: [], arpInterfaces: [], arpVlanInterfaces: [], arpMode: 'normal',
     arpEditing: null, arpCounter: 0, arpRequireInterface: false,
     wolData: null, wolAvailable: false, wolReady: false, wolSelectedMac: '',
     wolLoading: false, wolSending: false, wolController: null,
     dhcpClientRows: [], dhcpClientNames: new Map(),
-    vlanRows: [], vlanTab: 'wan', ipv6Tab: 'wan', dnsRows: [], dnsOverrides: [], routeRows: [], routeInterfaces: [], routeCounter: 0, routeTab: 'ipv4', routeEditorBody: null, dhcpBlacklistTab: 'ipv4',
+    vlanRows: [], vlanTab: 'wan', ipv6Tab: 'wan', ipv6Wan2: false, ipv6LanBinding: false, dnsRows: [], dnsOverrides: [], routeRows: [], routeInterfaces: [], routeCounter: 0, routeTab: 'ipv4', routeEditorBody: null, dhcpBlacklistTab: 'ipv4',
     inlineEditors: {},
     dhcpServerCounter: 0, dhcpActiveServer: null, chartNodes: [], demoSeeded: false,
     trafficTab: 'ipv4',
     traffic: {
       previous: new Map(), rates: new Map(), samples: [], device: '', note: '', tab: 'ipv4',
+      wan2: { samples: [], device: '', note: '' },
       deviceRows: [], deviceSourceAvailable: false, deviceSourceName: '',
       ipv6Rows: [], ipv6SourceAvailable: false, ipv6SourceName: '', ipv6UnavailableReason: ''
     },
@@ -132,7 +150,9 @@
 
   async function api(action, options = {}) {
     const method = options.method || 'GET';
-    const dnsTimeout = method === 'POST' && (action === 'dns' ? 90000 : action === 'dns.refresh' ? 130000 : 0);
+    const writeTimeout = method === 'POST' && (action === 'dns' ? 90000 : action === 'dns.refresh' ? 130000 :
+      ['nat.policies', 'ip.groups', 'time.groups', 'upnp', 'connection.limits', 'mac.access', 'mac.groups', 'ipv6.groups',
+        'network', 'ipv6', 'vlan', 'dhcp'].includes(action) ? 60000 : 0);
     const headers = { Accept: 'application/json' };
     let body;
     if (method === 'POST') {
@@ -179,7 +199,7 @@
         const abortRequest = () => controller.abort();
         if (lifetime.signal.aborted) controller.abort();
         else lifetime.signal.addEventListener('abort', abortRequest, { once: true });
-        const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, dnsTimeout || options.timeout || 12000);
+        const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, writeTimeout || options.timeout || 12000);
         let retry = false;
         try {
           const response = await fetch(API + '?action=' + encodeURIComponent(action), {
@@ -350,7 +370,9 @@
     if (dnsPanel) setDnsTab(dnsPanel.dataset.dnsPanel);
     for (let parent = nodeParent(element); parent; parent = nodeParent(parent)) {
       if (parent.id === 'ipv6-wan-panel') setIPv6Tab('wan');
+      if (parent.id === 'ipv6-wan2-panel') setIPv6Tab('wan2');
       if (parent.id === 'ipv6-lan-panel') setIPv6Tab('lan');
+      if (parent.id === 'upnp-settings-panel-basic') setUpnpSettingsTab('basic');
     }
     if (networkTab) setNetworkTab(networkTab);
     const vlanRow = state.vlanRows.find(row => element && [row.enabled, row.vid, row.ipaddr, row.netmask, row.macaddr].includes(element));
@@ -378,6 +400,9 @@
     state.ready.clear();
     state.dirty.clear();
     state.config = {};
+    if (state.multiwan) closeMultiwan();
+    if (state.vpn) closeVpn();
+    state.security = null;
     state.dhcpInterfaces = [];
     state.wifiRows = [];
     state.wifiCombinedRows = [];
@@ -394,6 +419,18 @@
     state.ddnsEditor = null;
     state.natRows = [];
     state.natSubview = 'rules';
+    state.natPolicyDraft = { groups: [], rules: [] };
+    state.natPolicyEditor = null;
+    state.upnpPolicies = [];
+    state.upnpPolicyEditor = null;
+    state.upnpGroupNames = [];
+    state.upnpStopOnly = false;
+    state.timeGroupNames = [];
+    if (state.groupDialog) closeGroupDialog(true);
+    stopUpnpStatus();
+    state.groupDraft = [];
+    state.groupEditor = null;
+    state.ipGroupsTab = 'ipv4';
     state.ntpAvailable = false;
     state.ntpSyncing = false;
     state.ntpPreset = 'manual';
@@ -417,6 +454,8 @@
     state.wolController = null;
     state.routeInterfaces = [];
     state.ipv6Tab = 'wan';
+    state.ipv6Wan2 = false;
+    state.ipv6LanBinding = false;
     state.dnsRows = [];
     state.dnsOverrides = [];
     state.dnsDirty.clear();
@@ -443,6 +482,7 @@
     state.traffic.samples = [];
     state.traffic.device = '';
     state.traffic.note = '';
+    state.traffic.wan2 = { samples: [], device: '', note: '' };
     state.traffic.deviceRows = [];
     state.traffic.deviceSourceAvailable = false;
     state.traffic.deviceSourceName = '';
@@ -504,7 +544,7 @@
       if (session && session.authenticated) await authenticated(session);
       else showAuth(session || { authenticated: false, needs_password: false });
     } catch (error) {
-      if (epoch !== state.epoch || error.code === 'ABORTED') return;
+      if (epoch !== state.epoch) return;
       $('auth-heading').textContent = '暂时无法连接设备';
       $('auth-description').textContent = '未使用任何替代或演示数据。请检查设备、局域网与 HTTPS 服务。';
       $('auth-retry').hidden = false;
@@ -593,11 +633,14 @@
   function scheduleStatus() {
     window.clearTimeout(state.statusTimer);
     state.statusTimer = null;
-    if (!canPoll() || !['overview', 'traffic', 'dhcp-clients', 'dhcp-blacklist'].includes(state.view)) return;
-    const delay = ['overview', 'traffic'].includes(state.view) ? LIVE_STATUS_POLL_MS : DHCP_POLL_MS;
+    const upnp = upnpStatusActive();
+    if (!canPoll() || (!upnp && !['overview', 'traffic', 'dhcp-clients', 'dhcp-blacklist'].includes(state.view))) return;
+    const delay = upnp ? 5000 : ['overview', 'traffic'].includes(state.view) ? LIVE_STATUS_POLL_MS : DHCP_POLL_MS;
+    const viewEpoch = state.viewEpoch;
     state.statusTimer = window.setTimeout(async () => {
-      if (canPoll()) await refreshStatus();
-      scheduleStatus();
+      if (viewEpoch !== state.viewEpoch) return;
+      if (canPoll()) await (upnp ? refreshUpnpStatus() : refreshStatus());
+      if (viewEpoch === state.viewEpoch) scheduleStatus();
     }, delay);
   }
 
@@ -713,17 +756,49 @@
     renderIPv6Traffic(data.device_traffic_ipv6, data);
   }
 
+  function renderWan2(wan2) {
+    const present = Boolean(wan2 && typeof wan2 === 'object' && !Array.isArray(wan2));
+    const known = present && typeof wan2.up === 'boolean';
+    const up = known && wan2.up;
+    const device = known && typeof wan2.device === 'string' && validInterfaceName(wan2.device) ? wan2.device : '';
+    $('status-wan2').hidden = !present;
+    $('traffic-wan2').hidden = !present;
+    const tag = $('status-wan2-state');
+    tag.textContent = !known ? '状态未知' : up ? '接口已就绪' : '未连接';
+    tag.className = 'status-tag' + (!known ? '' : up ? ' is-up' : ' is-down');
+    text('status-wan2-proto', known ? [str(wan2.proto).toUpperCase(), wan2.link_device].filter(Boolean).join(' / ') : '');
+    text('status-wan2-device', device);
+    text('status-wan2-ipv4', known ? addresses(wan2.ipv4) : '');
+    $('status-wan2-v6-row').hidden = !known || !listAddresses(wan2.ipv6).length;
+    text('status-wan2-ipv6', known ? addresses(wan2.ipv6) : '');
+    text('status-wan2-uptime', up ? formatDuration(wan2.uptime) : '');
+    const link = known && wan2.link_device !== device ? wan2.link_device : '';
+    text('traffic-wan2-device', [tag.textContent, link && '链路 ' + link, device && '流量 ' + device].filter(Boolean).join(' · '));
+    return up ? device : '';
+  }
+
+  function sampleWan(line, label, device, now) {
+    if (line.device && device !== line.device) line.samples = [];
+    const current = state.traffic.rates.get(device);
+    if (current) line.samples.push({ t: now, rx: current.rx, tx: current.tx });
+    line.device = device;
+    line.samples = line.samples.filter(sample => sample.t >= now - 300000).slice(-101);
+    line.note = !device || !state.traffic.previous.has(device) ? `缺少 ${label} 接口计数，暂无法计算速率。` : current ? '曲线只显示有效采样，空白不表示零流量。' : '正在等待连续采样，暂停期间的曲线会留空。';
+    if (DEMO) line.note = '演示曲线（非设备历史） · 每 3 秒更新。';
+  }
+
   function sampleTraffic(data) {
     const interfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
     const now = Date.now();
     const stamp = performance.now();
     const next = new Map();
     const rates = new Map();
+    const second = renderWan2(data.wan2);
     interfaces.forEach(item => {
       const name = str(item.name);
       const rx = number(item.rx_bytes);
       const tx = number(item.tx_bytes);
-      const previous = state.traffic.previous.get(name);
+      const previous = name === second && name !== state.traffic.wan2.device ? null : state.traffic.previous.get(name);
       let rate = null;
       if (previous && rx !== null && tx !== null) {
         const seconds = (stamp - previous.stamp) / 1000;
@@ -734,20 +809,15 @@
     });
     state.traffic.previous = next;
     state.traffic.rates = rates;
-    const device = str((data.wan || {}).device);
-    if (state.traffic.device && device !== state.traffic.device) state.traffic.samples = [];
-    state.traffic.device = device;
-    const current = rates.get(device);
-    if (current) state.traffic.samples.push({ t: now, rx: current.rx, tx: current.tx });
-    state.traffic.samples = state.traffic.samples.filter(sample => sample.t >= now - 300000).slice(-101);
-    state.traffic.note = !device || !interfaces.some(item => item.name === device) ? '缺少 WAN 接口计数，暂无法计算速率。' : current ? '曲线只显示有效采样，空白不表示零流量。' : '正在等待连续采样，暂停期间的曲线会留空。';
-    if (DEMO) state.traffic.note = '演示曲线（非设备历史） · 每 3 秒更新。';
+    sampleWan(state.traffic, 'WAN', str((data.wan || {}).device), now);
+    sampleWan(state.traffic.wan2, 'WAN2', second, now);
     const body = $('interfaces-body');
     body.replaceChildren();
     interfaces.forEach(item => {
       const rate = rates.get(str(item.name));
       const tr = document.createElement('tr');
-      tr.append(cell(item.name, 'mono'), cell(formatBytes(item.rx_bytes), 'mono'), cell(formatBytes(item.tx_bytes), 'mono'), cell(formatRate(rate && rate.rx), 'mono'), cell(formatRate(rate && rate.tx), 'mono'));
+      const name = second && item.name === second ? 'WAN2 · ' + item.name : item.name;
+      tr.append(cell(name, 'mono'), cell(formatBytes(item.rx_bytes), 'mono'), cell(formatBytes(item.tx_bytes), 'mono'), cell(formatRate(rate && rate.rx), 'mono'), cell(formatRate(rate && rate.tx), 'mono'));
       body.append(tr);
     });
     if (!interfaces.length) emptyRow(body, 5, '设备未返回接口计数');
@@ -1280,9 +1350,12 @@
   }
 
   function renderRates() {
-    const rate = state.traffic.rates.get(state.traffic.device);
-    all('[data-rate]').forEach(node => { node.textContent = formatRate(rate && rate[node.dataset.rate]); });
-    all('[data-chart-note]').forEach(node => { node.textContent = state.statusError ? '读取失败，保留已有曲线；速率暂停更新。' : state.traffic.note || '正在等待两次有效采样。'; });
+    const line = node => node.dataset.line === 'wan2' ? state.traffic.wan2 : state.traffic;
+    all('[data-rate]').forEach(node => {
+      const rate = state.traffic.rates.get(line(node).device);
+      node.textContent = formatRate(rate && rate[node.dataset.rate]);
+    });
+    all('[data-chart-note]').forEach(node => { node.textContent = state.statusError ? '读取失败，保留已有曲线；速率暂停更新。' : line(node).note || '正在等待两次有效采样。'; });
   }
 
   function svgNode(name, attributes = {}, content) {
@@ -1293,8 +1366,9 @@
   }
   function createCharts() {
     all('[data-traffic-chart]').forEach((container, index) => {
+      const secondary = container.dataset.trafficChart === 'wan2';
       const svg = svgNode('svg', { viewBox: '0 0 900 180', role: 'img', 'aria-labelledby': 'chart-title-' + index + ' chart-description-' + index });
-      svg.append(svgNode('title', { id: 'chart-title-' + index }, 'WAN 下载与上传速率'));
+      svg.append(svgNode('title', { id: 'chart-title-' + index }, (secondary ? 'WAN2' : 'WAN') + ' 下载与上传速率'));
       const description = svgNode('desc', { id: 'chart-description-' + index }, '近五分钟实际采样速率；绿色为下载，红色为上传。');
       svg.append(description);
       const labels = [];
@@ -1315,13 +1389,17 @@
       const empty = svgNode('text', { x: 475, y: 80, 'text-anchor': 'middle', class: 'chart-empty' }, '等待设备连续采样…');
       svg.append(fill, rx, tx, empty);
       container.replaceChildren(svg);
-      state.chartNodes.push({ labels, fill, rx, tx, empty, description });
+      state.chartNodes.push({ secondary, labels, fill, rx, tx, empty, description });
     });
     drawCharts();
   }
   function drawCharts() {
     const now = Date.now();
-    const samples = state.traffic.samples.filter(sample => sample.t >= now - 300000);
+    drawWanCharts(state.traffic, false, now);
+    drawWanCharts(state.traffic.wan2, true, now);
+  }
+  function drawWanCharts(line, secondary, now) {
+    const samples = line.samples.filter(sample => sample.t >= now - 300000);
     let peak = Math.max(1000, ...samples.map(sample => Math.max(sample.rx, sample.tx))) * 1.15;
     const magnitude = Math.pow(10, Math.floor(Math.log10(peak)));
     peak = Math.ceil(peak / magnitude * 2) / 2 * magnitude;
@@ -1335,6 +1413,7 @@
     const path = key => segments.map(segment => segment.map((sample, index) => (index ? 'L' : 'M') + x(sample) + ',' + y(sample[key])).join(' ')).join(' ');
     const fillPath = segments.filter(segment => segment.length > 1).map(segment => 'M' + x(segment[0]) + ',139 ' + segment.map(sample => 'L' + x(sample) + ',' + y(sample.rx)).join(' ') + ' L' + x(segment[segment.length - 1]) + ',139 Z').join(' ');
     state.chartNodes.forEach(chart => {
+      if (chart.secondary !== secondary) return;
       chart.labels.forEach((label, index) => { label.textContent = formatRate(peak * (4 - index) / 4); });
       chart.fill.setAttribute('d', fillPath);
       chart.rx.setAttribute('d', path('rx'));
@@ -1351,12 +1430,13 @@
     demoStore = {
       started: Date.now(), session: { authenticated: true, needs_password: false, csrf: 'demo-only-not-a-device-token', timeout: 900 },
         network: { wan: { proto: 'dhcp', mtu: null, redial_enabled: false, redial_time: '04:30', username: '', password_set: false, ipaddr: '', netmask: '', gateway: '', macaddr: '02:11:22:33:44:50', dns: ['223.5.5.5', '1.1.1.1'], peerdns: true }, lan: { ipaddr: '192.168.8.1', netmask: '255.255.255.0', macaddr: '02:11:22:33:44:51' } },
+        multiwan: { ...multiwanDefaults(), mtu: '', macaddr: '', dns: [], failover_wan: true, failover_wan2: true },
        vlan: { ports: [
          { id: 'lan1', enabled: true, vid: 1, ipaddr: '192.168.8.1', netmask: '255.255.255.0', macaddr: '02:11:22:33:44:51' },
-          { id: 'lan2', enabled: true, vid: 3, ipaddr: '192.168.9.1', netmask: '255.255.255.0', macaddr: '02:11:22:33:44:52' },
+         { id: 'lan2', enabled: true, vid: 1, ipaddr: '192.168.8.1', netmask: '255.255.255.0', macaddr: '02:11:22:33:44:51' },
          { id: 'wan', enabled: true, vid: 2, ipaddr: '', netmask: '', macaddr: '02:11:22:33:44:53' }
        ] },
-         ipv6: { wan: { enabled: true, interface: 'wan6', mode: 'dhcpv6', prefix: 'auto', duid: 'default', ipaddr: '', prefixlen: '', gateway: '', dns: [] }, lan: { enabled: true, mode: 'stateful', type: 'auto', interface: 'lan', prefix: 'auto', ipaddr: '', ra_bind: '', dns: [] } },
+          ipv6: { wan: { enabled: true, interface: 'wan6', mode: 'dhcpv6', prefix: 'auto', duid: 'default', ipaddr: '', prefixlen: '', gateway: '', dns: [] }, lan: { enabled: true, mode: 'stateful', type: 'auto', interface: 'lan', uplink: 'wan', prefix: 'auto', ipaddr: '', ra_bind: '', dns: [] } },
           dns: { enabled: false, primary: '223.5.5.5', secondary: '1.1.1.1', block_aaaa: false,
             dualstack: false, intercept: false, mode: 'udp', force_proxy: false, serve_expired: false,
             upstream_port: 6053, cache_size: 1500, rules: [], overrides: [],
@@ -1364,7 +1444,10 @@
             blacklist_domains: [], whitelist_domains: [] },
         routes: {
          ipv4: [{ protocol: 'static', target: '192.168.20.0', mask: '255.255.255.0', distance: '1', metric: '0', gateway: '192.168.8.2', interface: 'lan' }],
-         ipv6: [{ protocol: 'ra', target: '2001:db8:1234:5678::', mask: '64', distance: '1', metric: '1024', gateway: 'fe80::a2b3:4cff:fe5d:6e7f', interface: 'wan6' }],
+         ipv6: [
+           { protocol: 'ra', target: '2001:db8:1234:5678::', mask: '64', distance: '1', metric: '1024', gateway: 'fe80::a2b3:4cff:fe5d:6e7f', interface: 'wan6' },
+           { protocol: 'ra', target: '2001:0db8:1234:5678:abcd:ef01:192.168.100.123', mask: '128', distance: '1', metric: '1024', gateway: 'fe80:0000:0000:0000:a2b3:4cff:192.168.100.254', interface: 'wan6' }
+         ],
          routes: [{ id: 'demo_route_1', family: 'ipv4', target: '192.168.20.0', mask: '255.255.255.0', gateway: '192.168.8.2', metric: 0, interface: 'lan', enabled: true }]
        },
        wifi: { combined: [], radios: [
@@ -1377,9 +1460,37 @@
             interfaces: [{ id: 'default_radio1', ssid: 'R3G-Home-5G', encryption: 'sae-mixed', key_set: true,
               disabled: false, removable: true, macfilter: 'disable', macfilter_schedule_available: false, maclist: [] }] }
         ] },
-       nat: { rules: [], dmz: { enabled: false, host: '' },
-         upnp: { supported: false, installed: false, status: 'unsupported',
-           reason: 'UPnP is not installed in this firmware.' } },
+        nat: { rules: [], dmz: { enabled: false, host: '' },
+          upnp: { supported: false, installed: false, status: 'unsupported',
+            reason: 'UPnP is not installed in this firmware.' } },
+        upnp: { available: true, reason: '', interfaces: ['wan'], settings: {
+          enabled: true, excluded_ports: [], allowed_start: UPNP_DEFAULT_START, allowed_end: UPNP_DEFAULT_END, default_line: 'wan', line_detection: false,
+          scheduled_restart: false, restart_day: '1234560', restart_time: '00:00', policies: [] } },
+        'upnp.status': { available: true, reason: '', running: true, can_delete: true, can_cleanup: true, mappings: [
+          { protocol: 'UDP', external_port: 3074, remote_address: '', internal_address: '192.168.8.32', internal_port: 3074,
+            created: Math.floor(Date.now() / 1000) - 900, description: '游戏主机', offline: false },
+          { protocol: 'TCP', external_port: 43389, remote_address: '', internal_address: '192.168.8.45', internal_port: 3389,
+            created: null, description: '远程桌面', offline: true },
+          { protocol: 'TCP', external_port: 44220, remote_address: '', internal_address: '192.168.8.60', internal_port: 22000,
+            created: null, description: '文件同步', offline: null },
+          { protocol: 'UDP', external_port: 51820, remote_address: '', internal_address: '192.168.8.123', internal_port: 51820,
+            created: Math.floor(Date.now() / 1000) - 4800, description: '家庭影音设备发现与局域网媒体投送服务', offline: false },
+          { protocol: 'TCP', external_port: 54443, remote_address: '', internal_address: '192.168.8.207', internal_port: 8443,
+            created: null, description: 'Home NAS · 照片备份与远程文件浏览（HTTPS）', offline: null },
+          { protocol: 'UDP', external_port: 19000, remote_address: '', internal_address: '192.168.8.9', internal_port: 9000,
+            created: Math.floor(Date.now() / 1000) - 150, description: '语音', offline: false }
+        ] },
+        'mac.groups': { groups: [] },
+        'time.groups': { groups: [] },
+        'ipv6.groups': { groups: [{ name: 'IPv6 示例', addresses: ['2001:db8::1', '2001:db8:1::/64', '2001:db8:2::10-2001:db8:2::20'] }] },
+       'nat.policies': { available: true, reason: '', groups: [], rules: [
+         { name: '内网出站', enabled: true, action: 'snat', ingress: 'lan', egress: 'wan',
+           source: ['192.168.8.0/24'], destination: [], source_group: '', destination_group: '',
+           source_invert: false, destination_invert: false, translation: '203.0.113.9' },
+         { name: '入站访问', enabled: true, action: 'dnat', ingress: 'wan', egress: '',
+           source: ['198.51.100.0/24'], destination: ['203.0.113.10'], source_group: '', destination_group: '',
+           source_invert: false, destination_invert: false, translation: '192.168.8.20' }
+       ] },
        ddns: {
          available: true, reason: '本地演示配置；不代表设备实际安装或 DDNS 更新能力。',
          max_services: 8, interfaces: ['wan', 'wan6'],
@@ -1399,6 +1510,8 @@
          blacklist: { ipv4: [], ipv6: [] }
        },
       firewall: { enabled: true, flow_offloading: true, flow_offloading_hw: false, wan_input: 'DROP', wan_forward: 'REJECT' },
+      'connection.limits': { available: true, reason: '', rules: [] },
+      'mac.access': { available: true, reason: '', rules: [] },
        system: { hostname: 'R3G-Livingroom', timezone: 'CST-8', zonename: 'Asia/Shanghai', description: '客厅主路由' },
        ntp: { available: true, reason: '', enabled: true, use_dhcp: true, enable_server: false, interface: '',
          servers: ['ntp.aliyun.com'], dhcp_interface: [],
@@ -1422,11 +1535,28 @@
       return clone(store.session);
     }
     if (!store.session.authenticated) throw new ApiError('UNAUTHORIZED', '请先登录演示会话。', 401);
+    if (action.startsWith('vpn.')) return demoVpn(store, action, method, payload);
+    if (action === 'multiwan') return demoMultiwan(store, method, payload);
+    if (method === 'GET' && action === 'firewall') return { ...clone(store.firewall), multiwan: store.multiwan.enabled };
+    if (method === 'POST' && action === 'vlan' && store.multiwan.enabled)
+      throw new ApiError('wan2_in_use', '请先停用多WAN，再修改端口 VLAN。');
+    if (method === 'GET' && action === 'vlan' && store.multiwan.enabled) {
+      const vlan = clone(store.vlan);
+      const selected = vlan.ports.find(port => port.id === store.multiwan.port);
+      Object.assign(selected, { wan2: true, enabled: false, vid: 3, ipaddr: '', netmask: '', macaddr: '' });
+      return vlan;
+    }
     if (action === 'logout') { store.session.authenticated = false; return {}; }
     if (action === 'mac.clone') throw new ApiError('DEMO_UNAVAILABLE', '演示模式没有真实管理客户端 ARP 邻居，未生成或填入 MAC 地址。');
     if (action === 'status') {
       const elapsed = (Date.now() - store.started) / 1000;
       const counter = 5261952000 + Math.floor(elapsed * 1670000 + Math.sin(elapsed / 18) * 5000000);
+      const second = store.multiwan.enabled ? {
+        up: true, proto: store.multiwan.proto, link_device: 'eth0.3',
+        device: store.multiwan.proto === 'pppoe' ? 'pppoe-wan2' : 'eth0.3',
+        ipv4: [store.multiwan.proto === 'static' ? store.multiwan.ipaddr : '198.51.100.14'],
+        ipv6: [], uptime: Math.floor(elapsed)
+      } : null;
       const leaseStart = Math.floor(store.started / 1000);
       const clients = [
         { ip: '192.168.8.102', mac: 'A8:5E:45:3C:21:06', name: 'Studio-MacBook', expires: leaseStart + 38620, interface: 'lan' },
@@ -1443,6 +1573,7 @@
         hostname: store.system.hostname, model: 'R3G / 256 MB', board: 'MediaTek MT7621AT', firmware: 'R3G Lite · 本地演示', kernel: '6.6.73',
         uptime: 3 * 86400 + 14 * 3600 + 27 * 60 + Math.floor(elapsed), load: [0.08, 0.05, 0.03], memory: { total: 268435456, free: 125829120, available: 199229440 },
           wan: { up: true, proto: store.network.wan.proto, ipv4: ['100.64.18.206'], ipv6: store.ipv6.wan.enabled ? ['2001:db8:1234:8::2'] : [], device: 'eth0.2', uptime: 311220 + Math.floor(elapsed) },
+          ...(second ? { wan2: second } : {}),
         lan: { ipv4: [store.network.lan.ipaddr], device: 'br-lan' }, conntrack: { count: 137, max: 65535 }, localtime: Math.floor(Date.now() / 1000),
           clients,
           // Explicitly demo-only. Real status responses are never populated
@@ -1477,11 +1608,56 @@
                upload_speed_kbps: 0.8, download_speed_kbps: 22.7, upload_bytes: 838861, download_bytes: 23802675,
                tcp_connections: 3, udp_connections: 2, daily_traffic_bytes: 25165824, online_seconds: 3720 }
           ],
-          interfaces: [{ name: 'eth0.2', rx_bytes: counter, tx_bytes: 1127132000 + Math.floor(elapsed * 225000 + Math.sin(elapsed / 16) * 500000) }, { name: 'br-lan', rx_bytes: 1237291280 + Math.floor(elapsed * 271000), tx_bytes: 5680189000 + Math.floor(elapsed * 1710000) }, { name: 'wlan0', rx_bytes: 821251000 + Math.floor(elapsed * 120000), tx_bytes: 2931592000 + Math.floor(elapsed * 840000) }, { name: 'wlan1', rx_bytes: 413621000 + Math.floor(elapsed * 152000), tx_bytes: 2518292000 + Math.floor(elapsed * 702000) }]
+          interfaces: [{ name: 'eth0.2', rx_bytes: counter, tx_bytes: 1127132000 + Math.floor(elapsed * 225000 + Math.sin(elapsed / 16) * 500000) },
+            ...(second ? [{ name: second.device, rx_bytes: Math.floor(elapsed * 420000 + Math.sin(elapsed / 12) * 900000), tx_bytes: Math.floor(elapsed * 78000) }] : []),
+            { name: 'br-lan', rx_bytes: 1237291280 + Math.floor(elapsed * 271000), tx_bytes: 5680189000 + Math.floor(elapsed * 1710000) }, { name: 'wlan0', rx_bytes: 821251000 + Math.floor(elapsed * 120000), tx_bytes: 2931592000 + Math.floor(elapsed * 840000) }, { name: 'wlan1', rx_bytes: 413621000 + Math.floor(elapsed * 152000), tx_bytes: 2518292000 + Math.floor(elapsed * 702000) }]
       };
     }
+    if (action === 'nat.policies' || action === 'ip.groups') {
+      const [lan1, lan2, wan] = ['lan1', 'lan2', 'wan'].map(id => store.vlan.ports.find(port => port.id === id));
+      store['nat.policies'].interfaces = [
+        ...(lan1.enabled ? ['lan'] : []),
+        ...(!store.multiwan.enabled && lan2.enabled && lan2.vid !== lan1.vid ? ['r3g_lan2'] : []),
+        ...(wan.enabled ? ['wan'] : []),
+        ...(store.multiwan.enabled ? ['wan2'] : [])
+      ];
+    }
+    if (method === 'GET' && action === 'ip.groups') return { groups: clone(store['nat.policies'].groups) };
+    if (method === 'GET' && action === 'ipv6') {
+      const { wan, wan2, lan } = store.ipv6;
+      return clone({ wan, lan, wan2_available: store.multiwan.enabled,
+        ...(store.multiwan.enabled ? { wan2: wan2 ?? { enabled: false, interface: 'wan2v6', mode: 'dhcpv6',
+          prefix: 'auto', duid: 'default', ipaddr: '', prefixlen: '', gateway: '', dns: [] } } : {}) });
+    }
+    if (method === 'GET' && action === 'time.groups') return clone(store[action]);
+    if (method === 'POST' && action === 'time.groups') {
+      if (!validGroupConfig('time-groups', payload)) throw new ApiError('DEMO_INVALID_GROUPS', '时间分组数据无效。');
+      const blacklist = store.dhcp.blacklist;
+      const refs = [...store['nat.policies'].rules, ...store.upnp.settings.policies, ...blacklist.ipv4, ...blacklist.ipv6];
+      const scheduled = [...store['connection.limits'].rules, ...store['mac.access'].rules];
+      const missing = name => name && !payload.groups.some(group => group.name === name);
+      if (refs.some(rule => missing(rule.time_group)) || scheduled.some(rule => rule.schedule.mode === 'group' && missing(rule.schedule.name)))
+        throw new ApiError('time_group_in_use', '时间分组仍被已保存的规则引用，请先解除引用。', 409);
+      store[action] = clone(payload);
+      return { applied: true, demo: true };
+    }
+    if (method === 'GET' && action === 'nat') {
+      const { dmz_wan2, ...data } = clone(store.nat);
+      const wan2_available = store.multiwan.enabled;
+      return { ...data, wan2_available,
+        ...(wan2_available ? { dmz_wan2: dmz_wan2 ?? { enabled: false, host: '' } } : {}) };
+    }
+    if (method === 'GET' && action === 'ddns') {
+      const data = clone(store.ddns);
+      if (store.multiwan.enabled) data.interfaces.splice(1, 0, 'wan2');
+      return data;
+    }
     if (method === 'GET' && ['network', 'dns', 'vlan', 'ipv6', 'routes', 'wifi', 'dhcp',
-      'firewall', 'system', 'ntp', 'arp', 'wol', 'ddns', 'nat'].includes(action)) return clone(store[action]);
+      'firewall', 'system', 'ntp', 'arp', 'wol', 'nat.policies', 'upnp', 'upnp.status', 'ipv6.groups', 'mac.groups'].includes(action)) return clone(store[action]);
+    if (action === 'connection.limits' || action === 'mac.access') {
+      if (method === 'GET') return clone(store[action]);
+      if (method === 'POST') return saveDemoSecurityRules(store, action, payload);
+    }
     if (action === 'logs') return { lines: store.logs.slice(-1000) };
     if (action === 'password') { store.session.csrf = 'demo-only-rotated-' + Date.now(); return clone(store.session); }
     if (action === 'reboot') { store.session.authenticated = false; return {}; }
@@ -1490,12 +1666,20 @@
       if (!Array.isArray(payload.services) || payload.services.length > 8)
         throw new ApiError('DEMO_INVALID_DDNS', '演示 DDNS 配置条目数量无效。');
       const previous = new Map(store.ddns.services.map(item => [item.id, item]));
-      store.ddns.services = payload.services.map((service, index) => {
+      let next = 1;
+      store.ddns.services = payload.services.map(service => {
         const before = previous.get(service.id) || {};
         const provider = store.ddns.providers.find(item => item.id === service.provider);
         if (!provider || !provider.available || service.use_ipv6 && !provider.ipv6)
           throw new ApiError('DEMO_UNAVAILABLE_PROVIDER', '该 DDNS 服务商在本地演示中不可用；未保存。');
-        const id = service.id || 'demo_ddns_' + (index + 1);
+        if (service.ip_source !== 'network' || service.ip_network !== service.interface ||
+            (service.use_ipv6 ? service.interface !== 'wan6' :
+              service.interface !== 'wan' && !(service.interface === 'wan2' && store.multiwan.enabled)))
+          throw new ApiError('DEMO_INVALID_DDNS', '请选择可用且与记录类型匹配的外网接口。');
+        while (previous.has('demo_ddns_' + next)) next++;
+        const id = service.id || 'demo_ddns_' + next++;
+        const username = Boolean(service.username || service.token_id || service.token || before.username_set && !service.username_clear);
+        const password = Boolean(service.password || service.token_key || service.token || before.password_set && !service.password_clear && !service.token_clear);
         return {
           id, name: service.name, provider: service.provider, domain: service.domain,
           lookup_host: service.lookup_host, ip_source: 'network',
@@ -1503,22 +1687,139 @@
           use_ipv6: service.use_ipv6, record_type: service.use_ipv6 ? 'AAAA' : 'A',
           enabled: service.enabled, available: true, family_supported: !service.use_ipv6 || provider.ipv6,
           mac: '', last_result: 'unknown', last_update: null,
-          credentials_set: Boolean(before.credentials_set || service.username || service.password || service.token ||
-            service.token_id || service.token_key || service.update_url),
-          username_set: Boolean(before.username_set || service.username || service.token_id),
-          password_set: Boolean(before.password_set || service.password || service.token_key),
-          token_set: Boolean(before.token_set || service.token),
-          token_id_set: Boolean(before.token_id_set || service.token_id),
-          token_key_set: Boolean(before.token_key_set || service.token_key),
-          update_url_set: Boolean(before.update_url_set || service.update_url)
+          credentials_set: username || password, username_set: username, password_set: password,
+          token_set: service.provider === 'cloudflare' && username && password &&
+            Boolean(service.token || service.username === 'Bearer' || !service.username && before.token_set),
+          token_id_set: service.provider === 'dnspod' && username,
+          token_key_set: service.provider === 'dnspod' && password,
+          update_url_set: service.provider === 'custom' && Boolean(service.update_url || before.update_url_set && !service.update_url_clear)
         };
       });
       return { applied: true, demo: true };
     }
     if (method === 'POST' && action === 'nat') {
-      store.nat = { rules: clone(payload.rules || []), dmz: clone(payload.dmz),
-        upnp: clone(store.nat.upnp) };
+      if (Object.hasOwn(payload, 'upnp'))
+        throw new ApiError('upnp_separate_action', '请在 UPNP设置 中修改 UPnP。', 409);
+      if (!Object.keys(payload).length || Object.keys(payload).some(key => !['rules', 'dmz', 'dmz_wan2'].includes(key)))
+        throw new ApiError('INVALID_NAT', '请提交端口映射或 DMZ 设置。');
+      const hasWan2Dmz = Object.hasOwn(payload, 'dmz_wan2');
+      const wan2 = store.multiwan.enabled;
+      if (hasWan2Dmz && !wan2)
+        throw new ApiError('wan2_dmz_unavailable', '请先在多WAN中配置 WAN2，再保存 WAN2 DMZ。', 409);
+      const rules = clone(payload.rules === undefined ? store.nat.rules : payload.rules);
+      const dmz = clone(payload.dmz === undefined ? store.nat.dmz : payload.dmz);
+      const dmzWan2 = wan2 ? clone(hasWan2Dmz ? payload.dmz_wan2 : store.nat.dmz_wan2 ?? { enabled: false, host: '' }) : null;
+      if (!hasExactFields(dmz, ['enabled', 'host']) ||
+          !validConfig('nat', { rules, dmz, upnp: store.nat.upnp, wan2_available: wan2,
+            ...(wan2 ? { dmz_wan2: dmzWan2 } : {}) }))
+        throw new ApiError('INVALID_NAT', '请检查端口映射、进接口和 DMZ 设置。');
+      for (const [inlet, next, previous, submitted] of [
+        ['wan', dmz, store.nat.dmz, Object.hasOwn(payload, 'dmz')],
+        ['wan2', dmzWan2, store.nat.dmz_wan2, hasWan2Dmz]
+      ]) {
+        if (!submitted) continue;
+        const line = inlet === 'wan' ? 'WAN1' : 'WAN2';
+        if ((next.host || next.enabled) && !natPolicyLANHost(next.host, store.network.lan))
+          throw new ApiError('INVALID_NAT', line + ' DMZ 须使用主 LAN 子网内可用的 IPv4 主机地址。');
+        if (next.enabled && (!previous?.enabled || previous.host !== next.host) &&
+            Object.values(VPN_ACTIONS).some(action => {
+              const server = store[action]?.server;
+              return server?.enabled && server.allow_wan && (server.inlet ?? 'wan') === inlet;
+            }))
+          throw new ApiError('vpn_dmz_conflict', line + ' 上已有允许外网访问的 VPN 服务端。请先停用该线路的 VPN 外网访问。', 409);
+      }
+      const ids = new Set(store.nat.rules.map(rule => rule.id));
+      const claimed = new Set();
+      const tuples = new Set();
+      let nextId = 0;
+      for (const rule of rules) {
+        if (rule.id && (!ids.has(rule.id) || claimed.has(rule.id)))
+          throw new ApiError('INVALID_NAT', '端口映射标识无效或重复。');
+        if (rule.inlet === undefined) rule.inlet = store.nat.rules.find(old => rule.id && old.id === rule.id)?.inlet ?? 'wan';
+        const tuple = JSON.stringify([rule.inlet, rule.protocol, rule.src_port, rule.dest_ip, rule.dest_port]);
+        if (tuples.has(tuple)) throw new ApiError('INVALID_NAT', '同一进接口不能重复添加相同的端口映射。');
+        tuples.add(tuple);
+        if (!rule.id) {
+          do { rule.id = 'demo_nat_' + nextId++; } while (ids.has(rule.id));
+        }
+        claimed.add(rule.id);
+      }
+      store.nat = { ...store.nat, rules, dmz, ...(wan2 ? { dmz_wan2: dmzWan2 } : {}) };
       return { applied: true, demo: true };
+    }
+    if (method === 'POST' && action === 'nat.policies') {
+      const current = store[action];
+      const groups = current.groups;
+      if (!current.available || !hasExactFields(payload, ['rules']) ||
+          !validNatPolicyConfig({ available: current.available, reason: current.reason, interfaces: current.interfaces,
+            groups, rules: payload.rules }, true) || !validTimeReferences(payload.rules, store['time.groups'].groups)) {
+        throw new ApiError('DEMO_INVALID_NAT_POLICIES', '演示 NAT 规则或 IP 分组格式无效。');
+      }
+      const lan = store.network.lan;
+      if (payload.rules.some(rule => rule.enabled && rule.action === 'dnat' && !natPolicyLANHost(rule.translation, lan))) {
+        throw new ApiError('DEMO_INVALID_NAT_POLICIES', '已启用的目的地址 NAT 必须转换到演示主 LAN 子网内的可用 IPv4 主机。');
+      }
+      store[action] = { ...current,
+        rules: payload.rules.map(rule => ({ ...rule, source: rule.source.map(natPolicyCIDR), destination: rule.destination.map(natPolicyCIDR) })) };
+      return { applied: true, demo: true };
+    }
+    if (method === 'POST' && ['ip.groups', 'ipv6.groups', 'mac.groups'].includes(action)) {
+      const key = action === 'ip.groups' ? 'ip-groups' : action === 'ipv6.groups' ? 'ipv6-groups' : 'mac-groups';
+      if (!validGroupConfig(key, payload)) throw new ApiError('DEMO_INVALID_GROUPS', '演示分组数据无效，未保存。');
+      const groups = payload.groups.map(group => ({ name: group.name, addresses: group.addresses.map(value => groupAddress(key, value)) }));
+      if (store['connection.limits'].rules.some(rule => rule.group &&
+          limitGroupKeys[rule.source_type] === key && !groups.some(g => g.name === rule.group && g.addresses.length)))
+        throw new ApiError('DEMO_GROUP_IN_USE', '分组仍由已保存的连接数限制规则使用。', 409);
+      if (key === 'ip-groups') {
+        const natPolicies = store['nat.policies'];
+        const settings = store.upnp.settings;
+        if (!validNatPolicyConfig({ ...natPolicies, groups }, true) || !upnpPolicyGroupsValid(settings.policies, groups)) {
+          throw new ApiError('DEMO_GROUP_IN_USE', '分组仍由已保存的 NAT 规则或 UPnP 映射策略使用，无法应用本次分组更改。', 409);
+        }
+        if (settings.enabled && settings.policies.some(({ group }) => group &&
+            JSON.stringify(groups.find(item => item.name === group)?.addresses) !==
+            JSON.stringify(natPolicies.groups.find(item => item.name === group)?.addresses))) {
+          throw new ApiError('DEMO_GROUP_IN_USE', '请先停用 UPnP，再修改映射策略正在引用的分组地址。', 409);
+        }
+        natPolicies.groups = groups;
+      } else store[action] = { groups };
+      return { applied: true, demo: true };
+    }
+    if (method === 'POST' && action === 'upnp') {
+      const groups = store['nat.policies'].groups;
+      const saved = store.upnp.settings;
+      const stopOnly = saved?.enabled && payload?.enabled === false && hasExactFields(payload, UPNP_SETTINGS_FIELDS) &&
+        UPNP_SETTINGS_FIELDS.every(key => key === 'enabled' || JSON.stringify(payload[key]) === JSON.stringify(saved[key]));
+      if (!store.upnp.available || !stopOnly && (!validUpnpSettings(payload) || !upnpPolicyGroupsValid(payload.policies, groups) ||
+          !validTimeReferences(payload.policies, store['time.groups'].groups)))
+        throw new ApiError('DEMO_INVALID_UPNP', '演示 UPnP 设置或分组引用无效，未保存。');
+      const ranges = payload.enabled ? upnpMainLANRanges(payload, store.network.lan) : [];
+      if (payload.enabled && !ranges.length)
+        throw new ApiError('DEMO_INVALID_UPNP', '允许范围须位于主 LAN 子网，并排除路由器地址。');
+      if (payload.enabled && !upnpPoliciesMatchRange(payload.policies, groups, ranges))
+        throw new ApiError('DEMO_INVALID_UPNP', '映射策略没有匹配允许范围内的任何 IPv4 地址。');
+      store.upnp.settings = clone(payload);
+      Object.assign(store['upnp.status'], { running: payload.enabled, can_delete: payload.enabled, can_cleanup: false, mappings: [] });
+      return { applied: true, demo: true };
+    }
+    if (method === 'POST' && (action === 'upnp.delete' || action === 'upnp.cleanup')) {
+      const status = store['upnp.status'];
+      const before = status.mappings.length;
+      if (action === 'upnp.cleanup') {
+        if (!hasExactFields(payload, []) || !status.running || !status.can_cleanup) throw new ApiError('DEMO_INVALID_UPNP_ACTION', '演示清理请求无效。');
+        status.mappings = status.mappings.filter(mapping => mapping.offline !== true);
+      } else {
+        const fields = UPNP_MAPPING_KEY.filter(field => field !== 'remote_address');
+        if ((!hasExactFields(payload, UPNP_MAPPING_KEY) && !hasExactFields(payload, fields)) || !status.running || !status.can_delete)
+          throw new ApiError('DEMO_INVALID_UPNP_ACTION', '演示删除请求无效。');
+        const index = status.mappings.findIndex(mapping => UPNP_MAPPING_KEY.every(field =>
+          mapping[field] === (field === 'remote_address' && !Object.hasOwn(payload, field) ? '' : payload[field])));
+        if (index < 0)
+          throw new ApiError('DEMO_INVALID_UPNP_ACTION', '未找到要删除的演示映射。');
+        status.mappings.splice(index, 1);
+      }
+      status.can_cleanup = status.mappings.length > 0;
+      return { applied: true, removed: before - status.mappings.length, demo: true };
     }
     if (method === 'POST' && action === 'dns') {
       const before = clone(store.dns);
@@ -1543,6 +1844,14 @@
       const before = clone(store[action]);
       if (action === 'network') {
         const wan = { ...before.wan, ...payload.wan };
+        checkDemoWan2Subnet(store.multiwan, { ...before.lan, ...payload.lan }, wan);
+        if ('wan2_redial_enabled' in wan || 'wan2_redial_time' in wan) {
+          if (!store.multiwan.enabled || store.multiwan.proto !== 'pppoe')
+            throw new ApiError('wan2_redial_unavailable', '请先将 WAN2 设置为 PPPoE。');
+          if (typeof wan.wan2_redial_enabled !== 'boolean' || !validRedialTime(wan.wan2_redial_time) ||
+              (wan.wan2_redial_enabled && wan.proto === 'pppoe' && wan.redial_enabled && wan.redial_time === wan.wan2_redial_time))
+            throw new ApiError('invalid_config', '请检查 WAN2 重拨时间，并与 WAN 错开。');
+        }
         store.network = { ...before, ...clone(payload), wan: { ...wan, password_set: wan.password_clear ? false : Boolean(wan.password) || before.wan.password_set } };
         delete store.network.wan.password; delete store.network.wan.password_clear;
       } else {
@@ -1635,18 +1944,53 @@
       return { applied: true };
     }
     if (method === 'POST' && ['vlan', 'ipv6', 'routes', 'dhcp'].includes(action)) {
+      if (action === 'ipv6') {
+        if ((payload.wan.interface ?? 'wan6') !== 'wan6' || (payload.lan.interface ?? 'lan') !== 'lan')
+          throw new ApiError('invalid_config', 'IPv6 逻辑接口须为 wan6 和 lan。', 400);
+        const uplink = payload.lan.uplink ?? store.ipv6.lan.uplink ?? 'wan';
+        const wan2 = payload.wan2 ?? store.ipv6.wan2;
+        if (!['wan', 'wan2'].includes(uplink) || ((uplink === 'wan2' || wan2) && !store.multiwan.enabled))
+          throw new ApiError('wan2_ipv6_unavailable', '请先启用多 WAN，再选用 WAN2 IPv6。', 409);
+        if (wan2 && !validWan2IPv6(wan2)) throw new ApiError('invalid_config', 'WAN2 IPv6 配置无效。', 400);
+        const relay1 = payload.wan.enabled && payload.wan.mode === 'relay';
+        const relay2 = wan2?.enabled === true && wan2.mode === 'relay';
+        if ((uplink === 'wan2' ? relay1 : relay2) || (payload.lan.enabled &&
+            ((uplink === 'wan2' && !wan2?.enabled) || (payload.lan.type === 'relay') !== (uplink === 'wan2' ? relay2 : relay1))))
+          throw new ApiError('invalid_config', '请检查 LAN 绑定线路及 IPv6 中继设置。', 400);
+        store.ipv6 = { ...clone(payload), lan: { ...clone(payload.lan), uplink }, ...(wan2 ? { wan2: clone(wan2) } : {}) };
+        return { applied: true };
+      }
       if (action === 'routes') {
         const ipv4 = []; const ipv6 = store.routes.ipv6.filter(route => route.protocol === 'ra');
         const configured = payload.routes.map((route, index) => ({ ...route, id: route.id || 'demo_route_' + (index + 1) }));
         payload.routes.forEach(route => {
+          if (route.interface === 'wan2' && (!store.multiwan.enabled || route.family !== 'ipv4'))
+            throw new ApiError('unsupported_route_interface', 'WAN 2 仅可用于双 WAN 已启用时的 IPv4 路由。');
           if (!route.enabled) return;
+          if (store.multiwan.enabled && route.family === 'ipv4' && route.mask === '0.0.0.0')
+            throw new ApiError('multiwan_default_route', '双 WAN 已管理 IPv4 默认路由，请填写更具体的目标网段。');
           const item = { protocol: 'static', target: route.target, mask: route.mask, distance: '1', metric: str(route.metric), gateway: route.gateway, interface: route.interface };
           (route.family === 'ipv6' ? ipv6 : ipv4).push(item);
         });
         store.routes = { ipv4, ipv6, routes: configured };
       } else if (action === 'dhcp') {
         const previous = store.dhcp;
-        store.dhcp = clone(payload);
+        const next = clone({ ...previous, ...payload });
+        for (const family of ['ipv4', 'ipv6']) {
+          const rules = next.blacklist?.[family];
+          if (!validDhcpBlacklistEntries(rules)) throw new ApiError('DEMO_INVALID_DHCP', 'DHCP 黑名单条目或时间分组无效。');
+          const saved = new Map(previous.blacklist[family].map(rule => [rule.mac.toUpperCase(), rule.time_group]));
+          for (const rule of rules) {
+            const group = rule.time_group ?? saved.get(rule.mac.toUpperCase());
+            if (!group) delete rule.time_group;
+            else rule.time_group = group;
+          }
+          if (!validTimeReferences(rules, store['time.groups'].groups))
+            throw new ApiError('DEMO_INVALID_DHCP', 'DHCP 黑名单时间分组不存在，请选择已保存的分组或全天。');
+        }
+        const lan = next.servers?.find(server => ['lan', 'br-lan'].includes(server.interface));
+        if (lan) checkDemoWan2Subnet(store.multiwan, lan, store.network.wan);
+        store.dhcp = next;
         const ids = new Set(store.dhcp.leases.map(lease => lease.id));
         let nextId = 1;
         store.dhcp.leases.forEach(lease => {
@@ -1661,7 +2005,6 @@
           if (!server.id) server.id = 'demo_' + server.interface;
           if (!Array.isArray(server.dns)) server.dns = clone(previous.servers.find(item => item.interface === server.interface)?.dns || []);
         });
-        const lan = payload.servers.find(server => ['lan', 'br-lan'].includes(server.interface));
         if (lan && validIPv4(lan.ipaddr) && validMask(lan.netmask)) {
           store.network.lan.ipaddr = lan.ipaddr;
           store.network.lan.netmask = lan.netmask;
@@ -1740,13 +2083,13 @@
     return true;
   }
 
-  function writeBlocked() {
+  function writeBlocked(insideGroup = false) {
     if (!state.session || !state.session.authenticated) return '请先登录管理员会话。';
     if (!secureTransport()) return '请通过 HTTPS 管理地址进行写入。';
     if (!online()) return '浏览器离线，写入已暂停。';
     if (state.rebooting) return modeText('设备正在重启，请重新连接后再操作。', '本地演示已模拟重启，未操作设备；请点击“重新打开本地演示”。');
     if (state.macCloneBusy) return '正在读取管理客户端 ARP 邻居，暂不能提交配置。';
-    if (state.writing || state.dialogOpen) return '已有操作正在进行，请稍候。';
+    if (state.writing || state.multiwan?.verifying || (state.dialogOpen && !(insideGroup && state.groupDialog))) return '已有操作正在进行，请稍候。';
     if (state.legacyPending) return '检测到旧版未结束的配置事务，请通过原管理界面或可信本地维护通道处理后重新登录。';
     return '';
   }
@@ -1755,11 +2098,12 @@
     CONFIG_VIEWS.forEach(key => {
       const form = configForm(key);
       if (!form) return;
-      const unavailable = blocked || !state.ready.has(key);
+      const unavailable = blocked || !state.ready.has(key) || (key === 'vlan' && state.vlanRows.some(row => row.wan2));
       all('input,select,textarea,button', form).forEach(control => { control.disabled = unavailable; });
       form.setAttribute('aria-busy', state.writing ? 'true' : 'false');
     });
     setVlanTab(state.vlanTab);
+    all('[data-ipv6-tab]').forEach(tab => { tab.disabled = false; });
     all('[role="tab"]', $('dhcp-server-tabs')).forEach(tab => { tab.disabled = false; });
     setDhcpBlacklistTab(state.dhcpBlacklistTab);
     ['ipv4', 'ipv6'].forEach(family => { $('dhcp-blacklist-tab-' + family).disabled = false; });
@@ -1770,15 +2114,23 @@
     });
     all('input,button', $('password-form')).forEach(control => { control.disabled = blocked; });
     all('input,button', $('reboot-form')).forEach(control => { control.disabled = blocked; });
+    $('header-reboot').disabled = state.writing || state.dialogOpen || state.rebooting;
     $('logout-button').disabled = state.writing || state.dialogOpen;
-    if (state.ready.has('network')) updateWANControls(blocked || !state.ready.has('network'));
+    if (state.ready.has('network')) updateWANControls(blocked);
     if (state.ready.has('wifi')) updateWifiControls(blocked || !state.ready.has('wifi'));
     if (state.ready.has('ipv6')) updateIPv6Controls(blocked || !state.ready.has('ipv6'));
     if (state.ready.has('firewall')) $('flow-hardware').disabled = blocked || !$('flow-software').checked;
+    if (isSecurityPage(state.view)) syncSecurityRules(state.view);
+    if (state.vpn) syncVpnControls();
+    if (state.multiwan) syncMultiwanControls();
     syncDhcpClientActions();
     syncDnsControls();
     syncDdnsControls();
     syncNatControls();
+    syncNatPolicyControls();
+    syncUpnpSettings();
+    syncUpnpStatusControls();
+    for (const key of GROUP_CONFIGS) syncAddressGroups(key);
     syncNtpControls();
     syncArpControls();
     syncWolControls();
@@ -1820,30 +2172,96 @@
   function abortReadRequests() {
     if (state.readControllers) Array.from(state.readControllers).forEach(controller => controller.abort());
   }
+  function natConfigKey() {
+    if (state.natSubview === 'rules') return 'nat.policies';
+    if (state.natSubview === 'upnp-settings') return 'upnp-settings';
+    return state.natSubview === 'upnp' ? 'upnp-status' : 'nat';
+  }
+  function activeConfigKey() {
+    if (state.view === 'nat') return natConfigKey();
+    if (state.view === 'ip-groups') return IP_GROUP_TABS[state.ipGroupsTab];
+    return state.view;
+  }
   async function navigate(view, options = {}) {
+    if (state.groupDialog) return;
     if (!Object.hasOwn(PAGES, view) || !state.session || !state.session.authenticated) return;
     if (!optionalId('view-' + view)) return;
     if (state.rebooting) { flash(modeText('设备正在重启。请等待启动完成，再点击“重新连接管理界面”。', '本地演示已模拟重启，未操作设备；请点击“重新打开本地演示”。'), 'warning'); return; }
     if (view === state.view && !options.initial) {
       showNavGroup(view, options.fromGroup);
-      if (view === 'nat') setNatSubview(options.natSubview || state.natSubview);
+      if (view === 'nat') {
+        const previousKey = natConfigKey();
+        const next = Object.hasOwn(NAT_SUBVIEWS, options.natSubview) ? options.natSubview : state.natSubview;
+        if ((state.writing || state.dialogOpen) && next !== state.natSubview) {
+          flash('请先完成正在进行的操作，再切换 NAT 页面。', 'warning');
+          return;
+        }
+        if (next === 'upnp-settings' && next !== state.natSubview) setUpnpSettingsTab('basic');
+        setNatSubview(next);
+        const nextKey = natConfigKey();
+        if (nextKey !== previousKey) {
+          state.dirty.delete(previousKey);
+          state.ready.delete(previousKey);
+          updateDirty(previousKey);
+          $('notice').hidden = true;
+          $('view-nat').classList.remove('is-unavailable');
+        }
+        if (previousKey === 'upnp-status' && nextKey !== previousKey) {
+          stopUpnpStatus();
+          scheduleStatus();
+        }
+        scrollPageTop();
+        if (!options.fromGroup) $('page-title').focus({ preventScroll: true });
+        if (nextKey === 'upnp-status') {
+          if (nextKey !== previousKey) {
+            state.viewEpoch++;
+            state.viewController?.abort();
+            state.viewController = null;
+            state.viewLoading = false;
+            $('view-nat').classList.remove('is-loading');
+            $('view-loading').hidden = true;
+            renderUpnpStatus(null);
+          }
+          await refreshUpnpStatus();
+          scheduleStatus();
+        } else if (nextKey !== previousKey || (!state.viewLoading && !state.ready.has(nextKey) && !state.writing && !state.dialogOpen))
+          await loadConfiguration(nextKey);
+        return;
+      }
       scrollPageTop();
       if (!options.fromGroup) $('page-title').focus({ preventScroll: true });
+      if (view === 'wol' && !state.wolReady && !state.wolLoading && !writeBlocked()) await loadWol();
+      if (isSecurityPage(view) && !state.ready.has(view) && !state.viewLoading && !state.writing && !state.dialogOpen) {
+        $('notice').hidden = true;
+        await loadConfiguration(view);
+      }
       return;
     }
-    if (state.writing) { flash(modeText('正在写入设备，请等待结果后再切换页面。', '正在保存本页内存中的演示更改，请等待结果；不会写入设备。'), 'warning'); return; }
-    if (view === 'nat') state.natSubview = options.natSubview || 'rules';
+    if (state.writing || state.multiwan?.verifying) { flash(modeText('正在写入或核对设备设置，请等待结果后再切换页面。', '正在保存本页内存中的演示更改，请等待结果；不会写入设备。'), 'warning'); return; }
+    stopUpnpStatus();
+    if (view === 'nat') state.natSubview = Object.hasOwn(NAT_SUBVIEWS, options.natSubview) ? options.natSubview : 'rules';
     abortReadRequests();
     const epoch = state.epoch;
-    const viewEpoch = state.viewEpoch;
     const previous = state.view;
     const previousNode = $('view-' + previous);
+    if (previous === 'wol') {
+      state.wolController?.abort();
+      state.wolController = null;
+      state.wolLoading = false;
+      state.wolReady = false;
+      previousNode.classList.remove('is-loading');
+    }
+    if (state.multiwan) closeMultiwan();
+    if (state.vpn) closeVpn();
     const hasSecret = all('[data-secret]', previousNode).some(input => input.value !== '');
-    if (!options.initial && (state.dirty.has(previous) || hasSecret)) {
-      state.dirty.delete(previous);
-      state.ready.delete(previous);
-      clearSecrets(previousNode);
-      if (CONFIG_VIEWS.includes(previous)) updateDirty(previous);
+    if (!options.initial) {
+      for (const key of previous === 'nat' ? ['nat', 'nat.policies', 'upnp-settings'] : [activeConfigKey()]) {
+        if (!state.dirty.has(key) && !hasSecret) continue;
+        state.dirty.delete(key);
+        state.ready.delete(key);
+        clearSecrets(previousNode);
+        if (CONFIG_VIEWS.includes(key)) updateDirty(key);
+      }
     }
     if (epoch !== state.epoch || !state.session || !state.session.authenticated) return;
     state.view = view;
@@ -1858,6 +2276,7 @@
     if (view === 'traffic') setTrafficTab('ipv4');
     if (view === 'routes') setRoutesTab('ipv4');
     if (view === 'dhcp-blacklist') setDhcpBlacklistTab('ipv4');
+    if (view === 'ip-groups') setIpGroupsTab('ipv4');
     if (view === 'dhcp') setDhcpServerTab(state.dhcpServerRows[0]);
     if (view === 'vlan') setVlanTab('wan');
     if (view === 'ipv6') setIPv6Tab('wan');
@@ -1877,7 +2296,10 @@
     text('page-title', PAGES[view][0]);
     text('breadcrumb-page', PAGES[view][0]);
     text('page-description', DEMO && view === 'reboot' ? '本地演示：仅模拟重启与退出演示会话，不会操作设备。' : PAGES[view][1]);
-    if (view === 'nat') setNatSubview(state.natSubview);
+    if (view === 'nat') {
+      if (state.natSubview === 'upnp-settings') setUpnpSettingsTab('basic');
+      setNatSubview(state.natSubview);
+    }
     else document.title = PAGES[view][0] + ' · VenCI（闻西）';
     if (!options.initial) {
       $('notice').hidden = true;
@@ -1885,10 +2307,13 @@
     }
     window.clearTimeout(state.statusTimer);
     window.clearTimeout(state.logsTimer);
-    if (CONFIG_VIEWS.includes(view)) await loadConfiguration(view);
+    if (upnpStatusActive()) { renderUpnpStatus(null); await refreshUpnpStatus(); }
+    else if (CONFIG_VIEWS.includes(view)) await loadConfiguration(activeConfigKey());
     else if (view === 'routes') await loadRouteTable();
     else if (view === 'logs') await loadLogs();
     else if (view === 'wol') await loadWol();
+    else if (view === 'multiwan') await loadMultiwan();
+    else if (Object.hasOwn(VPN_ACTIONS, view)) await loadVpn(view);
     else if (view === 'overview' || view === 'traffic') { await refreshStatus(); drawCharts(); }
     scheduleStatus();
     scheduleLogs();
@@ -1927,6 +2352,7 @@
   function ntpField(data, field) {
     const payload = ntpPayloadObject(data);
     if (payload && Object.hasOwn(payload, field)) return payload[field];
+    if (field === 'server' && Array.isArray(payload?.servers)) return payload.servers;
     if (field === 'servers' && payload && Object.hasOwn(payload, 'server')) return [payload.server];
     return undefined;
   }
@@ -2040,7 +2466,7 @@
     else if (Array.isArray(value)) control.value = value.map(item => {
       if (item && typeof item === 'object') return str(item.host || item.server || item.name);
       return str(item);
-    }).filter(Boolean).join('\n');
+    }).filter(Boolean).join(' ');
     else control.value = value === undefined || value === null ? '' : str(value);
   }
   function updateNtpControls(blocked = Boolean(writeBlocked())) {
@@ -2109,12 +2535,12 @@
     const schedule = ntpScheduleNote();
     if (schedule) schedule.textContent = '自动对时由设备内置服务调度，页面暂不能设置对时间隔。';
     const bind = ntpBindNote();
-    if (bind) bind.textContent = DEMO ? '本地演示仅展示 LAN 绑定说明；设备实际监听与同步状态未验证。' : '本机授时仅绑定管理 LAN；实际监听和同步状态需单独核实。';
+    if (bind) bind.textContent = DEMO ? '本地演示仅展示管理 LAN（lan）的绑定说明；设备实际监听与同步状态未验证。' : '本机授时仅绑定管理 LAN（lan）；实际监听和同步状态需单独核实。';
     const iface = optionalId('ntp-interface');
     if (iface) {
       iface.replaceChildren();
       option(iface, '', '仅客户端对时 / 不提供服务');
-      option(iface, 'lan', 'LAN（lan）');
+      option(iface, 'lan', '管理 LAN（lan）');
       iface.value = ntpField(data, 'interface') || '';
     }
     updateNtpControls(Boolean(writeBlocked()));
@@ -2127,8 +2553,7 @@
   function validNtpServer(value) {
     return typeof value === 'string' && value.length > 0 && value.length <= 253 &&
       !/[\u0000-\u001f\u007f]/.test(value) &&
-      (validIPv4(value) && Number(value.split('.')[0]) > 0 && Number(value.split('.')[0]) < 224 ||
-        validUnicastIPv6(value) || validDnsDomain(value));
+      (validDNS(value) || /[a-z]/i.test(value) && validDnsDomain(value));
   }
   function collectNtp() {
     const original = state.config.ntp;
@@ -2148,7 +2573,8 @@
         state.ntpPreset !== 'custom' && ntpManualControls().includes(control)) return;
       if (field === 'servers' || field === 'server' && Array.isArray(target.servers)) {
         const servers = ntpServerList(control.value);
-        fail(servers.length <= 4 && servers.every(validNtpServer), 'NTP 服务器地址最多 4 个，且不能含控制字符。', control);
+        fail(servers.length <= 4 && servers.every(validNtpServer) && new Set(servers).size === servers.length,
+          '请填写最多 4 个不同的有效 NTP 服务器域名或单播地址，用空格分隔。', control);
         target[field === 'server' ? 'servers' : field] = servers;
       } else if (control.type === 'checkbox') {
         target[field] = Boolean(control.checked);
@@ -2162,10 +2588,10 @@
       } else {
         const value = str(control.value).trim();
         fail(!value || validNtpServer(value), 'NTP 服务器地址格式无效。', control);
-      target[field] = value;
-    }
-    if (target.enable_server === true) target.interface = 'lan';
+        target[field] = value;
+      }
     });
+    if (target.enable_server === true) target.interface = 'lan';
     ['available', 'supported', 'capability', 'unavailable', 'reason', 'message', 'capability_reason', 'last_sync', 'synced_at', 'status',
       'interval', 'sync_interval', 'minpoll', 'maxpoll'].forEach(field => {
       delete payload[field];
@@ -2205,7 +2631,12 @@
       state.config.ntp = { ...state.config.ntp, ...clone(payload) };
       return true;
     } catch (error) {
-      if (epoch === state.epoch && viewEpoch === state.viewEpoch) handleError(error, '保存 NTP 失败，未自动重试');
+      if (epoch === state.epoch && viewEpoch === state.viewEpoch) {
+        if (uncertainCommit(error)) {
+          state.ntpAvailable = false;
+          flash('NTP：' + commitWarning(error), 'warning');
+        } else handleError(error, '保存 NTP 失败，未自动重试');
+      }
       return false;
     } finally {
       if (epoch === state.epoch) {
@@ -2326,6 +2757,7 @@
     if (!validConfig('vlan', vlan)) return [];
     const lan1 = vlan.ports.find(port => port.id === 'lan1');
     const lan2 = vlan.ports.find(port => port.id === 'lan2');
+    if (lan1.wan2) return lan2.enabled ? ['lan'] : [];
     return [
       lan1 && lan1.enabled ? 'lan' : '',
       lan2 && lan2.enabled && Number(lan2.vid) !== Number(lan1.vid) ? 'r3g_lan2' : ''
@@ -2385,13 +2817,14 @@
       (arpViewNode() && arpViewNode().querySelector('[data-arp-note]'));
   }
   function arpInterfaceLabel(value) {
-    return value === 'lan' ? 'LAN1（lan）' : value === 'r3g_lan2' ? 'LAN2（r3g_lan2）' : value;
+    return value === 'lan' ? '主 LAN（lan）' : value === 'r3g_lan2' ? '独立 LAN 2（r3g_lan2）' : value;
   }
   function arpHostIPValid(ip, iface) {
     const vlan = state.config.vlan;
     if (!validIPv4(ip) || !validConfig('vlan', vlan)) return false;
     const port = vlan.ports.find(item =>
-      iface === 'lan' ? item.id === 'lan1' : iface === 'r3g_lan2' ? item.id === 'lan2' : false);
+      iface === 'lan' ? item.id === (vlan.ports.some(p => p.id === 'lan1' && p.wan2) ? 'lan2' : 'lan1') :
+        iface === 'r3g_lan2' ? item.id === 'lan2' && !vlan.ports.some(p => p.wan2) : false);
     if (!port || !port.enabled || !validIPv4(port.ipaddr) || !validMask(port.netmask)) return false;
     if (iface === 'r3g_lan2') {
       const lan1 = vlan.ports.find(item => item.id === 'lan1');
@@ -2591,10 +3024,14 @@
     syncArpControls();
   }
   async function readArpSnapshot(signal = undefined) {
+    const epoch = state.epoch, viewEpoch = state.viewEpoch;
+    const request = state.arpSnapshot = {};
     const [vlan, data] = await Promise.all([
-      api('vlan', { signal }),
-      api('arp', { signal })
+      signal ? api('vlan', { signal }) : readAfterWrite('vlan'),
+      signal ? api('arp', { signal }) : readAfterWrite('arp')
     ]);
+    if (signal?.aborted || request !== state.arpSnapshot || epoch !== state.epoch || viewEpoch !== state.viewEpoch)
+      throw new ApiError('ABORTED', '页面已切换或已有更新的 ARP 读取。');
     if (!validConfig('vlan', vlan) || !validArpConfig(data))
       throw new ApiError('INVALID_RESPONSE', '未能读取完整且可验证的 ARP / 端口VLAN 配置。');
     state.config.vlan = vlan;
@@ -2704,7 +3141,7 @@
       const entry = row.entry;
       fail(validArpEntry(entry, state.arpInterfaces, mode), 'ARP 绑定条目不完整或接口不是端口VLAN的 LAN 接口。');
       fail(arpHostIPValid(entry.ip, entry.interface),
-        'ARP IPv4 地址必须是所选 LAN1 / LAN2 子网内可用的主机地址。');
+        'ARP IPv4 地址必须是所选 LAN 子网内可用的主机地址。');
       const mac = entry.mac.toUpperCase(); const pair = entry.interface + '|' + entry.ip;
       fail(!ids.has(entry.id) && !names.has(entry.name) && !pairs.has(pair), 'ARP 绑定中存在重复的 ID、名称或接口/IP。');
       if (mode === 'unique') fail(!macs.has(mac), '唯一模式下 MAC 地址不能重复。');
@@ -2723,7 +3160,7 @@
     const iface = str(client.interface).trim();
     if (!['lan', 'r3g_lan2'].includes(iface) || !state.arpVlanInterfaces.includes(iface) ||
       !state.arpInterfaces.includes(iface))
-      return { ok: false, kind: 'interface', reason: '客户端接口为空、歧义或不属于已核验的 LAN1 / 独立 LAN2；不能猜测绑定接口。' };
+      return { ok: false, kind: 'interface', reason: '客户端接口为空、歧义或不属于已核验的主 LAN 或独立 LAN 2；不能猜测绑定接口。' };
     if (!arpHostIPValid(client.ip, iface))
       return { ok: false, kind: 'interface', reason: '客户端 IPv4 地址不属于其已核验 LAN 子网；不能保存 ARP 接口绑定。' };
     const mac = str(client.mac).trim().toUpperCase();
@@ -2771,6 +3208,7 @@
   }
   async function stageArpFromDhcpClient(row) {
     if (!row || !state.dhcpClientRows.includes(row) || state.view !== 'dhcp-clients') return;
+    if (state.statusError || state.dirty.has('arp') || !state.ready.has('dhcp-clients')) return;
     const blocked = writeBlocked();
     if (blocked) { flash(blocked, 'warning'); return; }
     const epoch = state.epoch;
@@ -2782,11 +3220,11 @@
       // before deciding whether the exact interface/IP/MAC tuple is addable.
       await readArpSnapshot();
     } catch (error) {
-      if (epoch === state.epoch) handleError(error, '读取 ARP 配置失败；未发送写入请求');
+      if (epoch === state.epoch && viewEpoch === state.viewEpoch) handleError(error, '读取 ARP 配置失败；未发送写入请求');
       return;
     }
     if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || state.view !== 'dhcp-clients' ||
-      !state.dhcpClientRows.includes(row)) return;
+      !state.dhcpClientRows.includes(row) || state.statusError || writeBlocked()) return;
     const client = row.client;
     const eligibility = arpClientEligibility(client);
     if (!eligibility.ok) {
@@ -2799,7 +3237,7 @@
           confirm: '知道了'
         });
       } else if (eligibility.kind === 'interface') {
-        flash(eligibility.reason + ' 此按钮保持禁用；请到 ARP 页面手动选择已核验的 LAN1 / 独立 LAN2 接口。', 'warning');
+        flash(eligibility.reason + ' 此按钮保持禁用；请到 ARP 页面手动选择已核验的主 LAN 或独立 LAN 2 接口。', 'warning');
       } else flash(eligibility.reason + ' 未发送写入请求。', 'warning');
       return;
     }
@@ -2817,7 +3255,9 @@
         danger: true
       });
       if (!confirmed || epoch !== state.epoch || viewEpoch !== state.viewEpoch ||
-        state.view !== 'dhcp-clients' || writeBlocked()) return;
+        state.view !== 'dhcp-clients' || state.statusError || writeBlocked() ||
+        !state.dhcpClientRows.some(item => item.client.ip === client.ip && item.client.interface === client.interface &&
+          item.client.mac.toUpperCase() === client.mac.toUpperCase())) return;
       const baseline = state.config.arp;
       const matches = baseline && Array.isArray(baseline.entries)
         ? baseline.entries.filter(item => item.id === binding.id && item.ip === binding.ip &&
@@ -2900,16 +3340,18 @@
       updateDirty('arp');
     } catch (error) {
       if (epoch !== state.epoch) return;
-      const uncertain = ['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE',
+      const uncertain = uncertainCommit(error) || ['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE',
         'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code);
       if (uncertain) {
         state.ready.delete('arp');
         delete state.config.arp;
-        flash('ARP 写入结果不确定，可能已生效；没有自动重试。请刷新 ARP 配置核实后再操作。 ' +
+        if (uncertainCommit(error)) flash('ARP：' + commitWarning(error), 'warning');
+        else flash('ARP 写入结果不确定，可能已生效；没有自动重试。请刷新 ARP 配置核实后再操作。 ' +
           describeError(error), 'error');
       } else handleError(error, 'ARP 绑定保存失败');
     } finally {
       if (epoch === state.epoch) {
+        if (applied) state.ready.delete('arp');
         state.writing = false;
         syncWriteAccess();
         scheduleStatus();
@@ -2920,6 +3362,7 @@
     try {
       await readArpSnapshot();
     } catch (error) {
+      if (epoch !== state.epoch || viewEpoch !== state.viewEpoch) return;
       state.ready.delete('arp');
       flash('设备确认了 ARP 保存，但重新读取失败，当前绑定状态未知；请刷新核实，不要重复操作。 ' +
         describeError(error), 'warning');
@@ -3097,7 +3540,8 @@
     return trafficAddressLabel(row.ip || row.ipv4 || row.ip_address);
   }
   function wolDeviceInterface(row) {
-    return str(row.interface || row.iface) || '—';
+    const iface = str(row.interface || row.iface);
+    return iface === 'lan' ? '主 LAN（lan）' : iface || '—';
   }
   function wolDeviceId(row) {
     return str(row.id) || '—';
@@ -3138,7 +3582,7 @@
       wolHeader(body);
       body.replaceChildren();
       if (!devices.length) {
-        emptyRow(body, 5, state.wolAvailable ? '暂无可唤醒的设备。请先在 LAN 1 添加并启用 DHCP 静态分配。' : '暂无法发送网络唤醒请求。');
+        emptyRow(body, 5, state.wolAvailable ? '暂无可唤醒的设备。请先在主 LAN（lan）添加并启用 DHCP 静态分配。' : '暂无法发送网络唤醒请求。');
       } else {
         devices.forEach(row => {
           const tr = document.createElement('tr');
@@ -3294,10 +3738,882 @@
     });
   }
 
+  const multiwanControl = key => $('multiwan-' + key);
+  const MULTIWAN_PORTS = { lan1: 'LAN 1', lan2: 'LAN 2' };
+  const MULTIWAN_HEALTH = { online: '在线', offline: '离线', unknown: '未知' };
+  const MULTIWAN_CONNECTION = ['port', 'proto', 'username', 'ipaddr', 'netmask', 'gateway'];
+  const MULTIWAN_OPTIONAL = ['mtu', 'macaddr', 'dns', 'failover_wan', 'failover_wan2'];
+  const MULTIWAN_FAILOVER = ['failover_wan', 'failover_wan2'];
+  const MULTIWAN_POLICY = ['mode', 'primary', 'weight1', 'weight2'];
+  const multiwanOptionDefault = key => key === 'dns' ? [] : MULTIWAN_FAILOVER.includes(key) ? true : '';
+  const dnsListEqual = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, i) => value === b[i]);
+  function validWan2DNS(value) {
+    if (!validIPv4(value)) return false;
+    const [a, b, c] = value.split('.').map(Number);
+    return !value.split('.').some(part => part.length > 1 && part.startsWith('0')) &&
+      a > 0 && a < 224 && a !== 127 && !(a === 169 && b === 254) && !(a === 100 && b >= 64 && b <= 127) &&
+      !(a === 192 && ((b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) &&
+      !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) && !(a === 203 && b === 0 && c === 113);
+  }
+  const defaultMultiwanMtu = proto => proto === 'pppoe' ? 1492 : 1500;
+  function multiwanDefaults() {
+    return { available: true, reason: '', enabled: false, port: '', proto: 'dhcp', username: '', password_set: false,
+      ipaddr: '', netmask: '', gateway: '', mode: 'failover', primary: 'wan', weight1: 1, weight2: 1,
+      status: { wan: 'unknown', wan2: 'unknown' } };
+  }
+  function multiwanIssue(fields, saved) {
+    if (fields.enabled && !Object.hasOwn(MULTIWAN_PORTS, fields.port)) return ['port', '请选择要改为 WAN2 的 LAN 口。'];
+    if (saved.enabled && fields.port !== saved.port) return ['port', '更换端口前请先停用多WAN。'];
+    if (!['dhcp', 'static', 'pppoe'].includes(fields.proto)) return ['proto', '请选择 WAN2 连接方式。'];
+    if (!['failover', 'balance'].includes(fields.mode)) return ['mode', '请选择工作模式。'];
+    if (!['wan', 'wan2'].includes(fields.primary)) return ['primary', '请选择优先线路。'];
+    for (const key of ['weight1', 'weight2']) {
+      if (!Number.isInteger(fields[key]) || fields[key] < 1 || fields[key] > 100) return [key, '线路权重须为 1–100 的整数。'];
+    }
+    if (fields.proto === 'pppoe') {
+      const valid = value => typeof value === 'string' && value.length > 0 && bytesOf(value) <= 128 && !/[\x00-\x1f\x7f]/.test(value);
+      if (!valid(fields.username) || !fields.username.trim()) return ['username', '请填写 WAN2 拨号账号，最多 128 字节。'];
+      if (Object.hasOwn(fields, 'password') ? !valid(fields.password) : !saved.password_set)
+        return ['password', '请填写 WAN2 拨号密码，最多 128 字节。'];
+    }
+    if (fields.proto === 'static') {
+      if (!natPolicyUnicast(fields.ipaddr)) return ['ipaddr', '请填写有效的 WAN2 单播 IPv4 地址。'];
+      if (typeof fields.netmask !== 'string' || !validMask(fields.netmask)) return ['netmask', '请填写 /1–/30 的连续子网掩码。'];
+      const hostMask = ~natPolicyIPNumber(fields.netmask) >>> 0;
+      const host = natPolicyIPNumber(fields.ipaddr) & hostMask;
+      if (!host || host === hostMask) return ['ipaddr', 'WAN2 地址不能是网络地址或广播地址。'];
+      if (!natPolicyLANHost(fields.gateway, fields)) return ['gateway', '网关须为 WAN2 同网段的另一台主机。'];
+    }
+    const max = defaultMultiwanMtu(fields.proto);
+    if (Object.hasOwn(fields, 'mtu') && (typeof fields.mtu !== 'string' || (fields.mtu !== '' &&
+        (!/^\d{4}$/.test(fields.mtu) || Number(fields.mtu) < 1280 || Number(fields.mtu) > max))))
+      return ['mtu', 'MTU 请填写 1280–' + max + ' 之间的整数，或留空使用默认值。'];
+    if (Object.hasOwn(fields, 'macaddr') && (typeof fields.macaddr !== 'string' || (fields.macaddr !== '' && !validMac(fields.macaddr))))
+      return ['macaddr', 'WAN2 MAC 地址须为有效的单播 MAC。留空会取消自定义。'];
+    if (Object.hasOwn(fields, 'dns') && (!Array.isArray(fields.dns) || fields.dns.length > 4 ||
+        !fields.dns.every(value => typeof value === 'string' && validWan2DNS(value)) || new Set(fields.dns).size !== fields.dns.length))
+      return ['dns', 'WAN2 自定义 DNS 请填写最多 4 个不重复的公网或私有 IPv4 地址。'];
+    if (MULTIWAN_FAILOVER.some(key => Object.hasOwn(fields, key) && typeof fields[key] !== 'boolean'))
+      return ['failover', '自动切换状态无效。'];
+    return null;
+  }
+  function validMultiwan(data) {
+    const defaults = multiwanDefaults();
+    const keys = Object.keys(defaults);
+    return data && hasExactFields(data, [...keys, ...MULTIWAN_OPTIONAL.filter(key => Object.hasOwn(data, key))]) &&
+      keys.every(key => typeof data[key] === typeof defaults[key]) &&
+      hasExactFields(data.status, ['wan', 'wan2']) && Object.values(data.status).every(value => typeof value === 'string' && Object.hasOwn(MULTIWAN_HEALTH, value)) &&
+      (data.enabled || data.port === '') && data.password_set === (data.enabled && data.proto === 'pppoe') && !multiwanIssue(data, data);
+  }
+  function multiwanMacConflict(mac, network) {
+    return Boolean(mac && [network?.wan?.macaddr, network?.lan?.macaddr].some(value => value?.toUpperCase() === mac.toUpperCase()));
+  }
+  function checkDemoWan2Subnet(second, lan, wan) {
+    if (!second.enabled || second.proto !== 'static') return;
+    for (const network of wan.proto === 'static' ? [lan, wan] : [lan]) {
+      const mask = natPolicyIPNumber(network.netmask) & natPolicyIPNumber(second.netmask);
+      if ((natPolicyIPNumber(network.ipaddr) & mask) === (natPolicyIPNumber(second.ipaddr) & mask))
+        throw new ApiError('wan2_overlap', 'WAN2 静态网段不能与 LAN 或原 WAN 网段重叠。');
+    }
+  }
+  function demoMultiwan(store, method, body) {
+    const current = store.multiwan;
+    if (method === 'GET') return clone(current);
+    if (!current.available || method !== 'POST') throw new ApiError('multiwan_unavailable', '当前无法配置多WAN。');
+    if (body.enabled === false && hasExactFields(body, ['enabled'])) {
+      if (store.ipv6?.lan?.uplink === 'wan2' || store.ipv6?.wan2?.enabled)
+        throw new ApiError('wan2_ipv6', '请先将 LAN 绑定 WAN1，并停用 WAN2 IPv6。', 409);
+      if (Object.keys(store).some(key => key.startsWith('vpn.') &&
+          (store[key]?.server?.inlet === 'wan2' || store[key]?.client?.outlet === 'wan2')) ||
+          store.ddns?.services?.some(row => row.interface === 'wan2') ||
+          store.routes?.routes?.some(row => row.interface === 'wan2') ||
+          store.nat?.rules?.some(row => [row.inlet, row.interface].includes('wan2')) ||
+          store.nat?.dmz_wan2?.host ||
+          store['nat.policies']?.rules?.some(row => [row.ingress, row.egress].includes('wan2')) ||
+          store.upnp?.settings?.default_line === 'wan2')
+        throw new ApiError('wan2_in_use', '请先移除引用 WAN2 的规则和服务，包括停用的配置。');
+      store.multiwan = { ...multiwanDefaults(), ...Object.fromEntries(MULTIWAN_OPTIONAL.map(key => [key, multiwanOptionDefault(key)])) };
+      delete store.ipv6?.wan2;
+      delete store.nat.dmz_wan2;
+      delete store.network.wan.wan2_redial_enabled;
+      delete store.network.wan.wan2_redial_time;
+      return { applied: true };
+    }
+    const keys = ['enabled', 'port', 'proto', 'mode', 'primary', 'weight1', 'weight2'];
+    for (const key of MULTIWAN_OPTIONAL) if (Object.hasOwn(body, key)) keys.push(key);
+    if (body.proto === 'static') keys.push('ipaddr', 'netmask', 'gateway');
+    if (body.proto === 'pppoe') {
+      keys.push('username');
+      if (Object.hasOwn(body, 'password')) keys.push('password');
+    }
+    if (body.enabled !== true || !hasExactFields(body, keys) || typeof body.port !== 'string')
+      throw new ApiError('INVALID_MULTIWAN', '多WAN 配置字段无效。');
+    const options = Object.fromEntries(MULTIWAN_OPTIONAL.map(key => [key, Object.hasOwn(body, key) ? body[key] : current[key] ?? multiwanOptionDefault(key)]));
+    const issue = multiwanIssue({ ...body, ...options }, current);
+    if (issue) throw new ApiError('INVALID_MULTIWAN', issue[1]);
+    if (multiwanMacConflict(options.macaddr, store.network))
+      throw new ApiError('INVALID_MULTIWAN', 'WAN2 的自定义 MAC 不能与 WAN 或 LAN 相同。');
+    if (store.routes.routes.some(route => route.enabled && route.family === 'ipv4' && route.mask === '0.0.0.0'))
+      throw new ApiError('multiwan_default_route', '请先停用静态 IPv4 默认路由，再启用多WAN。');
+    const lan1 = store.vlan.ports.find(port => port.id === 'lan1');
+    const lan2 = store.vlan.ports.find(port => port.id === 'lan2');
+    const wan = store.vlan.ports.find(port => port.id === 'wan');
+    if (!lan1?.enabled || !lan2?.enabled || !wan?.enabled || Number(lan1.vid) !== 1 || Number(lan2.vid) !== 1 || Number(wan.vid) !== 2)
+      throw new ApiError('multiwan_vlan_conflict', '请先在端口VLAN中恢复默认布局：两个 LAN 口共用 VLAN 1，WAN 使用 VLAN 2。');
+    checkDemoWan2Subnet(body, store.network.lan, store.network.wan);
+    const { password, ...settings } = body;
+    store.multiwan = { ...multiwanDefaults(), ...settings, ...options, password_set: body.proto === 'pppoe' && Boolean(password || current.password_set) };
+    if (body.proto !== 'pppoe') {
+      delete store.network.wan.wan2_redial_enabled;
+      delete store.network.wan.wan2_redial_time;
+    } else if (!current.enabled || current.proto !== 'pppoe') {
+      Object.assign(store.network.wan, { wan2_redial_enabled: false, wan2_redial_time: '05:00' });
+    }
+    return { applied: true };
+  }
+  function closeMultiwan() {
+    state.multiwan?.controller?.abort();
+    state.multiwan = null;
+    clearSecrets($('network-multiwan-fields'));
+    $('tab-wan2').hidden = true;
+    $('network-wan2').hidden = true;
+    $('network-multiwan-draft').hidden = true;
+    multiwanControl('form').hidden = true;
+  }
+  function multiwanChanged(body, data) {
+    return Object.hasOwn(body, 'password') || Object.keys(body).some(key => key === 'macaddr'
+      ? body.macaddr.toUpperCase() !== data.macaddr?.toUpperCase() : key === 'dns' ? !dnsListEqual(body.dns, data.dns) : body[key] !== data[key]);
+  }
+  function syncMultiwanControls() {
+    const page = state.multiwan;
+    const data = page?.data;
+    const network = state.view === 'network';
+    const relevant = network || state.view === 'multiwan';
+    const form = network ? $('network-multiwan-fields') : multiwanControl('form');
+    const blocked = !relevant || !data?.available || page.loading || Boolean(page.redialError) || state.viewLoading || Boolean(writeBlocked());
+    const reload = network ? $('network-multiwan-reload') : multiwanControl('reload');
+    reload.disabled = !relevant || !online() || page?.loading || state.viewLoading || state.writing || state.dialogOpen;
+    form.setAttribute('aria-busy', str(state.writing));
+    const enabled = Boolean(data?.available && (network ? multiwanControl('enabled').checked : data.enabled));
+    let focusWan = false;
+    if (network && !enabled) {
+      for (let node = document.activeElement; node; node = nodeParent(node)) {
+        if (node.id === 'tab-wan2' || node.id === 'network-wan2') { focusWan = true; break; }
+      }
+    }
+    const field = network ? 'proto' : 'mode';
+    all('input,select,button', form).forEach(control => { control.disabled = blocked || !enabled; });
+    for (const row of all('[data-multiwan-' + field + ']', form)) {
+      row.hidden = !enabled || row.getAttribute('data-multiwan-' + field) !== multiwanControl(field).value;
+      row.querySelector('input,select').disabled = blocked || row.hidden;
+    }
+    if (!network) return;
+    for (const row of all('[data-multiwan-optional]', form)) {
+      row.hidden = !enabled || !Object.hasOwn(data, row.dataset.multiwanOptional);
+      all('input,button', row).forEach(control => { control.disabled = blocked || row.hidden; });
+    }
+    const usable = Boolean(data?.available && !page.loading);
+    const policyBlocked = blocked || !enabled;
+    for (const key of ['wan', 'wan2']) {
+      $(key + '-default-route').disabled = policyBlocked;
+      $(key + '-failover').disabled = policyBlocked || data.mode === 'balance' || !Object.hasOwn(data, 'failover_' + key);
+    }
+    if (!enabled) {
+      $('wan-default-route').checked = true;
+      $('wan2-default-route').checked = false;
+    }
+    updateDnsAddressList('multiwan-dns', policyBlocked || !Object.hasOwn(data, 'dns'));
+    const body = usable ? collectMultiwan(data, 'network', enabled) : null;
+    const changed = Boolean(body && multiwanChanged(body, data));
+    multiwanControl('enabled').disabled = blocked;
+    multiwanControl('port').disabled = blocked || !enabled || data.enabled;
+    $('network-multiwan-port-row').hidden = !enabled;
+    $('tab-wan2').hidden = !enabled;
+    setNetworkTab(state.networkTab, focusWan);
+    $('network-multiwan-off-actions').hidden = !(!enabled && data?.available && data.enabled && !page.loading);
+    $('network-save').disabled = Boolean(writeBlocked() || !state.ready.has('network') || page?.verifying || page?.redialError);
+    $('network-multiwan-draft').hidden = !changed;
+    updateWAN2RedialControls(Boolean(writeBlocked()) || !state.ready.has('network'));
+  }
+  function renderMultiwan() {
+    const page = state.multiwan;
+    const data = page.data;
+    const network = state.view === 'network';
+    const form = network ? $('network-multiwan-fields') : multiwanControl('form');
+    const prefix = network ? 'network-multiwan-' : 'multiwan-';
+    if (!network) {
+      form.hidden = !data?.available || !data.enabled;
+      for (const key of ['wan', 'wan2']) text('multiwan-' + key, MULTIWAN_HEALTH[data?.status[key]] || '未知');
+    }
+    const status = $(prefix + 'state');
+    status.hidden = network && Boolean(data?.available && !data.enabled);
+    text(prefix + 'state', !data ? page.error ? '未能确认多WAN 状态。' : '正在读取多WAN 状态…' : !data.available ? '多WAN 不可用' :
+      data.enabled ? '设备已启用 · WAN2 使用 ' + MULTIWAN_PORTS[data.port] : network ? '' : '多WAN 已停用');
+    const notice = $(prefix + 'unavailable');
+    notice.textContent = [page.error || (data && !data.available ? data.reason || '设备未提供多WAN 支持，配置已禁用。' : ''),
+      page.redialError].filter(Boolean).join(' ');
+    notice.hidden = !notice.textContent;
+    clearSecrets(form);
+    for (const input of all('[aria-invalid]', form)) input.removeAttribute('aria-invalid');
+    const settings = data || multiwanDefaults();
+    for (const key of network ? MULTIWAN_CONNECTION : MULTIWAN_POLICY) inputValue('multiwan-' + key, settings[key]);
+    if (network) {
+      multiwanControl('enabled').checked = Boolean(data?.enabled);
+      multiwanControl('port').removeAttribute('aria-invalid');
+      multiwanControl('mtu').dataset.auto = str(!settings.mtu);
+      inputValue('multiwan-mtu', settings.mtu || defaultMultiwanMtu(settings.proto));
+      inputValue('multiwan-macaddr', settings.macaddr || '');
+      renderDnsAddressList('multiwan-dns', settings.dns);
+      for (const key of ['wan', 'wan2']) {
+        $(key + '-default-route').checked = settings.primary === key;
+        $(key + '-failover').checked = settings.enabled && (settings['failover_' + key] ?? true);
+      }
+    }
+    if (network && data) {
+      text('multiwan-password-help', data.password_set ? '已保存密码，留空保留原密码。' : '首次拨号须填写密码。');
+      multiwanControl('password').placeholder = data.password_set ? '留空保留原密码' : '';
+    }
+    syncMultiwanControls();
+  }
+  async function readMultiwan(signal) {
+    const data = await api('multiwan', { signal });
+    if (!validMultiwan(data)) throw new ApiError('INVALID_RESPONSE', '多WAN 配置格式无效，已禁用提交。');
+    return data;
+  }
+  function reportMultiwanReadback(outcome, data, redialError) {
+    if (!outcome) return;
+    const matches = Boolean(data?.available && !multiwanChanged(outcome, data));
+    if (!data?.available || outcome.enabled !== data.enabled || outcome.port !== data.port)
+      flash('无法确认设备的端口状态与提交一致。请先断开 WAN2 外网线并核对配置。', 'warning');
+    else if (!matches)
+      flash('设备回读的多WAN 设置与提交不一致。页面已显示设备保存的设置，请核对 WAN2 上网方式和出站策略。', 'warning');
+    else if (redialError)
+      flash('多WAN 已保存。' + redialError, 'warning');
+    else
+      flash(modeText('已回读设备的多WAN 设置，请核对端口与线路状态。', '已回读本地演示设置，未更改真实端口或线路。'), 'success');
+    return matches && !redialError;
+  }
+  async function loadMultiwan(outcome = null) {
+    const network = state.view === 'network';
+    if ((!network && state.view !== 'multiwan') || !state.session?.authenticated || state.multiwan?.loading ||
+        (!network && state.viewLoading) || state.writing || state.dialogOpen) return;
+    const controller = new AbortController();
+    const page = { data: state.multiwan?.data || null, redialError: state.multiwan?.redialError, controller, loading: true, verifying: Boolean(outcome) };
+    state.multiwan = page;
+    if (!network) {
+      state.viewController = controller;
+      state.viewLoading = true;
+      $('view-loading').hidden = false;
+    }
+    text(network ? 'network-multiwan-state' : 'multiwan-state', '正在读取多WAN 状态…');
+    if (network) $('network-multiwan-state').hidden = false;
+    // Keep WAN1/LAN and the redial controls locked between the two writes.
+    if (network && outcome) syncWriteAccess();
+    else syncMultiwanControls();
+    try {
+      const data = outcome ? await readAfterWrite('multiwan', controller) : await readMultiwan(controller.signal);
+      if (state.multiwan !== page || controller.signal.aborted) return;
+      if (outcome && (!validMultiwan(data) || !data.available))
+        throw new ApiError('INVALID_RESPONSE', '设备没有返回可核实的多WAN 配置。');
+      page.data = data;
+      if (network && state.ready.has('network')) await refreshWAN2Redial(page, controller.signal);
+      if (state.multiwan !== page || controller.signal.aborted) return;
+      if (outcome?.expected && !outcome.failed) return reportMultiwanReadback(outcome.expected, data, page.redialError);
+    } catch (error) {
+      if (state.multiwan === page && !controller.signal.aborted) {
+        page.data = null;
+        if (network && outcome) page.redialError = '其余上网设置尚未提交。请先点击“重新读取 WAN2”，核对后再保存。';
+        page.error = (outcome ? '提交后未能读取多WAN 设置，请保持 WAN2 外网线断开并核对端口。' : '读取多WAN 设置失败，WAN2 保存已禁用。') + ' ' + describeError(error);
+        if (outcome || authError(error)) handleError(error, outcome ? '提交后未能核实多WAN 设置，请保持 WAN2 外网线断开并核对端口' : '读取多WAN 设置失败');
+      }
+    } finally {
+      if (state.multiwan === page) {
+        page.loading = false;
+        page.verifying = false;
+        page.controller = null;
+        if (!network) {
+          state.viewController = null;
+          state.viewLoading = false;
+          $('view-loading').hidden = true;
+        }
+        renderMultiwan();
+        if (network && outcome) syncWriteAccess();
+      }
+    }
+  }
+  function collectMultiwan(data, scope, enabled = true) {
+    if (!enabled) return { enabled: false };
+    const value = key => multiwanControl(key).value.trim();
+    if (scope === 'network') {
+      const body = { enabled: true };
+      for (const key of MULTIWAN_POLICY) body[key] = data[key];
+      body.primary = $('wan2-default-route').checked ? 'wan2' : 'wan';
+      for (const key of ['wan', 'wan2']) {
+        const field = 'failover_' + key;
+        if (Object.hasOwn(data, field) && $(key + '-failover').checked !== data[field]) body[field] = $(key + '-failover').checked;
+      }
+      body.port = value('port');
+      body.proto = value('proto');
+      if (body.proto === 'static') for (const key of ['ipaddr', 'netmask', 'gateway']) body[key] = value(key);
+      if (body.proto === 'pppoe') {
+        body.username = value('username');
+        const password = multiwanControl('password').value;
+        if (password) body.password = password;
+      }
+      if (Object.hasOwn(data, 'mtu')) {
+        const mtu = multiwanControl('mtu');
+        const next = mtu.dataset.auto === 'true' ? '' : value('mtu');
+        if (next !== data.mtu) body.mtu = next;
+      }
+      if (Object.hasOwn(data, 'macaddr')) {
+        const next = value('macaddr').toUpperCase();
+        if (next !== data.macaddr.toUpperCase()) body.macaddr = next;
+      }
+      if (Object.hasOwn(data, 'dns')) {
+        const dns = collectDnsAddressList('multiwan-dns', false);
+        if (!dnsListEqual(dns, data.dns)) body.dns = dns;
+      }
+      return body;
+    }
+    const mode = value('mode');
+    const weight = key => mode !== 'balance' ? data[key] : /^\d{1,3}$/.test(value(key)) ? Number(value(key)) : NaN;
+    const body = { enabled: true, port: data.port, proto: data.proto, mode,
+      primary: mode === 'failover' ? value('primary') : data.primary, weight1: weight('weight1'), weight2: weight('weight2') };
+    if (body.proto === 'static') for (const key of ['ipaddr', 'netmask', 'gateway']) body[key] = data[key];
+    if (body.proto === 'pppoe') body.username = data.username;
+    return body;
+  }
+  async function saveMultiwan(scope) {
+    const page = state.multiwan;
+    const data = page?.data;
+    if (!data?.available || page.loading || state.view !== scope || state.viewLoading || writeBlocked() || (scope === 'multiwan' && !data.enabled)) return;
+    const enable = scope === 'network' ? multiwanControl('enabled').checked : true;
+    const body = collectMultiwan(data, scope, enable);
+    if (!multiwanChanged(body, data)) return;
+    const savedOptions = Object.fromEntries(MULTIWAN_OPTIONAL.filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
+    const issue = enable && (multiwanIssue({ ...savedOptions, ...body }, data) ||
+      (scope === 'network' && multiwanMacConflict(body.macaddr, state.ready.has('network') ? state.config.network : null) &&
+        ['macaddr', 'WAN2 的自定义 MAC 不能与设备已保存的 WAN 或 LAN MAC 相同。']));
+    if (issue) {
+      let input = multiwanControl(issue[0]);
+      if (issue[0] === 'dns' && scope === 'network') {
+        const seen = new Set();
+        input = dnsAddressInputs('multiwan-dns').find(row => {
+          const value = row.value.trim();
+          if (!value) return false;
+          if (!validWan2DNS(value) || seen.has(value)) return true;
+          seen.add(value);
+          return false;
+        }) || input;
+      }
+      if (scope === 'network' && issue[0] !== 'port') setNetworkTab('wan2');
+      flash(issue[1], 'error');
+      input.setAttribute('aria-invalid', 'true');
+      input.addEventListener('input', () => input.removeAttribute('aria-invalid'), { once: true });
+      input.focus();
+      return;
+    }
+    if (scope === 'network' && enable !== data.enabled) {
+      const port = enable ? body.port : data.port;
+      const name = MULTIWAN_PORTS[port], other = port === 'lan1' ? 'LAN 2' : 'LAN 1';
+      const action = enable ? '启用多WAN' : '停用多WAN';
+      const confirmed = await askConfirm({ title: action + '？', danger: true,
+        description: modeText('保存可能中断网络及管理连接。请通过 ' + other + ' 保持管理连接。', '本地演示不会操作设备。实际操作时请通过 ' + other + ' 保持管理连接。'),
+        summary: enable ? [name + ' 将用作 WAN2。', 'WAN2 连接方式：' + ({ dhcp: 'DHCP', pppoe: 'PPPoE', static: '静态 IPv4' })[body.proto]] :
+          [name + ' 将恢复为 LAN 口，与 ' + other + ' 共用一个 VLAN。', '清除 WAN2 配置，包括已保存的拨号密码。'],
+        warning: enable ? '核对端口切换成功后再接入 WAN2 外网线。日后恢复为 LAN 口前必须先拔掉 WAN2 外网线。' :
+          '必须先从 ' + name + ' 拔掉 WAN2 外网线，再确认停用，否则外网会直接接入局域网。',
+        confirm: enable ? '确认' + action : modeText('已拔线，确认停用', '确认模拟停用') });
+      if (!confirmed) return;
+    } else if (scope === 'multiwan') {
+      const automatic = body['failover_' + body.primary] ?? data['failover_' + body.primary] ?? true;
+      const confirmed = await askConfirm({ title: '应用线路策略？', danger: true,
+        description: modeText('应用设置可能短暂中断 IPv4 转发。', '本地演示不会操作设备。'),
+        summary: [body.mode === 'balance' ? '负载均衡 · WAN1 与 WAN2 权重 ' + body.weight1 + ':' + body.weight2 :
+          '默认线路：' + (body.primary === 'wan' ? 'WAN1' : 'WAN2') + '。掉线自动切换：' + (automatic ? '启用' : '停用') + '。'],
+        confirm: '确认应用线路策略' });
+      if (!confirmed) return;
+    }
+    if (state.multiwan !== page || writeBlocked()) return;
+    state.writing = true;
+    syncWriteAccess();
+    clearSecrets($('network-multiwan-fields'));
+    const { password, ...settings } = body;
+    const expected = enable ? { ...savedOptions, ...settings, password_set: body.proto === 'pppoe' && Boolean(password || data.password_set) } : { enabled: false, port: '' };
+    let failed = true;
+    try {
+      const response = await api('multiwan', { method: 'POST', body, timeout: 119000 });
+      if (response?.applied !== true) throw new ApiError('INVALID_RESPONSE', '设备未确认应用结果。');
+      failed = false;
+    } catch (error) {
+      if (state.multiwan === page) {
+        const message = {
+          wan2_cable: '请先拔掉 WAN2 网线，确认接口灯熄灭，再停用多WAN。',
+          wan2_in_use: '请先清除 WAN2 DMZ 的主机地址，并移除静态路由和端口映射中的 WAN2 引用（含停用的条目）。',
+          wan2_ddns: '请先移除 DDNS 中的 WAN2 引用。',
+          wan2_nat: '请先移除 NAT 规则中的 WAN2 引用。',
+          wan2_vpn: '请核对 VPN 服务端的入站接口和客户端的出站接口，移除 WAN2 引用。',
+          wan2_ipv6: '请先在 IPv6 设置中将 LAN 绑定 WAN1，并停用 WAN2 IPv6，再停用多 WAN。',
+          wan2_device_migration: '请将 WAN2 的 MTU 和 MAC 留空保存一次，再填写自定义值。',
+          wan2_overlap: '请核对原 WAN、WAN2 和管理 LAN 的 IPv4 网段，三者不能重叠。',
+          wan2_mac_conflict: 'WAN2 的自定义 MAC 不能与 WAN 或 LAN 相同。请修改 WAN2 MAC，或留空使用系统选定的地址。',
+          wan2_gateway: '两条外线不能使用相同的 IPv4 网关，请先修改上游网络。',
+          wan2_unverified: '无法确认当前线路的地址和路由，请查看运行概览和路由表。',
+          wan2_upnp: 'UPnP 仅支持原 WAN。请核对其对外接口配置。',
+          multiwan_restored: '应用失败，设备已恢复之前的配置。请核对端口和线路状态。',
+          multiwan_recovery: '设备仍在尝试恢复配置。请保持 WAN2 外网线断开。'
+        }[error.code];
+        handleError(message ? new ApiError(error.code, message) : error, '未确认多WAN 应用成功，请核对端口状态');
+      }
+    } finally {
+      delete body.password;
+      if (state.multiwan === page) {
+        state.writing = false;
+        syncWriteAccess();
+      }
+    }
+    if (state.multiwan === page) return loadMultiwan({ expected, failed });
+  }
+  function bindMultiwan() {
+    multiwanControl('form').addEventListener('submit', event => { event.preventDefault(); return saveMultiwan('multiwan'); });
+    for (const button of [multiwanControl('reload'), $('network-multiwan-reload')])
+      button.addEventListener('click', () => { $('notice').hidden = true; return loadMultiwan(); });
+    multiwanControl('mode').addEventListener('change', syncMultiwanControls);
+    const edit = event => {
+      const page = state.multiwan;
+      if (!page?.data?.available || page.loading || state.view !== 'network' || state.viewLoading || writeBlocked()) return;
+      if (event.target === multiwanControl('proto') || event.target === multiwanControl('enabled') && !event.target.checked)
+        clearSecrets($('network-multiwan-fields'));
+      if (event.target === multiwanControl('proto') && multiwanControl('mtu').dataset.auto === 'true')
+        inputValue('multiwan-mtu', defaultMultiwanMtu(event.target.value));
+      event.target.removeAttribute('aria-invalid');
+      syncMultiwanControls();
+    };
+    const form = $('network-multiwan-fields');
+    for (const key of ['wan', 'wan2']) {
+      $(key + '-default-route').addEventListener('change', event => {
+        const other = key === 'wan' ? 'wan2' : 'wan';
+        $(other + '-default-route').checked = !event.target.checked;
+        syncMultiwanControls();
+      });
+      $(key + '-failover').addEventListener('change', syncMultiwanControls);
+    }
+    multiwanControl('mtu').addEventListener('input', event => { event.target.dataset.auto = str(!event.target.value.trim()); });
+    form.addEventListener('input', edit);
+    form.addEventListener('change', edit);
+    multiwanControl('enabled').addEventListener('change', event => {
+      const data = state.multiwan?.data;
+      for (const key of ['wan', 'wan2']) {
+        $(key + '-default-route').checked = (data?.primary ?? 'wan') === key;
+        $(key + '-failover').checked = event.target.checked && (data?.['failover_' + key] ?? true);
+      }
+      edit(event);
+    });
+    multiwanControl('port').addEventListener('change', edit);
+  }
+
+  const VPN_ACTIONS = {
+    'vpn-frp': 'vpn.frp', 'vpn-pptp': 'vpn.pptp', 'vpn-l2tp': 'vpn.l2tp',
+    'vpn-ikev2': 'vpn.ikev2', 'vpn-wireguard': 'vpn.wireguard', 'vpn-ipsec': 'vpn.ipsec'
+  };
+  const VPN_IPSEC_ALTERNATE = { 'vpn-ikev2': 'vpn-ipsec', 'vpn-ipsec': 'vpn-ikev2' };
+  const VPN_ROLES = { server: '服务端', client: '客户端' };
+  const vpnOther = role => role === 'server' ? 'client' : 'server';
+  const vpnSelectableInlet = view => ['vpn-frp', 'vpn-pptp', 'vpn-l2tp', 'vpn-wireguard'].includes(view);
+  function vpnFields(view, role, includeInlet = false, includeOutlet = false) {
+    const server = role === 'server';
+    const fields = server ? {} : { host: '' };
+    if (view === 'vpn-frp') {
+      Object.assign(fields, { port: 7000, remote_port: 6000 });
+      if (!server) Object.assign(fields, { local_ip: '', local_port: 80 });
+    } else if (view === 'vpn-wireguard') {
+      Object.assign(fields, { port: 51820, local_ip: '', peer_ip: '', peer_key: '' });
+    } else if (VPN_IPSEC_ALTERNATE[view]) {
+      Object.assign(fields, { local_id: '', remote_id: '' });
+      if (view === 'vpn-ikev2' || server) fields.local_subnet = '';
+      if (view === 'vpn-ikev2' || !server) fields.remote_subnet = '';
+      else fields.peer_ip = '';
+    } else {
+      fields.username = '';
+      if (server) Object.assign(fields, { local_ip: '', peer_ip: '' });
+    }
+    if (server) fields.allow_wan = false;
+    if (server && vpnSelectableInlet(view) && includeInlet) fields.inlet = 'wan';
+    if (!server && view === 'vpn-wireguard' && includeOutlet) fields.outlet = 'auto';
+    return fields;
+  }
+  const vpnPrivate = ip => (ip >>> 24) === 10 || (ip >>> 20) === 0xac1 || (ip >>> 16) === 0xc0a8;
+  const vpnFqdn = value => validDdnsFqdn(value) && !/\.\d+$/.test(value);
+  // A 32-byte key has two unused bits before '='. WireGuard treats an all-zero key as removal.
+  const vpnWireGuardKey = key => typeof key === 'string' && /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(key) && !/^A{43}=/.test(key);
+  function vpnSubnet(value) {
+    const network = natPolicyCIDR(value);
+    if (!network || !value.includes('/') || (network !== value && network + '/32' !== value)) return null;
+    const bounds = ipGroupAddressBounds(value);
+    return bounds.every(vpnPrivate) ? bounds : null;
+  }
+  function vpnIssue(view, role, fields, hasSecret) {
+    if (Object.hasOwn(fields, 'inlet') && !['wan', 'wan2'].includes(fields.inlet))
+      return ['inlet', '请选择 WAN 或 WAN2 作为入站接口。'];
+    if (Object.hasOwn(fields, 'outlet') && !['auto', 'wan', 'wan2'].includes(fields.outlet))
+      return ['outlet', '请选择自动、WAN1 或 WAN2 作为出站接口。'];
+    if (role === 'client' && !natPolicyUnicast(fields.host) && !vpnFqdn(fields.host))
+      return ['host', '请填写服务端的完整域名或单播 IPv4 地址。'];
+    for (const key of ['port', 'remote_port', 'local_port']) {
+      if (!(key in fields)) continue;
+      const min = key === 'local_port' ? 1 : 1024;
+      if (!Number.isInteger(fields[key]) || fields[key] < min || fields[key] > 65535)
+        return [key, '端口须为 ' + min + '–65535 之间的整数。'];
+    }
+    if (view === 'vpn-frp' && fields.port === fields.remote_port) return ['remote_port', '映射端口不能与控制端口相同。'];
+    for (const key of ['local_ip', 'peer_ip']) {
+      if (key in fields && (!validIPv4(fields[key]) || !vpnPrivate(natPolicyIPNumber(fields[key]))))
+        return [key, '请填写有效的私有 IPv4 地址。'];
+    }
+    if ('peer_ip' in fields && fields.peer_ip === fields.local_ip) return ['peer_ip', '两端的隧道地址不能相同。'];
+    if ('username' in fields && !/^[a-zA-Z0-9_-]{1,32}$/.test(fields.username))
+      return ['username', '用户名须为 1–32 个英文字母、数字、下划线或短横线。'];
+    if (VPN_IPSEC_ALTERNATE[view]) {
+      for (const key of ['local_id', 'remote_id']) if (!vpnFqdn(fields[key])) return [key, 'IKE 标识须为完整域名。'];
+      const local = 'local_subnet' in fields && vpnSubnet(fields.local_subnet);
+      const remote = 'remote_subnet' in fields && vpnSubnet(fields.remote_subnet);
+      if (local === null || remote === null) return [local === null ? 'local_subnet' : 'remote_subnet', '请使用私有 IPv4 网络地址和前缀长度，例如 192.168.8.0/24。'];
+      if (local && remote && local[0] <= remote[1] && remote[0] <= local[1]) return ['remote_subnet', '本地和对端网段不能重叠。'];
+      if (view === 'vpn-ipsec' && role === 'server') {
+        const vip = natPolicyIPNumber(fields.peer_ip);
+        if (vip >= local[0] && vip <= local[1]) return ['peer_ip', '客户端虚拟地址必须位于本地网段之外。'];
+      }
+    }
+    if (view === 'vpn-wireguard') {
+      if (!vpnWireGuardKey(fields.peer_key)) return ['peer_key', '请输入对端的 44 位 Base64 公钥。'];
+      if (Object.hasOwn(fields, 'secret') ? !vpnWireGuardKey(fields.secret) : !hasSecret)
+        return ['secret', '请输入本端的 44 位 Base64 私钥。'];
+      if (fields.peer_key === fields.secret) return ['peer_key', '对端公钥不能与本端私钥相同。'];
+      return null;
+    }
+    if (Object.hasOwn(fields, 'secret') ? typeof fields.secret !== 'string' || !/^[a-zA-Z0-9._~-]{16,96}$/.test(fields.secret) : !hasSecret)
+      return ['secret', '请填写 16–96 位凭据，仅允许英文字母、数字及 . _ ~ -。'];
+    return null;
+  }
+  function validVpn(view, data) {
+    const keys = ['available', 'reason', 'server', 'client'];
+    if (data && Object.hasOwn(data, 'wan2_available')) {
+      if (typeof data.wan2_available !== 'boolean' || (data.wan2_available && !vpnSelectableInlet(view))) return false;
+      keys.push('wan2_available');
+    }
+    if (!hasExactFields(data, keys) || typeof data.available !== 'boolean' ||
+        typeof data.reason !== 'string') return false;
+    return Object.keys(VPN_ROLES).every(role => {
+      const profile = data[role];
+      const inlet = profile && Object.hasOwn(profile, 'inlet');
+      if (inlet && !['wan', 'wan2'].includes(profile.inlet)) return false;
+      const defaults = { ...vpnFields(view, role, inlet, profile && Object.hasOwn(profile, 'outlet')), enabled: false, running: false, has_secret: false };
+      return hasExactFields(profile, Object.keys(defaults)) &&
+        Object.keys(defaults).every(key => typeof profile[key] === typeof defaults[key]) &&
+        (!profile.enabled && !profile.has_secret || !vpnIssue(view, role, profile, profile.has_secret));
+    });
+  }
+  function demoVpn(store, action, method, payload) {
+    const view = Object.keys(VPN_ACTIONS).find(key => VPN_ACTIONS[key] === action);
+    if (!view) throw new ApiError('DEMO_UNAVAILABLE', '本地演示不支持此协议。');
+    if (!store[action]) {
+      const profile = role => ({ ...vpnFields(view, role), enabled: false, has_secret: false, running: false });
+      store[action] = { available: true, reason: '', server: profile('server'), client: profile('client') };
+    }
+    const data = store[action];
+    const wan2 = vpnSelectableInlet(view) && store.multiwan?.enabled === true;
+    if (method === 'GET') return clone(wan2 ? { ...data, wan2_available: true } : data);
+    const { role, enabled, secret, ...fields } = payload;
+    if (!data.available || method !== 'POST' || !Object.hasOwn(VPN_ROLES, role) || typeof enabled !== 'boolean')
+      throw new ApiError('INVALID_VPN', '角色或启用状态无效。');
+    if (!enabled && hasExactFields(payload, ['role', 'enabled'])) {
+      data[role].enabled = data[role].running = false;
+      return { applied: true };
+    }
+    if (enabled && data[vpnOther(role)].enabled) throw new ApiError('vpn_role_conflict', '请先停用另一角色。');
+    const alternate = VPN_IPSEC_ALTERNATE[view];
+    if (enabled && alternate && Object.keys(VPN_ROLES).some(name => store[VPN_ACTIONS[alternate]]?.[name].enabled))
+      throw new ApiError('vpn_protocol_conflict', '请先停用 ' + PAGES[alternate][0] + '。');
+    if (view === 'vpn-wireguard' && role === 'client' && !Object.hasOwn(fields, 'outlet') && Object.hasOwn(data[role], 'outlet'))
+      fields.outlet = data[role].outlet;
+    const defaults = vpnFields(view, role, Object.hasOwn(fields, 'inlet'), Object.hasOwn(fields, 'outlet'));
+    if (!hasExactFields(fields, Object.keys(defaults)) || Object.keys(fields).some(key => typeof fields[key] !== typeof defaults[key]))
+      throw new ApiError('INVALID_VPN', '配置字段无效。');
+    const issue = vpnIssue(view, role, payload, data[role].has_secret);
+    if (issue) throw new ApiError('INVALID_VPN', issue[1]);
+    if (data[role].inlet === 'wan2' && !Object.hasOwn(fields, 'inlet'))
+      throw new ApiError('vpn_inlet_required', '请确认已保存的 WAN2 入站接口。');
+    if ((fields.inlet === 'wan2' || fields.outlet === 'wan2') && !wan2) throw new ApiError('vpn_wan2_unavailable', '请先启用多WAN。');
+    if (enabled && view === 'vpn-frp' && role === 'client' && !natPolicyLANHost(fields.local_ip, store.network.lan) &&
+        !store.vlan.ports.some(port => port.id === 'lan2' && port.enabled && natPolicyLANHost(fields.local_ip, port)))
+      throw new ApiError('INVALID_VPN', '目标须为演示 LAN 内的主机。');
+    if (enabled && role === 'server' && fields.allow_wan && store.nat?.[fields.inlet === 'wan2' ? 'dmz_wan2' : 'dmz']?.enabled)
+      throw new ApiError('vpn_dmz_conflict', (fields.inlet === 'wan2' ? 'WAN2' : 'WAN1') + ' 已启用 DMZ。请先停用该线路的 DMZ。', 409);
+    data[role] = { ...fields, enabled, has_secret: Boolean(secret) || data[role].has_secret, running: false };
+    return { applied: true };
+  }
+
+  function closeVpn() {
+    const { view } = state.vpn;
+    clearSecrets($('view-' + view));
+    for (const role of Object.keys(VPN_ROLES)) $(view + '-' + role).replaceChildren();
+    state.vpn = null;
+  }
+  function bindVpnTabs() {
+    all('[data-vpn-tab]').forEach(tab => {
+      const select = role => {
+        const vpn = state.vpn;
+        if (!vpn || state.writing || state.dialogOpen || tab.closest('.view')?.id !== 'view-' + vpn.view) return;
+        if (role !== vpn.role) {
+          vpn.role = role;
+          if (vpn.data) $('notice').hidden = true;
+          renderVpn();
+        }
+        $(vpn.view + '-tab-' + role).focus();
+      };
+      tab.addEventListener('click', () => select(tab.dataset.vpnTab));
+      tab.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        select(event.key === 'Home' ? 'server' : event.key === 'End' ? 'client' : vpnOther(tab.dataset.vpnTab));
+      });
+    });
+  }
+  function syncVpnControls() {
+    const { view, role, data } = state.vpn;
+    const busy = state.writing || state.dialogOpen;
+    const root = $('view-' + view);
+    for (const tab of all('[data-vpn-tab]', root)) tab.disabled = busy;
+    const reload = root.querySelector('.vpn-reload');
+    if (reload) reload.disabled = busy || !online() || state.viewLoading;
+    const form = root.querySelector('form');
+    if (!form) return;
+    const blocked = Boolean(writeBlocked()) || !data.available;
+    const conflict = data[vpnOther(role)].enabled;
+    all('input,select,button', form).forEach(control => { control.disabled = blocked || conflict; });
+    const stop = form.querySelector('.vpn-stop');
+    if (stop) stop.disabled = blocked;
+    const primary = form.querySelector('.vpn-primary');
+    if (primary) primary.disabled = blocked;
+    form.setAttribute('aria-busy', str(state.writing));
+  }
+  function renderVpn() {
+    const vpn = state.vpn;
+    const { view, role, data } = vpn;
+    const prefix = view + '-' + role;
+    const panel = $(prefix);
+    clearSecrets($('view-' + view));
+    for (const name of Object.keys(VPN_ROLES)) {
+      const tab = $(view + '-tab-' + name), body = $(view + '-' + name);
+      tab.setAttribute('aria-selected', str(role === name));
+      tab.classList.toggle('is-active', role === name);
+      tab.tabIndex = role === name ? 0 : -1;
+      body.replaceChildren();
+      body.hidden = role !== name;
+    }
+    const profile = data?.[role];
+    const heading = element('div', 'panel-heading vpn-status');
+    const refresh = element('button', 'text-button vpn-reload', '重新读取');
+    refresh.type = 'button';
+    refresh.addEventListener('click', () => loadVpn(view, role));
+    const status = !profile ? '状态未知' : (profile.enabled ? '已启用' : '已停用') + ' · ' +
+      (DEMO ? '演示不启动进程' : !data.available ? '进程状态未知' : profile.running ? '进程运行中' : '进程未运行');
+    heading.append(element('h2', '', PAGES[view][0] + ' ' + VPN_ROLES[role]), element('span', 'panel-note', status), refresh);
+    const box = element('article', 'panel');
+    box.append(heading);
+    panel.append(box);
+    if (!profile) { syncVpnControls(); return; }
+    const other = vpnOther(role);
+    if (!data.available) box.append(element('div', 'notice notice-warning', data.reason || '当前设备不支持此协议。'));
+    else if (data[other].enabled) box.append(element('div', 'notice notice-warning', '同一协议只能启用一个角色。请先停用' + VPN_ROLES[other] + '。'));
+    const form = element('form');
+    form.id = prefix + '-form';
+    form.noValidate = true;
+    const settings = element('article', 'panel');
+    form.append(settings);
+    panel.append(form);
+    const labels = {
+      host: ['服务端地址', '完整域名或 IPv4 地址，例如 vpn.example.com。'],
+      port: ['控制端口', '1024–65535，客户端与服务端须一致。'],
+      remote_port: ['映射端口', '服务端对外提供的 TCP 端口，范围 1024–65535，须与控制端口不同。'],
+      local_ip: view === 'vpn-frp' ? ['内网主机地址', '已启用 LAN 内的私有 IPv4 主机，不能是路由器自身。'] : ['本端隧道地址', '服务端使用的私有 IPv4 地址。'],
+      local_port: ['内网服务端口', '内网主机的 TCP 端口，范围 1–65535。'],
+      username: ['用户名', '1–32 位，仅允许英文字母、数字、下划线和短横线。'],
+      peer_ip: ['对端隧道地址', '分配给客户端的私有 IPv4 地址，须与本端不同。'],
+      local_id: ['本地标识', '完整域名，例如 branch.example.com。'],
+      remote_id: ['对端标识', '完整域名，例如 office.example.com。'],
+      local_subnet: ['本地网段', '私有 IPv4 网段，例如 192.168.8.0/24。'],
+      remote_subnet: ['对端网段', '私有 IPv4 网段，不能与本地网段重叠。'],
+      allow_wan: ['WAN 访问', '允许外网访问此服务端。默认关闭，保存前须确认。'],
+      inlet: ['入站接口', data.wan2_available ? '仅在所选线路开放 IPv4 入站访问。回包由 mwan3 根据入站连接标记选路。' : 'WAN2 不可用。请选择 WAN，或在多WAN中启用第二条线路后重新读取。'],
+      outlet: ['出站接口', '选择 WireGuard 外层 IPv4 UDP 流量的出口。固定线路断开后不会改走另一条；自动保留原先的路由行为。'],
+      secret: [view === 'vpn-frp' ? '认证令牌' : view === 'vpn-ikev2' ? '预共享密钥' : '密码', '16–96 位，仅允许英文字母、数字及 . _ ~ -。']
+    };
+    if (view === 'vpn-wireguard') {
+      labels.port = [role === 'server' ? 'UDP 监听端口' : '对端 UDP 端口', '1024–65535，须与服务端的监听端口一致。'];
+      labels.local_ip = ['本端隧道地址', '本端使用的私有 IPv4 地址。'];
+      labels.peer_ip = ['对端隧道地址', '对端使用的私有 IPv4 地址，须与本端不同。'];
+      labels.peer_key = ['对端公钥', '对端提供的 44 位 Base64 公钥。'];
+      labels.secret = ['本端私钥', '本端生成的 44 位 Base64 私钥。请勿填写对端的私钥。'];
+    } else if (view === 'vpn-ipsec') {
+      labels.secret[0] = '预共享密钥';
+      labels.peer_ip = ['客户端虚拟地址', '分配给客户端的固定私有 IPv4 地址，必须位于本地网段之外。'];
+      labels.remote_subnet = ['远程访问网段', '服务端允许访问的私有 IPv4 网段，例如 192.168.8.0/24。'];
+    }
+    const inputs = {}, fields = vpnFields(view, role, data.wan2_available || Object.hasOwn(profile, 'inlet'), true);
+    if (!Object.hasOwn(fields, 'outlet')) {
+      const policy = role === 'server' ? '服务端的入站设置同时用于关联该连接的回程。' : VPN_IPSEC_ALTERNATE[view] ? '当前固定通过 WAN1（原 WAN）连接对端。' : '当前按路由器本机路由连接对端，没有独立选线。';
+      settings.append(element('p', 'inset-note', policy));
+    }
+    for (const [key, initial] of Object.entries({ ...fields, secret: '' })) {
+      const id = prefix + '-' + key;
+      const [label, help] = labels[key];
+      if (key === 'allow_wan') {
+        const check = makeCheck(id, profile.allow_wan, '允许从 WAN 访问');
+        inputs[key] = check.input;
+        addFormRow(settings, label, check.wrapper, help, id);
+        continue;
+      }
+      const wanOptions = [['wan', 'WAN1'], ['wan2', data.wan2_available ? 'WAN2' : 'WAN2（不可用）']];
+      const input = key === 'inlet' ? makeSelect(id, wanOptions, profile.inlet ?? 'wan') :
+        key === 'outlet' ? makeSelect(id, [['auto', '自动'], ...wanOptions], profile.outlet ?? 'auto') :
+        makeInput(id, key === 'secret' ? 'password' : 'text', profile[key]);
+      if ((key === 'inlet' || key === 'outlet') && !data.wan2_available) input.options[input.options.length - 1].disabled = true;
+      input.spellcheck = false;
+      if (typeof initial === 'number') input.inputMode = 'numeric';
+      if (key === 'secret') input.placeholder = profile.has_secret ? '留空保留原凭据' : '首次启用必填';
+      inputs[key] = input;
+      const row = addFormRow(settings, label, input, help, id);
+      row.querySelector('.field-help').id = id + '-help';
+      input.setAttribute('aria-describedby', id + '-help');
+    }
+    const bar = element('div', 'save-bar');
+    bar.append(element('p', '', '连接是否建立需在对端核实。停用会保留原配置。切换角色或重新读取会丢弃未保存的更改。'));
+    if (profile.enabled || profile.running) {
+      const stop = element('button', 'button vpn-stop', '停用');
+      stop.type = 'button';
+      stop.addEventListener('click', () => saveVpn(vpn, form, { role, enabled: false }));
+      bar.append(stop);
+    } else if (profile.inlet === 'wan2' || profile.outlet === 'wan2') {
+      const primary = element('button', 'button vpn-primary', '改用 WAN1 并保持停用');
+      primary.type = 'button';
+      primary.addEventListener('click', () => {
+        const { running, has_secret, ...saved } = profile;
+        return saveVpn(vpn, form, { ...saved, role, [role === 'server' ? 'inlet' : 'outlet']: 'wan' });
+      });
+      bar.append(primary);
+    }
+    const save = element('button', 'button button-primary', profile.enabled ? '保存' : '保存并启用');
+    save.type = 'submit';
+    bar.append(save);
+    form.append(bar);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const body = { role, enabled: true };
+      for (const [key, initial] of Object.entries(fields)) {
+        const input = inputs[key];
+        if (key === 'inlet' && input.value === 'wan' && !Object.hasOwn(profile, key)) continue;
+        body[key] = typeof initial === 'boolean' ? input.checked : typeof initial === 'number' ?
+          (/^\d{1,5}$/.test(input.value) ? Number(input.value) : NaN) : input.value;
+      }
+      if (inputs.secret.value) body.secret = inputs.secret.value;
+      const unavailable = body.inlet === 'wan2' ? 'inlet' : body.outlet === 'wan2' ? 'outlet' : '';
+      const issue = unavailable && !data.wan2_available ? [unavailable, 'WAN2 不可用，请选择 WAN1 或重新读取。'] :
+        vpnIssue(view, role, body, profile.has_secret);
+      if (issue) {
+        const input = inputs[issue[0]];
+        flash(issue[1], 'error');
+        input.setAttribute('aria-invalid', 'true');
+        input.addEventListener('input', () => input.removeAttribute('aria-invalid'), { once: true });
+        input.focus();
+        return;
+      }
+      return saveVpn(vpn, form, body);
+    });
+    syncVpnControls();
+  }
+
+  async function loadVpn(view, role = 'server', result = '') {
+    if (state.view !== view || !state.session?.authenticated || state.writing || state.dialogOpen || state.viewLoading) return;
+    const controller = new AbortController();
+    const vpn = { view, role, data: null };
+    state.vpn = vpn;
+    state.viewController = controller;
+    state.viewLoading = true;
+    $('view-loading').hidden = false;
+    if (!result) $('notice').hidden = true;
+    renderVpn();
+    try {
+      const data = await api(VPN_ACTIONS[view], { signal: controller.signal });
+      if (state.vpn !== vpn || controller.signal.aborted) return;
+      if (!validVpn(view, data)) throw new ApiError('INVALID_RESPONSE', '虚拟专网配置格式无效，已禁用提交。');
+      vpn.data = data;
+      if (result === 'success') {
+        const profile = data[role];
+        const awaitingProcess = !data.available || profile.running !== profile.enabled;
+        const message = !data.available ? 'VPN 设置已保存，暂时无法读取进程状态。'
+          : profile.enabled ? (profile.running ? 'VPN 设置已保存，进程运行中。连接状态尚未确认。'
+            : 'VPN 设置已保存，暂未检测到进程运行。可稍后重新读取。')
+          : (profile.running ? 'VPN 设置已保存，进程仍在运行。可稍后重新读取。' : 'VPN 已停用。');
+        flash(modeText(message, '本地演示配置仅保存在本页内存，未操作设备。'), !DEMO && awaitingProcess ? 'warning' : 'success');
+      }
+    } catch (error) {
+      if (state.vpn === vpn) handleError(error, result ? '提交后未能重新读取，请核对设备配置' : '读取失败');
+    } finally {
+      if (state.vpn === vpn) {
+        state.viewLoading = false;
+        $('view-loading').hidden = true;
+        state.viewController = null;
+        renderVpn();
+      }
+    }
+  }
+  async function saveVpn(vpn, form, body) {
+    const { view, role, data } = vpn;
+    const current = () => state.vpn === vpn && vpn.role === role && $(view + '-' + role).querySelector('form') === form &&
+      data.available && !writeBlocked() && (!body.enabled || !data[vpnOther(role)].enabled);
+    if (!current()) return;
+    if (body.enabled && body.allow_wan) {
+      const confirmed = await askConfirm({ title: '允许从 ' + (body.inlet === 'wan2' ? 'WAN2' : 'WAN') + ' 访问 ' + PAGES[view][0] + ' 服务端？',
+        description: modeText('保存后，外网主机可以尝试访问此服务。', '只在本页内存中模拟开放 WAN 访问。'),
+        warning: $('view-' + view).querySelector('.notice').textContent,
+        summary: view === 'vpn-frp' ? ['TCP 控制端口：' + body.port, 'TCP 映射端口：' + body.remote_port] :
+          view === 'vpn-wireguard' ? ['UDP 监听端口：' + body.port] : [],
+        confirm: '确认开放', danger: true });
+      if (!confirmed || !current()) return;
+    }
+    state.writing = true;
+    syncWriteAccess();
+    clearSecrets(form);
+    let result = 'success';
+    try {
+      const response = await api(VPN_ACTIONS[view], { method: 'POST', body, timeout: 60000 });
+      if (response?.applied !== true) throw new ApiError('INVALID_RESPONSE', '设备未确认应用结果。');
+    } catch (error) {
+      result = 'error';
+      if (state.vpn === vpn) {
+        const alternate = VPN_IPSEC_ALTERNATE[view];
+        if (alternate && error.code === 'vpn_protocol_conflict') flash('请先停用 ' + PAGES[alternate][0] + '，两种 IPsec 模式不能同时启用。', 'warning');
+        else if (error.code === 'vpn_wan2_unavailable') flash('WAN2 不可用，请核对多WAN设置。', 'warning');
+        else if (error.code === 'vpn_inlet_required') flash('已保存的入站接口是 WAN2，请重新确认。', 'warning');
+        else handleError(error, '未确认应用成功，请核对配置和进程状态');
+      }
+    } finally {
+      if (state.vpn === vpn) {
+        state.writing = false;
+        syncWriteAccess();
+      }
+    }
+    if (state.vpn === vpn) await loadVpn(view, role, result);
+  }
+
   function validConfig(key, data) {
     if (!data || typeof data !== 'object') return false;
     if (key === 'network') return data.wan && typeof data.wan === 'object' &&
       ['proto', 'username', 'ipaddr', 'netmask', 'gateway', 'macaddr'].every(field => typeof data.wan[field] === 'string') &&
+      ((!('wan2_redial_enabled' in data.wan) && !('wan2_redial_time' in data.wan)) ||
+        (typeof data.wan.wan2_redial_enabled === 'boolean' && typeof data.wan.wan2_redial_time === 'string' && validRedialTime(data.wan.wan2_redial_time))) &&
       typeof data.wan.password_set === 'boolean' && typeof data.wan.peerdns === 'boolean' &&
       Array.isArray(data.wan.dns) && data.wan.dns.length <= MAX_INTERFACE_DNS && data.wan.dns.every(item => typeof item === 'string') &&
       data.lan && typeof data.lan.ipaddr === 'string' && typeof data.lan.netmask === 'string' &&
@@ -3336,10 +4652,13 @@
           data.overrides.length <= MAX_DNS_OVERRIDES && data.overrides.every(override));
     }
     if (key === 'ntp') return validNtpConfig(data);
+    if (key === 'nat.policies') return validNatPolicyConfig(data);
+    if (key === 'upnp-settings') return validUpnpConfig(data);
+    if (GROUP_CONFIGS.includes(key)) return validGroupConfig(key, data);
     if (key === 'ddns') {
       const providerValues = DDNS_PROVIDERS.map(item => item[0]);
       const interfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
-      const noSecrets = item => !['secret', 'username', 'password', 'token', 'update_url', 'account', 'url']
+      const noSecrets = item => !['secret', 'username', 'password', 'token', 'token_id', 'token_key', 'update_url', 'account', 'url']
         .some(field => Object.hasOwn(item, field));
       const bounded = (value, max) => typeof value === 'string' && bytesOf(value) <= max && !/[\u0000-\u001f\u007f]/.test(value);
       const provider = item => item && providerValues.includes(item.id) && bounded(item.label, 64) &&
@@ -3349,9 +4668,9 @@
       const service = item => item && /^[A-Za-z0-9_]{1,128}$/.test(item.id) &&
         bounded(item.name, 64) && Boolean(item.name) && providerValues.includes(item.provider) &&
         bounded(item.domain, 253) && Boolean(ddnsDomainHost(item.domain, item.provider)) &&
-        item.ip_source === 'network' && ['wan', 'wan6'].includes(item.interface) &&
+        item.ip_source === 'network' && (item.interface === 'wan2' || ['wan', 'wan6'].includes(item.interface)) &&
         item.ip_network === item.interface && interfaces.includes(item.interface) &&
-        typeof item.use_ipv6 === 'boolean' && item.interface === (item.use_ipv6 ? 'wan6' : 'wan') &&
+        item.use_ipv6 === (item.interface === 'wan6') &&
         typeof item.enabled === 'boolean' && bounded(item.lookup_host, 253) &&
         (!item.lookup_host || validDdnsFqdn(item.lookup_host)) &&
         ['credentials_set', 'username_set', 'password_set', 'token_set', 'token_id_set', 'token_key_set', 'update_url_set'].every(field => typeof item[field] === 'boolean') &&
@@ -3361,8 +4680,8 @@
         (data.max_services === undefined || data.max_services === MAX_DDNS_SERVICES) &&
         Array.isArray(data.providers) && data.providers.length === providerValues.length && data.providers.every(provider) &&
         new Set(data.providers.map(item => item.id)).size === providerValues.length &&
-        Array.isArray(data.interfaces) && interfaces.length <= 2 &&
-        interfaces.every(iface => ['wan', 'wan6'].includes(iface)) &&
+        Array.isArray(data.interfaces) && interfaces.length <= 3 &&
+        interfaces.every(iface => ['wan', 'wan2', 'wan6'].includes(iface)) &&
         new Set(interfaces).size === interfaces.length &&
         Array.isArray(data.services) && data.services.length <= MAX_DDNS_SERVICES && data.services.every(service) &&
         new Set(data.services.map(item => item.id)).size === data.services.length;
@@ -3371,15 +4690,23 @@
       const rule = item => item && (item.id === undefined || typeof item.id === 'string' && /^[A-Za-z0-9_]{1,63}$/.test(item.id)) &&
         typeof item.name === 'string' && item.name.length > 0 && bytesOf(item.name) <= 80 &&
         typeof item.enabled === 'boolean' && ['tcp', 'udp', 'tcpudp'].includes(item.protocol) &&
+        (item.inlet === undefined || item.inlet === 'wan' || item.inlet === 'wan2' && data.wan2_available === true) &&
         item.src_zone === 'wan' && typeof item.src_port === 'string' &&
         item.dest_zone === 'lan' && typeof item.dest_ip === 'string' &&
         typeof item.dest_port === 'string' && typeof item.reflection === 'boolean';
-      return Array.isArray(data.rules) && data.rules.length <= 32 && data.rules.every(rule) &&
+      return (data.wan2_available === undefined || typeof data.wan2_available === 'boolean') &&
+        Array.isArray(data.rules) && data.rules.length <= 32 && data.rules.every(rule) &&
         data.dmz && typeof data.dmz.enabled === 'boolean' && typeof data.dmz.host === 'string' &&
-        data.upnp && data.upnp.supported === false && data.upnp.installed === false &&
-        data.upnp.status === 'unsupported' && typeof data.upnp.reason === 'string';
+        (!Object.hasOwn(data, 'dmz_wan2') || (data.wan2_available === true &&
+          hasExactFields(data.dmz_wan2, ['enabled', 'host']) && typeof data.dmz_wan2.enabled === 'boolean' &&
+          typeof data.dmz_wan2.host === 'string' && (data.dmz_wan2.host ? validIPv4(data.dmz_wan2.host) : !data.dmz_wan2.enabled))) &&
+        data.upnp && typeof data.upnp.installed === 'boolean' && data.upnp.supported === data.upnp.installed &&
+        data.upnp.status === (data.upnp.installed ? 'installed' : 'unsupported') &&
+        (data.upnp.reason === undefined || typeof data.upnp.reason === 'string');
     }
     if (key === 'vlan') return Array.isArray(data.ports) && data.ports.length === 3 &&
+      data.ports.filter(p => p?.wan2).length <= 1 &&
+      data.ports.every(p => p && (p.wan2 === undefined || (p.wan2 === true && p.id !== 'wan' && !p.enabled && !p.ipaddr && !p.netmask))) &&
       new Set(data.ports.map(port => port && port.id)).size === 3 &&
       ['lan1', 'lan2', 'wan'].every(id => data.ports.some(port => port && port.id === id && typeof port.enabled === 'boolean' &&
         (typeof port.vid === 'number' || typeof port.vid === 'string') && Number.isInteger(Number(port.vid)) &&
@@ -3395,6 +4722,9 @@
         (lan.ipaddr === undefined || typeof lan.ipaddr === 'string') && typeof lan.ra_bind === 'string' &&
         Array.isArray(lan.dns) && lan.dns.length <= MAX_INTERFACE_DNS && lan.dns.every(item => typeof item === 'string');
       return Boolean(wanShape && lanShape &&
+        (data.wan2_available === undefined || typeof data.wan2_available === 'boolean') &&
+         (data.wan2 === undefined ? data.wan2_available !== true : data.wan2_available === true && validWan2IPv6(data.wan2)) &&
+         (lan.uplink === undefined || lan.uplink === 'wan' || lan.uplink === 'wan2' && data.wan2_available === true) &&
         (!wan.enabled || ['dhcpv6', 'relay', 'static'].includes(wan.mode) &&
           ['auto', '60', '62', '64'].includes(wan.prefix) && ['default', 'random'].includes(wan.duid) && wan.dns.every(validUnicastIPv6)) &&
         (!lan.enabled || ['stateful', 'stateless', 'both'].includes(lan.mode) && ['auto', 'static', 'relay'].includes(lan.type) &&
@@ -3422,9 +4752,6 @@
         typeof item.ipaddr === 'string' && typeof item.netmask === 'string' && typeof item.gateway === 'string' &&
         Array.isArray(item.dns) && item.dns.length <= MAX_INTERFACE_DNS && item.dns.every(validDNS) &&
         number(item.start) !== null && number(item.limit) !== null && typeof item.leasetime === 'string' && typeof item.disabled === 'boolean';
-      const macEntries = items => Array.isArray(items) && items.length <= MAX_LEASES &&
-        items.every(item => item && typeof item.mac === 'string' && validMac(item.mac) &&
-          typeof item.disabled === 'boolean');
       const lease = item => item && ['id', 'name', 'mac', 'ip'].every(field => typeof item[field] === 'string') &&
         typeof item.disabled === 'boolean' && typeof item.netmask === 'string' &&
         (!item.netmask || validMask(item.netmask)) &&
@@ -3434,20 +4761,28 @@
         Array.isArray(data.leases) && data.leases.length <= MAX_LEASES && data.leases.every(lease) &&
         number(data.start) !== null && number(data.limit) !== null &&
         Array.isArray(data.servers) && data.servers.length >= 1 && data.servers.length <= MAX_DHCP_SERVERS && data.servers.every(server) &&
-        data.blacklist && macEntries(data.blacklist.ipv4) && macEntries(data.blacklist.ipv6);
+        data.blacklist && validDhcpBlacklistEntries(data.blacklist.ipv4) && validDhcpBlacklistEntries(data.blacklist.ipv6);
     }
     if (key === 'arp') return validArpConfig(data);
     if (key === 'firewall') return typeof data.flow_offloading === 'boolean' && typeof data.flow_offloading_hw === 'boolean';
+    if (key === 'connection-limits' || key === 'mac-access') return validSecurityConfig(key, data);
     if (key === 'system') return typeof data.hostname === 'string' && typeof data.timezone === 'string' && typeof data.zonename === 'string';
     return false;
   }
   function configAction(key) {
+    if (key === 'connection-limits') return 'connection.limits';
+    if (key === 'mac-access') return 'mac.access';
     if (key === 'static-routes') return 'routes';
     if (key === 'dhcp-static' || key === 'dhcp-blacklist' || key === 'dhcp-clients') return 'dhcp';
+    if (key === 'upnp-settings') return 'upnp';
+    if (key === 'ip-groups') return 'ip.groups';
+    if (key === 'ipv6-groups') return 'ipv6.groups';
+    if (key === 'mac-groups') return 'mac.groups';
+    if (key === 'time-groups') return 'time.groups';
     return key;
   }
   async function loadConfiguration(key) {
-    if (!CONFIG_VIEWS.includes(key) || !state.session || !state.session.authenticated || state.view !== key) return;
+    if (!CONFIG_VIEWS.includes(key) || !state.session || !state.session.authenticated || activeConfigKey() !== key) return;
     const epoch = state.epoch;
     const viewEpoch = ++state.viewEpoch;
     if (state.viewController) state.viewController.abort();
@@ -3455,10 +4790,16 @@
     state.viewController = controller;
     state.viewLoading = true;
     state.ready.delete(key);
-    const view = viewNode(key);
+    const view = viewNode(state.view);
     if (!view) return;
     view.classList.add('is-loading');
     $('view-loading').hidden = false;
+    if (key === 'network' && !state.multiwan) void loadMultiwan();
+    if (isSecurityPage(key)) {
+      view.classList.remove('is-unavailable');
+      delete state.config[key];
+      renderSecurityRules(key, null, null, '正在读取规则与分组…');
+    }
     if (['dhcp-clients', 'dhcp-blacklist'].includes(key)) {
       state.statusEpoch++;
       if (state.statusController) state.statusController.abort();
@@ -3473,6 +4814,19 @@
     if (key === 'ddns') {
       clearSecrets(view);
       state.ddnsEditor = null;
+    }
+    if (key === 'nat.policies') {
+      view.classList.remove('is-unavailable');
+      delete state.config[key];
+      renderNatPolicies(null, '正在读取 NAT 规则与 IP 分组…');
+    }
+    if (key === 'upnp-settings') {
+      delete state.config[key];
+      renderUpnpSettings(null, [], '正在读取 UPnP 设置…');
+    }
+    if (GROUP_CONFIGS.includes(key)) {
+      delete state.config[key];
+      renderAddressGroups(key, null, '正在读取分组…');
     }
     syncWriteAccess();
     try {
@@ -3501,11 +4855,36 @@
                 needsNtp ? api('ntp', { signal: controller.signal }).catch(error => {
                   if (error.code === 'ABORTED' || authError(error)) throw error;
                   return { __ntpError: error };
-                }) : Promise.resolve(null)
+                 }) : Promise.resolve(null)
         ]);
       const [data, related] = key === 'static-routes' ? [responses[1], responses[0]] : responses;
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch) return;
+      if (['nat.policies', 'upnp-settings', 'dhcp-blacklist'].includes(key) && data) {
+        const names = DEMO ? demoData()['time.groups'].groups.map(group => group.name) : data.time_group_names ?? [];
+        if (!Array.isArray(names) || names.length > 8 || !names.every(natPolicyName) || new Set(names).size !== names.length)
+          throw new ApiError('INVALID_RESPONSE', '时间分组列表无效。');
+        state.timeGroupNames = names;
+        delete data.time_group_names;
+      }
       if (!validConfig(key, data)) throw new ApiError('INVALID_RESPONSE', '配置数据不完整或规模超出此轻量界面支持范围，保存已禁用。');
+      if (isSecurityPage(key)) {
+        const groups = data.available ? await readSecurityGroups(key, data.rules, controller.signal) : null;
+        if (epoch !== state.epoch || viewEpoch !== state.viewEpoch) return;
+        renderSecurityRules(key, data, groups);
+      }
+      let upnpGroups = [];
+      if (key === 'upnp-settings' && data.available) {
+        try {
+          const saved = await api('ip.groups', { signal: controller.signal });
+          if (!validGroupConfig('ip-groups', saved) || !upnpPolicyGroupsValid(data.settings.policies, saved.groups))
+            throw new ApiError('INVALID_RESPONSE', '未能核实 UPnP 策略引用的已保存 IP 分组。');
+          upnpGroups = saved.groups;
+        } catch (error) {
+          if (error.code === 'ABORTED' || authError(error) || !hasLegacyUpnpPolicies(data.settings)) throw error;
+          upnpGroups = null; // A verified legacy snapshot can still be stopped without resolving its groups.
+        }
+        if (epoch !== state.epoch || viewEpoch !== state.viewEpoch) return;
+      }
       if (needsClients && !validDhcpClientsStatus(related)) throw new ApiError('INVALID_RESPONSE', '设备未返回完整的 DHCP 客户端状态，快捷操作与保存已禁用。');
       if (needsStatusNames && related && Array.isArray(related.clients) && !validDhcpClientsStatus(related)) {
         throw new ApiError('INVALID_RESPONSE', '设备返回的 DHCP 客户端状态含有不受支持的状态值，设备名称匹配已停止。');
@@ -3549,10 +4928,10 @@
         const lan1 = vlan.ports.find(port => port.id === 'lan1');
         const lan2 = vlan.ports.find(port => port.id === 'lan2');
         const lanPorts = [
-          ['lan1', 'lan', 'LAN 1（lan）'],
-          ['lan2', 'r3g_lan2', 'LAN 2（r3g_lan2）']
+          ['lan1', 'lan', '主 LAN（lan）'],
+          ['lan2', 'r3g_lan2', '独立 LAN 2（r3g_lan2）']
         ];
-        const lanInterfaces = lanPorts
+        const lanInterfaces = lan1.wan2 ? (lan2.enabled ? [['lan', '主 LAN（lan）']] : []) : lanPorts
           .filter(([id]) => {
             const port = id === 'lan1' ? lan1 : lan2;
             return port.enabled && (id !== 'lan2' || Number(lan2.vid) !== Number(lan1.vid));
@@ -3561,6 +4940,7 @@
         state.dhcpInterfaces = lanInterfaces;
         state.routeInterfaces = [
           ...(vlan.ports.find(port => port.id === 'wan').enabled ? [['wan', 'WAN（wan）']] : []),
+          ...(lan1.wan2 || lan2.wan2 ? [['wan2', 'WAN 2（wan2）']] : []),
           ...lanInterfaces
         ];
         state.config.vlan = vlan;
@@ -3579,6 +4959,9 @@
       if (key === 'dns') renderDns(data);
       if (key === 'ddns') renderDdns(data);
       if (key === 'nat') renderNat(data);
+      if (key === 'nat.policies') renderNatPolicies(data);
+      if (key === 'upnp-settings') renderUpnpSettings(data, upnpGroups);
+      if (GROUP_CONFIGS.includes(key)) renderAddressGroups(key, data);
       if (key === 'vlan') renderVlan(data);
       if (key === 'ipv6') renderIPv6(data);
       if (key === 'static-routes') renderStaticRoutes(data);
@@ -3608,6 +4991,11 @@
         view.classList.add('is-unavailable');
         return;
       }
+      if ((isSecurityPage(key) || ['nat.policies', 'upnp-settings'].includes(key)) && !data.available) {
+        state.dirty.delete(key);
+        updateDirty(key);
+        return;
+      }
       state.ready.add(key);
       state.dirty.delete(key);
       updateDirty(key);
@@ -3615,6 +5003,10 @@
     } catch (error) {
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || error.code === 'ABORTED') return;
       view.classList.add('is-unavailable');
+      if (isSecurityPage(key)) {
+        view.classList.remove('is-unavailable');
+        renderSecurityRules(key, null, null, '未能读取完整的规则与分组，保存已禁用。请重新进入本页核实。');
+      }
       if (key === 'ddns') {
         clearSecrets(view);
         delete state.config.ddns;
@@ -3624,12 +5016,26 @@
         state.ddnsEditor = null;
         $('ddns-editor').replaceChildren();
         $('ddns-editor').hidden = true;
-        emptyRow($('ddns-body'), 10, '未取得可管理的 DDNS 配置，未生成替代条目。');
+        emptyRow($('ddns-body'), 9, '未取得可管理的 DDNS 配置，未生成替代条目。');
         renderDdnsProviders([]);
         $('ddns-unavailable').textContent = '未能读取完整的动态 DNS 设置，暂时无法添加或保存。';
         $('ddns-unavailable').hidden = false;
       }
-      handleError(error, '读取' + PAGES[key][0] + '失败，保存已禁用');
+      if (key === 'nat.policies') {
+        view.classList.remove('is-unavailable');
+        renderNatPolicies(null, '未能读取 NAT 规则和 IP 分组，保存已禁用。');
+      }
+      if (key === 'upnp-settings') {
+        view.classList.remove('is-unavailable');
+        renderUpnpSettings(null, [], error.status === 404
+          ? '当前固件未提供 UPnP 设置接口，保存已禁用。' : '未能核实 UPnP 能力或 IP 分组，保存已禁用。');
+      }
+      if (GROUP_CONFIGS.includes(key)) {
+        view.classList.remove('is-unavailable');
+        renderAddressGroups(key, null, error.status === 404 ? '当前固件未提供' + groupLabel(key) + '接口，保存已禁用。' : '未能读取分组，保存已禁用。');
+      }
+      handleError(error, '读取' + (key === 'nat.policies' ? 'NAT规则' : key === 'upnp-settings' ? 'UPNP设置' :
+        GROUP_CONFIGS.includes(key) ? groupLabel(key) : PAGES[key][0]) + '失败，保存已禁用');
     } finally {
       if (epoch === state.epoch && viewEpoch === state.viewEpoch) {
         controller.abort();
@@ -3677,8 +5083,10 @@
   }
 
   function setNetworkTab(name, focus = false) {
+    if (name === 'wan2' && $('tab-wan2').hidden) name = 'wan';
+    state.networkTab = name;
     all('[data-network-tab]').forEach(button => {
-      const active = button.dataset.networkTab === name;
+      const active = !button.hidden && button.dataset.networkTab === name;
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-selected', str(active));
       button.tabIndex = active ? 0 : -1;
@@ -3758,7 +5166,9 @@
   const MAX_INTERFACE_DNS = 4;
   const INTERFACE_DNS_FIELDS = {
     'wan-dns': { view: 'network', label: '自定义 DNS', validator: validDNS },
+    'multiwan-dns': { view: 'multiwan', label: 'WAN2 自定义 DNS', validator: validWan2DNS },
     'ipv6-wan-dns': { view: 'ipv6', label: 'WAN DNS', validator: validUnicastIPv6 },
+    'ipv6-wan2-dns': { view: 'ipv6', label: 'WAN2 DNS', validator: validUnicastIPv6 },
     'ipv6-lan-dns': { view: 'ipv6', label: 'LAN 通告 DNS', validator: validUnicastIPv6 }
   };
   function dnsField(id) {
@@ -3801,7 +5211,7 @@
     const row = element('div', 'dns-address-row');
     const input = makeInput('', 'text', value);
     input.placeholder = $(id).placeholder;
-    input.maxLength = dnsField(id).view === 'dhcp' ? 15 : 45;
+    input.maxLength = id === 'multiwan-dns' || dnsField(id).view === 'dhcp' ? 15 : 45;
     input.spellcheck = false;
     input.setAttribute('aria-describedby', id + '-help');
     const remove = element('button', 'dns-address-button', '−');
@@ -3816,7 +5226,8 @@
       row.remove();
       updateDnsAddressList(id);
       next.focus({ preventScroll: true });
-      if (input.value.trim()) markDirty(dnsField(id).view);
+      if (id === 'multiwan-dns') syncMultiwanControls();
+      else if (input.value.trim()) markDirty(dnsField(id).view);
     });
     row.append(input, remove);
     list.append(row);
@@ -3831,7 +5242,8 @@
       if (nodeParent(add) !== nodeParent(first)) nodeParent(first).append(add);
       dnsAddressInputs(id).slice(1).forEach(input => nodeParent(input).remove());
     }
-    const values = Array.isArray(addresses) ? addresses : [];
+    const values = Array.isArray(addresses) ? addresses.slice() : [];
+    if (id === 'wan-dns' || id === 'multiwan-dns') while (values.length < 2) values.push('');
     first.value = values[0] || '';
     values.slice(1).forEach(value => addDnsAddressInput(id, value));
     updateDnsAddressList(id);
@@ -3862,6 +5274,7 @@
     $('wan-redial-enabled').checked = Boolean(data.wan.redial_enabled);
     inputValue('wan-redial-time', data.wan.redial_time ?? '04:30');
     closeRedialPicker();
+    renderWAN2Redial(data.wan);
     ['username', 'ipaddr', 'netmask', 'gateway'].forEach(key => inputValue('wan-' + key, data.wan[key]));
     $('wan-password').value = '';
     $('wan-password-clear').checked = false;
@@ -3872,7 +5285,6 @@
     inputValue('lan-netmask', data.lan.netmask);
     inputValue('wan-macaddr', data.wan.macaddr);
     inputValue('lan-macaddr', data.lan.macaddr);
-    $('network-form').append($('network-mac-conflict'));
     updateNetworkMacConflict();
     updateWANControls();
   }
@@ -3886,12 +5298,14 @@
   }
   async function cloneRemoteMac(target) {
     const blocked = writeBlocked();
-    if (blocked || !state.ready.has('network')) { flash(blocked || '请先成功读取网络配置。', 'warning'); return; }
+    const wan2 = target === 'wan2';
+    const multiwan = state.multiwan;
+    if (blocked || (!wan2 && !state.ready.has('network'))) { flash(blocked || '请先成功读取网络配置。', 'warning'); return; }
     const button = all('[data-clone-mac]').find(item => item.dataset.cloneMac === target);
     if (!button || button.disabled) return;
     const epoch = state.epoch;
     const viewEpoch = state.viewEpoch;
-    const input = $(target + '-macaddr');
+    const input = wan2 ? multiwanControl('macaddr') : $(target + '-macaddr');
     state.macCloneBusy = true;
     button.disabled = true;
     input.disabled = true;
@@ -3900,13 +5314,16 @@
     try {
       const result = await api('mac.clone');
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || state.view !== 'network') return;
+      if (wan2 && (state.multiwan !== multiwan || state.networkTab !== 'wan2' || !multiwanControl('enabled').checked)) return;
       if (!result || typeof result.mac !== 'string' || !validMac(result.mac)) {
         throw new ApiError('INVALID_RESPONSE', '设备未返回有效的管理客户端 ARP 邻居 MAC；没有填入替代值。');
       }
       input.value = result.mac.toUpperCase();
-      updateNetworkMacConflict();
-      markDirty('network');
-      flash('已从当前管理客户端 IPv4 的 ARP 邻居读取 MAC 并填入 ' + (target === 'wan' ? 'WAN' : 'LAN') + ' 输入框；尚未写入设备。', 'success');
+      if (!wan2) {
+        updateNetworkMacConflict();
+        markDirty('network');
+      }
+      flash('已从当前管理客户端 IPv4 的 ARP 邻居读取 MAC 并填入 ' + (wan2 ? 'WAN2' : target === 'wan' ? 'WAN' : 'LAN') + ' 输入框；尚未写入设备。', 'success');
     } catch (error) {
       if (epoch === state.epoch && viewEpoch === state.viewEpoch) handleError(error, '克隆客户端 MAC 失败，未填入替代值');
     } finally {
@@ -3920,35 +5337,37 @@
   }
   function defaultWanMtu() { return $('wan-proto').value === 'pppoe' ? 1492 : 1500; }
   function validRedialTime(value) { return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value); }
-  function closeRedialPicker() {
-    $('wan-redial-options').hidden = true;
-    $('wan-redial-picker').setAttribute('aria-expanded', 'false');
+  function closeRedialPicker(line = 'wan') {
+    $(line + '-redial-options').hidden = true;
+    $(line + '-redial-picker').setAttribute('aria-expanded', 'false');
   }
-  function bindRedialPicker() {
-    const clock = $('wan-redial-time'), toggle = $('wan-redial-picker');
-    const hour = $('wan-redial-hour'), minute = $('wan-redial-minute');
+  function bindRedialPicker(line, fallback) {
+    const field = key => $(line + '-redial-' + key);
+    const clock = field('time'), toggle = field('picker'), options = field('options');
+    const hour = field('hour'), minute = field('minute');
+    const close = () => closeRedialPicker(line);
     for (let i = 0; i < 60; i++) {
       const value = str(i).padStart(2, '0');
       if (i < 24) option(hour, value, value);
       option(minute, value, value);
     }
     toggle.addEventListener('click', () => {
-      if (!$('wan-redial-options').hidden) return closeRedialPicker();
-      [hour.value, minute.value] = (validRedialTime(clock.value) ? clock.value : '04:30').split(':');
-      $('wan-redial-options').hidden = false;
+      if (!options.hidden) return close();
+      [hour.value, minute.value] = (validRedialTime(clock.value) ? clock.value : fallback).split(':');
+      options.hidden = false;
       toggle.setAttribute('aria-expanded', 'true');
       hour.focus();
     });
-    $('wan-redial-apply').addEventListener('click', () => {
+    field('apply').addEventListener('click', () => {
       clock.value = hour.value + ':' + minute.value;
       markDirty('network');
-      closeRedialPicker();
+      close();
       clock.focus();
     });
-    $('wan-redial-options').addEventListener('keydown', event => {
-      if (event.key === 'Escape') { event.preventDefault(); closeRedialPicker(); toggle.focus(); }
+    options.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.preventDefault(); close(); toggle.focus(); }
     });
-    clock.addEventListener('focus', closeRedialPicker);
+    clock.addEventListener('focus', close);
   }
   function updateWANControls(blocked = Boolean(writeBlocked())) {
     const proto = $('wan-proto').value;
@@ -3960,7 +5379,58 @@
     if (row) row.hidden = !redial;
     if (!redial || blocked) closeRedialPicker();
     ['time', 'picker', 'hour', 'minute', 'apply'].forEach(id => { $('wan-redial-' + id).disabled = blocked || !redial; });
+    updateWAN2RedialControls(blocked);
     updateDnsAddressList('wan-dns', blocked || $('wan-peerdns').checked);
+  }
+  function renderWAN2Redial(wan) {
+    $('wan2-redial-row').hidden = !('wan2_redial_enabled' in wan);
+    $('wan2-redial-enabled').checked = wan.wan2_redial_enabled === true;
+    inputValue('wan2-redial-time', wan.wan2_redial_time ?? '05:00');
+    closeRedialPicker('wan2');
+  }
+  function wan2RedialVisible() {
+    const multiwan = state.multiwan?.data;
+    return !$('wan2-redial-row').hidden && (!state.multiwan || Boolean(multiwan?.available && multiwan.enabled && multiwan.proto === 'pppoe' &&
+      multiwanControl('enabled').checked && multiwanControl('proto').value === 'pppoe'));
+  }
+  function updateWAN2RedialControls(blocked) {
+    const available = !state.multiwan?.loading && wan2RedialVisible();
+    const enabled = available && $('wan2-redial-enabled').checked;
+    blocked ||= Boolean(state.multiwan?.redialError);
+    $('network-wan2-redial').hidden = !available;
+    $('wan2-redial-enabled').disabled = blocked || !available;
+    $('wan2-redial-schedule').hidden = !enabled;
+    if (!enabled || blocked) closeRedialPicker('wan2');
+    ['time', 'picker', 'hour', 'minute', 'apply'].forEach(id => { $('wan2-redial-' + id).disabled = blocked || !enabled; });
+  }
+  async function refreshWAN2Redial(page, signal) {
+    const saved = state.config.network.wan;
+    const wanted = page.data.available && page.data.enabled && page.data.proto === 'pppoe';
+    const edited = () => 'wan2_redial_enabled' in saved &&
+      ($('wan2-redial-enabled').checked !== saved.wan2_redial_enabled ||
+        $('wan2-redial-enabled').checked && $('wan2-redial-time').value.trim() !== saved.wan2_redial_time);
+    let clock = {};
+    if (wanted) {
+      try {
+        const fresh = page.verifying ? await readAfterWrite('network', page.controller) : await api('network', { signal });
+        if (!validConfig('network', fresh) || !('wan2_redial_enabled' in fresh.wan))
+          throw new ApiError('INVALID_RESPONSE', '设备没有返回 WAN2 重拨设置。');
+        clock = { wan2_redial_enabled: fresh.wan.wan2_redial_enabled, wan2_redial_time: fresh.wan.wan2_redial_time };
+      } catch (error) {
+        if (signal.aborted || authError(error)) throw error;
+        if (state.multiwan === page && state.config.network?.wan === saved)
+          page.redialError = '未能读取 WAN2 重拨计划，未保存的上网设置已保留。请先点击“重新读取 WAN2”，核对后再保存。 ' + describeError(error);
+        return;
+      }
+    }
+    if (state.multiwan !== page || signal.aborted || state.config.network?.wan !== saved) return;
+    delete page.redialError;
+    if (clock.wan2_redial_enabled === saved.wan2_redial_enabled && clock.wan2_redial_time === saved.wan2_redial_time) return;
+    const keepDraft = Object.hasOwn(clock, 'wan2_redial_enabled') && edited();
+    delete saved.wan2_redial_enabled;
+    delete saved.wan2_redial_time;
+    Object.assign(saved, clock);
+    if (!keepDraft) renderWAN2Redial(saved);
   }
   function validDNS(value) {
     if (validIPv4(value)) {
@@ -4046,6 +5516,19 @@
     const binary = value.split('.').map(part => Number(part).toString(2).padStart(8, '0')).join('');
     return /^1+0{2,}$/.test(binary);
   }
+  function networkMatches(payload, data) {
+    if (!validConfig('network', data)) return false;
+    const expected = payload.wan, wan = data.wan;
+    const fields = ['proto', 'peerdns', 'redial_enabled', 'redial_time', 'wan2_redial_enabled', 'wan2_redial_time'];
+    if (expected.proto === 'static') fields.push('ipaddr', 'netmask', 'gateway');
+    if (expected.proto === 'pppoe') fields.push('username');
+    return fields.every(key => !(key in expected) || expected[key] === wan[key]) &&
+      (!('mtu' in expected) || expected.mtu === (wan.mtu ?? null)) &&
+      (!expected.password || wan.password_set) && (!expected.password_clear || !wan.password_set) &&
+      dnsListEqual(expected.dns, wan.dns) && payload.lan.ipaddr === data.lan.ipaddr &&
+      payload.lan.netmask === data.lan.netmask && ['lan', 'wan'].every(key =>
+        payload[key].macaddr === data[key].macaddr.toUpperCase());
+  }
   function collectNetwork() {
     const value = id => $(id).value.trim();
     const proto = value('wan-proto');
@@ -4082,6 +5565,16 @@
         fail(validRedialTime(wan.redial_time), '重拨时间请按 24 小时制填写，例如 04:30。', $('wan-redial-time'), 'wan');
       }
     }
+    if ('wan2_redial_enabled' in saved && wan2RedialVisible()) {
+      const enabled = $('wan2-redial-enabled').checked;
+      if (enabled !== saved.wan2_redial_enabled) wan.wan2_redial_enabled = enabled;
+      if (enabled) {
+        const time = value('wan2-redial-time');
+        fail(validRedialTime(time), 'WAN2 重拨时间请按 24 小时制填写，例如 05:00。', $('wan2-redial-time'), 'wan2');
+        fail(!wan.redial_enabled || time !== wan.redial_time, '请错开 WAN 与 WAN2 的重拨时间。', $('wan2-redial-time'), 'wan2');
+        if (!saved.wan2_redial_enabled || time !== saved.wan2_redial_time) wan.wan2_redial_time = time;
+      }
+    }
     return { wan, lan: { ipaddr: value('lan-ipaddr'), netmask: value('lan-netmask'), macaddr: lanMac } };
   }
 
@@ -4095,16 +5588,18 @@
     }
     return node;
   }
-  function setRowIcon(button, action) {
+  function setRowIcon(button, action, adding = false) {
     const check = 'M3.5 12l5.5 5.5L20.5 6';
+    const minus = 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12h8';
+    const plus = minus + 'M12 8v8';
     const paths = {
       '编辑': 'M3 21h18M4 18l1-5L15.4 2.6a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L9 17l-5 1ZM13.5 4.5l4 4M5 13l4 4',
       '删除': 'M3 6h18M9 6V3h6v3M5.5 9l1 11a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1l1-11M10 10v7m4-7v7',
       '立即更新': 'M20 5v5h-5M4 19v-5h5M4.6 9A8 8 0 0 1 20 10M19.4 15A8 8 0 0 1 4 14',
-      '加入列表': check,
+      '加入列表': plus,
       '更新条目': check,
-      '保存订阅': check,
-      '取消': 'M4.5 4.5l15 15M19.5 4.5l-15 15'
+      '保存订阅': adding ? plus : check,
+      '取消': minus
     };
     const icon = svgNode('svg', { viewBox: '0 0 24 24', width: 20, height: 20, fill: 'none',
       stroke: 'currentColor', 'stroke-width': 1.85, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
@@ -4199,8 +5694,33 @@
     flash('请先保存尚未提交的更改，再操作已保存条目。', 'warning');
     return false;
   }
-  function mergeDhcpRowChange(view, payload) {
+  function mergeDhcpRowChange(view, payload, fresh) {
     const baseline = state.config[view];
+    if (!validConfig('dhcp', fresh)) throw new ApiError('INVALID_RESPONSE', 'DHCP 回读不完整。');
+    delete fresh.time_group_names; // GET-only choices, as in loadConfiguration().
+    // UCI may rename anonymous leases. Compare the submitted (not edited)
+    // MAC/IP pairs, and rebind existing draft rows only after a unique match.
+    const ids = new Map();
+    const index = (list, key) => new Map(list.map(item => [key(item), item]));
+    const byMac = item => item.mac.toUpperCase();
+    for (const [sent, returned, key] of [
+      [payload.leases, fresh.leases, item => byMac(item) + '/' + item.ip],
+      ...['ipv4', 'ipv6'].map(family => [payload.blacklist[family], fresh.blacklist[family], byMac])
+    ]) {
+      const actual = index(returned, key);
+      if (actual.size !== returned.length || actual.size !== sent.length || index(sent, key).size !== sent.length)
+        throw new ApiError('INVALID_RESPONSE', 'DHCP 回读条目无法唯一对应。');
+      for (const row of sent) {
+        const match = actual.get(key(row));
+        if (!match || match.disabled !== row.disabled || (match.time_group || '') !== (row.time_group || ''))
+          throw new ApiError('INVALID_RESPONSE', 'DHCP 回读状态或时间分组不符。');
+        if (sent === payload.leases) {
+          if (!row.id || !match.id || ids.has(row.id)) throw new ApiError('INVALID_RESPONSE', '租约编号无法确认。');
+          ids.set(row.id, match.id);
+        }
+      }
+    }
+    if (new Set(ids.values()).size !== ids.size) throw new ApiError('INVALID_RESPONSE', '租约编号重复。');
     const merge = (rows, before, after, savedKey, rowKey, updateEmpty) => {
       const previous = new Map(before.map(item => [savedKey(item), item]));
       const next = new Map(after.map(item => [savedKey(item), item]));
@@ -4221,13 +5741,23 @@
     if (view === 'dhcp-static') {
       merge(state.leaseRows, baseline.leases, payload.leases,
         item => item.id, row => row.id, updateEmptyLeases);
+      for (const row of state.leaseRows) if (ids.has(row.id)) row.id = ids.get(row.id);
     } else {
       for (const family of ['ipv4', 'ipv6']) {
         merge(state.blacklistRows[family], baseline.blacklist[family], payload.blacklist[family],
           item => item.mac.toUpperCase(), row => row.originalMac, () => updateEmptyBlacklist(family));
       }
     }
-    state.config[view] = payload;
+    state.config[view] = fresh;
+  }
+  function uncertainCommit(error) {
+    return ['uci_commit_failed', 'reload_failed_committed'].includes(error.code);
+  }
+  function commitWarning(error) {
+    const message = error.code === 'reload_failed_committed'
+      ? '配置已保存，但服务重载失败，当前生效的设置可能与保存内容不同。'
+      : '未能核实配置写入结果，部分更改可能已生效。';
+    return message + '请重新读取配置并核实运行状态；不会自动重试。';
   }
   async function commitImmediateToggle(view, payload, successMessage, reload = view) {
     const blocked = writeBlocked();
@@ -4241,21 +5771,32 @@
     let saved = false;
     let requestStarted = false;
     try {
-      fail(bytesOf(JSON.stringify(payload)) <= MAX_BODY, '配置超过 16,384 字节，未发送状态切换。');
+      fail(bytesOf(JSON.stringify(configWritePayload(view, payload))) <= MAX_BODY, '配置超过 16,384 字节，未发送状态切换。');
       requestStarted = true;
       const result = await api(configAction(view), { method: 'POST', body: configWritePayload(view, payload) });
       if (epoch !== state.epoch) return false;
       requireApplied(result);
       if (viewEpoch !== state.viewEpoch || state.view !== view) return false;
       saved = true;
-      flash(modeText(successMessage, '演示状态已保存到本页内存，未写入真实设备。'), 'success');
-      if (preserveDraft) mergeDhcpRowChange(view, payload);
+      if (preserveDraft) {
+        const fresh = await readAfterWrite('dhcp');
+        if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || state.view !== view) return false;
+        mergeDhcpRowChange(view, payload, fresh);
+      }
       else state.dirty.delete(view);
+      flash(modeText(successMessage, '演示状态已保存到本页内存，未写入真实设备。'), 'success');
       updateDirty(view);
       return true;
     } catch (error) {
       if (epoch === state.epoch) {
-        if (['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE', 'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code)) {
+        if (saved && preserveDraft && !authError(error)) {
+          state.ready.delete(view);
+          flash('设备已确认保存，但 DHCP 回读未能核实。请记录草稿并重新读取配置，不要重复提交。', 'warning');
+        } else if (uncertainCommit(error)) {
+          state.ready.delete(view);
+          reload = null;
+          flash(commitWarning(error), 'warning');
+        } else if (['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE', 'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code)) {
           state.ready.delete(view);
           flash('状态写入结果未核实，不会自动重发。请刷新核实设备配置。' + ' ' + describeError(error), 'error');
         } else handleError(error, '保存状态失败');
@@ -4334,7 +5875,7 @@
   function setVlanTab(id, focus = false) {
     if (!['wan', 'lan1', 'lan2'].includes(id)) return;
     state.vlanTab = id;
-    const blocked = Boolean(writeBlocked()) || !state.ready.has('vlan');
+    const blocked = Boolean(writeBlocked()) || !state.ready.has('vlan') || state.vlanRows.some(row => row.wan2);
     state.vlanRows.forEach(row => {
       const active = row.id === id;
       row.tab.setAttribute('role', 'tab');
@@ -4354,7 +5895,7 @@
   function updateVlanSharedState(blocked = Boolean(writeBlocked()) || !state.ready.has('vlan')) {
     const lan1 = state.vlanRows.find(row => row.id === 'lan1');
     const lan2 = state.vlanRows.find(row => row.id === 'lan2');
-    if (!lan1 || !lan2) return;
+    if (!lan1 || !lan2 || lan1.wan2 || lan2.wan2) return;
     const shared = lan1.enabled.checked && lan2.enabled.checked &&
       Number(lan1.vid.value) === Number(lan2.vid.value);
     lan2.sharedNote.hidden = !shared;
@@ -4370,6 +5911,10 @@
     tabs.replaceChildren();
     state.vlanRows = [];
     const labels = { lan1: 'LAN 1', lan2: 'LAN 2', wan: 'WAN' };
+    const uplink = data.ports.find(port => port.wan2);
+    if (uplink) labels[uplink.id] += '（WAN2）';
+    $('vlan-notice').textContent = uplink ? '多WAN 已接管 ' + labels[uplink.id] + '。本页只读，另一个 LAN 口保留管理功能。更改 VLAN 前请先拔掉 WAN2 网线并在多WAN页停用。' :
+      '更改端口 VLAN 可能中断上网或管理连接。LAN 1 必须保持启用；如要合并、停用或更改独立 LAN 2 的网段，请先停用其 DHCP 服务。';
     ['wan', 'lan1', 'lan2'].forEach(id => {
       const port = data.ports.find(item => item.id === id);
       const panel = element('article', 'panel');
@@ -4379,12 +5924,13 @@
       heading.append(element('h2', '', labels[id]), element('span', 'mono', id));
       panel.append(heading);
       const prefix = 'vlan-' + id;
-      const enabled = makeCheck(prefix + '-enabled', port.enabled, '启用此端口配置');
-      addFormRow(panel, '端口状态', enabled.wrapper, 'LAN 1 必须保持启用；关闭其他端口并保存会断开该口的连接。', enabled.input.id);
+      const enabled = makeCheck(prefix + '-enabled', port.enabled || port.wan2, port.wan2 ? 'WAN2 外线' : '启用此端口配置');
+      addFormRow(panel, '端口状态', enabled.wrapper, uplink ? '当前端口用途由多WAN管理。' : 'LAN 1 必须保持启用；关闭其他端口并保存会断开该口的连接。', enabled.input.id);
       const vid = makeInput(prefix + '-vid', 'number', port.vid); vid.min = '1'; vid.max = '4094'; vid.step = '1';
       addFormRow(panel, 'VLAN ID', vid, '填写 1–4094。只有 LAN 1 与 LAN 2 可以共用同一个 VLAN ID。', vid.id);
       const ipaddr = makeInput(prefix + '-ipaddr', 'text', port.ipaddr); ipaddr.inputMode = 'decimal'; ipaddr.maxLength = 15;
-      addFormRow(panel, 'IPv4 地址', ipaddr, 'LAN 1 和独立启用的 LAN 2 必填。WAN 地址、掩码都留空时保留现有上网配置；填写两栏会切换为固定 IP。', ipaddr.id);
+      addFormRow(panel, 'IPv4 地址', ipaddr, port.wan2 ? '此端口已用作 WAN2，请在“多WAN”中设置上网方式。' :
+        '主 LAN（lan）和独立启用的 LAN 2 必填。WAN 地址、掩码都留空时保留现有上网配置；填写两栏会切换为固定 IP。', ipaddr.id);
       const netmask = makeInput(prefix + '-netmask', 'text', port.netmask); netmask.inputMode = 'decimal'; netmask.maxLength = 15;
       addFormRow(panel, '子网掩码', netmask, '填写 /1–/30 的连续掩码；须与地址一起填写。不同 VLAN 的已配置 IPv4 网段不得重叠。', netmask.id);
       const macaddr = makeInput(prefix + '-macaddr', 'text', port.macaddr); macaddr.maxLength = 17; macaddr.spellcheck = false; macaddr.placeholder = '留空取消自定义 MAC';
@@ -4408,7 +5954,7 @@
         else if (event.key === 'End') next = order.length - 1;
         if (next !== undefined) { event.preventDefault(); setVlanTab(order[next], true); }
       });
-      const row = { id, enabled: enabled.input, vid, ipaddr, netmask, macaddr, panel, tab, sharedNote };
+      const row = { id, wan2: !!port.wan2, enabled: enabled.input, vid, ipaddr, netmask, macaddr, panel, tab, sharedNote };
       state.vlanRows.push(row);
       [enabled.input, vid].forEach(control => {
         control.addEventListener('input', () => updateVlanSharedState());
@@ -4419,6 +5965,7 @@
     setVlanTab(state.vlanTab);
   }
   function collectVlan() {
+    fail(!state.vlanRows.some(row => row.wan2), '请先停用多WAN，再修改端口 VLAN。');
     fail(state.vlanRows.length === 3, '端口 VLAN 配置不完整，请重新读取。');
     const ports = ['lan1', 'lan2', 'wan'].map(id => {
       const row = state.vlanRows.find(item => item.id === id);
@@ -4464,9 +6011,27 @@
     return { ports };
   }
 
+  function validWan2IPv6(profile) {
+    return profile && typeof profile.enabled === 'boolean' && profile.interface === 'wan2v6' &&
+      ['dhcpv6', 'relay', 'static'].includes(profile.mode) && ['auto', '60', '62', '64'].includes(profile.prefix) &&
+      ['default', 'random'].includes(profile.duid) && ['ipaddr', 'prefixlen', 'gateway'].every(key => typeof profile[key] === 'string') &&
+      Array.isArray(profile.dns) && profile.dns.length <= MAX_INTERFACE_DNS && profile.dns.every(validUnicastIPv6);
+  }
   function renderIPv6(data) {
-    const wan = data.wan; const lan = data.lan;
+    const { wan, wan2, lan } = data;
+    state.ipv6Wan2 = data.wan2_available === true && Boolean(wan2);
+    state.ipv6LanBinding = Object.hasOwn(lan, 'uplink') || state.ipv6Wan2;
     $('ipv6-wan-enabled').checked = wan.enabled;
+    $('ipv6-wan2-enabled').checked = wan2?.enabled === true;
+    selectValue($('ipv6-wan2-mode'), wan2?.mode ?? 'dhcpv6');
+    selectValue($('ipv6-wan2-prefix'), wan2?.prefix ?? 'auto');
+    selectValue($('ipv6-wan2-duid'), wan2?.duid ?? 'default');
+    inputValue('ipv6-wan2-ipaddr', wan2?.ipaddr ?? '');
+    inputValue('ipv6-wan2-prefixlen', wan2?.prefixlen ?? '');
+    inputValue('ipv6-wan2-gateway', wan2?.gateway ?? '');
+    renderDnsAddressList('ipv6-wan2-dns', wan2?.dns ?? []);
+    $('ipv6-lan-uplink-row').hidden = !state.ipv6Wan2;
+    selectValue($('ipv6-lan-uplink'), lan.uplink ?? 'wan');
     $('ipv6-lan-enabled').checked = lan.enabled;
     inputValue('ipv6-wan-interface', wan.interface);
     selectValue($('ipv6-wan-mode'), wan.mode);
@@ -4487,13 +6052,19 @@
     updateIPv6Controls();
   }
   function setIPv6Tab(name, focus = false) {
-    if (!['wan', 'lan'].includes(name)) return;
+    if (!['wan', 'wan2', 'lan'].includes(name)) return;
+    if (!state.ipv6Wan2 && name === 'wan2') {
+      const active = document.activeElement;
+      focus ||= Boolean(active && (active.id === 'ipv6-tab-wan2' || active.closest?.('#ipv6-wan2-panel')));
+      name = 'wan';
+    }
     state.ipv6Tab = name;
-    ['wan', 'lan'].forEach(value => {
+    ['wan', 'wan2', 'lan'].forEach(value => {
       const tab = optionalId('ipv6-tab-' + value);
       const panel = optionalId('ipv6-' + value + '-panel');
       if (!tab || !panel) return;
       const active = value === name;
+      tab.hidden = value === 'wan2' && !state.ipv6Wan2;
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-controls', panel.id);
       tab.setAttribute('aria-selected', str(active));
@@ -4509,6 +6080,17 @@
     const wanEnabled = $('ipv6-wan-enabled').checked;
     const lanEnabled = $('ipv6-lan-enabled').checked;
     const staticMode = $('ipv6-wan-mode').value === 'static';
+    const wan2Enabled = state.ipv6Wan2 && $('ipv6-wan2-enabled').checked;
+    const mode2 = $('ipv6-wan2-mode').value;
+    $('ipv6-wan2-enabled').disabled = blocked || !state.ipv6Wan2;
+    $('ipv6-wan2-mode').disabled = blocked || !wan2Enabled;
+    $('ipv6-wan2-prefix').disabled = blocked || !wan2Enabled || mode2 !== 'dhcpv6';
+    $('ipv6-wan2-duid').disabled = blocked || !wan2Enabled || mode2 === 'static';
+    all('.ipv6-wan2-static').forEach(row => {
+      row.hidden = mode2 !== 'static';
+      all('input', row).forEach(input => { input.disabled = blocked || !wan2Enabled || mode2 !== 'static'; });
+    });
+    $('ipv6-lan-uplink').disabled = blocked || !state.ipv6Wan2;
     ['ipv6-wan-interface', 'ipv6-wan-mode', 'ipv6-wan-prefix', 'ipv6-wan-duid'].forEach(id => {
       $(id).disabled = blocked || !wanEnabled;
     });
@@ -4528,6 +6110,7 @@
       all('input', row).forEach(input => { input.disabled = blocked || !lanEnabled || !staticLan; });
     });
     updateDnsAddressList('ipv6-wan-dns', blocked || !wanEnabled);
+    updateDnsAddressList('ipv6-wan2-dns', blocked || !wan2Enabled);
     updateDnsAddressList('ipv6-lan-dns', blocked || !lanEnabled);
   }
   function collectIPv6() {
@@ -4536,18 +6119,27 @@
     const lanEnabled = $('ipv6-lan-enabled').checked;
     const wanMode = value('ipv6-wan-mode');
     const wanInterface = value('ipv6-wan-interface');
+    const uplink = $('ipv6-lan-uplink');
+    const wan2Enabled = $('ipv6-wan2-enabled').checked;
+    const mode2 = value('ipv6-wan2-mode');
+    const prefix2 = value('ipv6-wan2-prefix');
+    const duid2 = value('ipv6-wan2-duid');
+    const keepStatic2 = mode2 === 'static' || !wan2Enabled;
+    const addr2 = keepStatic2 ? value('ipv6-wan2-ipaddr') : '';
+    const bits2 = keepStatic2 ? value('ipv6-wan2-prefixlen') : '';
+    const gateway2 = keepStatic2 ? value('ipv6-wan2-gateway') : '';
     const wanStatic = wanMode === 'static';
     const wanAddress = wanStatic || !wanEnabled ? value('ipv6-wan-ipaddr') : '';
     const wanPrefixlen = wanStatic || !wanEnabled ? value('ipv6-wan-prefixlen') : '';
     const wanGateway = wanStatic || !wanEnabled ? value('ipv6-wan-gateway') : '';
+    fail(wanInterface === 'wan6', 'WAN IPv6 逻辑接口须为 wan6。', $('ipv6-wan-interface'));
     if (wanEnabled) {
-      fail(validInterfaceName(wanInterface), 'WAN IPv6 逻辑接口应为 1–15 位设备接口名称。', $('ipv6-wan-interface'));
       fail(['dhcpv6', 'relay', 'static'].includes(wanMode), '请选择受支持的 WAN IPv6 获取方式。', $('ipv6-wan-mode'));
       fail(['auto', '60', '62', '64'].includes(value('ipv6-wan-prefix')), 'WAN IPv6 前缀应为自动、60、62 或 64。', $('ipv6-wan-prefix'));
       fail(['default', 'random'].includes(value('ipv6-wan-duid')), 'DHCPv6 标识策略应为默认或随机。', $('ipv6-wan-duid'));
       if (wanStatic) {
         fail(validUnicastIPv6(wanAddress), '静态 WAN IPv6 地址格式无效或不是单播地址。', $('ipv6-wan-ipaddr'));
-        fail(/^(?:0|[1-9]\d{0,2})$/.test(wanPrefixlen) && Number(wanPrefixlen) <= 128, '静态 WAN IPv6 前缀长度须填写 1–128。', $('ipv6-wan-prefixlen'));
+        fail(/^[1-9]\d{0,2}$/.test(wanPrefixlen) && Number(wanPrefixlen) <= 128, '静态 WAN IPv6 前缀长度须填写 1–128。', $('ipv6-wan-prefixlen'));
         fail(!wanGateway || validUnicastIPv6(wanGateway), 'WAN IPv6 网关应为空或有效的单播地址。', $('ipv6-wan-gateway'));
       } else {
         fail(!wanAddress || validUnicastIPv6(wanAddress), 'WAN IPv6 地址格式无效。', $('ipv6-wan-ipaddr'));
@@ -4559,13 +6151,28 @@
     const lanMode = value('ipv6-lan-mode');
     const lanType = value('ipv6-lan-type');
     const lanInterface = value('ipv6-lan-interface');
+    fail(lanInterface === 'lan', 'LAN IPv6 逻辑接口须为 lan。', $('ipv6-lan-interface'));
     const lanAddress = lanType === 'static' || !lanEnabled ? value('ipv6-lan-ipaddr') : '';
     const raBind = value('ipv6-lan-ra-bind');
+    const useWan2 = state.ipv6Wan2 && uplink.value === 'wan2';
+    const relay1 = wanEnabled && wanMode === 'relay';
+    const relay2 = state.ipv6Wan2 && wan2Enabled && mode2 === 'relay';
+    const selectedRelay = useWan2 ? relay2 : relay1;
+    if (state.ipv6Wan2) {
+      fail(['dhcpv6', 'relay', 'static'].includes(mode2), '请选择受支持的 WAN2 IPv6 获取方式。', $('ipv6-wan2-mode'));
+      fail(['auto', '60', '62', '64'].includes(prefix2), 'WAN2 IPv6 前缀应为自动、60、62 或 64。', $('ipv6-wan2-prefix'));
+      if (wan2Enabled && mode2 === 'static') {
+        fail(validUnicastIPv6(addr2), '静态 WAN2 IPv6 地址格式无效或不是单播地址。', $('ipv6-wan2-ipaddr'));
+        fail(/^[1-9]\d{0,2}$/.test(bits2) && Number(bits2) <= 128, '静态 WAN2 IPv6 前缀长度须填写 1–128。', $('ipv6-wan2-prefixlen'));
+        fail(!gateway2 || validUnicastIPv6(gateway2), 'WAN2 IPv6 网关应为空或有效的单播地址。', $('ipv6-wan2-gateway'));
+      }
+      fail(useWan2 ? !relay1 : !relay2, 'IPv6 中继须使用 LAN 绑定的线路；只可启用一条中继。', uplink);
+    }
     if (lanEnabled) {
+      fail(!useWan2 || wan2Enabled, 'LAN 绑定 WAN2 时须启用 WAN2 IPv6。', uplink);
       fail(['stateful', 'stateless', 'both'].includes(lanMode), '请选择受支持的 LAN IPv6 地址分配模式。', $('ipv6-lan-mode'));
       fail(['auto', 'static', 'relay'].includes(lanType), '请选择受支持的 LAN IPv6 前缀来源。', $('ipv6-lan-type'));
-      fail(lanType !== 'relay' || wanEnabled && wanMode === 'relay', '启用 LAN IPv6 中继时，WAN IPv6 必须同时启用并选择中继模式。', $('ipv6-lan-type'));
-      fail(validInterfaceName(lanInterface), 'LAN IPv6 逻辑接口应为 1–15 位设备接口名称。', $('ipv6-lan-interface'));
+      fail((lanType === 'relay') === selectedRelay, '启用 IPv6 中继时，LAN 和绑定的线路须同时选择中继。', $('ipv6-lan-type'));
       fail(['auto', '60', '62', '64'].includes(value('ipv6-lan-prefix')), 'LAN IPv6 前缀应为自动、60、62 或 64。', $('ipv6-lan-prefix'));
       fail(lanType !== 'static' || validUnicastIPv6(lanAddress), '静态 LAN IPv6 地址格式无效或不是单播地址。', $('ipv6-lan-ipaddr'));
       fail(lanType !== 'static' || ['60', '62', '64'].includes(value('ipv6-lan-prefix')), '静态 LAN IPv6 必须指定 60、62 或 64 的前缀长度；地址只填写单播 IPv6，不附加斜杠前缀。', $('ipv6-lan-prefix'));
@@ -4574,7 +6181,9 @@
     const lanDNS = collectDnsAddressList('ipv6-lan-dns', lanEnabled);
     return {
       wan: { enabled: wanEnabled, interface: wanInterface, mode: wanMode, prefix: value('ipv6-wan-prefix'), duid: value('ipv6-wan-duid'), ipaddr: wanAddress, prefixlen: wanPrefixlen, gateway: wanGateway, dns: wanDNS },
-      lan: { enabled: lanEnabled, mode: lanMode, type: lanType, interface: lanInterface, prefix: value('ipv6-lan-prefix'), ipaddr: lanAddress, ra_bind: raBind, dns: lanDNS }
+      ...(state.ipv6Wan2 ? { wan2: { enabled: wan2Enabled, interface: 'wan2v6', mode: mode2, prefix: prefix2,
+        duid: duid2, ipaddr: addr2, prefixlen: bits2, gateway: gateway2, dns: collectDnsAddressList('ipv6-wan2-dns', wan2Enabled) } } : {}),
+      lan: { enabled: lanEnabled, mode: lanMode, type: lanType, interface: lanInterface, ...(state.ipv6LanBinding ? { uplink: uplink.value } : {}), prefix: value('ipv6-lan-prefix'), ipaddr: lanAddress, ra_bind: raBind, dns: lanDNS }
     };
   }
 
@@ -4638,9 +6247,6 @@
     const active = makeStatusToggle(route.enabled !== false, '静态路由状态');
     const family = makeSelect('route-' + index + '-family', [['ipv4', 'IPv4'], ['ipv6', 'IPv6']], route.family || 'ipv4');
     family.setAttribute('aria-label', '静态路由地址族');
-    const updateFamilyLayout = () => { row.dataset.family = family.value; };
-    family.addEventListener('change', updateFamilyLayout);
-    updateFamilyLayout();
     const target = makeInput('route-' + index + '-target', 'text', route.target); target.maxLength = 39; target.spellcheck = false; target.placeholder = '目标地址';
     target.setAttribute('aria-label', '静态路由目标地址');
     const mask = makeInput('route-' + index + '-mask', 'text', route.mask); mask.maxLength = 39; mask.spellcheck = false; mask.placeholder = '掩码 / 前缀长度';
@@ -4651,23 +6257,25 @@
     metric.setAttribute('aria-label', '路由优先级');
     const iface = element('select'); iface.id = 'route-' + index + '-interface';
     const originalInterface = str(route.interface);
-    const interfaceAvailable = state.routeInterfaces.some(([value]) => value === originalInterface);
-    if (existing && !interfaceAvailable) {
-      const current = element('option', '', originalInterface ?
-        '当前接口不可用：' + originalInterface : '当前未指定逻辑接口');
-      current.value = originalInterface;
-      current.disabled = true;
-      iface.append(current);
-    }
-    state.routeInterfaces.forEach(([value, label]) => option(iface, value, label));
-    if (!originalInterface && !state.routeInterfaces.length) {
-      const unavailable = element('option', '', '无已启用的 VLAN 逻辑接口');
-      unavailable.value = '';
-      unavailable.disabled = true;
-      iface.append(unavailable);
-    }
-    iface.value = interfaceAvailable ? originalInterface :
-      existing ? originalInterface : str(state.routeInterfaces[0] && state.routeInterfaces[0][0]);
+    const updateFamilyLayout = selected => {
+      row.dataset.family = family.value;
+      const routeInterfaces = state.routeInterfaces.filter(([name]) => name !== 'wan2' || family.value === 'ipv4');
+      iface.replaceChildren();
+      if (!routeInterfaces.some(([name]) => name === selected)) {
+        // Never silently reroute traffic through WAN when leaving IPv4 on WAN2.
+        if (selected === 'wan2') selected = '';
+        const current = element('option', '', selected ? '当前接口不可用：' + selected :
+          routeInterfaces.length ? '请选择逻辑接口' : '无已启用的 VLAN 逻辑接口');
+        current.value = selected;
+        current.disabled = true;
+        iface.append(current);
+      }
+      routeInterfaces.forEach(([value, label]) => option(iface, value, label));
+      iface.value = selected;
+    };
+    let displayedInterface = originalInterface || (existing ? '' : str(state.routeInterfaces[0]?.[0]));
+    updateFamilyLayout(displayedInterface);
+    family.addEventListener('change', () => updateFamilyLayout(iface.value));
     iface.setAttribute('aria-label', '静态路由逻辑接口');
     const remove = element('button', 'table-action-button remove-route table-delete-toggle', '删除'); remove.type = 'button';
     remove.setAttribute('aria-label', '删除静态路由 ' + (str(route.target) || '新规则'));
@@ -4678,12 +6286,14 @@
     };
     const render = () => {
       row.classList.remove('inline-entry-editor');
-      updateFamilyLayout();
+      // Cancel restores the family before the previous interface option exists.
+      if (row.dataset.family !== family.value) updateFamilyLayout(iface.value || displayedInterface);
+      displayedInterface = iface.value || originalInterface;
       const interfaceLabel = state.routeInterfaces.find(([name]) => name === iface.value)?.[1];
       const td = element('td'); td.append(actions);
       row.replaceChildren(cell(family.value === 'ipv6' ? 'IPv6' : 'IPv4'), cell(target.value, 'mono'),
         cell(mask.value, 'mono'), cell(gateway.value, 'mono'), cell(metric.value || '0'),
-        cell(interfaceLabel || ('不可用：' + (iface.value || '未指定'))), td);
+        cell(interfaceLabel || ('不可用：' + (displayedInterface || '未指定'))), td);
     };
     const open = isNew => openConfigRowEditor({ view: 'static-routes', entry, rows: state.routeRows,
       adding: isNew, body: state.routeEditorBody, addButton: $('add-route'),
@@ -4748,6 +6358,7 @@
   function collectRoutes(rows = state.routeRows) {
     fail(rows.length <= MAX_ROUTES, '最多支持 ' + MAX_ROUTES + ' 条静态路由。');
     const seen = new Set();
+    const dualWan = state.routeInterfaces.some(([name]) => name === 'wan2');
     const routes = rows.map(row => {
       const family = row.family.value;
       const target = row.target.value.trim();
@@ -4759,20 +6370,22 @@
       const validTarget = family === 'ipv4' ? validIPv4(target) : validIPv6(target);
       const validMask = family === 'ipv4' ? validIPv4RouteMask(mask) : validIPv6RouteMask(mask);
       fail(validTarget, '静态路由目标地址与所选地址族不匹配。', row.target);
-      fail(validMask, family === 'ipv4' ? 'IPv4 路由掩码必须为连续掩码（允许默认路由 0.0.0.0）。' : 'IPv6 路由掩码应为 0–128 的十进制前缀长度。', row.mask);
+      fail(validMask, family === 'ipv4' ? 'IPv4 路由掩码必须为连续掩码。' : 'IPv6 路由掩码应为 0–128 的十进制前缀长度。', row.mask);
       fail(canonicalRouteTarget(family, target, mask), '请填写网段起始地址。例如，掩码为 255.255.255.0 时，可填 192.168.10.0。', row.target);
         const validGateway = !gateway || (family === 'ipv4' ? validIPv4(gateway) && gateway !== '0.0.0.0' && !gateway.startsWith('127.') &&
           Number(gateway.split('.')[0]) < 224 && gateway !== '255.255.255.255' : validUnicastIPv6(gateway));
       fail(validGateway, '网关可留空。填写时请使用与目标地址相同 IP 版本的单播地址。', row.gateway);
+      fail(iface !== 'wan2' || (dualWan && family === 'ipv4'), 'WAN 2 仅可用于双 WAN 已启用时的 IPv4 路由。', row.interface);
       const availableInterface = state.routeInterfaces.some(([name]) => name === iface);
       const unchangedDisabledInterface = row.enabled.value === 'disabled' && row.existingRoute && row.originalInterface === iface;
       fail(availableInterface || unchangedDisabledInterface,
-        '新增或启用路由时请选择已启用的 WAN、LAN 1 或独立 LAN 2。已停用的旧路由可保留原接口。',
+        '请选择当前地址族可用的逻辑接口。',
         row.interface);
       fail(!availableInterface || validInterfaceName(iface), '静态路由逻辑接口名称无效。', row.interface);
       fail(Number.isInteger(metric) && metric >= 0 && metric <= 65535, '优先级应为 0–65535 的整数。', row.metric);
       const enabled = row.enabled.value === 'enabled';
       if (enabled) {
+        fail(!(dualWan && family === 'ipv4' && mask === '0.0.0.0'), '双 WAN 已管理 IPv4 默认路由，请填写更具体的目标网段。', row.mask);
         const signature = [family, target.toLowerCase(), mask.toLowerCase(), gateway.toLowerCase(), iface].join('|');
         fail(!seen.has(signature), '静态路由列表中有重复路由。', row.target);
         seen.add(signature);
@@ -4790,6 +6403,15 @@
     const baseline = state.config['static-routes'];
     const matching = baseline && Array.isArray(baseline.routes) && baseline.routes.filter(item => item.id === entry.id);
     if (!matching || matching.length !== 1) { flash('找不到唯一的已保存静态路由记录，未切换状态。', 'warning'); return false; }
+    const saved = matching[0];
+    if (!saved.enabled) {
+      if (!state.routeInterfaces.some(([name]) => name === saved.interface) || (saved.interface === 'wan2' && saved.family !== 'ipv4')) {
+        flash('此路由的接口不可用，请先修改接口并保存。', 'warning'); return false;
+      }
+      if (saved.family === 'ipv4' && saved.mask === '0.0.0.0' && state.routeInterfaces.some(([name]) => name === 'wan2')) {
+        flash('双 WAN 已管理 IPv4 默认路由，不能启用此条目。', 'warning'); return false;
+      }
+    }
     const routes = baseline.routes.map(item => {
       const row = { family: item.family, target: item.target, mask: item.mask, gateway: item.gateway,
         metric: item.metric, interface: item.interface, enabled: item.id === entry.id ? !item.enabled : item.enabled };
@@ -5459,23 +7081,14 @@
         '静态租约名称应留空或使用 1–63 个英文字母、数字、内部连字符。');
       fail(validMac(mac), '静态分配需要有效的单播 MAC 地址。');
       fail(!macs.has(mac), '静态租约中有重复的 MAC 地址。');
-      fail(dhcpClientHostIP(lease.ip, data), '静态分配需要 LAN 1 子网内的可用 IPv4 地址，不能使用路由器、网络或广播地址。');
+      fail(dhcpClientHostIP(lease.ip, data), '静态分配需要主 LAN 子网内的可用 IPv4 地址，不能使用路由器、网络或广播地址。');
       fail(!ips.has(lease.ip), '静态租约中有重复的 IPv4 地址。');
       fail(!lease.id || !ids.has(lease.id), '静态租约中有重复的配置 ID。');
       fail(new Set(lease.dns.map(value => value.toLowerCase())).size === lease.dns.length, '静态租约 DNS 覆盖中有重复地址。');
       macs.add(mac); ips.add(lease.ip);
       if (lease.id) ids.add(lease.id);
     });
-    ['ipv4', 'ipv6'].forEach(family => {
-      const seen = new Set();
-      fail(data.blacklist[family].length <= MAX_LEASES, '每个 DHCP 地址族最多支持 ' + MAX_LEASES + ' 个 MAC 黑名单条目。');
-      data.blacklist[family].forEach(entry => {
-        const mac = entry.mac.toUpperCase();
-        fail(!seen.has(mac), '同一地址族的 DHCP 黑名单中有重复 MAC 地址。');
-        seen.add(mac);
-      });
-    });
-    fail(bytesOf(JSON.stringify(data)) <= MAX_BODY, '配置超过 16,384 字节，请减少配置条目。');
+    fail(bytesOf(JSON.stringify(configWritePayload('dhcp-clients', data))) <= MAX_BODY, '配置超过 16,384 字节，请减少配置条目。');
     return data;
   }
   function collectDhcpClients() {
@@ -5487,6 +7100,7 @@
   function configWritePayload(view, data) {
     if (configAction(view) !== 'dhcp') return data;
     const payload = clone(data);
+    delete payload.time_group_names; // GET-only blacklist choices also accompany other DHCP views.
     const saved = state.config[view];
     for (const lease of payload.leases) {
       if (validDhcpLeaseDNSSlots(lease.dns)) continue;
@@ -5498,6 +7112,17 @@
       const old = saved?.servers.find(item => item.interface === server.interface);
       if (old && JSON.stringify(old.dns) === JSON.stringify(server.dns)) delete server.dns;
     }
+    // Generated reservation IDs can push a previously accepted full document
+    // over the wire limit. Omission retains an unchanged collection on-device.
+    if (saved && bytesOf(JSON.stringify(payload)) > MAX_BODY) {
+      for (const key of ['leases', 'blacklist']) {
+        if (JSON.stringify(data[key]) === JSON.stringify(saved[key])) delete payload[key];
+      }
+      if (bytesOf(JSON.stringify(payload)) > MAX_BODY && JSON.stringify(data.servers) === JSON.stringify(saved.servers))
+        delete payload.servers;
+    }
+    if (view !== 'dhcp' && data.servers.some(server => server.interface === 'r3g_lan2' && server.disabled) &&
+        JSON.stringify(data.servers) === JSON.stringify(saved?.servers)) delete payload.servers;
     return payload;
   }
   function renderDhcpClients(data) {
@@ -5580,7 +7205,7 @@
       if (!staticReason) {
         if (entry.staticAction === 'remove-static') {
           if (!dhcpClientLease(data, client)) staticReason = '此静态记录不在可编辑的启用 MAC/IP 分配中，可能来自外部或不支持的配置；请在原有配置或外部工具中管理，不能在本页移除。';
-        } else if (!dhcpClientHostIP(client.ip, data)) staticReason = '现有静态分配仅支持 LAN 1 子网内的可用 IPv4 地址。';
+        } else if (!dhcpClientHostIP(client.ip, data)) staticReason = '现有静态分配仅支持主 LAN 子网内的可用 IPv4 地址。';
         else if ((sameMac && (sameMac.ip !== client.ip || !sameMac.disabled)) || (sameIP && sameIP.mac.toUpperCase() !== mac)) staticReason = '已有静态分配使用相同 MAC 或 IPv4 地址，请在静态分配页面核对，不能重复添加。';
         else if (!sameMac && data.leases.length >= MAX_LEASES) staticReason = '最多支持 ' + MAX_LEASES + ' 条静态租约。';
       }
@@ -5601,7 +7226,8 @@
       entry.blacklistButton.setAttribute('aria-label', entry.blacklistButton.textContent + '：' + (client.name || client.ip || client.mac));
       entry.blacklistButton.title = reason || (blacklistEnabled
         ? '确认后立即移除此 IPv4 DHCP MAC 黑名单规则，无需再次保存。'
-        : '点击后立即加入或重新启用 IPv4 DHCP MAC 黑名单规则，不是全流量封禁；不会添加 IPv6 或 DUID 规则。');
+        : '点击后立即加入或重新启用 IPv4 DHCP MAC 黑名单规则，仅影响 IPv4 DHCP 分配和续租。') +
+        '时间分组：' + (rule?.time_group || '全天') + '。';
       const arpAvailability = arpClientEligibility(client);
       entry.arpButton.disabled = Boolean(blocked || !arpAvailability.ok);
       if (arpAvailability.kind === 'conflict') entry.arpButton.disabled = Boolean(blocked);
@@ -5638,7 +7264,7 @@
       let scope;
       if (action === 'add-static') {
         fail(entry.staticAction === action, '此记录已标记为静态分配，请先核对设备配置。');
-        fail(dhcpClientHostIP(ip, payload), '现有 DHCP 静态分配仅支持 LAN 1 子网内的可用 IPv4 地址，不能使用路由器、网络或广播地址。');
+        fail(dhcpClientHostIP(ip, payload), '现有 DHCP 静态分配仅支持主 LAN 子网内的可用 IPv4 地址，不能使用路由器、网络或广播地址。');
         const existing = payload.leases.find(lease => lease.mac.toUpperCase() === mac);
         fail(!existing || existing.ip === ip && existing.disabled, '已有静态分配使用相同 MAC 地址，不能重复添加。');
         fail(!payload.leases.some(lease => lease.ip === ip && lease.mac.toUpperCase() !== mac), '已有静态分配使用相同 IPv4 地址，不能重复添加。');
@@ -5674,7 +7300,7 @@
         fail(matches.length === 1 && !matches[0].disabled,
           '找不到唯一且启用的已保存 IPv4 DHCP 黑名单规则；未删除。请刷新核实。');
         payload.blacklist.ipv4.splice(payload.blacklist.ipv4.indexOf(matches[0]), 1);
-        scope = 'IPv4 DHCP 黑名单「' + mac + '」';
+        scope = 'IPv4 DHCP 黑名单「' + mac + '」' + (matches[0].time_group ? '（时间分组：' + matches[0].time_group + '）' : '');
         successMessage = 'IPv4 DHCP 黑名单规则已删除。';
       } else return;
       validateDhcpClientPayload(payload);
@@ -5723,7 +7349,7 @@
     ['ipv4', 'ipv6'].forEach(family => {
       const body = $('blacklist-' + family + '-body');
       const table = tableForBody(body);
-      replaceTableHeader(table, ['设备名称', 'MAC 地址', '操作']);
+      replaceTableHeader(table, ['设备名称', 'MAC 地址', '时间分组', '操作']);
       body.replaceChildren();
       state.blacklistRows[family] = [];
       data.blacklist[family].forEach(entry => appendBlacklistRow(family, entry));
@@ -5784,7 +7410,7 @@
     const netmask = makeInput('', 'text', typeof lease.netmask === 'string' ? lease.netmask : ''); netmask.maxLength = 15;
     netmask.setAttribute('aria-label', '静态租约子网掩码');
     netmask.placeholder = '留空继承 DHCP';
-    netmask.title = '留空沿用 LAN 1 掩码。自定义掩码只下发给此设备，不改变路由器接口。';
+    netmask.title = '留空沿用主 LAN 的掩码。自定义掩码只下发给此设备，不改变路由器接口。';
     const enabled = makeStatusToggle(lease.disabled !== true, '静态租约状态');
     const dnsValues = Array.isArray(lease.dns) ? lease.dns : [];
     const legacyDNS = !validDhcpLeaseDNSSlots(dnsValues);
@@ -5897,20 +7523,27 @@
     const id = makeInput(prefix + '-id', 'text', idValue); id.maxLength = 32; id.spellcheck = false;
     const enabled = makeCheck(prefix + '-enabled', !server.disabled, '启用此 DHCP 服务');
     const status = element('div', 'dhcp-server-status');
-    status.append(enabled.wrapper, remove);
-    addFormRow(panel, '服务状态', status, '随页面保存。停用后停止分配和续租，保留接口地址及地址池配置。', enabled.input.id);
+    const primary = server.interface === 'lan';
+    status.append(enabled.wrapper);
+    if (!primary) status.append(remove);
+    addFormRow(panel, '服务状态', status, (primary ? '主 LAN 服务只能停用，不能删除。' : '') +
+      '随页面保存。停用后停止 IPv4 分配和续租，保留接口地址及地址池配置。', enabled.input.id);
     addFormRow(panel, '服务器名', id, '新建时自动带入。可用 1–32 位英文字母、数字或下划线，不能重复。', id.id);
     const iface = element('select'); iface.id = prefix + '-interface';
     const available = state.dhcpInterfaces.some(([value]) => value === server.interface);
     if (!available) {
-      const current = element('option', '', server.interface ? '当前接口不可用：' + str(server.interface) : '请选择已启用的 LAN 端口');
+      const current = element('option', '', server.interface ? '当前接口不可用：' + str(server.interface) : '请选择已启用的 LAN 接口');
       current.value = str(server.interface);
       current.disabled = true;
       iface.append(current);
     }
     state.dhcpInterfaces.forEach(([value, label]) => option(iface, value, label));
+    for (const item of Array.from(iface.options)) {
+      if ((item.value === 'lan') !== primary) item.disabled = true;
+    }
     iface.value = str(server.interface);
-    addFormRow(panel, '逻辑接口', iface, '可选 LAN 1 或已启用的独立 LAN 2。两口共用 VLAN 时使用 LAN 1 服务。', iface.id);
+    addFormRow(panel, '逻辑接口', iface, !available && server.id ? '此接口已停用。请先恢复独立 LAN 2，或删除停用的服务后再保存其他服务。' :
+      '两口共用 VLAN 或已启用 WAN2 时，使用主 LAN（lan）。仅当 LAN 2 有独立网段时，才可为它单独配置服务。', iface.id);
     const ipaddr = makeInput(prefix + '-ipaddr', 'text', server.ipaddr); ipaddr.maxLength = 15; ipaddr.inputMode = 'decimal';
     addFormRow(panel, '服务地址', ipaddr, '停用服务时也须填写。修改此地址会同时改变对应 LAN 接口的 IPv4 地址。', ipaddr.id);
     const netmask = makeInput(prefix + '-netmask', 'text', server.netmask); netmask.maxLength = 15; netmask.inputMode = 'decimal';
@@ -6003,11 +7636,17 @@
     updateDhcpServerTabs(entry);
     return entry;
   }
+  function validDhcpBlacklistEntries(items) {
+    return Array.isArray(items) && items.length <= MAX_LEASES &&
+      items.every(item => hasTimedFields(item, ['mac', 'disabled']) && typeof item.mac === 'string' &&
+        validMac(item.mac) && typeof item.disabled === 'boolean') &&
+      new Set(items.map(item => item.mac.toUpperCase())).size === items.length;
+  }
   function updateEmptyBlacklist(family) {
     all('.blacklist-empty', $('blacklist-' + family + '-body')).forEach(row => row.remove());
     if (!state.blacklistRows[family].length && state.inlineEditors?.['dhcp-blacklist']?.family !== family) {
       const tr = element('tr', 'blacklist-empty');
-      const td = cell('尚无 MAC 黑名单条目。'); td.colSpan = 3; tr.append(td);
+      const td = cell('尚无 MAC 黑名单条目。'); td.colSpan = 4; tr.append(td);
       $('blacklist-' + family + '-body').append(tr);
     }
   }
@@ -6017,6 +7656,10 @@
       (family === 'ipv4' ? 'IPv4 DHCP' : 'IPv6 DHCPv6') + ' 黑名单规则状态');
     const mac = makeInput('', 'text', entry.mac); mac.maxLength = 17; mac.spellcheck = false; mac.placeholder = 'AA:BB:CC:DD:EE:FF';
     mac.setAttribute('aria-label', (family === 'ipv4' ? 'IPv4 DHCP' : 'IPv6 DHCPv6') + ' 黑名单 MAC 地址');
+    const timeGroup = element('select');
+    timeGroup.setAttribute('aria-label', (family === 'ipv4' ? 'IPv4 DHCP' : 'IPv6 DHCPv6') + ' 黑名单时间分组');
+    timeGroupChoices(timeGroup, entry.time_group);
+    const validGroup = () => timeGroup.selectedIndex !== -1 && (!timeGroup.value || state.timeGroupNames?.includes(timeGroup.value));
     const remove = element('button', 'table-action-button remove-lease table-delete-toggle', '删除'); remove.type = 'button';
     remove.setAttribute('aria-label', '删除' + (family === 'ipv4' ? ' IPv4 DHCP' : ' IPv6 DHCPv6') +
       ' 黑名单规则 ' + (str(entry.mac) || '新规则'));
@@ -6026,7 +7669,8 @@
     actions.append(edit);
     if (!adding) actions.append(enabled);
     actions.append(remove);
-    const row = { family, mac, enabled, name, originalMac: str(entry.mac).toUpperCase(), row: tr };
+    const row = { family, mac, timeGroup, validGroup, enabled, name, originalMac: str(entry.mac).toUpperCase(), row: tr };
+    const unchanged = saved => mac.value.trim().toUpperCase() === row.originalMac && timeGroup.value === (saved.time_group || '');
     const render = () => {
       tr.classList.remove('inline-entry-editor');
       const address = mac.value.trim().toUpperCase();
@@ -6036,19 +7680,21 @@
       remove.setAttribute('aria-label', '删除' + label);
       const field = cell(address, 'mono');
       const device = element('td'); device.append(name);
+      const schedule = cell(validGroup() ? timeGroup.value || '全天' : timeGroup.value + '（已失效）');
       const action = element('td'); action.append(actions);
-      tr.replaceChildren(device, field, action);
+      tr.replaceChildren(device, field, schedule, action);
     };
     enabled.addEventListener('click', () => {
       if (writeBlocked() || state.view !== 'dhcp-blacklist' || !state.ready.has('dhcp-blacklist') ||
         !state.blacklistRows[family].includes(row)) return;
-      const currentMac = row.mac.value.trim().toUpperCase();
-      if (currentMac !== row.originalMac) { flash('请先保存或撤销未保存的 MAC 编辑，不能单独切换此规则状态。', 'warning'); return; }
       const base = clone(state.config['dhcp-blacklist']);
       const matches = base && base.blacklist && Array.isArray(base.blacklist[family]) &&
         base.blacklist[family].filter(item => item.mac.toUpperCase() === row.originalMac);
       if (!matches || matches.length !== 1) { flash('找不到唯一的黑名单规则已保存记录，未切换状态。', 'warning'); return; }
       const saved = matches[0];
+      if (!unchanged(saved) || !validGroup()) {
+        flash('请先核实并保存 MAC 地址和时间分组，再切换此规则状态。', 'warning'); return;
+      }
       saved.disabled = row.enabled.value === 'enabled';
       void commitImmediateToggle('dhcp-blacklist', base, 'DHCP 黑名单规则状态已保存。');
     });
@@ -6063,7 +7709,7 @@
       const baseline = state.config['dhcp-blacklist'];
       const matches = baseline && baseline.blacklist && Array.isArray(baseline.blacklist[family])
         ? baseline.blacklist[family].filter(item => item.mac.toUpperCase() === row.originalMac) : [];
-      if (matches.length !== 1 || row.mac.value.trim().toUpperCase() !== row.originalMac) {
+      if (matches.length !== 1 || !unchanged(matches[0])) {
         flash('找不到唯一且未编辑的已保存黑名单规则；未删除。请先刷新核实。', 'warning');
         return;
       }
@@ -6075,14 +7721,14 @@
         scope: (family === 'ipv4' ? 'IPv4 DHCP' : 'IPv6 DHCPv6') + ' 黑名单规则「' + row.originalMac + '」',
         payload, successMessage: 'DHCP 黑名单规则已删除并保存。',
         current: () => state.config['dhcp-blacklist'] === baseline && state.blacklistRows[family].includes(row) &&
-          row.mac.value.trim().toUpperCase() === row.originalMac
+          unchanged(matches[0])
       });
     });
     mac.addEventListener('input', () => displayDeviceName(name, blacklistDeviceName(mac.value)));
     const body = $('blacklist-' + family + '-body');
     const openEditor = isNew => openConfigRowEditor({ view: 'dhcp-blacklist', entry: row, rows: state.blacklistRows[family], adding: isNew, body,
-      addButton: $('add-blacklist-' + family), controls: [name, mac], focus: mac, render,
-      empty: () => updateEmptyBlacklist(family), validate: rows => collectDhcpBlacklist({ ...state.blacklistRows, [family]: rows }) });
+      addButton: $('add-blacklist-' + family), controls: [name, mac, timeGroup], focus: mac, render,
+      empty: () => updateEmptyBlacklist(family), validate: rows => collectDhcpBlacklist({ ...state.blacklistRows, [family]: rows }, row) });
     if (adding) {
       openEditor(true);
       return row;
@@ -6116,7 +7762,7 @@
       fail(/^[A-Za-z0-9_]{1,32}$/.test(id), 'DHCP 服务器名应为 1–32 位英文字母、数字或下划线。', row.id);
       fail(!serverIDs.has(id), 'DHCP 服务器名不能重复。', row.id);
       serverIDs.add(id);
-      fail(state.dhcpInterfaces.some(([value]) => value === iface), 'DHCP 服务必须选择端口 VLAN 中实际启用的 LAN 1 或 LAN 2 接口。', row.interface);
+      fail(state.dhcpInterfaces.some(([value]) => value === iface), 'DHCP 服务必须选择已启用的主 LAN 或独立 LAN 2 接口。', row.interface);
       fail(validIPv4(ipaddr) && validMask(netmask), '每个 DHCP 接口都需要有效 IPv4 地址与连续掩码；停用服务会保留该地址。', row.ipaddr);
       fail(!gateway || validIPv4(gateway), '网关可留空，填写时请使用有效的 IPv4 地址。', row.gateway);
       fail(dns.length <= MAX_INTERFACE_DNS, 'DHCP 服务 DNS 最多 4 个。', row.dns);
@@ -6135,7 +7781,7 @@
       return item;
     });
     const lanServer = servers.find(server => server.interface === 'lan');
-    fail(Boolean(lanServer), '必须保留 LAN 1（lan）DHCP 服务实例；请通过该服务标签编辑 LAN 地址池。');
+    fail(Boolean(lanServer), '必须保留主 LAN（lan）的 DHCP 服务实例；请通过该服务标签编辑主 LAN 地址池。');
     const payload = {
       ...base,
       start: lanServer.start,
@@ -6147,18 +7793,25 @@
     fail(validConfig('dhcp', payload), 'DHCP 服务配置与未编辑字段未组成完整的设备配置。');
     return payload;
   }
-  function collectDhcpBlacklist(rows = state.blacklistRows) {
+  function collectDhcpBlacklist(rows = state.blacklistRows, editing = null) {
     const base = dhcpConfigBase('dhcp-blacklist');
     const collect = family => {
       fail(rows[family].length <= MAX_LEASES,
         '每个 DHCP 地址族最多支持 ' + MAX_LEASES + ' 个 MAC 黑名单条目。');
+      const scheduled = new Set(base.blacklist[family].filter(item => item.time_group).map(item => item.mac.toUpperCase()));
       const seen = new Set();
       return rows[family].map(row => {
         const mac = row.mac.value.trim().toUpperCase();
         fail(validMac(mac), 'DHCP 黑名单应填写有效的单播客户端 MAC 地址。', row.mac);
         fail(!seen.has(mac), '同一地址族的 DHCP 黑名单中有重复 MAC 地址。', row.mac);
         seen.add(mac);
-        return { mac, disabled: row.enabled.value === 'disabled' };
+        const group = row.timeGroup.value;
+        if (!editing || row === editing) fail(row.validGroup(),
+          'DHCP 黑名单时间分组不存在，请选择已保存的分组或全天。', row.timeGroup);
+        const entry = { mac, disabled: row.enabled.value === 'disabled' };
+        // Omission inherits a saved MAC's group; explicit '' clears it.
+        if (group || scheduled.has(mac)) entry.time_group = group;
+        return entry;
       });
     };
     const payload = { ...base, blacklist: { ipv4: collect('ipv4'), ipv6: collect('ipv6') } };
@@ -6176,7 +7829,7 @@
       fail(!name || name.length <= 63 && /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(name), '静态租约名称应留空或使用 1–63 个英文字母、数字、内部连字符。', row.name);
       fail(/^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac) && mac !== '00:00:00:00:00:00' && !(parseInt(mac.slice(0, 2), 16) & 1), '请填写有效的单播 MAC 地址，例如 24:5E:BE:82:41:A0。', row.mac);
       fail(!macs.has(mac), '静态租约中有重复的 MAC 地址。', row.mac);
-      fail(validIPv4(ip) && ip !== gateway && dhcpClientHostIP(ip, base), '请填写 LAN 1 子网内的可用 IPv4 地址，不能使用路由器、网络或广播地址。', row.ip);
+      fail(validIPv4(ip) && ip !== gateway && dhcpClientHostIP(ip, base), '请填写主 LAN 子网内的可用 IPv4 地址，不能使用路由器、网络或广播地址。', row.ip);
       fail(!ips.has(ip), '静态租约中有重复的 IPv4 地址。', row.ip);
       const leaseMask = row.netmask.value.trim();
       if (leaseMask) {
@@ -6185,11 +7838,11 @@
         const maskBits = value => value.split('.').map(part => Number(part).toString(2).padStart(8, '0')).join('');
         const prefix = mask => maskBits(mask).indexOf('0');
         fail(serverMask && validMask(serverMask) && prefix(leaseMask) >= prefix(serverMask),
-          '静态租约子网掩码不能比 LAN1 DHCP 服务掩码更宽。', row.netmask);
+          '静态租约子网掩码不能比主 LAN 的 DHCP 服务掩码更宽。', row.netmask);
         const ipNumber = value => value.split('.').reduce((total, part) => (total * 256 + Number(part)) >>> 0, 0);
         fail(serverMask && ((ipNumber(ip) & ipNumber(leaseMask)) >>> 0) ===
           ((ipNumber(lanServer.ipaddr) & ipNumber(leaseMask)) >>> 0),
-          '静态租约子网掩码必须使租约地址与 LAN1 DHCP 服务地址处于同一子网。', row.netmask);
+          '静态租约子网掩码必须使租约地址与主 LAN 的 DHCP 服务地址处于同一子网。', row.netmask);
       }
       const primaryText = row.dnsPrimary.value.trim();
       const alternate = row.dnsAlternate.value.trim();
@@ -6259,11 +7912,7 @@
     $('ddns-unavailable').hidden = Boolean(writable);
     $('ddns-unavailable').textContent = !data.available
       ? '本机动态 DNS 不可用，无法添加或保存。' + (data.reason ? ' ' + data.reason : '')
-      : '没有可用的服务商或匹配的外网接口，无法添加、导入或保存。';
-    const imports = optionalId('ddns-import');
-    const exports = optionalId('ddns-export');
-    if (imports) imports.disabled = !data.available || !data.interfaces.length;
-    if (exports) exports.disabled = !state.ddnsDraft.length;
+      : '没有可用的服务商或匹配的外网接口，无法添加或保存。';
   }
   function renderDdnsProviders(providers) {
     const list = $('ddns-providers');
@@ -6289,29 +7938,27 @@
     return validDdnsFqdn(host) ? host : '';
   }
   function validDdnsUrl(value) {
-    if (!validDnsHttps(value) || /[;|$'\"`<>\\{}!*()]/.test(value)) return false;
+    if (!validDnsHttps(value) || /[;|&$'\"`<>\\{}!*()]/.test(value)) return false;
     const path = value.indexOf('/', 8);
     if (path < 0 || /[\[\]]/.test(value.slice(0, path))) return false;
     const literals = value.slice(path).replace(/\[(?:DOMAIN|USERNAME|PASSWORD|IP|PARAMENC|PARAMOPT)\]/g, '');
     return !/[\[\]]/.test(literals) && !/%(?![a-fA-F0-9]{2})/.test(literals);
   }
   function renderDdnsTable() {
-    const selectedRows = state.ddnsRows.filter(row => row.select.checked);
-    const selectedIds = new Set(selectedRows.map(row => row.service.id).filter(Boolean));
-    const selectedDrafts = new Set(selectedRows.map(row => row.service));
     const body = $('ddns-body');
     body.replaceChildren();
     state.ddnsRows = [];
-    state.ddnsDraft.forEach(service => {
-      const row = appendDdnsRow(service);
-      row.select.checked = Boolean(service.id && selectedIds.has(service.id)) || selectedDrafts.has(service);
-    });
-    if (!state.ddnsRows.length) emptyRow(body, 10, '暂无可管理的动态 DNS 条目。');
+    state.ddnsDraft.forEach(appendDdnsRow);
+    if (!state.ddnsRows.length) emptyRow(body, 9, '暂无可管理的动态 DNS 条目。');
+  }
+  function ddnsCredentialsPending() {
+    const editor = state.ddnsEditor;
+    if (!editor || !Object.keys(editor.fields).some(key => editor.fields[key].value || editor.clears[key].checked)) return false;
+    flash('当前条目有未保存的凭据或清除操作。请先保存，或清空输入并取消勾选后再切换。', 'warning');
+    return true;
   }
   function appendDdnsRow(service) {
     const tr = element('tr');
-    const select = element('input', 'ddns-selection'); select.type = 'checkbox';
-    select.setAttribute('aria-label', '选择 DDNS 条目 ' + (service.name || state.ddnsRows.length + 1));
     const index = cell(state.ddnsRows.length + 1);
     const name = cell(service.name);
     const capability = state.ddnsProviders.find(item => item.id === service.provider);
@@ -6332,12 +7979,13 @@
     edit.setAttribute('aria-label', '编辑' + label);
     remove.setAttribute('aria-label', '删除' + label);
     actions.append(edit, toggle, remove); action.append(actions);
-    const selection = element('td'); selection.append(select);
-    tr.append(selection, index, name, provider, domain, setting, iface, mac, result, action);
-    const row = { service, tr, select, edit, toggle, remove, name, provider, domain, setting, iface };
+    tr.append(index, name, provider, domain, setting, iface, mac, result, action);
+    const row = { service, tr, edit, toggle, remove, name, provider, domain, setting, iface };
     state.ddnsRows.push(row);
     edit.addEventListener('click', () => {
       if (writeBlocked() || !state.ready.has('ddns') || !state.ddnsRows.includes(row)) return;
+      if (state.ddnsEditor?.service === service) { $('ddns-name').focus(); return; }
+      if (ddnsCredentialsPending()) return;
       renderDdnsEditor(service);
       $('ddns-name').focus();
     });
@@ -6398,6 +8046,7 @@
     family.setAttribute('aria-label', 'DDNS 记录类型');
     const iface = element('select'); iface.id = 'ddns-interface';
     const interfaces = state.config.ddns && state.config.ddns.interfaces || [];
+    let ipv4Interface = service.use_ipv6 ? (interfaces.includes('wan') ? 'wan' : 'wan2') : service.interface;
     if (!interfaces.includes(service.interface)) option(iface, '', '没有匹配的设备接口');
     interfaces.forEach(value => option(iface, value, value));
     iface.value = service.interface;
@@ -6410,7 +8059,7 @@
       '自动显示上方域名中 @ 后面的部分。', 'ddns-main-domain');
     mainDomainRow.hidden = service.provider !== 'dnspod';
     addFormRow(editor, '记录类型', family, 'A 记录使用 IPv4。AAAA 记录使用 IPv6，需服务商支持。', family.id);
-    addFormRow(editor, '地址来源接口', iface, 'A 记录取 WAN 地址，AAAA 记录取 WAN6 地址。接口地址可能不是公网地址。', iface.id);
+    addFormRow(editor, '地址来源接口', iface, 'A 记录默认使用 WAN，启用多 WAN 后可选 WAN2。AAAA 记录仅使用 WAN6。所选线路断开时不切换地址。', iface.id);
     addFormRow(editor, '设备 / MAC', element('output', 'mono', '— / —'), '未读到设备名称和 MAC 地址。');
     const enabled = makeCheck('ddns-enabled', service.enabled, '启用此条目');
     addFormRow(editor, '状态', enabled.wrapper, '此处勾选后需点击“保存”。在表格中启停已保存的条目会立即提交。', enabled.input.id);
@@ -6425,7 +8074,7 @@
       const wrapper = element('div'); wrapper.append(input, clear.wrapper);
       fields[key] = input; clears[key] = clear.input;
       credentialRows[key] = addFormRow(editor, label, wrapper, key === 'update_url'
-        ? '填写 HTTPS 网址，最多 255 字节。可用变量：[DOMAIN]、[USERNAME]、[PASSWORD]、[IP]、[PARAMENC]、[PARAMOPT]。'
+        ? '启用时，HTTPS 网址必须包含 [IP]，由所选接口提供地址。最多 255 字节，另可用 [DOMAIN]、[USERNAME]、[PASSWORD]、[PARAMENC]、[PARAMOPT]。'
         : key === 'token_id' || key === 'token_key'
           ? '请填写经典 DNSPod API 的对应凭据。'
         : '最多 256 字节，仅限英文字母、数字和 -._~@:+/=。', input.id);
@@ -6450,10 +8099,12 @@
     }));
     [provider, family, iface, enabled.input].forEach(input => input.addEventListener('change', () => {
       if (input === provider) {
+        if (ddnsCredentialsPending()) { provider.value = service.provider; return; }
         clearSecrets(editor);
         Object.values(clears).forEach(clear => { clear.checked = false; });
       }
-      if (input === family) iface.value = family.value === 'ipv6' ? 'wan6' : 'wan';
+      if (input === iface && family.value === 'ipv4') ipv4Interface = iface.value;
+      if (input === family) iface.value = family.value === 'ipv6' ? 'wan6' : ipv4Interface;
       update();
     }));
     syncDdnsControls();
@@ -6461,17 +8112,13 @@
   function syncDdnsControls() {
     const data = state.config.ddns;
     const blocked = Boolean(writeBlocked()) || !state.ready.has('ddns') || !data || !data.available;
+    const hasIPv4 = data && data.interfaces.some(iface => iface === 'wan' || iface === 'wan2');
     const hasWritablePath = Boolean(data && data.available && data.interfaces.length &&
       state.ddnsProviders.some(provider => provider.available &&
-        (data.interfaces.includes('wan') || provider.ipv6 && data.interfaces.includes('wan6'))));
+        (hasIPv4 || provider.ipv6 && data.interfaces.includes('wan6'))));
     $('ddns-save').disabled = blocked || !hasWritablePath;
     $('ddns-add').disabled = blocked || state.ddnsDraft.length >= MAX_DDNS_SERVICES ||
       !hasWritablePath;
-    const importButton = optionalId('ddns-import');
-    const exportButton = optionalId('ddns-export');
-    if (importButton) importButton.disabled = blocked || !hasWritablePath ||
-      state.ddnsDraft.length >= MAX_DDNS_SERVICES;
-    if (exportButton) exportButton.disabled = !state.ddnsDraft.length;
     state.ddnsRows.forEach(row => {
       const provider = state.ddnsProviders.find(item => item.id === row.service.provider);
       row.toggle.disabled = blocked || !row.service.id || !provider || !provider.available ||
@@ -6489,11 +8136,11 @@
       option.title = capability && capability.reason || '';
     });
     Array.from(editor.family.options).forEach(option => {
-      option.disabled = option.value === 'ipv6' && (!provider || !provider.ipv6) ||
-        !data || !data.interfaces.includes(option.value === 'ipv6' ? 'wan6' : 'wan');
+      option.disabled = option.value === 'ipv6'
+        ? !provider || !provider.ipv6 || !data || !data.interfaces.includes('wan6') : !hasIPv4;
     });
     Array.from(editor.iface.options).forEach(option => {
-      option.disabled = option.value !== (editor.family.value === 'ipv6' ? 'wan6' : 'wan');
+      option.disabled = editor.family.value === 'ipv6' ? option.value !== 'wan6' : !['wan', 'wan2'].includes(option.value);
     });
     editor.domain.placeholder = ['cloudflare', 'dnspod'].includes(editor.provider.value) ? 'host@example.com；根域名用 @example.com' : '例如 home.example.com';
       editor.domainRow.querySelector('.field-help').textContent = ['cloudflare', 'dnspod'].includes(editor.provider.value)
@@ -6515,7 +8162,7 @@
     const data = state.config.ddns;
     fail(validConfig('ddns', data) && data.available, '请先重新读取动态 DNS 设置。');
     fail(services.length <= MAX_DDNS_SERVICES, '最多支持 8 个 DDNS 服务。');
-    const seen = new Set(); const ids = new Set();
+    const seen = new Set(); const ids = new Set(); const sources = new Map();
     return { services: services.map(service => {
       const provider = data.providers.find(item => item.id === service.provider);
       fail(provider && provider.available && (!service.use_ipv6 || provider.ipv6), '此 DDNS 服务商或地址族不可用，请删除该草稿条目或选择可用服务商。');
@@ -6524,13 +8171,18 @@
       fail(name && bytesOf(name) <= 64 && !/[\u0000-\u001f\u007f]/.test(name), 'DDNS 名称应为 1–64 字节且不能含控制字符。');
       fail(Boolean(host), 'Cloudflare 和 DNSPod 请填 home@example.com 或 @example.com，其他服务商请填完整域名。');
       fail(!service.lookup_host.trim() || validDdnsFqdn(service.lookup_host.trim()), '查询主机名可留空，或填写完整域名，如 home.example.com。');
-      const iface = service.use_ipv6 ? 'wan6' : 'wan';
-      fail(data.interfaces.includes(iface) && service.interface === iface && service.ip_network === iface && service.ip_source === 'network',
-        'DDNS 必须绑定设备返回的匹配 WAN/WAN6 逻辑网络。');
+      const iface = service.interface;
+      fail(data.interfaces.includes(iface) && (service.use_ipv6 ? iface === 'wan6' : ['wan', 'wan2'].includes(iface)) &&
+        service.ip_network === iface && service.ip_source === 'network', '请选择设备返回的 WAN、WAN2（A 记录）或 WAN6（AAAA 记录）。');
       const before = service.id && data.services.find(item => item.id === service.id);
       fail(!service.id || Boolean(before) && !ids.has(service.id), 'DDNS 配置 ID 无法唯一匹配设备已保存条目。');
       if (service.id) ids.add(service.id);
-      const identity = [service.provider, service.domain.toLowerCase(), service.use_ipv6].join('|');
+      if (service.enabled && !service.use_ipv6) {
+        const record = host.toLowerCase();
+        fail(!sources.has(record) || sources.get(record) === iface, '同一条 A 记录不能由两条外线同时更新。');
+        sources.set(record, iface);
+      }
+      const identity = [service.provider, service.domain.trim().toLowerCase(), service.use_ipv6].join('|');
       fail(!seen.has(identity), '同一服务商、域名与地址族不能重复。'); seen.add(identity);
       const item = { id: service.id || '', name, provider: service.provider, domain: service.domain.trim(),
         lookup_host: service.lookup_host.trim() || host, ip_source: 'network', interface: iface, ip_network: iface,
@@ -6565,6 +8217,7 @@
       const hasSecret = Boolean(item.password || item.token_key || item.token ||
         sameProvider && before.password_set && !item.password_clear && !item.token_clear);
       const hasUrl = Boolean(item.update_url || sameProvider && before.update_url_set && !item.update_url_clear);
+      fail(!item.enabled || !item.update_url || item.update_url.includes('[IP]'), '启用自定义 DDNS 时，HTTPS 更新网址必须包含 [IP]。');
       fail(!item.enabled || (item.provider === 'custom' ? hasUrl : hasUser && hasSecret),
         item.provider === 'custom' ? '启用自定义 DDNS 必须提供 HTTPS 更新 URL，已有值可留空保留。' : '启用此 DDNS 服务必须提供账户和密钥，或 Cloudflare API Token；已有值可留空保留。');
       return item;
@@ -6572,122 +8225,6 @@
   }
   function collectDdns() {
     return ddnsPayload(state.ddnsDraft, state.ddnsEditor);
-  }
-  function exportDdnsTemplate() {
-    if (!state.ddnsDraft.length) {
-      flash('没有 DDNS 条目可导出；未生成文件。', 'info');
-      return false;
-    }
-    const selected = state.ddnsRows.filter(row => row.select.checked).map(row => row.service);
-    const exportRows = selected.length ? selected : state.ddnsDraft;
-    const services = exportRows.map(service => ({
-      name: service.name,
-      provider: service.provider,
-      domain: service.domain,
-      lookup_host: service.lookup_host || '',
-      use_ipv6: service.use_ipv6 === true
-    }));
-    const documentData = { format: 'r3g-lite-ddns-template', version: 1, services };
-    const content = JSON.stringify(documentData, null, 2) + '\n';
-    if (bytesOf(content) > MAX_BODY) {
-      flash('DDNS 安全模板超过 16 KiB；未导出。', 'error');
-      return false;
-    }
-    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = element('a');
-    link.href = url;
-    link.download = 'r3g-lite-ddns-template-v1.json';
-    link.hidden = true;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    flash('已导出 ' + services.length + ' 条本地 DDNS 模板（' +
-      (selected.length ? '已选择条目' : '全部条目') +
-      '）；不含账户、密码、Token 或自定义更新 URL。', 'success');
-    return true;
-  }
-  function validateDdnsImport(value) {
-    const rootKeys = ['format', 'version', 'services'];
-    fail(value && typeof value === 'object' && !Array.isArray(value) &&
-      Object.keys(value).sort().join('|') === rootKeys.sort().join('|') &&
-      value.format === 'r3g-lite-ddns-template' && value.version === 1 &&
-      Array.isArray(value.services) && value.services.length <= MAX_DDNS_SERVICES,
-    '导入文件必须是 version 1 的安全 DDNS 模板，且最多 8 条。');
-    fail(validConfig('ddns', state.config.ddns) && state.config.ddns.available,
-      '设备 DDNS 能力不可用，不能导入草稿。');
-    fail(state.ddnsDraft.length + value.services.length <= MAX_DDNS_SERVICES,
-      '导入会超过 8 条 DDNS 服务上限；未更改现有草稿。');
-    const keys = ['name', 'provider', 'domain', 'lookup_host', 'use_ipv6'];
-    const seen = new Set(state.ddnsDraft.map(item =>
-      [item.provider, item.domain.toLowerCase(), item.use_ipv6].join('|')));
-    const names = new Set(state.ddnsDraft.map(item => item.name.toLowerCase()));
-    const imported = value.services.map((item, index) => {
-      fail(item && typeof item === 'object' && !Array.isArray(item) &&
-        Object.keys(item).sort().join('|') === keys.slice().sort().join('|'),
-      '第 ' + (index + 1) + ' 条字段不符合安全模板；未知字段（包括凭据）一律拒绝。');
-      fail(typeof item.name === 'string' && bytesOf(item.name) > 0 && bytesOf(item.name) <= 64 &&
-        !/[\u0000-\u001f\u007f]/.test(item.name) &&
-        typeof item.provider === 'string' && DDNS_PROVIDERS.some(provider => provider[0] === item.provider) &&
-        typeof item.domain === 'string' && typeof item.lookup_host === 'string' &&
-        typeof item.use_ipv6 === 'boolean',
-      '第 ' + (index + 1) + ' 条名称、服务商、域名、查询主机名或地址族类型无效。');
-      const capability = state.ddnsProviders.find(provider => provider.id === item.provider);
-      fail(capability && capability.available,
-        '第 ' + (index + 1) + ' 条服务商当前不可用；不能导入为可写配置。');
-      fail(!item.use_ipv6 || capability.ipv6,
-        '第 ' + (index + 1) + ' 条服务商未声明 IPv6 支持。');
-      const iface = item.use_ipv6 ? 'wan6' : 'wan';
-      fail(state.config.ddns.interfaces.includes(iface),
-        '第 ' + (index + 1) + ' 条所需 ' + iface + ' 接口未由设备声明。');
-      fail(Boolean(ddnsDomainHost(item.domain.trim(), item.provider)) &&
-        (!item.lookup_host || validDdnsFqdn(item.lookup_host)),
-      '第 ' + (index + 1) + ' 条域名或 lookup_host 格式无效。');
-      const identity = [item.provider, item.domain.trim().toLowerCase(), item.use_ipv6].join('|');
-      fail(!seen.has(identity), '导入模板包含与草稿重复的服务商/域名/地址族。');
-      fail(!names.has(item.name.trim().toLowerCase()), '导入模板包含重复的条目名称。');
-      seen.add(identity);
-      names.add(item.name.trim().toLowerCase());
-      return {
-        id: '', name: item.name.trim(), provider: item.provider, domain: item.domain.trim(),
-        lookup_host: item.lookup_host.trim(), ip_source: 'network', interface: iface,
-        ip_network: iface, use_ipv6: item.use_ipv6, enabled: false,
-        credentials_set: false, username_set: false, password_set: false,
-        token_set: false, update_url_set: false
-      };
-    });
-    return imported;
-  }
-  async function importDdnsFile(file) {
-    if (!file) return false;
-    if (writeBlocked() || !state.ready.has('ddns')) {
-      flash(writeBlocked() || '请先读取完整 DDNS 能力。', 'warning');
-      return false;
-    }
-    if (file.size > MAX_BODY) {
-      flash('DDNS 导入文件超过 16 KiB；未读取或更改草稿。', 'error');
-      return false;
-    }
-    const epoch = state.epoch;
-    const viewEpoch = state.viewEpoch;
-    try {
-      const content = await file.text();
-      if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || state.view !== 'ddns') return false;
-      fail(bytesOf(content) <= MAX_BODY, 'DDNS 导入文件超过 16 KiB；未更改草稿。');
-      const parsed = JSON.parse(content);
-      const imported = validateDdnsImport(parsed);
-      state.ddnsDraft = state.ddnsDraft.concat(imported);
-      renderDdnsTable();
-      renderDdnsEditor(imported[0] || state.ddnsDraft[0] || null);
-      markDirty('ddns');
-      syncDdnsControls();
-      flash('已将 ' + imported.length + ' 条记录导入草稿，均已停用。请补齐凭据后保存。', 'info');
-      return true;
-    } catch (error) {
-      flash(error instanceof SyntaxError ? 'DDNS JSON 无法解析；草稿未更改。' : error.message, 'error');
-      return false;
-    }
   }
   async function toggleDdnsStatus(row) {
     if (writeBlocked() || state.view !== 'ddns' || !state.ready.has('ddns') || !state.ddnsRows.includes(row)) return false;
@@ -6887,12 +8424,82 @@
   }
   function dnsModeHelp(mode) {
     const descriptions = {
-      udp: '使用路由器内置 DNS。自定义上游时，首选DNS 必填，备用DNS 可留空。',
+      udp: '启用自定义上游时，首选DNS 必填。填写备用DNS 后，内置 DNS 会并行查询。',
       multi: 'SmartDNS 可向多个上游查询。请填写 1–4 个 IPv4 或 IPv6 地址。',
       doh: '填写 1–4 个 DoH 地址。路由器到上游的 DNS 查询使用 HTTPS 加密。',
       proxy: 'SmartDNS 通过已配置的代理查询。请填写 1–2 个上游 DNS 的 IPv4 或 IPv6 地址。'
     };
     return (descriptions[mode] || descriptions.udp) + (mode !== 'udp' ? ' 保存时会检查 SmartDNS 是否可用。' : '');
+  }
+  function dnsRouting() {
+    if (!state.ready.has('dns')) return null;
+    const data = DEMO ? demoData().multiwan : state.config.dns?.routing;
+    if (!data || typeof data.available !== 'boolean' || typeof data.enabled !== 'boolean' ||
+      !['failover', 'balance'].includes(data.mode) || !['wan', 'wan2'].includes(data.primary) ||
+      ![data.weight1, data.weight2].every(n => Number.isInteger(n) && n >= 1 && n <= 100) ||
+      !['wan', 'wan2'].every(key => typeof data.status?.[key] === 'string' && Object.hasOwn(MULTIWAN_HEALTH, data.status[key]))) return null;
+    return data;
+  }
+  function renderDnsRouting(route, enabled, mode) {
+    const notice = optionalId('dns-routing-warning');
+    if (!notice) return;
+    const warnings = [];
+    const proxy = enabled && (mode === 'proxy' || mode === 'doh' && $('dns-force-proxy').checked);
+    let summary = '多WAN 策略暂不可用，请到“多WAN”核对线路设置。';
+    const ipv6Help = '多WAN 策略只调度 IPv4；IPv6 上游由路由器本机路由决定。';
+    let help = ipv6Help;
+    if (!state.ready.has('dns')) {
+      summary = '尚未读取线路策略。'; help = '';
+    } else if (route?.available && !route.enabled) {
+      summary = '多WAN 已停用，外网查询使用原 WAN。';
+      help = '';
+    } else if (route?.available) {
+      const { wan, wan2 } = route.status;
+      const primary = route.primary === 'wan2' ? 'WAN2' : 'WAN';
+      const failover = route.primary === 'wan2' ? route.failover_wan2 : route.failover_wan;
+      const policy = route.mode === 'balance' ? `负载均衡（WAN : WAN2 = ${route.weight1} : ${route.weight2}）`
+        : `故障切换（优先 ${primary}）`;
+      summary = `IPv4 ${policy}。读取时：WAN ${MULTIWAN_HEALTH[wan]}，WAN2 ${MULTIWAN_HEALTH[wan2]}。`;
+      help = '命中策略的新连接按已保存设置选线，已有连接可能需要重连。' + ipv6Help;
+      if (wan === 'offline' && wan2 === 'offline') warnings.push('两条线路均离线，外网 IPv4 查询可能失败。');
+      else if (wan === 'unknown' || wan2 === 'unknown') warnings.push('线路状态未知，暂时无法确认可用出口。');
+      else if (route.mode === 'failover' && route.status[route.primary] === 'offline' && failover !== true) {
+        warnings.push(failover === false ? `${primary} 已离线且未开启自动切换；命中此策略的新 IPv4 查询没有可用出口。`
+          : `${primary} 已离线，未读取到自动切换设置，无法确认备用线是否可用。`);
+      } else if (wan !== wan2) {
+        help = `按检测结果，命中策略的新连接仅可选 ${wan === 'online' ? 'WAN' : 'WAN2'}。已有连接可能需要重连。` + ipv6Help;
+      }
+      if (enabled && (proxy || mode === 'doh') && route.smartdns_policy === false) {
+        warnings.push('未检测到 SmartDNS 多WAN 策略，DoH 和代理出口可能无法切换。');
+      }
+      if (!enabled) {
+        if (route.wan2_peer_dns === true) warnings.push('旧配置中的 WAN2 对端 DNS 未绑定线路。请重新保存多WAN 设置，再配置两条线路都能访问的 IPv4 上游。');
+        else warnings.push('WAN2 未自动获取 DNS。为防止 WAN 断开后无法解析，请设置两条线路都能访问的 IPv4 上游。');
+      } else if (proxy) {
+        help += '经代理时，线路策略只作用于到代理的连接，后续出口由代理决定。';
+      } else if (mode === 'doh') {
+        const endpoints = ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4']
+          .map(id => $(id).value.trim()).filter(validDnsHttps);
+        if (endpoints.length && endpoints.every(value => value.startsWith('https://[')))
+          warnings.push('仅填写 IPv6 地址时，IPv4 自动切换无法接替 DoH 查询。');
+        else help += '域名形式的 DoH 地址需要先解析，请确保备用线路也能解析该域名。';
+      } else {
+        const ids = ['dns-primary', 'dns-secondary'];
+        if (mode === 'multi') ids.push('dns-upstream-3', 'dns-upstream-4');
+        if (!ids.some(id => validIPv4($(id).value.trim()) && validDNS($(id).value.trim())))
+          warnings.push('尚无 IPv4 上游。仅填写 IPv6 地址时，IPv4 自动切换无法接替查询。');
+        else help += '请使用两条线路都能访问的 IPv4 上游。';
+      }
+      if (enabled && mode !== 'udp' && route.smartdns_marked === false)
+        warnings.push('已有 SmartDNS 配置缺少多WAN 标记，请重新保存 DNS 设置。');
+    }
+    if (route?.smartdns_available === false) warnings.push('未检测到支持的 SmartDNS，当前仅能设置内置 DNS。');
+    else if (route?.proxy_configured === false && proxy)
+      warnings.push('尚未配置 SmartDNS 上游代理，请使用直连模式。');
+    text('dns-routing', summary);
+    text('dns-routing-help', help, '');
+    notice.hidden = !warnings.length;
+    notice.textContent = warnings.join(' ');
   }
   function setDnsTab(name, focus = false) {
     all('[data-dns-tab]').forEach(button => {
@@ -6954,7 +8561,7 @@
     const name = dnsSubscriptionControl(list, 'name');
     name.value = row?.name || '';
     dnsSubscriptionControl(list, 'url').value = row?.url || '';
-    setRowIcon(dnsSubscriptionControl(list, 'stage'), '保存订阅');
+    setRowIcon(dnsSubscriptionControl(list, 'stage'), '保存订阅', !row);
     setRowIcon(dnsSubscriptionControl(list, 'cancel'), '取消');
     syncDnsControls();
     name.focus();
@@ -7144,6 +8751,18 @@
     const mode = ['udp', 'multi', 'doh', 'proxy'].includes($('dns-mode').value) ? $('dns-mode').value : 'udp';
     const smart = enabled && mode !== 'udp';
     const fourUpstreams = enabled && ['multi', 'doh'].includes(mode);
+    const route = dnsRouting();
+    renderDnsRouting(route, enabled, mode);
+    if (route?.smartdns_available === false) {
+      for (const id of ['dns-add-rule', 'dns-save-domains', 'dns-blacklist-domains', 'dns-whitelist-domains']) {
+        const control = optionalId(id);
+        if (control) control.disabled = true;
+      }
+    }
+    for (const choice of $('dns-mode').options || []) {
+      choice.disabled = choice.value !== 'udp' && (route?.smartdns_available === false ||
+        choice.value === 'proxy' && route?.proxy_configured === false);
+    }
     $('dns-enabled').disabled = blocked;
     $('dns-mode').disabled = blocked || !enabled;
     ['dns-primary-row', 'dns-secondary-row'].forEach(id => { const row = optionalId(id); if (row) row.hidden = false; });
@@ -7179,7 +8798,8 @@
     text('dns-dualstack-help', $('dns-block-aaaa').checked
       ? '已勾选 AAAA 过滤。保存后暂停双栈优选，保留本项设置。'
       : '仅适用于 SmartDNS。开启 AAAA 过滤后暂停优选，保留原设置。');
-    $('dns-force-proxy').disabled = blocked || !enabled || !['doh', 'proxy'].includes(mode) || mode === 'proxy';
+    $('dns-force-proxy').disabled = blocked || !enabled || mode !== 'doh' ||
+      route?.proxy_configured === false && !$('dns-force-proxy').checked;
     $('dns-serve-expired').disabled = blocked || !enabled || mode === 'udp';
     $('dns-cache-size').disabled = blocked;
     const upstream3Row = optionalId('dns-upstream-3-row');
@@ -7196,12 +8816,13 @@
     const ruleNote = optionalId('dns-rules-mode-note');
     if (ruleNote) ruleNote.textContent = !smart
       ? '要使用域名转发，请启用自定义上游 DNS 并选择 SmartDNS 模式。'
-      : '指定由哪组上游 DNS 解析该域名。查询方式须与上方的代理设置一致。';
-    text('dns-lists-mode-note', smart ? '黑白名单只对经 SmartDNS 解析的查询生效。'
+      : '上游组选择解析服务器，不绑定 WAN 或 WAN2。查询方式须与上方的代理设置一致。';
+    text('dns-lists-mode-note', route?.smartdns_available === false ? '未检测到支持的 SmartDNS，名单功能不可用。'
+      : smart ? '黑白名单只对经 SmartDNS 解析的查询生效。'
       : '可先保存名单。启用 SmartDNS 并保存 DNS 设置后，名单才会生效。');
     DNS_LISTS.forEach(list => {
       const group = state.dnsSubscriptions[list];
-      const locked = blocked || !group?.writable;
+      const locked = blocked || !group?.writable || route?.smartdns_available === false;
       ['name', 'url', 'stage', 'cancel'].forEach(suffix => {
         const control = dnsSubscriptionControl(list, suffix);
         if (control) control.disabled = locked || !group.editing;
@@ -7220,16 +8841,20 @@
     });
   }
   const NAT_SUBVIEWS = {
-    rules: ['NAT规则', 'rules'],
-    ports: ['端口映射', 'ports'],
-    dmz: ['DMZ主机', 'dmz'],
-    upnp: ['UPnP', 'upnp']
+    rules: ['NAT规则', '按 IPv4 地址、IP 分组和接口配置地址转换规则。'],
+    ports: ['端口映射', '将 WAN 上指定的 TCP / UDP 端口转发到 LAN 主机。'],
+    dmz: ['DMZ主机', '按入站线路将 IPv4 TCP / UDP 流量转发至指定主 LAN 主机。'],
+    upnp: ['UPNP状态', '查看 UPnP 可用性和端口映射。'],
+    'upnp-settings': ['UPNP设置', '查看 UPnP 服务设置与 IPv4 映射策略。']
   };
   function setNatSubview(name = state.natSubview) {
     if (!Object.hasOwn(NAT_SUBVIEWS, name)) name = 'rules';
     state.natSubview = name;
-    const [, panelName] = NAT_SUBVIEWS[name];
-    all('[data-nat-panel]').forEach(panel => { panel.hidden = panel.dataset.natPanel !== panelName; });
+    all('[data-nat-panel]').forEach(panel => { panel.hidden = panel.dataset.natPanel !== name; });
+    const policyForm = configForm('nat.policies');
+    if (policyForm) policyForm.hidden = name !== 'rules';
+    $('nat-form').hidden = !['ports', 'dmz'].includes(name);
+    $('nat-capability-notice').hidden = !['ports', 'dmz'].includes(name);
     all('[data-nat-subview]').forEach(button => {
       const active = button.dataset.natSubview === name;
       button.classList.toggle('is-active', active);
@@ -7241,47 +8866,1180 @@
     text('nat-rules-heading', '端口映射');
     text('page-title', title);
     text('breadcrumb-page', title);
+    text('page-description', NAT_SUBVIEWS[name][1]);
     document.title = title + ' · VenCI（闻西）';
     syncNatControls();
+    syncNatPolicyControls();
+    syncUpnpSettings();
+    syncUpnpStatusControls();
   }
+  const NAT_POLICY_ACTIONS = { filter: '过滤', snat: '源地址 NAT', dnat: '目的地址 NAT' };
+  const NAT_POLICY_INTERFACES = { lan: '主 LAN（lan）', r3g_lan2: '独立 LAN 2（r3g_lan2）', wan: 'WAN（wan）', wan2: 'WAN2（wan2）' };
+  const natPolicyUplink = name => name === 'wan' || name === 'wan2';
+  const NAT_POLICY_LIMITS = { groups: 8, rules: 16, addresses: 16, name: 48 };
+  const NAT_POLICY_RULE_FIELDS = ['name', 'enabled', 'action', 'ingress', 'egress', 'source', 'destination',
+    'source_group', 'destination_group', 'source_invert', 'destination_invert', 'translation'];
+
+  function natPolicyName(value) {
+    if (typeof value !== 'string' || !value.length || bytesOf(value) > NAT_POLICY_LIMITS.name ||
+        value.startsWith(' ') || value.endsWith(' ')) return false;
+    for (const character of value) {
+      const point = character.codePointAt(0);
+      if (point < 32 || point === 127 || (point >= 0xd800 && point <= 0xdfff)) return false;
+    }
+    return true;
+  }
+  function natPolicyIPNumber(ip) {
+    return ip.split('.').reduce((total, part) => total * 256 + Number(part), 0);
+  }
+  function natPolicyUnicast(ip) {
+    if (typeof ip !== 'string' || !validIPv4(ip)) return false;
+    const first = Number(ip.split('.')[0]);
+    return first > 0 && first !== 127 && first < 224;
+  }
+  function natPolicyLANHost(ip, lan) {
+    if (!natPolicyUnicast(ip) || !lan || !validIPv4(lan.ipaddr) || !validMask(lan.netmask)) return false;
+    const address = natPolicyIPNumber(ip), router = natPolicyIPNumber(lan.ipaddr), mask = natPolicyIPNumber(lan.netmask);
+    const network = (router & mask) >>> 0, broadcast = (network | ~mask) >>> 0;
+    return ((address & mask) >>> 0) === network && address !== router && address !== network && address !== broadcast;
+  }
+  function natPolicyCIDR(value) {
+    if (typeof value !== 'string') return '';
+    const [ip, prefix, ...rest] = value.split('/');
+    if (!validIPv4(ip) || rest.length || prefix !== undefined && !/^(?:[0-9]|[12][0-9]|3[0-2])$/.test(prefix)) return '';
+    if (prefix === undefined || prefix === '32') return ip;
+    const network = Number(prefix) ? (natPolicyIPNumber(ip) & (0xffffffff << (32 - Number(prefix)))) >>> 0 : 0;
+    return [24, 16, 8, 0].map(shift => (network >>> shift) & 255).join('.') + '/' + prefix;
+  }
+  function natPolicyAddresses(values) {
+    return Array.isArray(values) && values.length <= NAT_POLICY_LIMITS.addresses && values.every(natPolicyCIDR);
+  }
+  function ipGroupAddress(value) {
+    if (typeof value !== 'string') return '';
+    if (!value.includes('-')) return natPolicyCIDR(value);
+    const [first, last, ...rest] = value.split('-');
+    if (rest.length || !validIPv4(first) || !validIPv4(last) || natPolicyIPNumber(first) > natPolicyIPNumber(last)) return '';
+    return first === last ? first : first + '-' + last;
+  }
+  function ipGroupAddressBounds(value) {
+    const normalized = ipGroupAddress(value);
+    if (!normalized) return null;
+    if (normalized.includes('-')) return normalized.split('-').map(natPolicyIPNumber);
+    const [address, prefix = '32'] = normalized.split('/');
+    const first = natPolicyIPNumber(address);
+    return [first, first + 2 ** (32 - Number(prefix)) - 1];
+  }
+  function natPolicyRuleIssue(rule, groups, interfaces, saving = true) {
+    const { action, ingress, egress, translation } = rule;
+    if (!Object.hasOwn(NAT_POLICY_ACTIONS, action)) return ['action', '请选择 NAT 动作。'];
+    if ((ingress !== '' && !interfaces.includes(ingress)) || (action === 'dnat' && !natPolicyUplink(ingress)))
+      return ['ingress', '请选择有效的进接口。目的地址 NAT 需选择 WAN 或已启用的 WAN2。'];
+    if (action === 'dnat' ? egress !== '' : !interfaces.includes(egress))
+      return ['egress', '过滤和源地址 NAT 必须指定有效的出接口。'];
+    if (action === 'filter' ? translation !== '' : !natPolicyUnicast(translation))
+      return ['translation', '源地址 NAT 和目的地址 NAT 必须填写一个有效的 IPv4 转换地址；过滤不填写转换地址。'];
+    for (const side of ['source', 'destination']) {
+      const list = rule[side], reference = rule[side + '_group'], invert = rule[side + '_invert'];
+      const label = side === 'source' ? '源 IP' : '目的 IP';
+      if (!natPolicyAddresses(list)) return [side, label + '列表最多 16 个 IPv4 地址或 CIDR。'];
+      const group = groups.find(item => item.name === reference);
+      if (reference !== '' && !group) return [side + '-group', label + '分组不存在。'];
+      if (typeof invert !== 'boolean') return [side + '-invert', label + '的反向匹配值无效。'];
+      const possible = [...list, ...(group?.addresses || [])];
+      if (saving && reference && !possible.length) return [side + '-group', label + '分组为空，请添加地址或取消分组引用。'];
+      if (invert && !possible.length) return [side, label + '反向匹配至少需要列表或分组中有一个地址。'];
+      if (side === 'destination' && action === 'dnat' &&
+          (!possible.length || invert || possible.some(value => {
+            const bounds = ipGroupAddressBounds(value);
+            return bounds && bounds[0] === 0 && bounds[1] === 0xffffffff;
+          })))
+        return [side, '目的地址 NAT 必须指定原始目的地址，且不能使用反向匹配或 0.0.0.0/0。'];
+    }
+    return null;
+  }
+  function validNatPolicyConfig(data, saving = false) {
+    if (!data || typeof data.available !== 'boolean' || typeof data.reason !== 'string' ||
+        !Array.isArray(data.interfaces) || data.interfaces.length > 4 ||
+        data.interfaces.some(name => typeof name !== 'string' || !Object.hasOwn(NAT_POLICY_INTERFACES, name)) ||
+        new Set(data.interfaces).size !== data.interfaces.length ||
+        !validGroupConfig('ip-groups', { groups: data.groups }) ||
+        !Array.isArray(data.rules) || data.rules.length > NAT_POLICY_LIMITS.rules ||
+        !data.rules.every(rule => hasTimedFields(rule, NAT_POLICY_RULE_FIELDS) && natPolicyName(rule.name) && typeof rule.enabled === 'boolean' &&
+          typeof rule.action === 'string' && !natPolicyRuleIssue(rule, data.groups, data.interfaces, saving))) return false;
+    return [data.groups, data.rules].every(items => new Set(items.map(item => item.name)).size === items.length);
+  }
+
+  function natPolicyControl(kind, field) { return $('nat-policy-' + kind + '-' + field); }
+  function natPolicyChoices(select, choices, selected) {
+    select.replaceChildren();
+    choices.forEach(([value, label]) => option(select, value, label));
+    select.value = selected;
+  }
+  function updateNatPolicyRuleFields(changedAction = false) {
+    const act = natPolicyControl('rule', 'action').value;
+    const dnat = act === 'dnat', filter = act === 'filter';
+    const ingress = natPolicyControl('rule', 'ingress');
+    const egress = natPolicyControl('rule', 'egress');
+    const translation = natPolicyControl('rule', 'translation');
+    const interfaces = state.config['nat.policies'].interfaces;
+    const choices = interfaces.filter(name => !dnat || natPolicyUplink(name)).map(name => [name, NAT_POLICY_INTERFACES[name]]);
+    const selected = changedAction ? ingress.value : state.natPolicyEditor.entry?.ingress || '';
+    natPolicyChoices(ingress, dnat ? choices : [['', '任意'], ...choices], dnat && !natPolicyUplink(selected) ? 'wan' : selected);
+    if (dnat) {
+      egress.value = '';
+      natPolicyControl('rule', 'destination-invert').checked = false;
+    } else if (!egress.value && interfaces.includes('wan')) egress.value = 'wan';
+    if (filter || changedAction) translation.value = '';
+    natPolicyControl('rule', 'egress-field').hidden = dnat;
+    natPolicyControl('rule', 'translation-field').hidden = filter;
+    natPolicyControl('rule', 'translation-label').textContent = dnat ? '目标 LAN IPv4 主机' : '转换后 IPv4 源地址';
+    translation.placeholder = dnat ? '例如 192.168.8.20' : '例如 203.0.113.9';
+    natPolicyControl('rule', 'help').textContent = dnat
+      ? '只匹配所选外线的入站流量。请指定原始目的 IPv4 和主 LAN 子网内的可用主机。该规则可能向外部开放主机。'
+      : filter ? '匹配到的 IPv4 流量在指定出接口豁免源地址转换。'
+        : '匹配到的 IPv4 流量在指定出接口使用填写的源地址。';
+    syncNatPolicyControls();
+  }
+  function natPolicyEditable() {
+    return state.view === 'nat' && state.natSubview === 'rules' && state.ready.has('nat.policies') &&
+      state.config['nat.policies']?.available === true && !writeBlocked();
+  }
+  function syncNatPolicyControls() {
+    const form = optionalId('nat-policy-form');
+    if (!form) return;
+    const blocked = !natPolicyEditable(), editing = state.natPolicyEditor;
+    const interfaces = state.config['nat.policies']?.interfaces || [];
+    const ruleEditing = editing?.kind === 'rule';
+    all('input,select,textarea,button', form).forEach(control => { control.disabled = blocked; });
+    all('button', $('nat-policy-rules-body')).forEach(button => { button.disabled = blocked || Boolean(editing); });
+    $('nat-policy-add-rule').disabled = blocked || Boolean(editing) || !interfaces.length || state.natPolicyDraft.rules.length >= NAT_POLICY_LIMITS.rules;
+    $('nat-policy-save').disabled = blocked || Boolean(editing);
+    const action = natPolicyControl('rule', 'action');
+    const uplinks = interfaces.filter(natPolicyUplink);
+    all('option', action).forEach(option => { option.disabled = option.value === 'dnat' && !uplinks.length; });
+    natPolicyControl('rule', 'ingress').disabled = blocked || !ruleEditing || (action.value === 'dnat' && uplinks.length < 2);
+    natPolicyControl('rule', 'egress').disabled = blocked || !ruleEditing || action.value === 'dnat';
+    natPolicyControl('rule', 'translation').disabled = blocked || !ruleEditing || action.value === 'filter';
+    natPolicyControl('rule', 'destination-invert').disabled = blocked || !ruleEditing || action.value === 'dnat';
+  }
+  function renderNatPolicies(data, pendingNotice) {
+    state.natPolicyEditor = null;
+    state.natPolicyDraft = data ? { groups: clone(data.groups), rules: clone(data.rules) } : { groups: [], rules: [] };
+    const notice = $('nat-policy-notice');
+    notice.textContent = pendingNotice || (data?.available
+      ? modeText('规则按列表顺序匹配；地址列表和分组合并匹配。', '本地演示：以下规则可编辑，保存仅更新本页内存，不会写入设备。')
+      : 'NAT 规则不可编辑：' + (data?.reason || '设备未提供可用的 NAT 规则配置。'));
+    renderNatPolicyTables(data ? '' : pendingNotice);
+  }
+  function renderNatPolicyTables(emptyMessage) {
+    const { rules } = state.natPolicyDraft;
+    const matchLabel = (rule, side) => {
+      const values = [...rule[side]];
+      if (rule[side + '_group']) values.push('分组：' + rule[side + '_group']);
+      return (rule[side + '_invert'] ? '反向：' : '') + (values.join('、') || '任意');
+    };
+    const body = $('nat-policy-rules-body');
+    body.replaceChildren();
+    if (!rules.length) emptyRow(body, 9, emptyMessage || '暂无 NAT 规则。');
+    rules.forEach(entry => {
+        const row = element('tr');
+        row.dataset.natPolicyRow = 'rule';
+        row.append(cell(entry.name), cell(NAT_POLICY_ACTIONS[entry.action]), cell(NAT_POLICY_INTERFACES[entry.ingress] || '任意'),
+          cell(entry.action === 'dnat' ? '—' : NAT_POLICY_INTERFACES[entry.egress]),
+          cell(matchLabel(entry, 'source')), cell(matchLabel(entry, 'destination')), cell(entry.translation || '—', 'mono'), cell(entry.time_group || '全天'));
+        const actions = element('div', 'config-row-actions nat-policy-row-actions');
+        const status = makeStatusToggle(entry.enabled, entry.name);
+        status.addEventListener('click', () => {
+          if (!natPolicyEditable() || state.natPolicyEditor || !state.natPolicyDraft.rules.includes(entry)) return;
+          entry.enabled = !entry.enabled;
+          setStatusToggle(status, entry.enabled);
+          markDirty('nat.policies');
+        });
+        actions.append(status);
+        for (const [label, style, handler] of [['编辑', 'table-edit-toggle', () => openNatPolicyEditor('rule', entry)],
+           ['删除', 'table-delete-toggle', () => removeNatPolicyEntry('rule', entry)]]) {
+          const button = inlineAction(label, style, handler);
+          button.setAttribute('aria-label', label + ' ' + entry.name);
+          actions.append(button);
+        }
+        const td = element('td'); td.append(actions); row.append(td); body.append(row);
+    });
+    natPolicyControl('rule', 'editor').hidden = !state.natPolicyEditor;
+    syncNatPolicyControls();
+  }
+  function openNatPolicyEditor(kind, entry = null) {
+    if (!natPolicyEditable() || state.natPolicyEditor) return;
+    const key = kind + 's', items = state.natPolicyDraft[key];
+    if (entry ? !items.includes(entry) : $('nat-policy-add-' + kind).disabled) return;
+    state.natPolicyEditor = { kind, entry };
+    const control = name => natPolicyControl(kind, name);
+    const editor = control('editor');
+    all('[aria-invalid]', editor).forEach(node => node.removeAttribute('aria-invalid'));
+    editor.hidden = false;
+    control('name').value = entry?.name || '';
+    control('heading').textContent = (entry ? '编辑 ' : '添加 ') + 'NAT 规则';
+    control('stage').textContent = entry ? '更新条目' : '加入列表';
+      const interfaces = state.config['nat.policies'].interfaces.map(iface => [iface, NAT_POLICY_INTERFACES[iface]]);
+      natPolicyChoices(control('egress'), [['', '请选择出接口'], ...interfaces], entry?.egress || '');
+      control('action').value = entry?.action || 'filter';
+      control('enabled').checked = entry?.enabled === true;
+      control('translation').value = entry?.translation || '';
+      timeGroupChoices(control('time-group'), entry?.time_group);
+      const groups = [['', '不使用分组'], ...state.natPolicyDraft.groups.map(group => [group.name, group.name])];
+      for (const side of ['source', 'destination']) {
+        control(side).value = entry?.[side].join('\n') || '';
+        natPolicyChoices(control(side + '-group'), groups, entry?.[side + '_group'] || '');
+        addCreateGroupChoice(control(side + '-group'), 'ip-groups');
+        control(side + '-invert').checked = entry?.[side + '_invert'] === true;
+      }
+      updateNatPolicyRuleFields();
+    control('name').focus();
+  }
+  function closeNatPolicyEditor(kind, index) {
+    state.natPolicyEditor = null;
+    renderNatPolicyTables();
+    const edit = all('.table-edit-toggle', $('nat-policy-' + kind + 's-body'))[index];
+    (edit || $('nat-policy-add-' + kind)).focus({ preventScroll: true });
+  }
+  function stageNatPolicyEntry(kind) {
+    const editing = state.natPolicyEditor;
+    if (!natPolicyEditable() || editing?.kind !== kind) return;
+    const key = kind + 's', items = state.natPolicyDraft[key], { entry } = editing;
+    const control = name => natPolicyControl(kind, name);
+    const addresses = field => {
+      const values = control(field).value.split(/[\s,，;；]+/).filter(Boolean);
+      fail(natPolicyAddresses(values), '每个列表最多 16 个 IPv4 地址或 CIDR。', control(field));
+      return values.map(natPolicyCIDR);
+    };
+    const name = control('name').value.replace(/^ +| +$/g, '');
+    try {
+      fail(natPolicyName(name), '名称必须为 1–48 个 UTF-8 字节，不能包含控制字符。', control('name'));
+      fail(!items.some(item => item !== entry && item.name === name), '名称已存在，请使用其他名称。', control('name'));
+      const draft = state.natPolicyDraft;
+      const interfaces = state.config['nat.policies'].interfaces;
+      const next = { name, enabled: control('enabled').checked, action: control('action').value,
+          ingress: control('ingress').value, egress: control('egress').value,
+          source: addresses('source'), destination: addresses('destination'),
+          source_group: control('source-group').value, destination_group: control('destination-group').value,
+          source_invert: control('source-invert').checked, destination_invert: control('destination-invert').checked,
+          translation: control('translation').value.trim() };
+      setTimeReference(next, control('time-group'));
+      const issue = natPolicyRuleIssue(next, draft.groups, interfaces);
+      if (issue) fail(false, issue[1], control(issue[0]));
+      const index = entry ? items.indexOf(entry) : items.length;
+      items[index] = next;
+      markDirty('nat.policies');
+      closeNatPolicyEditor(kind, index);
+    } catch (error) { flash(error.message, 'error'); }
+  }
+  async function removeNatPolicyEntry(kind, entry) {
+    const key = kind + 's', items = state.natPolicyDraft[key];
+    if (!natPolicyEditable() || state.natPolicyEditor || !items.includes(entry)) return;
+    const scope = ' NAT 规则「' + entry.name + '」';
+    return confirmDynamicDelete({ key: 'nat.policies', view: 'nat', scope, epoch: state.epoch, viewEpoch: state.viewEpoch,
+      current: () => state.natSubview === 'rules' && state.natPolicyDraft[key] === items && items.includes(entry),
+      remove: () => { items.splice(items.indexOf(entry), 1); renderNatPolicyTables(); } });
+  }
+  function collectNatPolicies() {
+    fail(!state.natPolicyEditor, '请先完成或取消正在编辑的 NAT 条目。');
+    const payload = state.natPolicyDraft;
+    const current = state.config['nat.policies'];
+    fail(current?.available && validNatPolicyConfig({ ...current, ...payload }, true), 'NAT 规则或 IP 分组无效，请检查空分组引用。未发送配置。');
+    return { rules: clone(payload.rules) };
+  }
+  function bindNatPolicyControls() {
+    for (const kind of ['rule']) {
+      $('nat-policy-add-' + kind).addEventListener('click', () => openNatPolicyEditor(kind));
+      natPolicyControl(kind, 'stage').addEventListener('click', () => stageNatPolicyEntry(kind));
+      natPolicyControl(kind, 'cancel').addEventListener('click', () => {
+        const editor = state.natPolicyEditor;
+        if (editor?.kind === kind)
+          closeNatPolicyEditor(kind, state.natPolicyDraft[kind + 's'].indexOf(editor.entry));
+      });
+    }
+    natPolicyControl('rule', 'action').addEventListener('change', () => updateNatPolicyRuleFields(true));
+  }
+
+  const UPNP_MAX_POLICIES = 16;
+  const UPNP_LEGACY_MAX_ADDRESSES = 16;
+  const UPNP_MAX_EXCLUSIONS = 16;
+  const UPNP_DEFAULT_START = '0.0.0.0', UPNP_DEFAULT_END = '255.255.255.255';
+  const UPNP_SETTINGS_FIELDS = ['enabled', 'excluded_ports', 'allowed_start', 'allowed_end', 'default_line',
+    'line_detection', 'scheduled_restart', 'restart_day', 'restart_time', 'policies'];
+  const UPNP_POLICY_FIELDS = ['name', 'addresses', 'group', 'line', 'remark'];
+  const upnpControl = field => $('upnp-' + field);
+
+  function hasExactFields(data, fields) {
+    return Boolean(data && typeof data === 'object' && !Array.isArray(data) &&
+      Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)));
+  }
+  const groupControl = (key, field) => $(key + '-' + field);
+  const groupLabel = key => key === 'ip-groups' ? 'IPv4 分组' : key === 'ipv6-groups' ? 'IPv6 分组' : key === 'time-groups' ? '时间分组' : 'MAC 分组';
+  function hasTimedFields(entry, fields) {
+    return hasExactFields(entry, fields) || (hasExactFields(entry, [...fields, 'time_group']) &&
+      (entry.time_group === '' || natPolicyName(entry.time_group)));
+  }
+  function validTimeReferences(rules, groups) {
+    return rules.every(rule => !rule.time_group || groups.some(group => group.name === rule.time_group));
+  }
+  function timeGroupChoices(select, selected = '') {
+    const names = state.timeGroupNames || [];
+    const choices = [['', '全天'], ...names.map(name => [name, name])];
+    if (selected && !names.includes(selected)) choices.push([selected, selected + '（已失效）']);
+    natPolicyChoices(select, choices, selected);
+    addCreateGroupChoice(select, 'time-groups');
+  }
+  function addCreateGroupChoice(select, groupKey) {
+    // Group names cannot contain control characters, even if named 新建分组.
+    const create = '\u0001create';
+    option(select, create, '新建分组');
+    select.dataset.groupKey = groupKey;
+    select.dataset.groupValue = select.value;
+    if (select.dataset.groupBound) return;
+    select.dataset.groupBound = '1';
+    select.addEventListener('input', event => { if (select.value === create) event.stopPropagation?.(); });
+    select.addEventListener('change', event => {
+      if (select.value !== create) { select.dataset.groupValue = select.value; return; }
+      event.stopPropagation?.();
+      select.value = select.dataset.groupValue;
+      const key = activeConfigKey(), target = select.dataset.groupKey;
+      if (writeBlocked() || !state.ready.has(key)) return;
+      const dialog = $('group-dialog'), editor = groupControl(target, 'editor');
+      if (!dialog.showModal) { flash('当前浏览器不支持弹窗，请从分组管理添加。', 'warning'); return; }
+      const anchor = element('span'); anchor.hidden = true;
+      nodeParent(editor).insertBefore(anchor, editor);
+      state.groupDialog = { key, target, select, anchor, editor };
+      state.dialogOpen = true;
+      dialog.setAttribute('aria-labelledby', target + '-heading');
+      dialog.append(editor);
+      fillGroupEditor(target, null);
+      groupControl(target, 'heading').textContent = '新建' + groupLabel(target);
+      groupControl(target, 'stage').textContent = '保存并选用';
+      $('group-dialog-error').hidden = true;
+      syncGroupDialog();
+      dialog.showModal();
+      groupControl(target, 'name').focus();
+    });
+  }
+  function syncGroupDialog() {
+    const { target, editor, uncertain, reading } = state.groupDialog;
+    const busy = state.writing || Boolean(reading);
+    all('input,textarea,button', editor).forEach(node => { node.disabled = busy; });
+    if (target === 'time-groups') groupControl(target, 'end').disabled = busy || groupControl(target, 'end-midnight').checked;
+    groupControl(target, 'stage').disabled = busy || Boolean(uncertain);
+    groupControl(target, 'cancel').disabled = state.writing;
+  }
+  function closeGroupDialog(reset = false) {
+    if (!state.groupDialog || (state.writing && !reset)) return;
+    const { select, editor, anchor, reading } = state.groupDialog;
+    reading?.abort();
+    state.groupDialog = null;
+    state.dialogOpen = false;
+    editor.hidden = true;
+    nodeParent(anchor).insertBefore(editor, anchor);
+    anchor.remove();
+    if ($('group-dialog').open) $('group-dialog').close();
+    if (reset) return;
+    syncWriteAccess();
+    select.focus({ preventScroll: true });
+    scheduleStatus(); scheduleLogs();
+  }
+  async function saveGroupDialog() {
+    const current = state.groupDialog;
+    if (!current || state.writing || current.reading || current.uncertain) return;
+    const { key, target, select } = current;
+    let sent = false;
+    const errorBox = $('group-dialog-error');
+    errorBox.hidden = true;
+    try {
+      const blocked = writeBlocked(true);
+      fail(!blocked, blocked);
+      const chosen = readGroupEditor(target, true);
+      const action = configAction(target);
+      current.reading = new AbortController();
+      syncGroupDialog();
+      const data = await api(action, { signal: current.reading.signal });
+      if (current !== state.groupDialog) return;
+      current.reading = null;
+      fail(!writeBlocked(true), writeBlocked(true));
+      fail(validGroupConfig(target, data), '无法核实已保存的分组，请稍后再试。');
+      fail(data.groups.length < NAT_POLICY_LIMITS.groups, '已达 8 个分组上限，请先在分组管理中整理。');
+      fail(!data.groups.some(item => item.name === chosen.name), '分组名称已存在。', groupControl(target, 'name'));
+      const groups = [...data.groups, chosen];
+      fail(bytesOf(JSON.stringify({ groups })) <= MAX_BODY, '分组内容过长，请减少地址条目。');
+      state.writing = true;
+      syncGroupDialog();
+      sent = true;
+      const result = await api(action, { method: 'POST', body: { groups } });
+      if (current !== state.groupDialog) return;
+      requireApplied(result);
+      const type = target === 'time-groups' ? 'time' : target === 'mac-groups' ? 'mac' : target === 'ipv6-groups' ? 'ipv6' : 'ipv4';
+      if (isSecurityPage(key)) state.security.groups[type] = clone(groups);
+      if (type === 'time') state.timeGroupNames = groups.map(group => group.name);
+      if (target === 'ip-groups' && key === 'nat.policies') {
+        state.natPolicyDraft.groups = clone(groups);
+        state.config[key].groups = clone(groups);
+      }
+      if (target === 'ip-groups' && key === 'upnp-settings')
+        state.upnpGroupNames = groups.filter(group => group.addresses.length).map(group => group.name);
+      const controls = new Set([select, ...all('select', configForm(key))]);
+      if (key === 'dhcp-blacklist') for (const rows of Object.values(state.blacklistRows))
+        for (const row of rows) controls.add(row.timeGroup);
+      for (const control of controls) {
+        if (control.dataset.groupKey !== target) continue;
+        const value = control === select ? chosen.name : control.value;
+        if (type === 'time' && isSecurityPage(key)) {
+          natPolicyChoices(control, [['', '全天'], ...groups.map(item => [item.name, item.name + ' · ' + securityScheduleLabel(item)])], value);
+          addCreateGroupChoice(control, target);
+        } else if (type === 'time') timeGroupChoices(control, value);
+        else {
+          const options = groups.filter(group => group.addresses.length || key === 'nat.policies');
+          natPolicyChoices(control, [['', '不使用分组'], ...options.map(group => [group.name, group.name])], value);
+          addCreateGroupChoice(control, target);
+        }
+      }
+      select.removeAttribute('aria-invalid');
+      state.writing = false;
+      closeGroupDialog();
+    } catch (error) {
+      if (current !== state.groupDialog) return;
+      if (authError(error)) { handleError(error, '保存分组失败'); return; }
+      current.uncertain = sent && (securityWriteUncertain(error) || error.code === 'commit_failed_may_be_applied');
+      errorBox.textContent = current.uncertain ? '写入或重载结果未能核实，请关闭弹窗后核对分组。不会自动重试。' : error.message;
+      errorBox.hidden = false;
+    } finally {
+      if (current === state.groupDialog) { current.reading = null; state.writing = false; syncGroupDialog(); }
+    }
+  }
+  function setTimeReference(entry, control) {
+    if (!control.value) return;
+    fail(state.timeGroupNames.includes(control.value), '请选择已保存的时间分组。', control);
+    entry.time_group = control.value;
+  }
+  function validWeeklyGroup(group) {
+    return hasExactFields(group, ['name', 'days', 'start', 'end']) && natPolicyName(group.name) &&
+      Array.isArray(group.days) && group.days.length > 0 && group.days.every(day => typeof day === 'string' && /^[0-6]$/.test(day)) &&
+      new Set(group.days).size === group.days.length && upnpRestartTime(group.start) &&
+      (group.end === '24:00' || upnpRestartTime(group.end)) && group.start !== group.end;
+  }
+  function formatGroupIPv6(words) {
+    if (words.slice(0, 5).every(word => word === 0) && words[5] === 0xffff) {
+      return '::ffff:' + [words[6] >> 8, words[6] & 255, words[7] >> 8, words[7] & 255].join('.');
+    }
+    let bestStart = 0, bestLength = 1;
+    for (let i = 0; i < words.length;) {
+      if (words[i] !== 0) { i++; continue; }
+      const start = i;
+      while (words[i] === 0) i++;
+      if (i - start > bestLength) { bestStart = start; bestLength = i - start; }
+    }
+    const hex = words.map(word => word.toString(16));
+    return bestLength > 1 ? hex.slice(0, bestStart).join(':') + '::' + hex.slice(bestStart + bestLength).join(':') : hex.join(':');
+  }
+  function ipv6GroupAddress(value) {
+    if (value.includes('-')) {
+      const [first, last, ...rest] = value.split('-');
+      const start = ipv6Words(first), end = ipv6Words(last);
+      if (rest.length || !start || !end) return '';
+      const position = start.findIndex((word, i) => word !== end[i]);
+      if (position >= 0 && start[position] > end[position]) return '';
+      const left = formatGroupIPv6(start);
+      return position < 0 ? left : left + '-' + formatGroupIPv6(end);
+    }
+    const [address, prefix = '128', ...rest] = value.split('/');
+    const words = ipv6Words(address);
+    if (!words || rest.length || !/^(?:0|[1-9][0-9]{0,2})$/.test(prefix) || Number(prefix) > 128) return '';
+    const bits = Number(prefix);
+    const network = words.map((word, i) => {
+      const remaining = bits - i * 16;
+      return remaining >= 16 ? word : remaining <= 0 ? 0 : word & ((0xffff << (16 - remaining)) & 0xffff);
+    });
+    return formatGroupIPv6(network) + (bits === 128 ? '' : '/' + prefix);
+  }
+  function groupAddress(key, value) {
+    if (typeof value !== 'string' || /\s/u.test(value)) return '';
+    if (key === 'ip-groups') return ipGroupAddress(value);
+    if (key === 'ipv6-groups') return ipv6GroupAddress(value);
+    return validMac(value) ? value.toUpperCase() : '';
+  }
+  function validGroupConfig(key, data) {
+    if (!hasExactFields(data, ['groups']) || !Array.isArray(data.groups) || data.groups.length > NAT_POLICY_LIMITS.groups) return false;
+    return data.groups.every(group => {
+      if (key === 'time-groups') return validWeeklyGroup(group);
+      if (!hasExactFields(group, ['name', 'addresses']) || !natPolicyName(group.name) ||
+          !Array.isArray(group.addresses) || group.addresses.length > NAT_POLICY_LIMITS.addresses) return false;
+      const normalized = group.addresses.map(value => groupAddress(key, value));
+      return normalized.every(Boolean) && new Set(normalized).size === normalized.length;
+    }) && new Set(data.groups.map(group => group.name)).size === data.groups.length;
+  }
+  function groupsEditable(key) {
+    return activeConfigKey() === key && state.ready.has(key) && Boolean(state.config[key]) && !writeBlocked();
+  }
+  function syncAddressGroups(key) {
+    const form = configForm(key);
+    if (!form) return;
+    const blocked = !groupsEditable(key), editing = state.groupEditor?.key === key;
+    all('input,textarea,button', form).forEach(node => { node.disabled = blocked; });
+    if (key === 'time-groups') groupControl(key, 'end').disabled = blocked || groupControl(key, 'end-midnight').checked;
+    groupControl(key, 'add').disabled = blocked || editing || state.groupDraft.length >= NAT_POLICY_LIMITS.groups;
+    groupControl(key, 'save').disabled = blocked || editing || !state.dirty.has(key);
+    all('button', groupControl(key, 'body')).forEach(button => { button.disabled = blocked || editing; });
+  }
+  function renderAddressGroups(key, data, message = '') {
+    state.groupDraft = data ? clone(data.groups) : [];
+    state.groupEditor = null;
+    groupControl(key, 'notice').textContent = message || modeText(
+      key === 'ip-groups' ? '已保存的 IPv4 分组供 NAT 规则和 UPnP 映射策略引用。' :
+      key === 'ipv6-groups' ? '已保存的 IPv6 分组可供 IPv6 连接数限制引用。' : key === 'time-groups' ? '最多 8 组，按路由器本地时间每周循环。' : '管理和保存单播 MAC 地址分组。',
+      '本地演示：保存仅更新本页内存。');
+    renderGroupRows(key, message);
+  }
+  function renderGroupRows(key, emptyMessage = '') {
+    const body = groupControl(key, 'body');
+    body.replaceChildren();
+    if (!state.groupDraft.length) emptyRow(body, 3, emptyMessage || '暂无' + groupLabel(key) + '。');
+    state.groupDraft.forEach(group => {
+      const row = element('tr');
+      row.dataset.groupRow = key;
+      const actions = element('div', 'config-row-actions nat-policy-row-actions');
+      for (const [label, style, run] of [['编辑', 'table-edit-toggle', () => openGroupEditor(key, group)],
+        ['删除', 'table-delete-toggle', () => removeGroup(key, group)]]) {
+        const button = inlineAction(label, style, run);
+        button.setAttribute('aria-label', label + ' ' + group.name);
+        actions.append(button);
+      }
+      const td = element('td'); td.append(actions);
+      const description = key === 'time-groups' ? group.days.map(day => '周' + '日一二三四五六'[day]).join('、') +
+        ' ' + group.start + '–' + (group.end < group.start ? '次日 ' : '') + group.end : group.addresses.join('、') || '—';
+      row.append(cell(group.name), cell(description, 'mono'), td);
+      body.append(row);
+    });
+    groupControl(key, 'editor').hidden = state.groupEditor?.key !== key;
+    syncAddressGroups(key);
+  }
+  function openGroupEditor(key, group = null) {
+    if (!groupsEditable(key) || state.groupEditor || (group ? !state.groupDraft.includes(group) : groupControl(key, 'add').disabled)) return;
+    state.groupEditor = { key, group };
+    fillGroupEditor(key, group);
+    syncAddressGroups(key);
+    groupControl(key, 'name').focus();
+  }
+  function fillGroupEditor(key, group) {
+    const control = field => groupControl(key, field);
+    all('[aria-invalid]', control('editor')).forEach(node => node.removeAttribute('aria-invalid'));
+    control('editor').hidden = false;
+    control('heading').textContent = (group ? '编辑 ' : '添加 ') + groupLabel(key);
+    control('stage').textContent = group ? '更新分组' : '加入列表';
+    control('name').value = group?.name || '';
+    if (key === 'time-groups') {
+      control('start').value = group?.start || '08:00';
+      control('end-midnight').checked = group?.end === '24:00';
+      control('end').value = control('end-midnight').checked ? '00:00' : group?.end || '18:00';
+      for (const day of all('input', control('days'))) day.checked = !group || group.days.includes(day.value);
+    } else control('addresses').value = group?.addresses.join('\n') || '';
+  }
+  function closeGroupEditor(key, index) {
+    state.groupEditor = null;
+    renderGroupRows(key);
+    (all('.table-edit-toggle', groupControl(key, 'body'))[index] || groupControl(key, 'add')).focus({ preventScroll: true });
+  }
+  function readGroupEditor(key, requireAddresses = false) {
+    const control = field => groupControl(key, field);
+    const name = control('name').value.replace(/^ +| +$/g, '');
+      fail(natPolicyName(name), '名称须为 1–48 个 UTF-8 字节，且不能包含控制字符。', control('name'));
+      if (key === 'time-groups') {
+        const checks = all('input', control('days'));
+        const days = checks.filter(node => node.checked).map(node => node.value);
+        const start = control('start').value, end = control('end-midnight').checked ? '24:00' : control('end').value;
+        fail(days.length, '请至少选择一天。', checks[0]);
+        fail(upnpRestartTime(start), '请填写开始时间。', control('start'));
+        const next = { name, days, start, end };
+        fail(validWeeklyGroup(next), '请填写有效且与开始时间不同的结束时间。', control('end'));
+        return next;
+      }
+      const addresses = control('addresses').value.split(/\r\n|\r|\n/).map(value => value.trim()).filter(Boolean)
+        .map(value => groupAddress(key, value));
+      fail(addresses.length <= NAT_POLICY_LIMITS.addresses && addresses.every(Boolean), key === 'mac-groups'
+        ? '每行填写一个非零单播 MAC 地址，每组最多 16 项。'
+        : '每行填写一个有效的 ' + (key === 'ip-groups' ? 'IPv4' : 'IPv6') + ' 地址、CIDR 或起止地址范围，每组最多 16 项。', control('addresses'));
+      fail(new Set(addresses).size === addresses.length, '地址列表存在重复项。', control('addresses'));
+      if (requireAddresses) fail(addresses.length > 0, '用于规则的分组请至少填写一个地址。', control('addresses'));
+      return { name, addresses };
+  }
+  function stageGroup(key) {
+    if (state.groupDialog?.target === key) return saveGroupDialog();
+    if (!groupsEditable(key) || state.groupEditor?.key !== key) return;
+    const { group } = state.groupEditor;
+    try {
+      const next = readGroupEditor(key);
+      fail(!state.groupDraft.some(item => item !== group && item.name === next.name), '分组名称已存在。', groupControl(key, 'name'));
+      const index = group ? state.groupDraft.indexOf(group) : state.groupDraft.length;
+      state.groupDraft[index] = next;
+      markDirty(key);
+      closeGroupEditor(key, index);
+    } catch (error) { flash(error.message, 'error'); }
+  }
+  async function removeGroup(key, group) {
+    const draft = state.groupDraft;
+    if (!groupsEditable(key) || state.groupEditor || !draft.includes(group)) return;
+    const removed = await confirmDynamicDelete({ key, view: state.view, scope: ' ' + groupLabel(key) + '「' + group.name + '」',
+      epoch: state.epoch, viewEpoch: state.viewEpoch, current: () => activeConfigKey() === key && state.groupDraft === draft && draft.includes(group),
+      remove: () => { draft.splice(draft.indexOf(group), 1); renderGroupRows(key); } });
+    if (removed) { syncAddressGroups(key); groupControl(key, 'add').focus({ preventScroll: true }); }
+  }
+  function collectAddressGroups(key) {
+    fail(groupsEditable(key) && state.dirty.has(key) && !state.groupEditor, '请先完成或取消正在编辑的分组。');
+    const data = { groups: state.groupDraft };
+    fail(validGroupConfig(key, data), '分组数据无效，未发送配置。');
+    return clone(data);
+  }
+  function setIpGroupsTab(family, focus = false) {
+    state.ipGroupsTab = family;
+    for (const button of all('[data-ip-groups-tab]')) {
+      const active = button.dataset.ipGroupsTab === family;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-selected', str(active));
+      button.tabIndex = active ? 0 : -1;
+      $(button.getAttribute('aria-controls')).hidden = !active;
+      if (active && focus) button.focus({ preventScroll: true });
+    }
+  }
+  function groupHasDraft(key) {
+    return state.dirty.has(key) || state.groupEditor?.key === key;
+  }
+  async function confirmDiscardGroupDraft(key) {
+    const epoch = state.epoch, viewEpoch = state.viewEpoch;
+    const confirmed = await askConfirm({ title: '放弃未保存的分组更改？',
+      description: '切换标签会丢弃当前' + groupLabel(key) + '中尚未保存的更改。',
+      confirm: '放弃更改', danger: true });
+    return confirmed && state.epoch === epoch && state.viewEpoch === viewEpoch && activeConfigKey() === key;
+  }
+  async function changeIpGroupsTab(family) {
+    if (state.view !== 'ip-groups' || !Object.hasOwn(IP_GROUP_TABS, family) ||
+        family === state.ipGroupsTab || state.writing || state.dialogOpen || state.rebooting) return;
+    const previous = activeConfigKey();
+    if (groupHasDraft(previous) && !await confirmDiscardGroupDraft(previous)) {
+      if (activeConfigKey() === previous) setIpGroupsTab(state.ipGroupsTab, true);
+      return;
+    }
+    state.dirty.delete(previous);
+    state.ready.delete(previous);
+    state.groupEditor = null;
+    groupControl(previous, 'editor').hidden = true;
+    updateDirty(previous);
+    $('notice').hidden = true;
+    setIpGroupsTab(family, true);
+    await loadConfiguration(activeConfigKey());
+  }
+  function bindAddressGroups() {
+    $('group-dialog').addEventListener('cancel', event => { event.preventDefault(); closeGroupDialog(); });
+    $('group-dialog').addEventListener('close', () => { if (!$('group-dialog').open) closeGroupDialog(); });
+    $('time-groups-end-midnight').addEventListener('change', () => state.groupDialog ? syncGroupDialog() : syncAddressGroups('time-groups'));
+    const tabs = all('[data-ip-groups-tab]');
+    tabs.forEach((button, index) => {
+      button.addEventListener('click', () => changeIpGroupsTab(button.dataset.ipGroupsTab));
+      button.addEventListener('keydown', event => {
+        let next;
+        if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        if (next !== undefined) {
+          event.preventDefault();
+          void changeIpGroupsTab(tabs[next].dataset.ipGroupsTab);
+        }
+      });
+    });
+    for (const key of GROUP_CONFIGS) {
+      if (!configForm(key)) continue;
+      groupControl(key, 'add').addEventListener('click', () => openGroupEditor(key));
+      groupControl(key, 'stage').addEventListener('click', () => stageGroup(key));
+      groupControl(key, 'cancel').addEventListener('click', () => {
+        if (state.groupDialog?.target === key) return closeGroupDialog();
+        if (!groupsEditable(key) || state.groupEditor?.key !== key) return;
+        closeGroupEditor(key, state.groupDraft.indexOf(state.groupEditor.group));
+      });
+    }
+  }
+  const UPNP_MAPPING_KEY = ['protocol', 'external_port', 'internal_address', 'internal_port', 'remote_address'];
+  const UPNP_CLEANUP_RULE = '清理只移除主 LAN 内核邻居记录明确标为 FAILED 的设备映射。近期确认可达的设备保留，其余状态未知，也会保留。';
+  const upnpStatusActive = () => state.view === 'nat' && state.natSubview === 'upnp';
+  const upnpMappingKey = mapping => JSON.stringify(UPNP_MAPPING_KEY.map(field => field === 'protocol'
+    ? mapping.protocol.toUpperCase() : mapping[field]));
+  function validUpnpStatus(data) {
+    const booleanOrUnknown = value => typeof value === 'boolean' || value === null;
+    const port = value => Number.isInteger(value) && value >= 1 && value <= 65535;
+    if (!hasExactFields(data, ['available', 'reason', 'running', 'mappings', 'can_delete', 'can_cleanup']) ||
+        typeof data.available !== 'boolean' || typeof data.reason !== 'string' || !booleanOrUnknown(data.running) ||
+        !booleanOrUnknown(data.can_delete) || !booleanOrUnknown(data.can_cleanup) || !Array.isArray(data.mappings) ||
+        data.mappings.length > 128 || ((!data.available || data.running !== true) && (data.running === true || data.mappings.length ||
+          data.can_delete === true || data.can_cleanup === true))) return false;
+    return data.mappings.every(row => hasExactFields(row, [...UPNP_MAPPING_KEY, 'created', 'description', 'offline']) &&
+      typeof row.protocol === 'string' && /^(tcp|udp)$/i.test(row.protocol) && port(row.external_port) &&
+      natPolicyUnicast(row.internal_address) && port(row.internal_port) && booleanOrUnknown(row.offline) &&
+      (row.remote_address === '' || natPolicyUnicast(row.remote_address)) &&
+      (row.created === null || Number.isSafeInteger(row.created) && row.created > 0 && row.created <= 253402300799) &&
+      typeof row.description === 'string') && new Set(data.mappings.map(upnpMappingKey)).size === data.mappings.length;
+  }
+  function stopUpnpStatus() {
+    state.upnpStatusRead?.controller.abort();
+    state.upnpStatusRead = null;
+    state.upnpStatus = null;
+  }
+  function upnpStatusCan(action) {
+    const status = state.upnpStatus;
+    return upnpStatusActive() && !document.hidden && !writeBlocked() && status?.available === true &&
+      status.running === true && status['can_' + action] === true;
+  }
+  function syncUpnpStatusControls() {
+    const cleanup = optionalId('nat-upnp-cleanup');
+    if (!cleanup) return;
+    cleanup.disabled = !upnpStatusCan('cleanup') || !state.upnpStatus.mappings.length;
+    const canDelete = upnpStatusCan('delete');
+    all('[data-upnp-delete]', $('nat-upnp-mappings-body')).forEach(button => { button.disabled = !canDelete; });
+  }
+  function renderUpnpStatus(status, message = '') {
+    const body = optionalId('nat-upnp-mappings-body');
+    if (!body) return;
+    if (status && JSON.stringify(status) === JSON.stringify(state.upnpStatus)) { syncUpnpStatusControls(); return; }
+    state.upnpStatus = status;
+    const running = !status ? (message ? '状态未知' : '尚未读取') : !status.available ? '不可用' :
+      status.running === true ? '运行中' : status.running === false ? '未运行' : '运行状态未知';
+    text('nat-upnp-state', DEMO && status ? '本地演示 · ' + running : running);
+    text('nat-upnp-status-notice', message || (!status ? '正在读取 UPnP 运行状态…' : DEMO
+      ? '演示映射只保存在页面内存。清理会移除已标为离线的样例；未知状态的映射会保留。'
+      : status.reason || (!status.available ? '当前固件未提供 UPnP。' : status.running === true ? '每 5 秒读取一次。WAN1 的映射不会随故障切换转移到 WAN2。' :
+        status.running === false ? 'UPnP 服务当前未在运行。' : '未能确认 UPnP 运行状态。')));
+    const focusedKey = document.activeElement?.getAttribute?.('data-upnp-delete');
+    body.replaceChildren();
+    const mappings = status?.mappings || [];
+    if (!mappings.length) emptyRow(body, 8, status?.available && (status.running === false || status.can_delete === true)
+      ? '暂无 UPnP 端口映射。' : '未取得 UPnP 映射。');
+    for (const mapping of mappings) {
+      const row = element('tr');
+      const protocol = mapping.protocol.toUpperCase();
+      const external = cell(mapping.external_port, 'mono');
+      if (mapping.remote_address) external.append(element('br'), element('span', '', '来源：' + mapping.remote_address));
+      row.append(cell(protocol), external, cell(mapping.internal_address, 'mono'),
+        cell(mapping.internal_port, 'mono'), cell(mapping.created === null ? '未知' : formatLocalTime(mapping.created), 'mono'),
+        cell(mapping.description || '—'), cell('WAN1'));
+      const button = inlineAction('删除', 'table-delete-toggle', () => changeUpnpStatus('delete', mapping));
+      button.setAttribute('aria-label', '删除 ' + protocol + ' ' + mapping.external_port + ' 端口映射（来源：' + (mapping.remote_address || '任意') + '；线路：WAN1）');
+      button.setAttribute('data-upnp-delete', upnpMappingKey(mapping));
+      const td = element('td'); td.append(button); row.append(td); body.append(row);
+    }
+    syncUpnpStatusControls();
+    if (focusedKey) all('[data-upnp-delete]', body).find(button => button.getAttribute('data-upnp-delete') === focusedKey)
+      ?.focus({ preventScroll: true });
+  }
+  async function refreshUpnpStatus() {
+    if (!upnpStatusActive() || !canPoll()) return;
+    if (state.upnpStatusRead) return state.upnpStatusRead.task;
+    const controller = new AbortController(), epoch = state.epoch, viewEpoch = state.viewEpoch;
+    const request = { controller, task: null };
+    const isCurrent = () => !controller.signal.aborted && epoch === state.epoch && viewEpoch === state.viewEpoch && upnpStatusActive();
+    state.upnpStatusRead = request;
+    request.task = (async () => {
+      try {
+        const data = await api('upnp.status', { signal: controller.signal });
+        if (!isCurrent()) return;
+        if (!validUpnpStatus(data)) throw new ApiError('INVALID_RESPONSE', 'UPnP 状态格式无效。');
+        renderUpnpStatus(data);
+      } catch (error) {
+        if (!isCurrent() || error.code === 'ABORTED') return;
+        if (authError(error)) { handleError(error); return; }
+        renderUpnpStatus(null, error.status === 404 ? '当前固件未提供 UPnP 状态接口。' : '未能核实 UPnP 状态，操作已暂停。');
+      } finally { if (state.upnpStatusRead === request) state.upnpStatusRead = null; }
+    })();
+    return request.task;
+  }
+  async function changeUpnpStatus(action, mapping = null) {
+    if (!upnpStatusCan(action) || (mapping && !state.upnpStatus.mappings.includes(mapping)) ||
+        (!mapping && !state.upnpStatus.mappings.length)) return;
+    const epoch = state.epoch, viewEpoch = state.viewEpoch;
+    const key = mapping && upnpMappingKey(mapping);
+    const target = mapping && mapping.protocol.toUpperCase() + ' ' + mapping.external_port + ' → ' + mapping.internal_address + ':' + mapping.internal_port;
+    const confirmed = await askConfirm({ title: mapping ? '确认删除端口映射？' : '确认清理离线映射？',
+      description: mapping ? '移除这条 UPnP 端口映射可能中断应用连接。' : modeText(UPNP_CLEANUP_RULE, '演示只移除已标为离线的映射；状态未知的映射会保留。'),
+      summary: target ? [target, '来源地址：' + (mapping.remote_address || '任意')] : [],
+      warning: modeText('确认后立即提交。', '仅更改页面内存中的演示数据。'),
+      confirm: mapping ? '确认删除' : '清理离线', danger: true });
+    if (!confirmed || epoch !== state.epoch || viewEpoch !== state.viewEpoch || !upnpStatusCan(action)) return;
+    const current = mapping && state.upnpStatus.mappings.find(row => upnpMappingKey(row) === key);
+    if (mapping ? !current || mapping.created !== current.created : !state.upnpStatus.mappings.length) return;
+    const body = current ? Object.fromEntries(UPNP_MAPPING_KEY.map(field => [field, current[field]])) : {};
+    state.writing = true;
+    window.clearTimeout(state.statusTimer);
+    state.upnpStatusRead?.controller.abort();
+    state.upnpStatusRead = null;
+    syncWriteAccess();
+    let refresh = false;
+    try {
+      const result = await api('upnp.' + action, { method: 'POST', body });
+      if (epoch !== state.epoch) return;
+      requireApplied(result);
+      refresh = true;
+      flash(modeText(Number.isInteger(result.removed) ? '已移除 ' + result.removed + ' 条 UPnP 映射。' : 'UPnP 映射操作已完成。',
+        '演示映射已更新，未操作设备。'), 'success');
+    } catch (error) {
+      if (epoch !== state.epoch) return;
+      renderUpnpStatus(null, '操作结果待核实，请查看下一次状态读取。');
+      handleError(error, 'UPnP 操作未能确认；不会自动重试');
+    } finally {
+      if (epoch === state.epoch) {
+        state.writing = false;
+        if (refresh) {
+          renderUpnpStatus(null, '正在重新读取映射…');
+          await refreshUpnpStatus();
+        }
+        syncWriteAccess();
+        scheduleStatus();
+      }
+    }
+  }
+  function upnpPortRange(value) {
+    if (typeof value !== 'string' || !/^[0-9]{1,5}(?:\s*-\s*[0-9]{1,5})?$/.test(value)) return '';
+    const [first, last = first] = value.split('-').map(Number);
+    if (first < 1 || last > 65535 || first > last) return '';
+    return first === last ? str(first) : first + '-' + last;
+  }
+  function upnpUsesDefaultRange(first, last) {
+    return first === UPNP_DEFAULT_START && last === UPNP_DEFAULT_END;
+  }
+  function upnpAllowedRange(first, last, allowLegacyEmpty = false) {
+    return upnpUsesDefaultRange(first, last) || (allowLegacyEmpty && first === '' && last === '') ||
+      natPolicyUnicast(first) && natPolicyUnicast(last) && natPolicyIPNumber(first) <= natPolicyIPNumber(last);
+  }
+  function upnpMainLANRanges(settings, lan) {
+    const { allowed_start: first, allowed_end: last } = settings;
+    if (!lan || !natPolicyUnicast(lan.ipaddr) || !validMask(lan.netmask)) return [];
+    const router = natPolicyIPNumber(lan.ipaddr);
+    if (upnpUsesDefaultRange(first, last)) {
+      const mask = natPolicyIPNumber(lan.netmask);
+      const network = (router & mask) >>> 0, broadcast = (network | ~mask) >>> 0;
+      if (router === network || router === broadcast) return [];
+      return [[network + 1, router - 1], [router + 1, broadcast - 1]].filter(([lo, hi]) => lo <= hi);
+    }
+    if (!natPolicyLANHost(first, lan) || !natPolicyLANHost(last, lan)) return [];
+    const lo = natPolicyIPNumber(first), hi = natPolicyIPNumber(last);
+    return lo <= hi && (router < lo || router > hi) ? [[lo, hi]] : [];
+  }
+  function upnpPoliciesMatchRange(policies, groups, ranges) {
+    return !policies.length || policies.some(policy => {
+      const addresses = [...policy.addresses, ...(groups.find(group => group.name === policy.group)?.addresses || [])];
+      return addresses.some(address => {
+        const bounds = ipGroupAddressBounds(address);
+        return bounds && ranges.some(([lo, hi]) => bounds[0] <= hi && lo <= bounds[1]);
+      });
+    });
+  }
+  function upnpAddress(value) {
+    const normalized = ipGroupAddress(value);
+    return normalized && normalized.split('-').every(part => natPolicyUnicast(part.split('/')[0])) ? normalized : '';
+  }
+  function upnpRestartDay(value) {
+    return typeof value === 'string' && /^[0-6]{1,7}$/.test(value) && new Set(value).size === value.length;
+  }
+  const upnpWeekdays = () => all('input', upnpControl('restart-days'));
+  function upnpRestartTime(value) { return typeof value === 'string' && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value); }
+  function upnpRemark(value) {
+    return typeof value === 'string' && [...value].length <= 64 &&
+      !/[\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]/u.test(value);
+  }
+  function validUpnpSettings(data, allowLegacyEmpty = false) {
+    if (!hasExactFields(data, UPNP_SETTINGS_FIELDS) || ['enabled', 'line_detection', 'scheduled_restart'].some(key => typeof data[key] !== 'boolean') ||
+        !Array.isArray(data.excluded_ports) || data.excluded_ports.length > UPNP_MAX_EXCLUSIONS ||
+        data.excluded_ports.some(value => !upnpPortRange(value) || value !== upnpPortRange(value)) ||
+        new Set(data.excluded_ports).size !== data.excluded_ports.length ||
+        typeof data.allowed_start !== 'string' || typeof data.allowed_end !== 'string' ||
+        !upnpAllowedRange(data.allowed_start, data.allowed_end, allowLegacyEmpty && !data.enabled) ||
+        data.default_line !== 'wan' || !upnpRestartDay(data.restart_day) ||
+        !upnpRestartTime(data.restart_time) || !Array.isArray(data.policies) || data.policies.length > UPNP_MAX_POLICIES) return false;
+    return data.policies.every(policy => hasTimedFields(policy, UPNP_POLICY_FIELDS) && natPolicyName(policy.name) &&
+      Array.isArray(policy.addresses) && policy.addresses.length <= (allowLegacyEmpty ? UPNP_LEGACY_MAX_ADDRESSES : 1) &&
+      policy.addresses.every(value => Boolean(upnpAddress(value)) && upnpAddress(value) === value) &&
+      new Set(policy.addresses).size === policy.addresses.length &&
+      (policy.group === '' || natPolicyName(policy.group)) && Boolean(policy.group || policy.addresses.length) &&
+      policy.line === 'wan' && upnpRemark(policy.remark)) && new Set(data.policies.map(policy => policy.name)).size === data.policies.length;
+  }
+  function validUpnpConfig(data) {
+    return hasExactFields(data, ['available', 'reason', 'interfaces', 'settings']) &&
+      typeof data.available === 'boolean' && typeof data.reason === 'string' &&
+      Array.isArray(data.interfaces) && (data.available
+        ? data.interfaces.length === 1 && data.interfaces[0] === 'wan' && validUpnpSettings(data.settings, true)
+        : data.interfaces.length === 0 && data.settings === null && Boolean(data.reason));
+  }
+  function upnpPolicyGroupsValid(policies, groups) {
+    return policies.every(policy => !policy.group || groups.some(group => group.name === policy.group && group.addresses.length > 0));
+  }
+  function hasLegacyUpnpPolicies(settings) {
+    return settings.policies.some(policy => policy.addresses.length > 1);
+  }
+  function upnpEditable() {
+    return state.view === 'nat' && state.natSubview === 'upnp-settings' && state.ready.has('upnp-settings') &&
+      state.config['upnp-settings']?.available === true && !writeBlocked();
+  }
+  function setUpnpSettingsTab(name, focus = false) {
+    for (const tab of all('[data-upnp-settings-tab]')) {
+      const active = tab.dataset.upnpSettingsTab === name;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', str(active));
+      tab.tabIndex = active ? 0 : -1;
+      $(tab.getAttribute('aria-controls')).hidden = !active;
+      if (active && focus) tab.focus({ preventScroll: true });
+    }
+  }
+  function syncUpnpSettings() {
+    const form = optionalId('upnp-settings-form');
+    if (!form) return;
+    const blocked = !upnpEditable(), editing = Boolean(state.upnpPolicyEditor);
+    all('input,select,textarea,button', form).forEach(node => { node.disabled = (blocked || state.upnpStopOnly) && !node.dataset.upnpSettingsTab; });
+    if (state.upnpStopOnly) {
+      const canStop = !blocked && state.config['upnp-settings'].settings.enabled;
+      upnpControl('settings-fields').disabled = !canStop;
+      upnpControl('enabled').disabled = !canStop;
+      upnpControl('settings-save').disabled = !canStop || upnpControl('enabled').checked;
+      upnpControl('settings-reset').disabled = blocked;
+      return;
+    }
+    upnpControl('default-line').disabled = true;
+    upnpControl('policy-line').disabled = true;
+    upnpControl('settings-fields').disabled = blocked;
+    const restartDisabled = blocked || !upnpControl('scheduled-restart').checked;
+    upnpControl('restart-time').disabled = restartDisabled;
+    for (const day of upnpWeekdays()) day.disabled = restartDisabled;
+    upnpControl('policy-add').disabled = blocked || editing || state.upnpPolicies.length >= UPNP_MAX_POLICIES;
+    all('button', upnpControl('policy-body')).forEach(node => {
+      node.disabled = blocked || (editing && node.closest('tr') !== upnpControl('policy-editor'));
+    });
+    upnpControl('settings-save').disabled = blocked || editing || !state.dirty.has('upnp-settings');
+    upnpControl('settings-reset').disabled = blocked || !state.dirty.has('upnp-settings') && !editing;
+  }
+  function renderUpnpSettings(data, groups = [], message = '') {
+    if (!optionalId('upnp-settings-form')) return;
+    const settings = data?.available ? data.settings : null;
+    state.upnpPolicyEditor = null;
+    state.upnpPolicies = settings ? clone(settings.policies) : [];
+    state.upnpStopOnly = groups === null;
+    state.upnpGroupNames = (groups || []).filter(group => group.addresses.length).map(group => group.name);
+    const notice = $('nat-upnp-settings-notice');
+    notice.classList.toggle('notice-warning', !settings || state.upnpStopOnly);
+    notice.classList.toggle('notice-info', Boolean(settings) && !state.upnpStopOnly);
+    notice.textContent = state.upnpStopOnly ? '未能核实 IP 分组。' + (settings.enabled
+      ? '当前仅可停用 UPnP，已保存的策略将原样保留。' : 'UPnP 已设置停用，核实分组前无法编辑。') : message || (settings
+      ? modeText('开启后，符合策略的局域网客户端可申请 WAN 端口映射。保存前请核对允许的 IPv4 地址范围。', notice.dataset.demoText)
+      : data?.reason || '当前固件未提供可用的 UPnP 设置。');
+    upnpControl('settings-state').textContent = message ? '尚未核实' : settings
+      ? modeText(settings.enabled ? '已设置启用' : '已设置停用', '本地演示') : '未启用 · 不支持';
+    all('[aria-invalid]', upnpControl('settings-form')).forEach(node => node.removeAttribute('aria-invalid'));
+    for (const key of ['enabled', 'line_detection', 'scheduled_restart']) upnpControl(key.replaceAll('_', '-')).checked = settings?.[key] === true;
+    const legacyEmpty = settings?.enabled === false && settings.allowed_start === '' && settings.allowed_end === '';
+    for (const [key, fallback] of [['allowed_start', UPNP_DEFAULT_START], ['allowed_end', UPNP_DEFAULT_END], ['default_line', 'wan'],
+      ['restart_time', '00:00']])
+      inputValue('upnp-' + key.replaceAll('_', '-'), legacyEmpty && key.startsWith('allowed_') ? fallback : settings?.[key] ?? fallback);
+    for (const day of upnpWeekdays()) day.checked = (settings?.restart_day || '1234560').includes(day.value);
+    inputValue('upnp-excluded-ports', settings?.excluded_ports.join(', ') || '');
+    renderUpnpPolicyTable(settings ? '暂无 UPnP 映射策略。' : '未取得可用的 UPnP 映射策略。');
+  }
+  function renderUpnpPolicyTable(emptyMessage = '暂无 UPnP 映射策略。') {
+    const body = upnpControl('policy-body');
+    const editor = upnpControl('policy-editor');
+    upnpControl('policy-editor-storage').append(editor);
+    editor.hidden = !state.upnpPolicyEditor;
+    body.replaceChildren();
+    if (!state.upnpPolicies.length && editor.hidden) emptyRow(body, 7, emptyMessage);
+    state.upnpPolicies.forEach(policy => {
+      if (state.upnpPolicyEditor?.policy === policy) { body.append(editor); return; }
+      const row = element('tr');
+      row.append(cell(policy.name), cell(policy.addresses.join('、') || '—', 'mono'), cell(policy.group || '—'),
+        cell('WAN（wan）'), cell(policy.time_group || '全天'), cell(policy.remark || '—'));
+      const actions = element('div', 'config-row-actions nat-policy-row-actions');
+      for (const [label, style, run] of [['编辑', 'table-edit-toggle', () => openUpnpPolicy(policy)],
+          ['删除', 'table-delete-toggle', () => removeUpnpPolicy(policy)]]) {
+        const action = inlineAction(label, style, run);
+        action.setAttribute('aria-label', label + ' ' + policy.name);
+        actions.append(action);
+      }
+      const td = element('td'); td.append(actions); row.append(td); body.append(row);
+    });
+    if (state.upnpPolicyEditor && !state.upnpPolicyEditor.policy) body.append(editor);
+    syncUpnpSettings();
+  }
+  function openUpnpPolicy(policy = null) {
+    if (!upnpEditable() || state.upnpPolicyEditor || (policy ? !state.upnpPolicies.includes(policy) : upnpControl('policy-add').disabled)) return;
+    state.upnpPolicyEditor = { policy };
+    const editor = upnpControl('policy-editor');
+    all('[aria-invalid]', editor).forEach(node => node.removeAttribute('aria-invalid'));
+    editor.setAttribute('aria-label', policy ? '编辑映射策略' : '添加映射策略');
+    setRowIcon(upnpControl('policy-stage'), policy ? '更新条目' : '加入列表');
+    setRowIcon(upnpControl('policy-cancel'), '取消');
+    ['name', 'line', 'remark'].forEach(key => { upnpControl('policy-' + key).value = policy?.[key] || (key === 'line' ? 'wan' : ''); });
+    natPolicyChoices(upnpControl('policy-group'), [['', '不使用分组'], ...state.upnpGroupNames.map(name => [name, name])], policy?.group || '');
+    addCreateGroupChoice(upnpControl('policy-group'), 'ip-groups');
+    timeGroupChoices(upnpControl('policy-time-group'), policy?.time_group);
+    upnpControl('address-single').value = policy?.addresses.join('、') || '';
+    if (policy?.addresses.length > 1) flash('这条旧策略包含多个 IP。请拆为多条策略或改用 IP 分组后再更新。', 'warning');
+    renderUpnpPolicyTable();
+    upnpControl('policy-name').focus();
+  }
+  function closeUpnpPolicy(index) {
+    state.upnpPolicyEditor = null;
+    renderUpnpPolicyTable();
+    (all('.table-edit-toggle', upnpControl('policy-body'))[index] || upnpControl('policy-add')).focus({ preventScroll: true });
+  }
+  function stageUpnpPolicy() {
+    const editor = state.upnpPolicyEditor;
+    if (!upnpEditable() || !editor) return;
+    const control = field => upnpControl('policy-' + field);
+    const name = control('name').value.trim();
+    const group = control('group').value, line = control('line').value, remark = control('remark').value;
+    try {
+      fail(natPolicyName(name), '名称须为 1–48 个 UTF-8 字节，且不能包含控制字符。', control('name'));
+      fail(!state.upnpPolicies.some(policy => policy !== editor.policy && policy.name === name), '策略名称已存在。', control('name'));
+      fail(!group || state.upnpGroupNames.includes(group), '请选择已保存的 IP 分组。', control('group'));
+      const input = upnpControl('address-single'), raw = input.value.trim(), address = upnpAddress(raw);
+      fail(!raw || address, '每条策略只能填写一个 IPv4 地址、CIDR 或起止范围。', input);
+      fail(group || address, '请填写一个 IP 或 IP 段，或选择 IP 分组。', input);
+      fail(line === 'wan', 'UPnP 映射策略仅支持原 WAN 口。', control('line'));
+      fail(upnpRemark(remark), '备注最多 64 字，不能包含控制字符。', control('remark'));
+      const index = editor.policy ? state.upnpPolicies.indexOf(editor.policy) : state.upnpPolicies.length;
+      const next = { name, addresses: address ? [address] : [], group, line, remark };
+      setTimeReference(next, control('time-group'));
+      state.upnpPolicies[index] = next;
+      markDirty('upnp-settings');
+      closeUpnpPolicy(index);
+    } catch (error) { flash(error.message, 'error'); }
+  }
+  async function removeUpnpPolicy(policy) {
+    const items = state.upnpPolicies;
+    if (!upnpEditable() || state.upnpPolicyEditor || !items.includes(policy)) return;
+    const removed = await confirmDynamicDelete({ key: 'upnp-settings', view: 'nat', scope: '映射策略「' + policy.name + '」',
+      epoch: state.epoch, viewEpoch: state.viewEpoch,
+      current: () => state.natSubview === 'upnp-settings' && state.upnpPolicies === items && items.includes(policy),
+      remove: () => { items.splice(items.indexOf(policy), 1); renderUpnpPolicyTable(); } });
+    if (removed) { syncUpnpSettings(); upnpControl('policy-add').focus({ preventScroll: true }); }
+  }
+  function collectUpnpSettings() {
+    fail(upnpEditable() && !state.upnpPolicyEditor, '请先完成或取消正在编辑的映射策略。');
+    const baseline = state.config['upnp-settings'].settings;
+    const enabled = upnpControl('enabled').checked;
+    if (baseline.enabled && !enabled && hasLegacyUpnpPolicies(baseline)) {
+      // The backend compares the full saved object. Preserve even the original weekday order.
+      const unchanged = upnpControl('excluded-ports').value === baseline.excluded_ports.join(', ') &&
+        ['allowed_start', 'allowed_end', 'default_line', 'restart_time'].every(key => upnpControl(key.replaceAll('_', '-')).value === baseline[key]) &&
+        ['line_detection', 'scheduled_restart'].every(key => upnpControl(key.replaceAll('_', '-')).checked === baseline[key]) &&
+        upnpWeekdays().every(day => day.checked === baseline.restart_day.includes(day.value)) &&
+        JSON.stringify(state.upnpPolicies) === JSON.stringify(baseline.policies);
+      fail(unchanged, '旧映射策略包含多个 IP。若要仅停用 UPnP，请先撤销其他修改，或记录草稿后点击“重置”，再只关闭 UPnP 开关并保存。');
+      return { ...clone(baseline), enabled: false };
+    }
+    fail(!state.upnpStopOnly, '未能核实 IP 分组，当前无法保存其他更改。');
+    const rawPorts = upnpControl('excluded-ports').value.trim();
+    const excluded_ports = rawPorts ? rawPorts.split(/[,，;；\n]/).map(value => upnpPortRange(value.trim())) : [];
+    fail(excluded_ports.length <= UPNP_MAX_EXCLUSIONS && excluded_ports.every(Boolean),
+      '最多输入 16 个有效端口或范围，每项为 1–65535，并以逗号分隔。', upnpControl('excluded-ports'));
+    fail(new Set(excluded_ports).size === excluded_ports.length, '排除端口存在重复项。', upnpControl('excluded-ports'));
+    const allowed_start = upnpControl('allowed-start').value.trim(), allowed_end = upnpControl('allowed-end').value.trim();
+    fail(upnpAllowedRange(allowed_start, allowed_end), '请输入有序的 LAN IPv4 起止地址，或填写默认范围 0.0.0.0 至 255.255.255.255。',
+      upnpControl(!natPolicyUnicast(allowed_start) ? 'allowed-start' : 'allowed-end'));
+    const line_detection = upnpControl('line-detection').checked, scheduled_restart = upnpControl('scheduled-restart').checked;
+    const day = upnpWeekdays().filter(node => node.checked).map(node => node.value).join('');
+    const time = upnpControl('restart-time').value;
+    if (scheduled_restart) {
+      fail(upnpRestartDay(day), '重启周期至少选择一天。', upnpWeekdays()[0]);
+      fail(upnpRestartTime(time), '请填写有效的定时重启时间。', upnpControl('restart-time'));
+    }
+    const next = { enabled, excluded_ports, allowed_start, allowed_end, default_line: upnpControl('default-line').value,
+      line_detection,
+      scheduled_restart, restart_day: upnpRestartDay(day) ? day : baseline.restart_day,
+      restart_time: upnpRestartTime(time) ? time : baseline.restart_time, policies: state.upnpPolicies };
+    if (next.policies.some(policy => policy.addresses.length > 1)) {
+      setUpnpSettingsTab('policy');
+      fail(false, '旧映射策略包含多个 IP，请先拆分为多条策略或使用 IP 分组。');
+    }
+    fail(validUpnpSettings(next), 'UPnP 设置或映射策略有误，未发送配置。');
+    return clone(next);
+  }
+  function bindUpnpSettings() {
+    if (!optionalId('upnp-settings-form')) return;
+    const tabs = all('[data-upnp-settings-tab]');
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => setUpnpSettingsTab(tab.dataset.upnpSettingsTab));
+      tab.addEventListener('keydown', event => {
+        let next;
+        if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        if (next === undefined) return;
+        event.preventDefault();
+        setUpnpSettingsTab(tabs[next].dataset.upnpSettingsTab, true);
+      });
+    });
+    all('input,select', upnpControl('settings-fields')).forEach(node => {
+      const onEdit = () => { if (upnpEditable()) { markDirty('upnp-settings'); syncUpnpSettings(); } };
+      node.addEventListener('input', onEdit);
+      node.addEventListener('change', onEdit);
+    });
+    upnpControl('policy-add').addEventListener('click', () => openUpnpPolicy());
+    upnpControl('policy-stage').addEventListener('click', stageUpnpPolicy);
+    upnpControl('policy-cancel').addEventListener('click', () => {
+      if (upnpEditable() && state.upnpPolicyEditor) closeUpnpPolicy(state.upnpPolicies.indexOf(state.upnpPolicyEditor.policy));
+    });
+    upnpControl('address-single').addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); stageUpnpPolicy(); }
+    });
+    upnpControl('settings-reset').addEventListener('click', () => {
+      if (upnpEditable()) void loadConfiguration('upnp-settings');
+    });
+  }
+
   function renderNat(data) {
     delete state.inlineEditors.nat;
     state.natRows = [];
+    state.natWan2 = data.wan2_available === true;
+    const header = $('nat-rule-head');
+    header.querySelector('.nat-inlet-column')?.remove();
+    if (state.natWan2) {
+      const inlet = element('th', 'nat-inlet-column', '进接口');
+      inlet.setAttribute('scope', 'col');
+      header.insertBefore(inlet, header.children[2]);
+    }
     $('nat-rules-body').replaceChildren();
     (Array.isArray(data.rules) ? data.rules : []).forEach(rule => appendNatRule(rule));
-    if (!state.natRows.length) emptyRow($('nat-rules-body'), 7, modeText('暂无端口映射。', '本页演示内存没有端口映射样例（非设备）。'));
+    if (!state.natRows.length) emptyRow($('nat-rules-body'), state.natWan2 ? 8 : 7, modeText('暂无端口映射。', '本页演示内存没有端口映射样例（非设备）。'));
     $('nat-dmz-enabled').checked = data.dmz.enabled === true;
     inputValue('nat-dmz-host', data.dmz.host);
-    const reason = data.upnp.reason || '设备未提供 UPnP 能力。';
-    $('nat-upnp-settings-notice').textContent = 'UPnP 设置与映射列表不可用：' + reason + ' 未显示启用控件。';
-    $('nat-upnp-status-notice').textContent = data.upnp.status === 'unsupported'
-      ? '运行状态未知 / 不可用：' + reason
-      : '设备没有提供 UPnP 服务运行证据；状态未知。';
-    $('nat-upnp-state').textContent = data.upnp.status === 'unsupported' ? '不可用 / 运行状态未知' : '运行状态未知';
+    state.natWan2Dmz = state.natWan2 && Object.hasOwn(data, 'dmz_wan2');
+    $('nat-dmz-wan2-enabled').checked = data.dmz_wan2?.enabled === true;
+    inputValue('nat-dmz-wan2-host', data.dmz_wan2?.host ?? '');
+    text('nat-dmz-wan2-unavailable', state.natWan2
+      ? '当前固件未提供 WAN2 DMZ 设置接口。' : '在多WAN中配置 WAN2 后，可单独设置 WAN2 DMZ。');
     $('nat-capability-notice').textContent = DEMO
-      ? '本地演示：端口映射和 DMZ 仅保存在本页内存。通用 NAT 规则和 UPnP 不可用。'
-      : '支持 IPv4 端口映射和 DMZ。当前版本不支持通用 NAT 规则和 UPnP。';
+      ? '本地演示：端口映射和 DMZ 仅保存在本页内存。'
+      : '支持手动设置 IPv4 端口映射和 DMZ。';
     setNatSubview(state.natSubview);
-    syncNatControls();
   }
   function appendNatRule(rule = {}, adding = false) {
     const body = $('nat-rules-body');
     const updateEmpty = () => {
       if (!state.natRows.length && !hasInlineEditor('nat')) {
-        emptyRow(body, 7, modeText('暂无端口映射。', '本页演示内存没有端口映射样例（非设备）。'));
+        emptyRow(body, state.natWan2 ? 8 : 7, modeText('暂无端口映射。', '本页演示内存没有端口映射样例（非设备）。'));
       } else if (!state.natRows.length) body.replaceChildren(state.inlineEditors.nat.row);
       syncNatControls();
     };
     const rowRule = {
       id: str(rule.id), name: str(rule.name), enabled: rule.enabled !== false,
       protocol: ['tcp', 'udp', 'tcpudp'].includes(rule.protocol) ? rule.protocol : 'tcp',
-      src_zone: 'wan', src_port: str(rule.src_port), dest_zone: 'lan',
+      src_zone: 'wan', inlet: rule.inlet ?? 'wan', src_port: str(rule.src_port), dest_zone: 'lan',
       dest_ip: str(rule.dest_ip), dest_port: str(rule.dest_port), reflection: rule.reflection === true
     };
     const status = makeStatusToggle(rowRule.enabled, '端口映射状态');
-    const name = makeInput('', 'text', rowRule.name); name.maxLength = 80; name.setAttribute('aria-label', 'NAT 规则名称');
+    const name = makeInput('', 'text', rowRule.name); name.maxLength = 80; name.setAttribute('aria-label', '端口映射名称');
     const protocol = makeSelect('', [['tcp', 'TCP'], ['udp', 'UDP'], ['tcpudp', 'TCP/UDP']], rowRule.protocol);
     protocol.setAttribute('aria-label', 'NAT 协议');
+    const inlet = state.natWan2 ? makeSelect('', [['wan', 'WAN1'], ['wan2', 'WAN2']], rowRule.inlet) : null;
+    inlet?.setAttribute('aria-label', '端口映射进接口');
     const sourcePort = makeInput('', 'text', rowRule.src_port); sourcePort.maxLength = 11; sourcePort.placeholder = '80 或 8000-8010'; sourcePort.setAttribute('aria-label', 'WAN 端口');
     const host = makeInput('', 'text', rowRule.dest_ip); host.maxLength = 15; host.placeholder = '192.168.8.20'; host.inputMode = 'decimal'; host.setAttribute('aria-label', 'LAN IPv4 地址');
     const destPort = makeInput('', 'text', rowRule.dest_port); destPort.maxLength = 11; destPort.placeholder = '80 或 8000-8010'; destPort.setAttribute('aria-label', 'LAN 端口');
@@ -7293,8 +10051,11 @@
     remove.type = 'button';
     const actions = element('div', 'config-row-actions nat-row-actions');
     const tr = element('tr');
-    const row = { rule: rowRule, status, name, protocol, sourcePort, host, destPort, reflection, tr, row: tr };
+    const row = { rule: rowRule, status, name, protocol, inlet, sourcePort, host, destPort, reflection, tr, row: tr };
+    const savedDmz = baseline => ({ dmz: clone(baseline.dmz),
+      ...(baseline.wan2_available === true && Object.hasOwn(baseline, 'dmz_wan2') ? { dmz_wan2: clone(baseline.dmz_wan2) } : {}) });
     const matchesOriginal = item => item.name === rowRule.name && item.protocol === rowRule.protocol &&
+      (item.inlet ?? 'wan') === rowRule.inlet &&
       item.enabled === rowRule.enabled && item.reflection === rowRule.reflection &&
       item.src_port === rowRule.src_port && item.dest_ip === rowRule.dest_ip && item.dest_port === rowRule.dest_port;
     status.addEventListener('click', () => {
@@ -7311,12 +10072,13 @@
         flash('找不到唯一且未编辑的已保存端口映射；未切换状态。请刷新核实。', 'warning');
         return;
       }
-      const payload = { rules: clone(baseline.rules), dmz: clone(baseline.dmz) };
+      const payload = { rules: clone(baseline.rules), ...savedDmz(baseline) };
       const saved = payload.rules.find(item => item.id === rowRule.id);
       saved.enabled = !matches[0].enabled;
       void commitImmediateToggle('nat', payload, '端口映射状态已保存。');
     });
     const controls = [name, protocol, sourcePort, host, destPort, reflection];
+    if (inlet) controls.splice(2, 0, inlet);
     let stagedReflection = rowRule.reflection;
     const render = () => {
       tr.classList.remove('inline-entry-editor');
@@ -7326,6 +10088,7 @@
       remove.setAttribute('aria-label', '删除端口映射 ' + label);
       const td = element('td'); td.append(actions);
       tr.replaceChildren(cell(label), cell(protocol.value === 'tcpudp' ? 'TCP/UDP' : protocol.value.toUpperCase()),
+        ...(inlet ? [cell(inlet.value === 'wan2' ? 'WAN2' : 'WAN1')] : []),
         cell(sourcePort.value.trim(), 'mono'), cell(host.value.trim(), 'mono'), cell(destPort.value.trim(), 'mono'),
         cell(reflection.checked ? '启用' : '停用'), td);
     };
@@ -7352,7 +10115,7 @@
         flash('找不到唯一且未编辑的已保存端口映射；未删除。请刷新核实。', 'warning');
         return;
       }
-      const payload = { rules: baseline.rules.filter(item => item.id !== rowRule.id), dmz: clone(baseline.dmz) };
+      const payload = { rules: baseline.rules.filter(item => item.id !== rowRule.id), ...savedDmz(baseline) };
       void confirmImmediateDelete({
         view: 'nat', scope: '端口映射「' + (rowRule.name || '未命名') + '」', payload,
         successMessage: '端口映射已删除并保存。',
@@ -7381,10 +10144,13 @@
       fail(name.length > 0 && bytesOf(name) <= 80 && !/[\u0000-\u001f\u007f]/.test(name),
         '端口映射名称为必填，最多 80 字节。', row.name);
       fail(['tcp', 'udp', 'tcpudp'].includes(row.protocol.value), '请选择 TCP、UDP 或 TCP/UDP。', row.protocol);
+      const inlet = row.inlet ? row.inlet.value : row.rule.inlet;
+      fail(inlet === 'wan' || state.natWan2 && inlet === 'wan2', '请选择 WAN1 或已启用的 WAN2。', row.inlet);
       fail(natPortRange(srcPort), 'WAN 端口必须为 1–65535 的端口或递增范围。', row.sourcePort);
       fail(validIPv4(destIp), 'LAN 主机必须填写 IPv4 地址。', row.host);
       fail(natPortRange(destPort), 'LAN 端口必须为 1–65535 的端口或递增范围。', row.destPort);
       return { ...(row.rule.id ? { id: row.rule.id } : {}), name, enabled: row.rule.enabled,
+        ...(state.natWan2 ? { inlet } : {}),
         protocol: row.protocol.value, src_zone: 'wan', src_port: srcPort, dest_zone: 'lan',
         dest_ip: destIp, dest_port: destPort, reflection: row.reflection.checked };
     });
@@ -7392,26 +10158,487 @@
   function collectNat() {
     fail(!hasInlineEditor('nat'), '请先完成或取消正在编辑的端口映射。');
     const rules = collectNatRules(state.natRows);
-    const dmzEnabled = $('nat-dmz-enabled').checked;
-    const dmzHost = $('nat-dmz-host').value.trim();
-    fail(!dmzHost || validIPv4(dmzHost), 'DMZ 主机地址必须是 IPv4 地址。', $('nat-dmz-host'));
-    fail(!dmzEnabled || Boolean(dmzHost), '启用 DMZ 前必须填写 LAN IPv4 主机地址。', $('nat-dmz-host'));
-    return { rules, dmz: { enabled: dmzEnabled, host: dmzHost } };
+    const collectDmz = (prefix, label) => {
+      const enabled = $(prefix + '-enabled').checked;
+      const input = $(prefix + '-host');
+      const host = input.value.trim();
+      fail(!host || validIPv4(host), label + ' DMZ 主机地址必须是 IPv4 地址。', input);
+      fail(!enabled || Boolean(host), '启用 ' + label + ' DMZ 前必须填写主 LAN IPv4 主机地址。', input);
+      return { enabled, host };
+    };
+    return { rules, dmz: collectDmz('nat-dmz', 'WAN1'),
+      ...(state.natWan2Dmz ? { dmz_wan2: collectDmz('nat-dmz-wan2', 'WAN2') } : {}) };
   }
   function syncNatControls() {
-    const blocked = Boolean(writeBlocked()) || !state.ready.has('nat');
+    const blocked = state.view !== 'nat' || !['ports', 'dmz'].includes(state.natSubview) || Boolean(writeBlocked()) || !state.ready.has('nat');
     $('nat-save').disabled = blocked || !['ports', 'dmz'].includes(state.natSubview);
     $('nat-add-rule').disabled = blocked || state.natRows.length >= 32;
     ['nat-dmz-enabled', 'nat-dmz-host'].forEach(id => { $(id).disabled = blocked; });
+    const showWan2Dmz = state.ready.has('nat') && Boolean(state.natWan2Dmz);
+    $('nat-dmz-wan2-fields').hidden = !showWan2Dmz;
+    $('nat-dmz-wan2-unavailable').hidden = !state.ready.has('nat') || showWan2Dmz;
+    ['nat-dmz-wan2-enabled', 'nat-dmz-wan2-host'].forEach(id => { $(id).disabled = blocked || !showWan2Dmz; });
     all('input,select,button', $('nat-rules-body')).forEach(control => { control.disabled = blocked; });
   }
   function renderFirewall(data) {
+    $('flow-multiwan').hidden = !data.multiwan;
     text('firewall-enabled', data.enabled === true ? '已设为开机启用' : data.enabled === false ? '未设为开机启用，请检查防火墙设置。' : '设备未提供状态');
     text('firewall-input', data.wan_input);
     text('firewall-forward', data.wan_forward);
     $('flow-software').checked = data.flow_offloading;
     $('flow-hardware').checked = data.flow_offloading_hw;
   }
+
+  const isSecurityPage = key => key === 'connection-limits' || key === 'mac-access';
+  const securityMax = key => key === 'connection-limits' ? 8 : 32;
+  const limitGroupKeys = { ipv4: 'ip-groups', ipv6: 'ipv6-groups', mac: 'mac-groups' };
+  const limitFamilyLabels = { ipv4: 'IPv4', ipv6: 'IPv6', mac: 'MAC' };
+  function limitAddress(type, value) {
+    return type === 'ipv6' && value.includes('-') ? '' : groupAddress(limitGroupKeys[type], value);
+  }
+  const validConnectionLimit = value => Number.isInteger(value) && value >= 0 && value <= 4096;
+  const securityOutletLabels = { all: '全部', wan: 'WAN1', wan2: 'WAN2' };
+  const validSecurityOutlet = value => typeof value === 'string' && Object.hasOwn(securityOutletLabels, value);
+  const securityDays = ['1', '2', '3', '4', '5', '6', '0'];
+  const securityDayLabel = day => '周' + '日一二三四五六'[day];
+  const securityField = (key, field) => $(key + '-' + field);
+  const securityWriteUncertain = error => uncertainCommit(error) || error.code === 'commit_failed_may_be_applied' ||
+    /_(?:rollback|restore_reload)_failed$/.test(error.code);
+  function validSecurityDate(value) {
+    if (typeof value !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)) return false;
+    // Check the calendar date without translating router-local time into the browser's zone.
+    const date = new Date(value + ':00Z');
+    return value.slice(0, 4) !== '0000' && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 16) === value;
+  }
+  function validSecuritySchedule(schedule) {
+    if (schedule?.mode === 'group') return hasExactFields(schedule, ['mode', 'name']) &&
+      (schedule.name === '' || natPolicyName(schedule.name));
+    if (schedule?.mode === 'period') return hasExactFields(schedule, ['mode', 'start', 'end']) &&
+      validSecurityDate(schedule.start) && validSecurityDate(schedule.end) && schedule.start < schedule.end;
+    if (schedule?.mode !== 'weekly' || !hasExactFields(schedule, ['mode', 'days', 'start', 'end'])) return false;
+    const { days, start, end } = schedule;
+    return validWeeklyGroup({ name: schedule.mode, days, start, end });
+  }
+  function validSecurityTerminal(value) {
+    return typeof value === 'string' && bytesOf(value) <= 64 && !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value);
+  }
+  function validSecurityConfig(key, data) {
+    if (!hasExactFields(data, ['available', 'reason', 'rules']) || typeof data.available !== 'boolean' ||
+        typeof data.reason !== 'string' || !Array.isArray(data.rules) || data.rules.length > securityMax(key)) return false;
+    const names = new Set();
+    return data.rules.every(rule => {
+      if (!natPolicyName(rule?.name) || names.has(rule.name) || typeof rule.enabled !== 'boolean' || !validSecuritySchedule(rule.schedule)) return false;
+      names.add(rule.name);
+      const fields = ['name', 'enabled', 'schedule'];
+      if (Object.hasOwn(rule, 'outlet')) {
+        if (!validSecurityOutlet(rule.outlet)) return false;
+        fields.push('outlet');
+      }
+      if (key === 'mac-access') {
+        if (Object.hasOwn(rule, 'terminal')) fields.push('terminal');
+        return hasExactFields(rule, [...fields, 'mac']) && typeof rule.mac === 'string' && validMac(rule.mac) &&
+          (rule.terminal === undefined || validSecurityTerminal(rule.terminal));
+      }
+      if (!hasExactFields(rule, [...fields, 'source_type', 'addresses', 'group', 'tcp_limit', 'udp_limit']) ||
+          !Object.hasOwn(limitGroupKeys, rule.source_type) || !(rule.group === '' || natPolicyName(rule.group)) ||
+          !Array.isArray(rule.addresses) || rule.addresses.length > (rule.source_type === 'ipv6' ? 1 : NAT_POLICY_LIMITS.addresses) ||
+          !(rule.addresses.length || rule.group) || !validConnectionLimit(rule.tcp_limit) || !validConnectionLimit(rule.udp_limit)) return false;
+      return rule.addresses.every(address => typeof address === 'string' && limitAddress(rule.source_type, address));
+    });
+  }
+  function securityReferencesValid(rules, groups) {
+    return rules.every(({ schedule, source_type, group }) =>
+      (schedule.mode !== 'group' || !schedule.name || groups.time.some(item => item.name === schedule.name)) &&
+      (!group || groups[source_type].some(item => item.name === group && item.addresses.length)));
+  }
+  async function readSecurityGroups(key, rules, signal) {
+    const [time, ipv4, mac, ipv6] = await Promise.all([api('time.groups', { signal }),
+      ...(key === 'connection-limits' ? [api('ip.groups', { signal }), api('mac.groups', { signal }), api('ipv6.groups', { signal })] : [])]);
+    if (!validGroupConfig('time-groups', time) || (key === 'connection-limits' &&
+        (!validGroupConfig('ip-groups', ipv4) || !validGroupConfig('mac-groups', mac) || !validGroupConfig('ipv6-groups', ipv6)))) {
+      throw new ApiError('INVALID_RESPONSE', '分组数据不完整，无法核实规则。');
+    }
+    const groups = { time: time.groups, ipv4: ipv4?.groups, mac: mac?.groups, ipv6: ipv6?.groups };
+    if (!securityReferencesValid(rules, groups)) throw new ApiError('INVALID_RESPONSE', '规则引用的分组不存在或地址列表为空。');
+    return groups;
+  }
+  function saveDemoSecurityRules(store, action, payload) {
+    const key = action === 'connection.limits' ? 'connection-limits' : 'mac-access';
+    const current = store[action];
+    const groups = { time: store['time.groups'].groups, ipv4: store['nat.policies'].groups, mac: store['mac.groups'].groups, ipv6: store['ipv6.groups'].groups };
+    if (!current.available || !hasExactFields(payload, ['rules']) || !validSecurityConfig(key, { ...current, ...payload }) ||
+        !securityReferencesValid(payload.rules, groups) || (key === 'connection-limits' && payload.rules.some(rule => rule.addresses.length > 1 &&
+          !current.rules.some(old => old.name === rule.name && old.source_type === rule.source_type && old.group === rule.group &&
+            JSON.stringify(old.addresses) === JSON.stringify(rule.addresses.map(value => limitAddress(rule.source_type, value)))))))
+      throw new ApiError('DEMO_INVALID_RULES', '演示规则格式或分组引用无效。');
+    current.rules = clone(payload.rules).map(rule => {
+      const outlet = rule.outlet ?? 'all';
+      return key === 'mac-access'
+        ? { ...rule, outlet, terminal: rule.terminal || '', mac: rule.mac.toUpperCase() }
+        : { ...rule, outlet, addresses: rule.addresses.map(value => limitAddress(rule.source_type, value)) };
+    });
+    return { applied: true, demo: true };
+  }
+  function securityScheduleLabel(schedule) {
+    if (schedule.mode === 'group') return schedule.name ? '时间计划：' + schedule.name : '全天';
+    if (schedule.mode === 'period') return schedule.start.replace('T', ' ') + ' 至 ' + schedule.end.replace('T', ' ');
+    const days = schedule.days.length === 7 ? '每天' : schedule.days.map(securityDayLabel).join('、');
+    return days + ' ' + schedule.start + ' 至 ' + (schedule.end < schedule.start ? '次日 ' : '') + schedule.end;
+  }
+  function securityEditable(key) {
+    return state.view === key && state.security?.key === key && state.config[key]?.available && state.ready.has(key) && !writeBlocked();
+  }
+  function syncSecurityRules(key) {
+    const control = field => securityField(key, field);
+    const blocked = !securityEditable(key), editing = Boolean(state.security?.editor);
+    const dirty = state.dirty.has(key);
+    control('add').disabled = blocked || editing || state.security.rules.length >= securityMax(key);
+    control('save').disabled = blocked || editing || !dirty;
+    all('button', control('body')).forEach(button => {
+      button.disabled = blocked || editing || (dirty && button.dataset.immediate === 'true');
+    });
+    if (key === 'connection-limits') all('input', control('body')).forEach(input => {
+      input.disabled = blocked || (editing && !input.closest('.inline-entry-editor'));
+    });
+    if (editing) control('end').disabled = blocked || control('end-midnight').checked;
+  }
+  function renderSecurityRules(key, data, groups, message = '') {
+    const tab = state.security?.key === key ? state.security.tab : 'ipv4';
+    state.security = { key, rules: data ? clone(data.rules) : [], savedCount: data?.rules.length || 0, groups, editor: null, limitInputs: new WeakMap(), tab };
+    const note = securityField(key, 'notice');
+    note.textContent = message || (data?.available ? '' : data?.reason || '当前设备不支持此功能，保存已禁用。');
+    note.hidden = !note.textContent;
+    renderSecurityRows(key, message);
+  }
+  function appendConnectionLimits(row, rule) {
+    const { limitInputs, editor } = state.security;
+    const editing = editor?.rule === rule;
+    // Keep direct edits (including incomplete input) across row redraws. The editor
+    // works on a copy so Cancel restores the values from before it was opened.
+    const previous = limitInputs.get(rule), inputs = editing ? editor.inputs || {} : previous || {};
+    inputs.type = state.security.tab;
+    if (editing) { row.classList.add('inline-entry-editor'); editor.inputs = inputs; }
+    else limitInputs.set(rule, inputs);
+    for (const protocol of ['tcp', 'udp']) {
+      const field = protocol + '_limit';
+      if (!inputs[field]) {
+        const input = makeInput('', 'number', previous?.[field].value ?? rule?.[field] ?? 0);
+        input.min = '0'; input.max = '4096'; input.step = '1'; input.required = true;
+        input.setAttribute('aria-label', (rule?.name || '新规则') + ' ' + protocol.toUpperCase() + '上限');
+        input.setAttribute('aria-describedby', 'connection-limits-hint');
+        if (!editing) {
+          const changed = () => {
+            if (!securityEditable('connection-limits') || state.security.editor || state.security.limitInputs !== limitInputs) return;
+            updateSecurityDirty('connection-limits');
+            syncSecurityRules('connection-limits');
+          };
+          input.addEventListener('input', changed);
+          input.addEventListener('change', changed);
+        }
+        inputs[field] = input;
+      }
+      const td = element('td'); td.append(inputs[field]); row.append(td);
+    }
+  }
+  function setConnectionLimitTab(type) {
+    const key = 'connection-limits';
+    if (state.security?.key !== key || state.security.tab === type) return;
+    state.security.tab = type;
+    renderSecurityRows(key);
+  }
+  function readConnectionLimits(inputs) {
+    const read = (input, protocol) => {
+      const value = Number(input.value);
+      if (!/^\d+$/.test(input.value) || !validConnectionLimit(value)) {
+        setConnectionLimitTab(inputs.type);
+        fail(false, protocol + ' 连接数上限须为 0–4096 的整数，0 表示不限。', input);
+      }
+      return value;
+    };
+    return { tcp_limit: read(inputs.tcp_limit, 'TCP'), udp_limit: read(inputs.udp_limit, 'UDP') };
+  }
+  function renderSecurityRows(key, message = '') {
+    const { rules, editor, tab } = state.security, body = securityField(key, 'body');
+    const limits = key === 'connection-limits';
+    const visibleEditor = editor && (!limits || editor.type === tab);
+    if (limits) {
+      all('[data-limit-tab]').forEach(button => {
+        const active = button.dataset.limitTab === tab;
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-selected', str(active));
+        button.tabIndex = active ? 0 : -1;
+      });
+      $('connection-limits-panel').setAttribute('aria-labelledby', 'limit-tab-' + tab);
+    }
+    body.replaceChildren();
+    const adding = limits && visibleEditor && editor.rule === null;
+    if (!rules.some(rule => !limits || rule.source_type === tab) && !adding)
+      emptyRow(body, key === 'connection-limits' ? 8 : 6, message || (editor && !visibleEditor ? '请回到' + limitFamilyLabels[editor.type] + '标签继续编辑。' : '暂无规则。'));
+    rules.forEach((rule, index) => {
+      if (limits && rule.source_type !== tab) return;
+      const row = element('tr');
+      row.append(cell(rule.name));
+      if (key === 'connection-limits') {
+        const family = limitFamilyLabels[rule.source_type];
+        row.append(cell(rule.addresses.join('、'), 'mono'), cell(rule.group && family + '：' + rule.group));
+        appendConnectionLimits(row, rule);
+      } else row.append(cell(rule.terminal), cell(rule.mac, 'mono'));
+      const actions = element('div', 'config-row-actions');
+      const toggle = makeStatusToggle(rule.enabled, '规则「' + rule.name + '」');
+      toggle.addEventListener('click', () => changeSecurityRule(key, rule, false));
+      const edit = inlineAction('编辑', 'table-edit-toggle', () => openSecurityEditor(key, rule));
+      const remove = inlineAction('删除', 'table-delete-toggle', () => changeSecurityRule(key, rule, true));
+      edit.setAttribute('aria-label', '编辑 ' + rule.name);
+      remove.setAttribute('aria-label', '删除 ' + rule.name);
+      if (index < state.security.savedCount) toggle.dataset.immediate = remove.dataset.immediate = 'true';
+      actions.append(toggle, edit, remove);
+      const td = element('td'); td.append(actions);
+      row.append(cell(securityOutletLabels[rule.outlet ?? 'all']), cell(securityScheduleLabel(rule.schedule)), td);
+      body.append(row);
+    });
+    if (adding) {
+      const row = element('tr');
+      row.append(cell('新规则'), cell(''), cell(''));
+      appendConnectionLimits(row, null);
+      row.append(cell(''), cell(''), cell('添加中'));
+      body.append(row);
+    }
+    securityField(key, 'editor').hidden = !visibleEditor;
+    syncSecurityRules(key);
+  }
+  function updateSecurityDirty(key) {
+    const { rules, limitInputs } = state.security;
+    const limitsChanged = key === 'connection-limits' && rules.some(rule => {
+      const inputs = limitInputs.get(rule);
+      return inputs && (inputs.tcp_limit.value !== str(rule.tcp_limit) || inputs.udp_limit.value !== str(rule.udp_limit));
+    });
+    if (!limitsChanged && JSON.stringify(rules) === JSON.stringify(state.config[key].rules)) {
+      state.dirty.delete(key);
+      updateDirty(key);
+    } else markDirty(key);
+  }
+  function finishSecurityEdit(key, index) {
+    state.security.editor = null;
+    updateSecurityDirty(key);
+    renderSecurityRows(key);
+    const { rules, tab } = state.security;
+    const rowIndex = key === 'connection-limits' ? rules.slice(0, index).filter(rule => rule.source_type === tab).length : index;
+    (all('.table-edit-toggle', securityField(key, 'body'))[rowIndex] || securityField(key, 'add')).focus({ preventScroll: true });
+  }
+  async function changeSecurityRule(key, rule, remove) {
+    if (!securityEditable(key) || state.security.editor) return;
+    const { rules, savedCount } = state.security, index = rules.indexOf(rule);
+    if (index < 0) return;
+    const scope = PAGES[key][0] + '「' + rule.name + '」';
+    const current = () => state.security?.rules === rules && rules[index] === rule && !state.security.editor;
+    if (index >= savedCount) {
+      if (remove) {
+        const removed = await confirmDynamicDelete({ key, view: key, scope, epoch: state.epoch, viewEpoch: state.viewEpoch,
+          current, remove: () => rules.splice(index, 1) });
+        if (!removed) return;
+      } else rule.enabled = !rule.enabled;
+      finishSecurityEdit(key, index);
+      return;
+    }
+    if (state.dirty.has(key)) return;
+    const payload = { rules: clone(state.config[key].rules) };
+    if (payload.rules[index]?.name !== rule.name) return;
+    if (remove) {
+      payload.rules.splice(index, 1);
+      return confirmImmediateDelete({ view: key, scope, payload, current, baselineClean: true, successMessage: '已删除' + scope + '。' });
+    }
+    payload.rules[index].enabled = !rule.enabled;
+    return commitImmediateToggle(key, payload, (rule.enabled ? '已停用' : '已启用') + scope + '。');
+  }
+
+  const securityModeDisplays = {};
+  function bindSecurityRules(key) {
+    const id = field => key + '-' + field, control = field => $(id(field));
+    const label = (caption, input) => {
+      const node = element('label', '', caption);
+      node.htmlFor = input.id;
+      node.append(input);
+      return node;
+    };
+    const mode = makeSelect(id('mode'), [['group', '时间计划'], ['weekly', '按周循环'], ['period', '时间段']], 'group');
+    const grid = element('div', 'nat-policy-editor-grid');
+    const group = label('时间分组', makeSelect(id('time-group'), [['', '全天']], ''));
+    const days = element('div', 'security-days');
+    for (const day of securityDays) days.append(makeCheck(id('day-' + day), false, securityDayLabel(day)).wrapper);
+    const midnight = makeCheck(id('end-midnight'), false, '结束于当天 24:00');
+    const weekly = [label('开始时间', makeInput(id('start'), 'time')), label('结束时间', makeInput(id('end'), 'time')), midnight.wrapper];
+    const period = [label('开始日期和时间', makeInput(id('period-start'), 'datetime-local')),
+      label('结束日期和时间', makeInput(id('period-end'), 'datetime-local'))];
+    grid.append(label('计划类型', mode), group, ...weekly, ...period);
+    const help = element('p', 'field-help');
+    control('schedule').append(grid, days, help);
+    const displayMode = () => {
+      group.hidden = mode.value !== 'group';
+      days.hidden = mode.value !== 'weekly';
+      weekly.forEach(node => { node.hidden = days.hidden; });
+      period.forEach(node => { node.hidden = mode.value !== 'period'; });
+      help.textContent = '按路由器本地时间计算，结束时刻不包含在内。' +
+        (mode.value === 'weekly' ? '勾选开始日期，结束早于开始时顺延至次日。' : '');
+    };
+    mode.addEventListener('change', displayMode);
+    midnight.input.addEventListener('change', () => syncSecurityRules(key));
+    if (key === 'connection-limits') {
+      const tabs = all('[data-limit-tab]');
+      const activate = button => setConnectionLimitTab(button.dataset.limitTab);
+      tabs.forEach((button, index) => {
+        button.addEventListener('click', () => activate(button));
+        button.addEventListener('keydown', event => {
+          const next = { Home: 0, End: tabs.length - 1, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+            ArrowRight: (index + 1) % tabs.length }[event.key];
+          if (next === undefined) return;
+          event.preventDefault();
+          activate(tabs[next]);
+          tabs[next].focus();
+        });
+      });
+    }
+    control('add').addEventListener('click', () => openSecurityEditor(key));
+    control('stage').addEventListener('click', () => stageSecurityRule(key));
+    control('cancel').addEventListener('click', () => {
+      if (securityEditable(key) && state.security.editor) finishSecurityEdit(key, state.security.rules.indexOf(state.security.editor.rule));
+    });
+    securityModeDisplays[key] = displayMode;
+  }
+  function updateSecuritySource(type) {
+    const { rule } = state.security.editor;
+    const select = $('connection-limits-group');
+    $('connection-limits-group-label').textContent = limitFamilyLabels[type] + ' 分组';
+    select.replaceChildren();
+    option(select, '', '不使用分组');
+    for (const group of state.security.groups[type]) if (group.addresses.length) option(select, group.name, group.name);
+    select.value = rule?.group || '';
+    addCreateGroupChoice(select, limitGroupKeys[type]);
+    const addresses = $('connection-limits-addresses');
+    const legacy = (rule?.addresses.length || 0) > 1;
+    addresses.value = rule?.addresses.join('\n') || '';
+    addresses.rows = legacy ? 3 : 1;
+    addresses.removeAttribute('aria-invalid');
+    addresses.placeholder = { mac: '02:11:22:33:44:55', ipv4: '192.168.8.10 或 192.168.8.0/24', ipv6: '2001:db8::10 或 2001:db8:1::/64' }[type];
+    $('connection-limits-help').textContent = legacy ? '保留旧地址列表时请保留规则名称和原分组；更换选择器时请只填一项，或使用同类分组。' :
+      '填写' + { mac: '一个单播 MAC 地址', ipv4: '一个 IPv4 地址、CIDR 或起止范围', ipv6: '一个 IPv6 地址或 CIDR 网段' }[type] + '，也可只选择分组。';
+  }
+  function openSecurityEditor(key, rule = null) {
+    if (!securityEditable(key) || state.security.editor || (rule ? !state.security.rules.includes(rule) :
+        state.security.rules.length >= securityMax(key))) return;
+    state.security.editor = { rule, type: rule?.source_type || state.security.tab };
+    const control = field => securityField(key, field);
+    all('[aria-invalid]', control('editor')).forEach(node => node.removeAttribute('aria-invalid'));
+    control('heading').textContent = (rule ? '编辑' : '添加') + PAGES[key][0];
+    control('stage').textContent = rule ? '更新条目' : '加入列表';
+    control('name').value = rule?.name || '';
+    control('enabled').checked = rule?.enabled ?? true;
+    control('outlet').value = rule?.outlet ?? 'all';
+    if (key === 'connection-limits') {
+      updateSecuritySource(state.security.editor.type);
+      renderSecurityRows(key);
+    } else {
+      control('terminal').value = rule?.terminal || '';
+      control('mac').value = rule?.mac || '';
+      control('help').textContent = rule ? '填写一个单播 MAC 地址。' :
+        '可填写单个 MAC 地址，或批量粘贴多个地址，用换行、空格或逗号分隔。批量添加时每个地址生成一条规则，名称依次加上 -1、-2 等序号。';
+    }
+    const schedule = rule?.schedule || { mode: 'group', name: '' };
+    control('mode').value = schedule.mode;
+    const select = control('time-group');
+    select.replaceChildren();
+    option(select, '', '全天');
+    for (const item of state.security.groups.time) option(select, item.name, item.name + ' · ' + securityScheduleLabel(item));
+    select.value = schedule.name || '';
+    addCreateGroupChoice(select, 'time-groups');
+    for (const day of securityDays) control('day-' + day).checked = Boolean(schedule.days?.includes(day));
+    control('start').value = schedule.mode === 'weekly' ? schedule.start : '08:00';
+    control('end-midnight').checked = schedule.mode === 'weekly' && schedule.end === '24:00';
+    control('end').value = schedule.mode !== 'weekly' ? '18:00' : control('end-midnight').checked ? '00:00' : schedule.end;
+    control('period-start').value = schedule.mode === 'period' ? schedule.start : '';
+    control('period-end').value = schedule.mode === 'period' ? schedule.end : '';
+    control('editor').hidden = false;
+    securityModeDisplays[key]();
+    syncSecurityRules(key);
+    control('name').focus();
+  }
+  function readSecuritySchedule(control) {
+    const mode = control('mode').value;
+    if (mode === 'group') {
+      const name = control('time-group').value;
+      fail(!name || state.security.groups.time.some(item => item.name === name), '请选择已保存的时间分组。', control('time-group'));
+      return { mode, name };
+    }
+    if (mode === 'weekly') {
+      const days = securityDays.filter(day => control('day-' + day).checked);
+      const start = control('start').value, end = control('end-midnight').checked ? '24:00' : control('end').value;
+      fail(days.length, '请至少选择一个开始日期。', control('day-1'));
+      fail(validSecuritySchedule({ mode, days, start, end }), '请填写不同的开始和结束时间。', control('start'));
+      return { mode, days, start, end };
+    }
+    const start = control('period-start').value, end = control('period-end').value;
+    fail(validSecurityDate(start), '请填写有效的开始日期和时间，精确到分钟。', control('period-start'));
+    fail(validSecuritySchedule({ mode, start, end }), '结束日期和时间须晚于开始日期和时间。', control('period-end'));
+    return { mode, start, end };
+  }
+  function stageSecurityRule(key) {
+    if (!securityEditable(key) || !state.security.editor) return;
+    const { rules, editor: { rule, type } } = state.security;
+    const control = field => securityField(key, field);
+    try {
+      const name = control('name').value.replace(/^ +| +$/g, '');
+      fail(natPolicyName(name), '名称须为 1–48 个 UTF-8 字节，不能含控制字符。', control('name'));
+      const enabled = control('enabled').checked;
+      const outlet = control('outlet').value;
+      fail(validSecurityOutlet(outlet), '请选择全部、WAN1 或 WAN2。', control('outlet'));
+      const limits = key === 'connection-limits';
+      const source_type = limits ? type : 'mac';
+      if (limits && source_type !== state.security.tab) return;
+      const field = control(limits ? 'addresses' : 'mac');
+      const addresses = field.value.split(/[\s,，;；]+/).filter(Boolean)
+        .map(value => limitAddress(source_type, value));
+      fail(addresses.every(Boolean), { mac: '请填写有效的非零单播 MAC 地址。', ipv4: '请检查 IPv4 地址、CIDR 或起止地址范围。',
+        ipv6: '请检查 IPv6 地址或 CIDR 网段。' }[source_type], field);
+      let additions;
+      if (limits) {
+        const group = control('group').value;
+        fail(group || addresses.length, '请填写源地址或选择一个分组。', field);
+        fail(addresses.length <= 1 || (rule && JSON.stringify(addresses) === JSON.stringify(rule.addresses)),
+          '每条规则只填写一个地址或地址段。多个地址可使用同类分组。', field);
+         fail(addresses.length <= 1 || name === rule.name, '保留旧地址列表时请保留规则名称。', control('name'));
+         fail(addresses.length <= 1 || group === rule.group, '保留旧地址列表时请保留原分组。', control('group'));
+        additions = [{ name, enabled, outlet, source_type, addresses, group, ...readConnectionLimits(state.security.editor.inputs) }];
+      } else {
+        fail(new Set(addresses).size === addresses.length, '地址列表中有重复项。', field);
+        const terminal = control('terminal').value;
+        fail(validSecurityTerminal(terminal), '终端名称最多 64 个 UTF-8 字节，不能含控制字符。', control('terminal'));
+        fail(addresses.length && (!rule || addresses.length === 1), '请为每条规则填写一个 MAC 地址。', field);
+        fail(rule || rules.length + addresses.length <= securityMax(key), '最多可添加 32 条 MAC 访问限制规则。', field);
+        additions = addresses.map((mac, index) => ({ name: addresses.length === 1 ? name : name + '-' + (index + 1), enabled, outlet, terminal, mac }));
+      }
+      for (const item of additions) {
+        fail(natPolicyName(item.name), '加上序号后名称超过 48 个 UTF-8 字节，请缩短名称。', control('name'));
+        fail(!rules.some(other => other !== rule && other.name === item.name), '规则名称已存在：' + item.name, control('name'));
+      }
+      const schedule = readSecuritySchedule(control);
+      const index = rule ? rules.indexOf(rule) : rules.length, next = rules.slice();
+      next.splice(index, rule ? 1 : 0, ...additions.map(item => ({ ...item, schedule })));
+      validateSecurityDraft(key, next);
+      state.security.rules = next;
+      finishSecurityEdit(key, index);
+    } catch (error) { flash(error.message, 'error'); }
+  }
+  function validateSecurityDraft(key, rules) {
+    fail(validSecurityConfig(key, { ...state.config[key], rules }) && securityReferencesValid(rules, state.security.groups),
+      '规则内容或分组引用无效，请核实后重试。');
+  }
+  function collectSecurityRules(key) {
+    fail(securityEditable(key) && !state.security.editor && state.dirty.has(key), '请先完成或取消正在编辑的条目。');
+    const { rules, limitInputs } = state.security;
+    const draft = key === 'connection-limits' ? rules.map(rule => limitInputs.has(rule) ? { ...rule, ...readConnectionLimits(limitInputs.get(rule)) } : rule) : rules;
+    validateSecurityDraft(key, draft);
+    return { rules: clone(draft) };
+  }
+
   function renderSystem(data) {
     ['hostname', 'timezone', 'zonename', 'description'].forEach(key => inputValue('system-' + key, data[key]));
     $('system-zone-preset').value = 'custom';
@@ -7563,15 +10790,31 @@
     }, scope === 'lists' ? data => DNS_LIST_FIELDS.every(([key]) => {
       const domains = new Set(data[key]);
       return domains.size === payload[key].length && payload[key].every(domain => domains.has(domain));
-    }) : undefined);
+    }) : data => dnsSettingsMatch(payload, data));
   }
-  async function readDnsAfterWrite() {
+  function dnsSettingsMatch(payload, data) {
+    const fields = ['enabled', 'primary', 'secondary', 'block_aaaa', 'mode', 'force_proxy', 'dualstack',
+      'intercept', 'serve_expired', 'cache_size'];
+    const upstreams = data.upstreams ?? [data.primary, data.secondary].filter(Boolean);
+    const rowsMatch = (expected, actual, keys) => expected.length === actual.length &&
+      expected.every((row, index) => keys.every(key => row[key] === actual[index][key]));
+    return fields.every(key => payload[key] === data[key]) && dnsListEqual(payload.upstreams, upstreams) &&
+      rowsMatch(payload.rules, data.rules, ['domain', 'mode', 'target']) &&
+      rowsMatch(payload.overrides, data.overrides ?? [], ['domain', 'ip']);
+  }
+  async function readAfterWrite(action, parent = null) {
     const controller = new AbortController();
+    const cancel = () => controller.abort();
+    parent?.signal.addEventListener('abort', cancel, { once: true });
     const deadline = window.setTimeout(() => controller.abort(), 8000);
-    try { return await api('dns', { signal: controller.signal }); }
-    finally { window.clearTimeout(deadline); }
+    try { return await api(action, { signal: controller.signal, timeout: 3000 }); }
+    finally {
+      window.clearTimeout(deadline);
+      parent?.signal.removeEventListener('abort', cancel);
+    }
   }
-  async function commitDns(payload, successMessage, update, matches = () => true) {
+  async function readDnsAfterWrite() { return readAfterWrite('dns'); }
+  async function commitDns(payload, successMessage, update, matches) {
     if (writeBlocked() || state.view !== 'dns' || !state.ready.has('dns')) return false;
     if (bytesOf(JSON.stringify(payload)) > MAX_BODY) {
       flash('DNS 配置超过 16,384 字节，请减少条目。', 'error');
@@ -7588,7 +10831,7 @@
       requireApplied(await api('dns', { method: 'POST', body: payload }));
       if (!current()) return false;
       applied = true;
-      const data = await api('dns');
+      const data = await readDnsAfterWrite();
       if (!current()) return false;
       if (!validConfig('dns', data) || !matches(data)) throw new ApiError('INVALID_RESPONSE', '未能核实保存后的 DNS 配置。');
       state.config.dns = data;
@@ -7598,7 +10841,10 @@
     } catch (error) {
       if (!current()) return false;
       if (authError(error)) handleError(error, '保存 DNS 配置失败');
-      else if (applied || ['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE', 'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code)) {
+      else if (uncertainCommit(error)) {
+        state.ready.delete('dns');
+        flash('DNS：' + commitWarning(error) + '草稿仍显示在本页。', 'warning');
+      } else if (applied || ['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE', 'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code)) {
         state.ready.delete('dns');
         flash('未能核实 DNS 写入结果。草稿仍显示在本页；不会自动重试。请重新进入页面读取设备配置。 ' + describeError(error), 'warning');
       } else handleError(error, '保存 DNS 配置失败');
@@ -7631,6 +10877,8 @@
         'MTU：' + (wan.mtu === undefined ? '保留当前设置' : wan.mtu ?? '自动（' + (pppoe ? 1492 : 1500) + '）'),
         ...(pppoe ? ['定时重拨：' + (wan.redial_enabled === undefined ? '保留当前设置' :
           wan.redial_enabled ? '每日 ' + wan.redial_time + '（路由器本地时间）' : '关闭')] : []),
+        ...('wan2_redial_enabled' in wan || 'wan2_redial_time' in wan ? ['WAN2 定时重拨：' +
+          (wan.wan2_redial_enabled === false ? '关闭' : '每日 ' + wan.wan2_redial_time + '（路由器本地时间）')] : []),
         'LAN：' + lan.ipaddr + ' / ' + lan.netmask,
         'WAN MAC：' + (wan.macaddr || '不使用自定义 MAC'),
         'LAN MAC：' + (lan.macaddr || '不使用自定义 MAC'),
@@ -7678,36 +10926,54 @@
     if (key === 'ddns') return collectDdns();
     if (key === 'system') return collectSystem();
     if (key === 'arp') return collectArp();
+    if (key === 'connection-limits' || key === 'mac-access') return collectSecurityRules(key);
     if (key === 'nat') return collectNat();
+    if (key === 'nat.policies') return collectNatPolicies();
+    if (key === 'upnp-settings') return collectUpnpSettings();
+    if (GROUP_CONFIGS.includes(key)) return collectAddressGroups(key);
     fail(!$('flow-hardware').checked || $('flow-software').checked, '硬件转发加速需要同时启用软件转发加速。', $('flow-software'));
     return { flow_offloading: $('flow-software').checked, flow_offloading_hw: $('flow-hardware').checked };
   }
   async function saveConfiguration(event, key) {
     event.preventDefault();
-    if (!CONFIG_VIEWS.includes(key) || key === 'dhcp-clients') return;
+    if (!CONFIG_VIEWS.includes(key) || key === 'dhcp-clients' || activeConfigKey() !== key) return;
     if (key === 'dns') {
       if (optionalId('dns-panel-settings')?.hidden) return;
       return saveDnsSection('settings');
     }
-    if (key === 'nat' && !['ports', 'dmz'].includes(state.natSubview)) {
-      flash(state.natSubview === 'rules' ? '独立 NAT 策略接口尚未确认，未发送配置。' : 'UPnP 当前不可用，未发送配置。', 'warning');
-      return;
-    }
     const blocked = writeBlocked();
     if (blocked || !state.ready.has(key)) { flash(blocked || '请先成功读取当前配置。', 'warning'); return; }
     if (!canOpenInlineEditor(key)) return;
+    if (key === 'upnp-settings' && (!upnpEditable() || !state.dirty.has(key))) return;
+    const multiwan = key === 'network' ? state.multiwan : null;
+    if (multiwan?.verifying) return;
+    if (multiwan?.redialError) { flash(multiwan.redialError, 'warning'); return; }
+    const wan2Changed = !multiwan?.loading && multiwan?.data?.available && multiwanChanged(
+      collectMultiwan(multiwan.data, 'network', multiwanControl('enabled').checked), multiwan.data);
+    const saveNetwork = !wan2Changed || state.dirty.has('network');
     let payload;
     try {
-      payload = collectConfiguration(key);
-      fail(bytesOf(JSON.stringify(payload)) <= MAX_BODY, '配置超过 16,384 字节，请减少配置条目。');
+      if (saveNetwork) {
+        payload = collectConfiguration(key);
+        fail(bytesOf(JSON.stringify(configWritePayload(key, payload))) <= MAX_BODY, '配置超过 16,384 字节，请减少配置条目。');
+      }
     } catch (error) { flash(error.message, 'error'); return; }
-    const changedLAN = key === 'network' && state.config.network.lan.ipaddr !== payload.lan.ipaddr;
     const epoch = state.epoch;
     const viewEpoch = state.viewEpoch;
-    if (writeBlocked() || state.view !== key || !state.ready.has(key)) return;
-      const form = configForm(key);
-      if (!form) return;
-      const submit = form.querySelector('button[type="submit"]');
+    let multiwanSaved = false;
+    if (wan2Changed) {
+      // Port conversion has its own rollback. Only proceed with the ordinary network
+      // write once the port and policy match the submitted state on readback.
+      if (!await saveMultiwan('network') || !saveNetwork || epoch !== state.epoch || viewEpoch !== state.viewEpoch) return;
+      multiwanSaved = true;
+      try { payload = collectNetwork(); }
+      catch (error) { flash('多WAN 已保存。其余上网设置仍未保存：' + error.message, 'error'); return; }
+    }
+    const changedLAN = key === 'network' && state.config.network.lan.ipaddr !== payload.lan.ipaddr;
+    if (writeBlocked() || activeConfigKey() !== key || !state.ready.has(key)) return;
+    const form = configForm(key);
+    if (!form) return;
+    const submit = form.querySelector('button[type="submit"]');
     const label = submit.textContent;
     submit.dataset.idleText = label;
     state.writing = true;
@@ -7719,28 +10985,61 @@
       const result = await api(configAction(key), { method: 'POST', body: configWritePayload(key, payload) });
       if (epoch !== state.epoch) return;
       requireApplied(result);
-      if (viewEpoch !== state.viewEpoch || state.view !== key) return;
+      if (viewEpoch !== state.viewEpoch || activeConfigKey() !== key) return;
+      if (multiwanSaved) {
+        let fresh;
+        try { fresh = await readAfterWrite('network'); }
+        catch (error) { if (authError(error)) throw error; }
+        if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || activeConfigKey() !== key) return;
+        if (!networkMatches(payload, fresh)) {
+          state.ready.delete(key);
+          flash('多WAN 已保存。其余上网设置的回读未能核实，请记录草稿并重新读取配置，勿重复提交。', 'warning', changedLAN ? payload.lan.ipaddr : '');
+          return;
+        }
+        state.config.network = fresh;
+        renderNetwork(fresh);
+      }
       flash(DEMO ? '演示配置已保存到本页内存，未写入真实设备。' : changedLAN ? 'LAN 配置已保存。请重新读取并核对管理地址与连接状态。'
         : key === 'ddns' ? 'DDNS 配置已写入设备；域名更新结果仍未知。' : '配置已成功保存到设备。', 'success');
       saved = true;
       state.dirty.delete(key); updateDirty(key);
     } catch (error) {
       if (epoch !== state.epoch) return;
-      if (['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE', 'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code)) {
+      if (uncertainCommit(error)) {
         state.ready.delete(key);
         delete state.config[key];
-        flash(error.code === 'INCOMPATIBLE_PENDING'
+        flash((multiwanSaved ? '多WAN 已保存。' : '') + commitWarning(error), 'warning', changedLAN ? payload.lan.ipaddr : '');
+      } else if ((key === 'connection-limits' || key === 'mac-access') && securityWriteUncertain(error)) {
+        state.ready.delete(key);
+        delete state.config[key];
+        flash('规则保存或防火墙重载结果未能核实。请重新进入本页检查规则和防火墙状态，不会自动重试。 ' + describeError(error), 'error');
+      } else if (key === 'upnp-settings' && error.code === 'upnp_reload_failed_committed') {
+        state.ready.delete(key);
+        state.dirty.delete(key);
+        delete state.config[key];
+        updateDirty(key);
+        flash('UPnP 设置已保存，服务启动未能确认。请重新打开 UPNP设置核对配置，并查看 UPNP状态。不会自动重试。', 'error');
+      } else if (['nat.policies', ...GROUP_CONFIGS, 'upnp-settings'].includes(key) && error.code === 'commit_failed_may_be_applied') {
+        state.ready.delete(key);
+        delete state.config[key];
+        flash('未能确认配置是否已保存。请重新读取配置核实；不会自动重试。', 'error');
+      } else if (['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE', 'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code)) {
+        state.ready.delete(key);
+        delete state.config[key];
+        flash((multiwanSaved ? '多WAN 已保存。' : '') + (error.code === 'INCOMPATIBLE_PENDING'
           ? error.message
-          : '写入结果未能核实，更改可能已生效；不会自动重试。请刷新当前配置核实，不要连续提交。' + ' ' + describeError(error),
+          : '写入结果未能核实，更改可能已生效；不会自动重试。请刷新当前配置核实，不要连续提交。' + ' ' + describeError(error)),
         'error', changedLAN ? payload.lan.ipaddr : '');
+      } else if (multiwanSaved && !authError(error)) {
+        flash('多WAN 已保存。其余上网设置保存失败：' + describeError(error), 'error');
       } else handleError(error, '保存失败');
     } finally {
       if (epoch === state.epoch) {
-        if (form) clearSecrets(form);
+        clearSecrets(key === 'network' ? $('network-wan') : form);
         submit.textContent = label;
         state.writing = false;
         syncWriteAccess();
-        if (saved && state.view === key && viewEpoch === state.viewEpoch) await loadConfiguration(key);
+        if (saved && !multiwanSaved && activeConfigKey() === key && viewEpoch === state.viewEpoch) await loadConfiguration(key);
         scheduleStatus(); scheduleLogs();
       }
     }
@@ -7855,6 +11154,7 @@
   }
 
   function resetReadouts() {
+    renderWan2(null);
     ['metric-uptime', 'metric-memory', 'metric-memory-detail', 'metric-connections', 'metric-connections-detail', 'metric-wan', 'metric-wan-detail', 'status-hostname', 'status-model', 'status-board', 'status-firmware', 'status-kernel', 'status-load', 'status-memory', 'status-localtime', 'status-wan-proto', 'status-wan-ipv4', 'status-wan-ipv6', 'status-wan-uptime', 'status-lan', 'status-client-count', 'clients-count'].forEach(id => text(id, '—'));
     text('status-wan-state', '—'); $('status-wan-state').className = 'status-tag'; $('memory-meter').hidden = true;
     emptyRow($('clients-body'), 4, '尚未读取客户端数据');
@@ -7901,9 +11201,9 @@
 
   function bindEvents() {
     // Confirmation and selection checkboxes retain their native semantics.
-    ['wan-redial-enabled', 'wan-peerdns', 'dns-enabled', 'dns-block-aaaa', 'dns-dualstack',
+    ['wan-redial-enabled', 'wan2-redial-enabled', 'wan-peerdns', 'dns-enabled', 'dns-block-aaaa', 'dns-dualstack',
       'dns-intercept', 'dns-force-proxy', 'dns-serve-expired', 'ipv6-wan-enabled', 'ipv6-lan-enabled',
-      'flow-software', 'flow-hardware', 'nat-dmz-enabled', 'ntp-enabled', 'ntp-local-server-enabled',
+      'flow-software', 'flow-hardware', 'nat-dmz-enabled', 'nat-dmz-wan2-enabled', 'ntp-enabled', 'ntp-local-server-enabled',
       'ntp-server-lan-only', 'logs-auto', 'logs-scroll'].forEach(id => $(id).setAttribute('role', 'switch'));
     const traffic = initTrafficView();
     if (traffic) {
@@ -7932,12 +11232,13 @@
     $('dialog-cancel').addEventListener('click', () => finishDialog(false));
     $('dialog-confirm').addEventListener('click', () => finishDialog(true));
     $('action-dialog').addEventListener('cancel', event => { event.preventDefault(); finishDialog(false); });
-    $('action-dialog').addEventListener('close', () => { if (!$('action-dialog').open && state.dialogOpen) finishDialog(false); });
+    $('action-dialog').addEventListener('close', () => { if (!$('action-dialog').open && state.dialogResolve) finishDialog(false); });
     $('menu-toggle').addEventListener('click', () => { const opened = $('app-shell').classList.toggle('nav-open'); $('menu-toggle').setAttribute('aria-expanded', str(opened)); });
     all('[data-view]').forEach(button => button.addEventListener('click', () => {
       if (button.dataset.view === 'nat' && button.dataset.natSubview) {
-        void navigate('nat', { natSubview: button.dataset.natSubview });
-      } else void navigate(button.dataset.view);
+        return navigate('nat', { natSubview: button.dataset.natSubview });
+      }
+      void navigate(button.dataset.view);
     }));
     all('.nav-group-toggle').forEach(toggle => toggle.addEventListener('click', () => {
       const items = $(toggle.getAttribute('aria-controls'));
@@ -7957,9 +11258,12 @@
         if (next !== undefined) { event.preventDefault(); setDnsTab(buttons[next].dataset.dnsTab, true); }
       });
     });
-    all('[data-network-tab]').forEach((button, index, buttons) => {
+    all('[data-network-tab]').forEach((button, _, allButtons) => {
       button.addEventListener('click', () => setNetworkTab(button.dataset.networkTab));
       button.addEventListener('keydown', event => {
+        const buttons = allButtons.filter(tab => !tab.hidden);
+        const index = buttons.indexOf(button);
+        if (index < 0) return;
         let next;
         if (event.key === 'ArrowRight') next = (index + 1) % buttons.length;
         else if (event.key === 'ArrowLeft') next = (index + buttons.length - 1) % buttons.length;
@@ -8003,10 +11307,13 @@
       if (!form) return;
       form.noValidate = true;
       form.addEventListener('submit', event => saveConfiguration(event, key));
-        const recordEdit = event => {
-          if (!isNtpControl(event.target) && !event.target?.hasAttribute?.('data-inline-field') &&
-            !(key === 'network' && ['wan-redial-hour', 'wan-redial-minute'].includes(event.target?.id)) &&
-            !(key === 'ddns' && event.target?.classList?.contains('ddns-selection'))) {
+      if (isSecurityPage(key)) { bindSecurityRules(key); return; }
+      if (['nat.policies', 'upnp-settings', ...GROUP_CONFIGS].includes(key)) return;
+      const recordEdit = event => {
+        if (!isNtpControl(event.target) && !event.target?.hasAttribute?.('data-inline-field') &&
+            !(key === 'network' && (/^(?:multiwan-|wan2?-default-route$|wan2?-failover$)/.test(event.target?.id) ||
+              /^wan2?-redial-(hour|minute)$/.test(event.target?.id) ||
+              event.target?.closest?.('[data-multiwan-optional]')))) {
           markDirty(key, key === 'dns' && DNS_LIST_FIELDS.some(([, id]) => id === event.target?.id) ? 'lists' : undefined);
         }
       };
@@ -8017,10 +11324,14 @@
     bindArpControls();
     bindDnsSubscriptionControls();
     bindWolControls();
-    const ipv6Tabs = all('[data-ipv6-tab]');
-    ipv6Tabs.forEach((button, index) => {
+    bindVpnTabs();
+    if (optionalId('multiwan-form')) bindMultiwan();
+    all('[data-ipv6-tab]').forEach((button, _, allButtons) => {
       button.addEventListener('click', () => setIPv6Tab(button.dataset.ipv6Tab));
       button.addEventListener('keydown', event => {
+        const ipv6Tabs = allButtons.filter(tab => !tab.hidden);
+        const index = ipv6Tabs.indexOf(button);
+        if (index < 0) return;
         let next;
         if (event.key === 'ArrowRight') next = (index + 1) % ipv6Tabs.length;
         else if (event.key === 'ArrowLeft') next = (index + ipv6Tabs.length - 1) % ipv6Tabs.length;
@@ -8033,13 +11344,15 @@
       });
     });
     setIPv6Tab(state.ipv6Tab);
-    bindRedialPicker();
+    bindRedialPicker('wan', '04:30');
+    bindRedialPicker('wan2', '05:00');
     $('wan-mtu').addEventListener('input', () => { $('wan-mtu').dataset.auto = str(!$('wan-mtu').value.trim()); });
     $('wan-proto').addEventListener('change', () => {
       if ($('wan-mtu').dataset.auto === 'true') inputValue('wan-mtu', defaultWanMtu());
       updateWANControls();
     });
     $('wan-redial-enabled').addEventListener('change', () => updateWANControls());
+    $('wan2-redial-enabled').addEventListener('change', () => updateWANControls());
     $('wan-peerdns').addEventListener('change', () => updateWANControls());
     Object.keys(INTERFACE_DNS_FIELDS).forEach(id => {
       const button = dnsAddressList(id)?.querySelector('[data-dns-add]');
@@ -8053,8 +11366,10 @@
     $('ipv6-wan-mode').addEventListener('change', () => updateIPv6Controls());
     $('ipv6-lan-type').addEventListener('change', () => updateIPv6Controls());
     $('ipv6-wan-enabled').addEventListener('change', () => updateIPv6Controls());
+    $('ipv6-wan2-enabled').addEventListener('change', () => updateIPv6Controls());
+    $('ipv6-wan2-mode').addEventListener('change', () => updateIPv6Controls());
     $('ipv6-lan-enabled').addEventListener('change', () => updateIPv6Controls());
-    $('ipv6-wan-prefixlen').min = '0';
+    $('ipv6-wan-prefixlen').min = '1';
     $('flow-software').addEventListener('change', () => { if (!$('flow-software').checked) $('flow-hardware').checked = false; syncWriteAccess(); });
     $('add-lease').addEventListener('click', () => {
       if (writeBlocked()) return;
@@ -8097,6 +11412,10 @@
       if (state.natRows.length >= 32) { flash('端口映射最多 32 条。', 'warning'); return; }
       appendNatRule({}, true);
     });
+    if (configForm('nat.policies')) bindNatPolicyControls();
+    bindUpnpSettings();
+    bindAddressGroups();
+    optionalId('nat-upnp-cleanup')?.addEventListener('click', () => changeUpnpStatus('cleanup'));
     $('dns-mode').addEventListener('change', () => {
       if ($('dns-mode').value === 'proxy') $('dns-force-proxy').checked = true;
       else if (['udp', 'multi'].includes($('dns-mode').value)) $('dns-force-proxy').checked = false;
@@ -8104,14 +11423,19 @@
     });
     ['dns-enabled', 'dns-block-aaaa', 'dns-force-proxy', 'dns-serve-expired'].forEach(id =>
       $(id).addEventListener('change', syncDnsControls));
+    ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4'].forEach(id =>
+      $(id).addEventListener('change', syncDnsControls));
     $('ddns-add').addEventListener('click', () => {
       if (writeBlocked() || !state.ready.has('ddns') || !state.config.ddns || !state.config.ddns.available) return;
+      if (ddnsCredentialsPending()) return;
       if (state.ddnsDraft.length >= MAX_DDNS_SERVICES) { flash('最多支持 8 个 DDNS 服务。', 'warning'); return; }
+      const interfaces = state.config.ddns.interfaces;
+      const ipv4 = ['wan', 'wan2'].find(value => interfaces.includes(value));
       const firstProvider = state.ddnsProviders.find(provider => provider.available &&
-        (state.config.ddns.interfaces.includes('wan') || provider.ipv6 && state.config.ddns.interfaces.includes('wan6')));
-      if (!firstProvider) { flash('设备没有返回可安全配置的 DDNS 服务商与 WAN/WAN6 接口。', 'warning'); return; }
-      const useIPv6 = !state.config.ddns.interfaces.includes('wan') && state.config.ddns.interfaces.includes('wan6') && firstProvider.ipv6;
-      const iface = useIPv6 ? 'wan6' : 'wan';
+        (ipv4 || provider.ipv6 && interfaces.includes('wan6')));
+      if (!firstProvider) { flash('设备没有返回可安全配置的 DDNS 服务商与外网接口。', 'warning'); return; }
+      const useIPv6 = !ipv4;
+      const iface = ipv4 || 'wan6';
       const service = {
         id: '', name: '', provider: firstProvider.id, domain: '', lookup_host: '',
         ip_source: 'network', interface: iface, ip_network: iface, use_ipv6: useIPv6,
@@ -8123,15 +11447,6 @@
       markDirty('ddns');
       $('ddns-name').focus();
     });
-    $('ddns-export').addEventListener('click', exportDdnsTemplate);
-    $('ddns-import').addEventListener('click', () => {
-      if (!writeBlocked() && state.ready.has('ddns')) $('ddns-import-file').click();
-    });
-    $('ddns-import-file').addEventListener('change', event => {
-      const file = event.target.files && event.target.files[0];
-      event.target.value = '';
-      if (file) void importDdnsFile(file);
-    });
     const zones = { shanghai: ['Asia/Shanghai', 'CST-8'], hongkong: ['Asia/Hong_Kong', 'HKT-8'], taipei: ['Asia/Taipei', 'CST-8'], tokyo: ['Asia/Tokyo', 'JST-9'], singapore: ['Asia/Singapore', 'SGT-8'], utc: ['Etc/UTC', 'UTC0'] };
     $('system-zone-preset').addEventListener('change', () => { const zone = zones[$('system-zone-preset').value]; if (zone) { inputValue('system-zonename', zone[0]); inputValue('system-timezone', zone[1]); } });
     $('password-form').addEventListener('submit', savePassword);
@@ -8142,21 +11457,31 @@
     $('reboot-form').addEventListener('submit', reboot);
     $('reconnect-button').addEventListener('click', bootstrap);
     ['pointerdown', 'keydown'].forEach(name => document.addEventListener(name, event => { if (event.isTrusted && state.session && state.session.authenticated) state.lastInteraction = Date.now(); }, { passive: true }));
-    window.addEventListener('offline', () => { abortReadRequests(); window.clearTimeout(state.statusTimer); window.clearTimeout(state.logsTimer); syncWriteAccess(); updateConnection(); });
+    window.addEventListener('offline', () => {
+      abortReadRequests(); window.clearTimeout(state.statusTimer); window.clearTimeout(state.logsTimer);
+      if (upnpStatusActive()) { stopUpnpStatus(); renderUpnpStatus(null, '浏览器离线，UPnP 状态待重新读取。'); }
+      syncWriteAccess(); updateConnection();
+    });
     window.addEventListener('online', () => {
       updateConnection(); syncWriteAccess();
       if (state.session && state.session.authenticated && !state.rebooting) {
-        if (['overview', 'traffic', 'dhcp-clients', 'dhcp-blacklist'].includes(state.view)) void refreshStatus();
+        if (upnpStatusActive()) void refreshUpnpStatus();
+        else if (['overview', 'traffic', 'dhcp-clients', 'dhcp-blacklist'].includes(state.view)) void refreshStatus();
         if (state.view === 'logs') void loadLogs();
         scheduleStatus(); scheduleLogs();
       }
     });
     document.addEventListener('visibilitychange', () => {
       window.clearTimeout(state.statusTimer); window.clearTimeout(state.logsTimer);
-      if (document.hidden) { abortReadRequests(); if (state.statusController) state.statusController.abort(); return; }
+      if (document.hidden) {
+        abortReadRequests(); if (state.statusController) state.statusController.abort();
+        if (upnpStatusActive()) { stopUpnpStatus(); renderUpnpStatus(null); }
+        return;
+      }
       scheduleIdle();
       if (state.session && state.session.authenticated && !state.rebooting) {
-        if (['overview', 'traffic', 'dhcp-clients', 'dhcp-blacklist'].includes(state.view)) void refreshStatus();
+        if (upnpStatusActive()) void refreshUpnpStatus();
+        else if (['overview', 'traffic', 'dhcp-clients', 'dhcp-blacklist'].includes(state.view)) void refreshStatus();
         if (state.view === 'logs' && $('logs-auto').checked) void loadLogs();
         scheduleStatus(); scheduleLogs();
       }
