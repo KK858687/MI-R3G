@@ -17,3 +17,4 @@
 /etc/r3g-ui/vpn-wireguard-client.json
 /etc/r3g-ui/vpn-ipsec-server.json
 /etc/r3g-ui/vpn-ipsec-client.json
+/etc/r3g-ui/vpn-accounts.json
