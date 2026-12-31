@@ -1175,6 +1175,10 @@ class ArtifactGateTests(unittest.TestCase):
         source = project / self.artifacts.MINIUPNPD_PATCH
         source.parent.mkdir(parents=True)
         source.write_bytes(b"local patch fixture\n")
+        for name in self.artifacts.MINIUPNPD_PATCHES:
+            patch = project / name
+            if patch != source:
+                shutil.copyfile(ROOT / name, patch)
         git = self.artifacts.git
         git(feed, "init", "--quiet")
         git(feed, "-c", "core.autocrlf=false", "add", ".")
@@ -1186,7 +1190,8 @@ class ArtifactGateTests(unittest.TestCase):
         self.assertFalse(target.exists())
         with self.assertRaisesRegex(ValueError, "patch is missing"):
             fn(build, project)
-        shutil.copyfile(source, target)
+        for name in self.artifacts.MINIUPNPD_PATCHES:
+            shutil.copyfile(project / name, patch_dir / Path(name).name)
         self.assertEqual(fn(build, project), target)
         with self.assertRaisesRegex(ValueError, "outside the managed"):
             fn(build, project, installed=False)
@@ -1882,11 +1887,16 @@ gh() {
         snippets = [code for code in re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", source, re.S)
                     if "# Hardware forwarding is opt-in" in code]
         self.assertEqual(len(snippets), 1)
+        a = load_script("verify-artifacts")
         with tempfile.TemporaryDirectory() as temporary:
             project, build = Path(temporary) / "project", Path(temporary) / "build"
             package = project / "package/r3g-ui"
             package.mkdir(parents=True)
             (package / "Makefile").write_text("# Synthetic package fixture only\n", encoding="utf-8")
+            for name in a.UPNP25_OVERLAYS.values():
+                path = project / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, path)
             shutil.copytree(ROOT / "package/r3g-mwan3", project / "package/r3g-mwan3")
             (project / "scripts").mkdir()
             for name in ("verify-config.py", "verify-artifacts.py", "download-fixes.py"):
@@ -1896,11 +1906,12 @@ gh() {
             # it does not invoke shell/UCI, make, Git or any router/development /etc.
             with mock.patch.object(sys, "argv", ["fixture", str(project), str(build)]):
                 exec(compile(snippets[0], "prepare.sh:overlay-fixture", "exec"), {})
-            a = load_script("verify-artifacts")
             init = build / "files/etc/init.d"
-            self.assertEqual({p.name for p in init.iterdir()}, {"frpc", "frps", "pptpd", "swanctl", "xl2tpd"})
+            self.assertEqual({p.name for p in init.iterdir()}, {"frpc", "frps", "miniupnpd", "pptpd", "swanctl", "xl2tpd"})
             for path in init.iterdir():
-                self.assertEqual(path.read_bytes(), a.vpn_init_blocker(path.name))
+                self.assertEqual(path.read_bytes(),
+                                 (project / a.UPNP25_OVERLAYS["etc/init.d/miniupnpd"]).read_bytes()
+                                 if path.name == "miniupnpd" else a.vpn_init_blocker(path.name))
             defaults = (build / "files/etc/uci-defaults/99-r3g-build-offload").read_bytes()
             self.assertIn(b".flow_offloading=0", defaults)
             self.assertIn(b".flow_offloading_hw=0", defaults)
