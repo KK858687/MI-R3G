@@ -967,8 +967,9 @@ include {self.build / "include/download.mk"}
 
     def make(self, source, *, target="download", dry=True, cwd=None, success=True, env=None):
         self.makefile.write_text(source, encoding="utf-8")
+        # Keep dry-run recipes visible; runtime assertions need executed output only.
         result = subprocess.run([GNU_MAKE, "--no-print-directory", "--no-builtin-rules", "-f", str(self.makefile),
-                                 *(["-n"] if dry else []), target], cwd=cwd or self.root,
+                                 *(["-n"] if dry else ["-s"]), target], cwd=cwd or self.root,
                                  env=env, capture_output=True, text=True, timeout=45)
         if success:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -979,6 +980,7 @@ include {self.build / "include/download.mk"}
     def probe(self, *, url="https://github.com/jvoisin/fortify-headers.git", version="e3fee64643279c144efd3d6856ed4e818c0d5ca2",
               subdir="fortify-headers-1.1", file="fortify-headers-1.1.tar.xz",
               hash="f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad"):
+        # GNU make treats any nonempty MIRROR value, including 0, as enabled.
         return self.prelude() + f'''define Download/probe
 URL:={url}
 PROTO:=git
@@ -986,7 +988,7 @@ VERSION:={version}
 SUBDIR:={subdir}
 FILE:={file}
 MIRROR_HASH:={hash}
-MIRROR:=0
+MIRROR:=
 endef
 $(eval $(call Download,probe))
 '''
@@ -1042,7 +1044,7 @@ endef
             with self.subTest(code=code):
                 helper.write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
                 helper.chmod(0o755)
-                text = self.probe(url="https://example.invalid/local.git").replace("MIRROR:=0", "MIRROR:=1")
+                text = self.probe(url="https://example.invalid/local.git").replace("MIRROR:=\n", "MIRROR:=1\n")
                 marker = text.index("define Download/probe")
                 override = "define DownloadMethod/rawgit\n\tprintf 'SAFE-LOCAL-FALLBACK\\n'\nendef\n"
                 output = self.make(text[:marker] + override + text[marker:], dry=False, success=code == 75)
@@ -1074,7 +1076,7 @@ time.sleep(float(sys.argv[1]))
                         helper.chmod(0o755)
                     source = self.probe(url="https://github.com/local/fixture" if method == "github" else "https://local.invalid/source.git")
                     if method == "mirror":
-                        source = source.replace("MIRROR:=0", "MIRROR:=1")
+                        source = source.replace("MIRROR:=\n", "MIRROR:=1\n")
                     insertion = source.index("define Download/probe")
                     override = "define DownloadMethod/rawgit\n\tprintf 'request\\n' >> \"$$$$R3G_FALLBACK_EVENTS\"\nendef\n"
                     environment = {**os.environ, "PATH": str(safe_bin) + os.pathsep + os.environ.get("PATH", ""),
