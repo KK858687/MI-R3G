@@ -827,3 +827,42 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  
  define KernelPackage/brcmsmac
    $(call KernelPackage/mac80211/Default)
+--- a/package/network/services/dnsmasq/files/dnsmasq.init
++++ b/package/network/services/dnsmasq/files/dnsmasq.init
+@@ -827,7 +827,7 @@
+ {
+ 	local cfg="$1"
+ 	local disabled user_dhcpscript
+-	local resolvfile resolvdir localuse=0
++	local resolvfile resolvdir dnsport localuse=0
+ 
+ 	config_get_bool disabled "$cfg" disabled 0
+ 	[ "$disabled" -gt 0 ] && return 0
+@@ -1022,6 +1022,9 @@
+ 		resolvdir="$(dirname "$resolvfile")"
+ 	fi
+ 	config_get_bool localuse "$cfg" localuse "$localuse"
++	# DHCP-only instances must not own the local resolver, even with localuse=1.
++	config_get dnsport "$cfg" port 53
++	[ "$dnsport" = "0" ] && localuse=0
+ 
+ 	config_get hostsfile "$cfg" dhcphostsfile
+ 	[ -e "$hostsfile" ] && xappend "--dhcp-hostsfile=$hostsfile"
+@@ -1177,13 +1180,16 @@
+ dnsmasq_stop()
+ {
+ 	local cfg="$1"
+-	local noresolv resolvfile localuse=0
++	local noresolv resolvfile dnsport localuse=0
+ 
+ 	config_get_bool noresolv "$cfg" noresolv 0
+ 	config_get resolvfile "$cfg" "resolvfile"
+ 
+ 	[ "$noresolv" = 0 ] && [ "$resolvfile" = "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=1
+ 	config_get_bool localuse "$cfg" localuse "$localuse"
++	# Do not undo another resolver's nameservers when a DHCP-only instance stops.
++	config_get dnsport "$cfg" port 53
++	[ "$dnsport" = "0" ] && localuse=0
+ 	[ "$localuse" -gt 0 ] && ln -sf "/tmp/resolv.conf.d/resolv.conf.auto" /tmp/resolv.conf
+ 
+ 	rm -f ${BASEDHCPSTAMPFILE}.${cfg}.*.dhcp
