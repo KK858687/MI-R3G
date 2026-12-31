@@ -1512,7 +1512,7 @@ gh() {
             (package / "Makefile").write_text("# Synthetic package fixture only\n", encoding="utf-8")
             shutil.copytree(ROOT / "package/r3g-mwan3", project / "package/r3g-mwan3")
             (project / "scripts").mkdir()
-            for name in ("verify-config.py", "verify-artifacts.py"):
+            for name in ("verify-config.py", "verify-artifacts.py", "download-fixes.py"):
                 shutil.copyfile(ROOT / "scripts" / name, project / "scripts" / name)
             build.mkdir()
             # Execute only this file-generation snippet against private fixtures;
