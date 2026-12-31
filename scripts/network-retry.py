@@ -24,6 +24,7 @@ from pathlib import Path
 # configuration/compiler error. These match diagnostics of the pinned tree.
 INTEGRITY = re.compile(
     r"(?:hash|checksum|sha256)[^\n]*(?:mismatch|(?:does|did) not match|invalid|failed)|"
+    r"\bwrong hash\b[^\n]*\bexpecting\b[^\n]*\bgot\b|"
     r"(?:failed to|cannot|could not) generate (?:file )?hash",
     re.I,
 )
@@ -39,6 +40,7 @@ PERMANENT = re.compile(
     r"(?:returned error:|http(?:/\S+)?\s+|error\s+)\s*"
     r"(?!(?:408|425|429|500|502|503|504)\b)[45][0-9]{2}\b|"
     r"no rule to make target|no targets specified|syntax error|parse error|"
+    r"all warnings being treated as errors|missing separator|"
     r"configuration[^\n]*(?:invalid|error|not found|not been updated)|"
     r"prerequisite[^\n]*failed|build dependency:|"
     r"(?:^|:\s)(?:fatal )?error:(?!\s*[45][0-9]{2}\b)|"
@@ -163,26 +165,29 @@ def run_retry(command, mode, attempts=0, timeout=300, log=None,
             total = str(attempts) if attempts else "unlimited (Ctrl+C to cancel)"
             print(f"Read-only {mode} attempt {attempt}/{total}", flush=True)
             rc, timed_out = runner(command, log, timeout)
+            outcome = f"exit {rc}; timed_out={str(timed_out).lower()}; deadline_seconds={timeout}"
+            # Scan the whole log before either success or retry classification:
+            # a prior mirror miss/parallel timeout must not obscure a bad hash.
+            with log.open(encoding="utf-8", errors="replace") as stream:
+                integrity_failure = next((line.strip() for line in stream if INTEGRITY.search(line)), None)
+            if integrity_failure is not None:
+                print(f"Source checksum failure was reported during {mode} attempt {attempt} "
+                      f"({outcome}); NOT retrying or accepting apparent success.\n"
+                      f"Integrity diagnostic: {integrity_failure}", file=sys.stderr)
+                return (128 - rc if rc < 0 else rc) or 1
             if rc < 0 or rc in {130, 137, 143}:
                 return 128 - rc if rc < 0 else rc
             if rc == 0:
-                # Upstream's mirror loop can itself recover and exit zero after
-                # reporting a bad checksum. Do not let that hide integrity faults.
-                with log.open(encoding="utf-8", errors="replace") as stream:
-                    integrity_failure = any(INTEGRITY.search(line) for line in stream)
-                if integrity_failure:
-                    print("Source checksum failure was reported; refusing apparent download success.", file=sys.stderr)
-                    return 1
                 return 0
             with log.open(encoding="utf-8", errors="replace") as stream:
                 transient = retryable(stream, mode, timed_out)
             if not transient:
-                print(f"Permanent/unclassified {mode} failure (exit {rc}); NOT retrying.", file=sys.stderr)
+                print(f"Permanent/unclassified {mode} failure ({outcome}); NOT retrying.", file=sys.stderr)
                 return rc
             if attempts and attempt >= attempts:
-                print(f"Read-only {mode} failed after {attempts} attempts (exit {rc}).", file=sys.stderr)
+                print(f"Read-only {mode} failed after {attempts} attempts ({outcome}).", file=sys.stderr)
                 return rc
-            print(f"Transient network failure; retry in {delay}s (Ctrl+C to cancel).", flush=True)
+            print(f"Transient network failure ({outcome}); retry in {delay}s (Ctrl+C to cancel).", flush=True)
             sleeper(delay)
             delay = min(delay * 2, 120)
 
