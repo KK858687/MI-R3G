@@ -1301,6 +1301,8 @@ def self_test():
             if args == ("config", "--null", "--list") or args in {
                     ("ls-files", "-v", "-z"), ("ls-files", "-f", "-z")}:
                 return ""  # Synthetic Git boundary; real visibility tests run separately.
+            if args == ("config", "--type=bool", "--default=true", "--get", "core.filemode"):
+                return "true"
             if directory == build and args == ("ls-tree", "--name-only", "HEAD:" + FW4_PATCH_DIR):
                 return "001-pinned.patch"
             if directory == feed and args[:2] == ("ls-tree", "--name-only"):
