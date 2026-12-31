@@ -1358,6 +1358,18 @@ $(eval $(call Download,fakeroot))
         return source.replace("PROTO:=git\n", "PROTO:=git\nURL_FILE:=" + url_file + "\n")
 
     def test_openwrt_only_complete_pinned_identities_preselect_official_native_git_clones(self):
+        # Failure-only command boundaries keep the malformed-FILE parse probe
+        # offline and prove no mirror/helper/clone is executed before rejection.
+        attempts = self.root / "invalid-pack-attempts"
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        safe_bin = self.root / "safe-bin"
+        safe_bin.mkdir()
+        blocker = f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(attempts)!r}).write_text('UNEXPECTED-COMMAND\\n', encoding='utf-8')\nraise SystemExit(99)\n"
+        for command in (scripts / "download.pl", scripts / "dl_github_archive.py", safe_bin / "git"):
+            command.write_text(blocker, encoding="utf-8")
+            command.chmod(0o755)
+        blocked_environment = {**os.environ, "PATH": str(safe_bin) + os.pathsep + os.environ.get("PATH", "")}
         for identity, clone_url in self.openwrt_rawgit_identities():
             with self.subTest(file=identity["file"]):
                 source = self.openwrt_rawgit_probe(identity)
@@ -1386,12 +1398,40 @@ $(eval $(call Download,fakeroot))
                 for value in (substituted, extended):
                     with self.subTest(file=identity["file"], field=field, value=value):
                         changed = {**identity, field: value}
-                        commands = self.make(self.openwrt_rawgit_probe(changed)).stdout
-                        self.assertIn("download.pl", commands)
-                        self.assertNotIn(clone_url, commands)
-                        self.assertNotIn("dl_github_archive.py", commands)
-                        self.assertIn("--no-recurse-submodules " + changed["url"] + " " + changed["subdir"], commands)
-                        self.assertLess(commands.index("download.pl"), commands.index("Checking out files from the git repository..."))
+                        if field == "file" and value == extended:
+                            # Do not register Download or expand a pack method:
+                            # inspect the actual Make selectors with all fields intact.
+                            state = self.prelude() + "".join(
+                                name + ":=" + current + "\n" for name, current in (
+                                    ("URL", changed["url"]), ("VERSION", changed["version"]),
+                                    ("SUBDIR", changed["subdir"]), ("FILE", changed["file"]),
+                                    ("MIRROR_HASH", changed["hash"]), ("PROTO", "git"), ("URL_FILE", "")))
+                            state += """identity:
+	@printf '%s\\n' '$(URL)' '$(VERSION)' '$(SUBDIR)' '$(FILE)' '$(MIRROR_HASH)' '$(call dl_method,$(URL),$(PROTO))' '$(r3g_openwrt_rawgit_url)' '$(r3g_mt76_direct_github)'
+"""
+                            output = self.make(state, target="identity", dry=False, env=blocked_environment)
+                            self.assertEqual(output.stdout.splitlines(), [changed["url"], changed["version"],
+                                             changed["subdir"], changed["file"], changed["hash"], "git", "", ""])
+                            # The same unmodified invalid filename must still be
+                            # rejected by native pack selection, not accepted by
+                            # relaxing the generic make success assertion.
+                            output = self.make(self.openwrt_rawgit_probe(changed), dry=False,
+                                               success=False, env=blocked_environment)
+                            self.assertEqual(output.returncode, 2, output.stdout + output.stderr)
+                            self.assertIn("ERROR: Unknown pack format for file " + str(self.tmp / "dl" / changed["file"]),
+                                          output.stderr)
+                            for command in ("download.pl", "dl_github_archive.py",
+                                            "git -c submodule.recurse=false clone", clone_url):
+                                self.assertNotIn(command, output.stdout + output.stderr)
+                            self.assertFalse(attempts.exists())
+                            self.assertFalse((self.tmp / "dl").exists())
+                        else:
+                            commands = self.make(self.openwrt_rawgit_probe(changed)).stdout
+                            self.assertIn("download.pl", commands)
+                            self.assertNotIn(clone_url, commands)
+                            self.assertNotIn("dl_github_archive.py", commands)
+                            self.assertIn("--no-recurse-submodules " + changed["url"] + " " + changed["subdir"], commands)
+                            self.assertLess(commands.index("download.pl"), commands.index("Checking out files from the git repository..."))
             with self.subTest(file=identity["file"], url_file="not-empty"):
                 commands = self.make(self.openwrt_rawgit_probe(identity, "another-url-file")).stdout
                 self.assertIn("download.pl", commands)
