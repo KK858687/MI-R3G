@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# netifd's real iface handler, installed as50-miniupnpd after25-mwan3.
+# The patched25 handler brackets its route work; do not repeat a healthy rebind.
+[ "$MWAN3_POLICY_APPLIED" != 1 ] || exit 0
+[ "$MWAN3_STARTUP" != init ] || exit 0
+case "$INTERFACE" in wan|wan2) ;; *) exit 0 ;; esac
+case "$ACTION" in ifup|ifupdate|ifdown) ;; *) exit 0 ;; esac
+. /usr/share/miniupnpd/firewall4.include || exit 1
+# Do not turn a failed/in-progress upstream rebuild into apparent success.
+if [ -s "$R3G_UPNP29_GATE" ]; then
+	if [ "$INTERFACE:$ACTION" = wan:ifdown ] && [ "$(cat "$R3G_UPNP29_GATE")" = hold ]; then exit 0; fi
+	logger -t r3g-upnp29 'WAN rebind deferred: upstream rebuild admission remains blocked'
+	exit 1
+fi
+if [ "$INTERFACE:$ACTION" != wan:ifdown ] && /etc/init.d/miniupnpd running 1000>&- >/dev/null 2>&1; then exit 0; fi
+r3g_upnp29_begin event || exit 1
+# Same rule as25: only mandatory WAN1 down is an unconditional hold.
+# A WAN2 down restore must pass the existing settings/binding fresh prepare.
+if [ "$INTERFACE:$ACTION" = wan:ifdown ]; then r3g_upnp29_end 0 hold
+else r3g_upnp29_end 0 restore
+fi
