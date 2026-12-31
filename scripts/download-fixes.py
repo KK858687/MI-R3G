@@ -24,8 +24,8 @@ PATCHES = {
     "packages": "patches/packages/910-r3g-smartdns-download.patch",
 }
 PATCH_SHA256 = {
-    "lede": "4a7d1dee54a43a3eba1f590a7c10195a4fe6f87873b086b24df491e8688302cc",
-    "packages": "0d2d341aaf4208ef626d50b566d0576988d1257e7bba0b521fe869cc390b7022",
+    "lede": "f6f9539a1153790a84d0b034e3709d7aaf4a9796ec7f23113d5496012b6fed45",
+    "packages": "e06ba7f11fc394ae0f4eaee9f66f49731f4d047cfdb1610fbfbf6e28379bfc83",
 }
 LEDE_FILES = {
     "include/download.mk": {
@@ -44,11 +44,15 @@ LEDE_FILES = {
         "before_sha256": "58c68eebdabd547190e97098181b0e3632ce81e8617112ae019cd9772206914a",
         "after_sha256": "be160260dab31fea71f2bd24c2184af91329fe5a6caa30082646184632b67b8d",
     },
+    "package/network/services/dnsmasq/files/dnsmasq.init": {
+        "before_sha256": "abdbf7c422d28a39fa3adf8ad6939dea9151f0b564b7bb746a2473850cb49354",
+        "after_sha256": "81ab481017a5b811c5cf9592408d5e1c82261ddd35d95e9240ecf39467134ea3",
+    },
 }
 FEED_FILES = {
     "net/smartdns/Makefile": {
         "before_sha256": "e1dc8aaefa5cae77d40e8a4d43602ac38651e70f372598c3cd5510e66e04c179",
-        "after_sha256": "1483d05270dee2d6f720892e96c5a9faf73eb39010c7d6264563b4ea3ac335a1",
+        "after_sha256": "e624e3f0a3708a452e967fdc8ca4c1958f4cf34562c0681855433a1f3b31ab51",
     },
 }
 # Guard the two source identities WITHOUT making them allowed tracked edits.
