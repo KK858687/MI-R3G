@@ -14,12 +14,17 @@
   const MAX_ARP_ENTRIES = 64;
   const MAX_DNS_RULES = 32;
   const MAX_DNS_OVERRIDES = 32;
+  const DNS_UPSTREAM_IDS = ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4'];
   const DNS_LISTS = ['blacklist', 'whitelist'];
   const MAX_DNS_SUBSCRIPTIONS = 15;
   const DNS_LIST_FIELDS = [
     ['blacklist_domains', 'dns-blacklist-domains', '黑名单域名', 64],
     ['whitelist_domains', 'dns-whitelist-domains', '白名单域名', 64]
   ];
+  const DNS_LIST_WRITE_FIELDS = [...DNS_LIST_FIELDS.map(([key]) => key),
+    ...DNS_LISTS.flatMap(list => [list + '_subscriptions', list + '_urls'])];
+  const DNS_SETTINGS_WRITE_FIELDS = ['cache_size', 'serve_expired', 'block_aaaa', 'dualstack',
+    'upstreams', 'force_proxy', 'overrides', 'rules', 'intercept'];
   const MAX_DDNS_SERVICES = 8;
   const DDNS_PROVIDERS = [
     ['cloudflare', 'Cloudflare'], ['3322', '3322'], ['oray', '花生壳'],
@@ -128,7 +133,8 @@
     natRows: [], natSubview: 'rules', natPolicyDraft: { groups: [], rules: [] }, natPolicyEditor: null,
     upnpPolicies: [], upnpPolicyEditor: null, upnpGroupNames: [], upnpStopOnly: false, groupDraft: [], groupEditor: null, ipGroupsTab: 'ipv4',
     upnpStatus: null, upnpStatusRead: null,
-    dnsSubscriptions: {}, dnsDirty: new Set(),
+    dnsSubscriptions: {}, dnsDirty: new Set(), dnsTab: 'settings',
+    dnsLogs: { lines: [], read: false, scanned: 0, truncated: false, error: '', busy: false, controller: null, request: 0 },
     ntpAvailable: false, ntpSyncing: false, ntpPreset: 'manual',
     arpAvailable: false, arpRows: [], arpInterfaces: [], arpVlanInterfaces: [], arpMode: 'normal',
     arpEditing: null, arpCounter: 0, arpRequireInterface: false,
@@ -534,6 +540,7 @@
     state.dnsDirty.clear();
     DNS_LISTS.forEach(list => { if (state.dnsSubscriptions[list]) closeDnsSubscriptionEditor(list); });
     state.dnsSubscriptions = {};
+    cancelDnsLogs(true);
     setDnsTab('settings');
     showNavGroup(null);
     state.authBusy = false;
@@ -1513,9 +1520,14 @@
          { id: 'wan', enabled: true, vid: 2, ipaddr: '', netmask: '', macaddr: '02:11:22:33:44:53' }
        ] },
           ipv6: { wan: { enabled: true, interface: 'wan6', mode: 'dhcpv6', prefix: 'auto', duid: 'default', ipaddr: '', prefixlen: '', gateway: '', dns: [] }, lan: { enabled: true, mode: 'stateful', type: 'auto', interface: 'lan', uplink: 'wan', prefix: 'auto', ipaddr: '', ra_bind: '', dns: [] } },
-          dns: { enabled: false, primary: '223.5.5.5', secondary: '1.1.1.1', block_aaaa: false,
-            dualstack: false, intercept: false, mode: 'udp', force_proxy: false, serve_expired: false,
-            upstream_port: 6053, cache_size: 1500, rules: [], overrides: [],
+          dns: { contract: 'fixed53-page-v2', fixed_service: true, runtime_verified: false,
+            service_enabled: true, listen_port: 53, service_configured: true, filter_linked: true,
+            block_aaaa: false, dualstack: false, dualstack_effective: false, intercept: false, serve_expired: false,
+            upstreams: [], upstream_source: 'system-resolver', transport: 'system-resolver', system_resolver_file: '',
+            writable_fields: [...DNS_SETTINGS_WRITE_FIELDS, ...DNS_LIST_WRITE_FIELDS],
+            force_proxy: false, proxy_configured: false, groups: ['default'],
+            rules_status: 'saved-managed-file-not-runtime-verified', overrides_status: 'stored-dhcp-records-not-migrated',
+            cache_size: 1500, rules: [], overrides: [],
             blacklist_urls: [], whitelist_urls: [], blacklist_subscriptions: [], whitelist_subscriptions: [],
             blacklist_domains: [], whitelist_domains: [] },
         routes: {
@@ -1901,29 +1913,73 @@
       return { applied: true, removed: before - status.mappings.length, demo: true };
     }
     if (method === 'POST' && action === 'dns') {
-      const before = clone(store.dns);
-      const next = { ...before, ...clone(payload), upstream_port: 6053 };
-      for (const key of ['rules', 'overrides']) next[key] = next[key].map(row => {
-        const saved = before[key]?.find(item => item.domain.toLowerCase() === row.domain.toLowerCase());
-        const name = row.name === undefined ? saved?.name || '' : row.name;
-        if (!validRecordName(name)) throw new ApiError('DEMO_INVALID_DNS', 'DNS 名称最多 64 UTF-8 字节，不能含控制字符。');
-        return { ...row, name };
-      });
-      DNS_LISTS.forEach(list => {
-        const key = list + '_subscriptions';
-        next[key] = next[key].map(row => ({ ...row, count: null, updated_at: null }));
-        next[list + '_urls'] = next[key].filter(row => row.enabled).map(row => row.url);
-      });
-      if (!next.enabled) {
-        next.mode = 'udp'; next.force_proxy = false; next.serve_expired = false;
-        next.primary = ''; next.secondary = ''; next.upstreams = [];
+      if (Object.keys(payload).length && Object.keys(payload).every(key => DNS_SETTINGS_WRITE_FIELDS.includes(key))) {
+        const next = { ...clone(store.dns), ...clone(payload) };
+        next.upstreams = clone(store.dns.upstreams);
+        if (payload.upstreams) for (const change of payload.upstreams) {
+          const index = next.upstreams.findIndex(row => row.id === change.id);
+          if (change.id && index < 0) throw new ApiError('dns_upstream_changed', '演示上游行已改变。');
+          if (change.remove) { next.upstreams.splice(index, 1); continue; }
+          if (index >= 0) Object.assign(next.upstreams[index], change);
+          else {
+            let suffix = 1;
+            while (next.upstreams.some(row => row.id === 'demo_dns_' + suffix)) suffix++;
+            next.upstreams.push({ id: 'demo_dns_' + suffix, address: change.address, type: change.type,
+              group: change.group || '', port: '', saved_outlet: '', enabled: true, excluded: false, editable: true, use_proxy: false });
+          }
+        }
+        if (Object.hasOwn(payload, 'force_proxy')) {
+          if (payload.force_proxy && (!next.proxy_configured || !next.upstreams.some(row => row.enabled)))
+            throw new ApiError('dns_proxy_unavailable', '演示未配置实际代理和活动上游。');
+          next.upstreams.forEach(row => { if (row.enabled) row.use_proxy = payload.force_proxy; });
+        }
+        const active = next.upstreams.filter(row => row.enabled), types = new Set(active.map(row => row.type));
+        next.upstream_source = active.length ? 'configured' : 'system-resolver';
+        next.transport = types.size > 1 ? 'mixed' : active[0]?.type || 'system-resolver';
+        next.force_proxy = active.some(row => row.use_proxy) && active.some(row => !row.use_proxy) ? null
+          : active.length > 0 && active.every(row => row.use_proxy);
+        next.overrides_status = 'managed-smartdns-include';
+        if ('dualstack' in payload || 'block_aaaa' in payload)
+          next.dualstack_effective = Boolean(next.dualstack) && !next.block_aaaa;
+        if (!validConfig('dns', next)) throw new ApiError('DEMO_INVALID_DNS', '演示设置无效，未保存。');
+        store.dns = next;
+        return { applied: true };
       }
-      if (next.mode === 'udp') {
-        next.intercept = false;
-        next.rules = clone(before.rules);
+      if (dnsListsOnlyPayload(payload)) {
+        const next = clone(store.dns);
+        DNS_LIST_FIELDS.forEach(([key]) => {
+          if (Object.hasOwn(payload, key)) next[key] = clone(payload[key]);
+        });
+        DNS_LISTS.forEach(list => {
+          const key = list + '_subscriptions';
+          const urls = list + '_urls';
+          const saved = Array.isArray(store.dns[key]) ? store.dns[key] : [];
+          if (Object.hasOwn(payload, key)) {
+            if (!Array.isArray(payload[key]) || payload[key].some(row =>
+              !row || !hasExactFields(row, ['name', 'url', 'enabled'])))
+              throw new ApiError('DEMO_INVALID_DNS', '订阅只能提交名称、HTTPS URL 和启停状态。');
+            next[key] = payload[key].map(({ name, url, enabled }) => {
+              const previous = saved.find(row => row.url === url);
+              return { name, url, enabled, count: previous?.count ?? null, updated_at: previous?.updated_at ?? null };
+            });
+            next[urls] = next[key].filter(row => row.enabled).map(row => row.url);
+          } else if (Object.hasOwn(payload, urls)) {
+            if (!Array.isArray(payload[urls]) || !payload[urls].every(validDnsListUrl) ||
+              payload[urls].length > MAX_DNS_SUBSCRIPTIONS || new Set(payload[urls]).size !== payload[urls].length)
+              throw new ApiError('DEMO_INVALID_DNS', '订阅 URL 名单无效，未保存。');
+            next[urls] = clone(payload[urls]);
+            next[key] = next[urls].map(url => {
+              const previous = saved.find(row => row.url === url);
+              return previous ? { ...previous, enabled: true }
+                : { name: url.slice(8).split(/[/?]/, 1)[0], url, enabled: true, count: null, updated_at: null };
+            });
+          }
+        });
+        if (!validConfig('dns', next)) throw new ApiError('DEMO_INVALID_DNS', '演示 DNS 名单无效，未保存。');
+        store.dns = next;
+        return { applied: true };
       }
-      store.dns = next;
-      return { applied: true };
+      throw new ApiError('dns_fixed_service_read_only', '本交付仅接四项偏好和黑白名单；服务架构及其余设置未写入。');
     }
     if (method === 'POST' && (action === 'network' || action === 'wifi')) {
       const before = clone(store[action]);
@@ -4810,37 +4866,34 @@
       data.lan && typeof data.lan.ipaddr === 'string' && typeof data.lan.netmask === 'string' &&
       typeof data.lan.macaddr === 'string';
     if (key === 'dns') {
-      const mode = data.mode;
-      const endpoint = value => mode === 'doh' ? validDnsHttps(value) : validDnsAddress(value);
       const rule = item => item && (item.name === undefined || validRecordName(item.name)) && validDnsDomain(item.domain) &&
         ['forward', 'proxy'].includes(item.mode) && validDnsGroup(item.target);
       const override = item => item && (item.name === undefined || validRecordName(item.name)) && validDnsDomain(item.domain) &&
         typeof item.ip === 'string' && validDNS(item.ip);
-      return typeof data.enabled === 'boolean' && typeof data.primary === 'string' &&
-        typeof data.secondary === 'string' && typeof data.block_aaaa === 'boolean' &&
-        typeof data.dualstack === 'boolean' && typeof data.intercept === 'boolean' &&
-        (!data.intercept || data.enabled && mode !== 'udp') &&
+      const nullableBool = value => value === null || typeof value === 'boolean';
+      const bounded = (value, max) => typeof value === 'string' && bytesOf(value) <= max && !/[\u0000-\u001f\u007f]/.test(value);
+      const writes = [...DNS_SETTINGS_WRITE_FIELDS, ...DNS_LIST_WRITE_FIELDS];
+      return data.contract === 'fixed53-page-v2' && data.fixed_service === true && data.runtime_verified === false &&
+        typeof data.service_enabled === 'boolean' && typeof data.service_configured === 'boolean' && typeof data.filter_linked === 'boolean' &&
+        (data.listen_port === null || Number.isInteger(data.listen_port) && data.listen_port >= 0 && data.listen_port <= 65535) &&
+        (!data.service_configured || data.service_enabled && data.listen_port === 53) &&
+        ['block_aaaa', 'dualstack', 'dualstack_effective', 'serve_expired', 'intercept', 'force_proxy'].every(key => nullableBool(data[key])) &&
+        typeof data.proxy_configured === 'boolean' && Array.isArray(data.groups) && data.groups.length <= 64 &&
+          data.groups.every(validDnsGroup) && new Set(data.groups).size === data.groups.length && data.groups.includes('default') &&
+        (data.cache_size === null || Number.isInteger(data.cache_size) && data.cache_size >= 0 && data.cache_size <= 65535) &&
         DNS_LIST_FIELDS.every(([key, , , max]) => Array.isArray(data[key]) &&
           data[key].length <= max && data[key].every(validDnsListDomain)) &&
         DNS_LISTS.every(list => validDnsSubscriptions(data, list)) &&
-        ['udp', 'multi', 'doh', 'proxy'].includes(mode) &&
-        typeof data.force_proxy === 'boolean' && typeof data.serve_expired === 'boolean' &&
-        data.upstream_port === 6053 && Number.isInteger(data.cache_size) &&
-        data.cache_size >= 0 && data.cache_size <= 65535 &&
-        (!data.enabled || (Boolean(data.primary) && endpoint(data.primary) &&
-          (!data.secondary || endpoint(data.secondary)))) &&
-        (!data.primary || endpoint(data.primary)) &&
-        (!data.secondary || endpoint(data.secondary)) &&
-        (data.upstreams === undefined ||
-          Array.isArray(data.upstreams) && data.upstreams.length <=
-            (['multi', 'doh'].includes(mode) ? 4 : 2) &&
-          data.upstreams.every(item => typeof item === 'string' && endpoint(item)) &&
-          new Set(data.upstreams.map(item => item.toLowerCase())).size === data.upstreams.length &&
-          (!data.upstreams.length || data.upstreams[0] === data.primary) &&
-          (!data.upstreams[1] || data.upstreams[1] === data.secondary)) &&
+        ['configured', 'system-resolver'].includes(data.upstream_source) && bounded(data.transport, 32) && bounded(data.system_resolver_file, 255) &&
+        Array.isArray(data.upstreams) && data.upstreams.length <= 64 && data.upstreams.every(row => row &&
+          bounded(row.address, 512) && bounded(row.type, 32) && bounded(row.port, 16) && bounded(row.group, 1023) &&
+          bounded(row.saved_outlet, 16) && bounded(row.id, 63) && /^[A-Za-z0-9_]+$/.test(row.id) &&
+          typeof row.enabled === 'boolean' && typeof row.use_proxy === 'boolean' && typeof row.excluded === 'boolean' && typeof row.editable === 'boolean') &&
+        Array.isArray(data.writable_fields) && data.writable_fields.length === writes.length &&
+          new Set(data.writable_fields).size === writes.length && writes.every(key => data.writable_fields.includes(key)) &&
+        ['stored-dhcp-records-not-migrated', 'managed-smartdns-include'].includes(data.overrides_status) && data.rules_status === 'saved-managed-file-not-runtime-verified' &&
         Array.isArray(data.rules) && data.rules.length <= MAX_DNS_RULES && data.rules.every(rule) &&
-        (data.overrides === undefined || Array.isArray(data.overrides) &&
-          data.overrides.length <= MAX_DNS_OVERRIDES && data.overrides.every(override));
+        Array.isArray(data.overrides) && data.overrides.length <= MAX_DNS_OVERRIDES && data.overrides.every(override);
     }
     if (key === 'ntp') return validNtpConfig(data);
     if (key === 'nat.policies') return validNatPolicyConfig(data);
@@ -8088,21 +8141,37 @@
     syncDnsControls();
   }
   function renderDnsSettings(data) {
-    $('dns-enabled').checked = data.enabled;
-    const initialUpstreams = Array.isArray(data.upstreams) ? data.upstreams : [data.primary, data.secondary];
-    inputValue('dns-primary', initialUpstreams[0] || data.primary);
-    inputValue('dns-secondary', initialUpstreams[1] || data.secondary);
-    inputValue('dns-upstream-3', initialUpstreams[2] || '');
-    inputValue('dns-upstream-4', initialUpstreams[3] || '');
-    $('dns-block-aaaa').checked = data.block_aaaa;
-    $('dns-dualstack').checked = data.dualstack;
-    $('dns-intercept').checked = data.intercept;
-    $('dns-mode').value = data.mode;
-    $('dns-force-proxy').checked = data.force_proxy;
-    $('dns-serve-expired').checked = data.serve_expired;
-    inputValue('dns-cache-size', data.cache_size);
+    $('dns-enabled').checked = data.service_enabled;
+    $('dns-mode').selectedIndex = -1;
+    data.upstreams.slice(0, 4).forEach((row, index) => inputValue(DNS_UPSTREAM_IDS[index], row.address));
+    DNS_UPSTREAM_IDS.slice(Math.min(data.upstreams.length, 4)).forEach(id => inputValue(id, ''));
+    DNS_UPSTREAM_IDS.forEach((id, index) => {
+      const control = $(id + '-outlet'), type = data.upstreams[index]?.type || 'udp';
+      control.replaceChildren();
+      for (const [value, label] of [['udp', 'UDP · 保留组/默认成员'], ['https', 'DoH · 保留组/默认成员'],
+        ...data.groups.filter(group => group !== 'default').flatMap(group => [
+          ['udp|' + group, 'UDP · 组 ' + group + '（默认成员不变）'],
+          ['https|' + group, 'DoH · 组 ' + group + '（默认成员不变）']]),
+        ...(!['udp', 'https'].includes(type) ? [[type, type + '（原有协议，保留）']] : [])]) {
+        const option = element('option', '', label); option.value = value; control.append(option);
+      }
+      control.value = type;
+    });
+    $('dns-intercept').checked = Boolean(data.intercept);
+    $('dns-intercept').indeterminate = data.intercept === null;
+    $('dns-force-proxy').checked = Boolean(data.force_proxy);
+    $('dns-force-proxy').indeterminate = data.force_proxy === null;
+    renderDnsPreferences(data);
     renderDnsRules(data.rules);
-    renderDnsOverrides(Array.isArray(data.overrides) ? data.overrides : []);
+    renderDnsOverrides(data.overrides);
+  }
+  function renderDnsPreferences(data) {
+    for (const [key, id] of [['block_aaaa', 'dns-block-aaaa'], ['dualstack', 'dns-dualstack'], ['serve_expired', 'dns-serve-expired']]) {
+      $(id).checked = Boolean(data[key]);
+      $(id).indeterminate = data[key] === null;
+    }
+    inputValue('dns-cache-size', data.cache_size === null ? '' : data.cache_size);
+    $('dns-cache-size').placeholder = data.cache_size === null ? '未显式配置，保留服务默认' : '';
   }
   function renderDnsDomains(data) {
     DNS_LIST_FIELDS.forEach(([key, id]) => inputValue(id, data[key].join('\n')));
@@ -8485,8 +8554,8 @@
     const name = recordNameInput(rule.name, 'DNS 转发规则名称');
     const domain = makeInput('', 'text', rule.domain || '');
     const mode = makeSelect('', [['forward', '直接查询'], ['proxy', '经代理查询']], rule.mode ||
-      ($('dns-mode').value === 'proxy' || $('dns-mode').value === 'doh' && $('dns-force-proxy').checked ? 'proxy' : 'forward'));
-    const targets = [['default', '所有上游'], ['primary', '第一个上游'], ['secondary', '其余上游（从第 2 个起）']];
+      ($('dns-force-proxy').checked && !$('dns-force-proxy').indeterminate ? 'proxy' : 'forward'));
+    const targets = (state.config.dns?.groups || ['default']).map(group => [group, group === 'default' ? '默认组（含直连自动DNS）' : group]);
     if (rule.target && !targets.some(([value]) => value === rule.target)) {
       targets.push([rule.target, '不支持的旧分组：' + rule.target]);
     }
@@ -8535,9 +8604,9 @@
         flash('找不到唯一的已保存 DNS 域名规则；未删除。请刷新核实。', 'warning');
         return;
       }
-      const payload = dnsPayloadFromBaseline(baseline, baseline.rules.filter(item =>
+      const payload = { rules: baseline.rules.filter(item =>
         !(item.domain === row.original.domain && item.mode === row.original.mode &&
-          item.target === row.original.target)), baseline.overrides);
+          item.target === row.original.target)) };
       void confirmImmediateDelete({
         view: 'dns', scope: 'DNS 域名规则「' + row.original.domain + '」', payload,
         successMessage: 'DNS 域名规则已删除并保存。',
@@ -8621,9 +8690,8 @@
         flash('找不到唯一的已保存 DNS 覆盖；未删除。请刷新核实。', 'warning');
         return;
       }
-      const payload = dnsPayloadFromBaseline(baseline, baseline.rules, baseline.overrides.filter(item =>
-        !(item.domain === row.original.domain && item.ip === row.original.ip)));
-      if (baseline.mode === 'udp') delete payload.rules;
+      const payload = { overrides: baseline.overrides.filter(item =>
+        !(item.domain === row.original.domain && item.ip === row.original.ip)) };
       void confirmImmediateDelete({
         view: 'dns', scope: 'DNS 覆盖「' + row.original.domain + '」', payload,
         successMessage: 'DNS 覆盖已删除并保存。',
@@ -8725,6 +8793,10 @@
     notice.textContent = warnings.join(' ');
   }
   function setDnsTab(name, focus = false) {
+    if (!['settings', 'lists', 'logs'].includes(name)) return;
+    const entering = state.dnsTab !== name;
+    if (name !== 'logs' && state.dnsLogs.busy) cancelDnsLogs();
+    state.dnsTab = name;
     all('[data-dns-tab]').forEach(button => {
       const active = button.dataset.dnsTab === name;
       button.classList.toggle('is-active', active);
@@ -8733,6 +8805,81 @@
       if (active && focus) button.focus();
     });
     all('[data-dns-panel]').forEach(panel => { panel.hidden = panel.dataset.dnsPanel !== name; });
+    if (name === 'logs' && entering) void loadDnsLogs();
+  }
+  function syncDnsLogControls() {
+    const button = optionalId('dns-logs-refresh');
+    if (button) button.disabled = state.dnsLogs.busy || !state.session?.authenticated || !online() || state.rebooting;
+    optionalId('dns-panel-logs')?.setAttribute('aria-busy', String(state.dnsLogs.busy));
+  }
+  function renderDnsLogs() {
+    const output = optionalId('dns-log-lines');
+    if (!output) return;
+    const logs = state.dnsLogs;
+    output.textContent = DEMO ? '演示不读取设备日志。' : logs.read
+      ? logs.lines.length ? logs.lines.join('\n') : '本次系统日志窗口没有匹配记录；不能据此判断服务状态。'
+      : '尚未读取 SmartDNS 运行日志。';
+    text('dns-logs-status', DEMO ? '演示不读取设备日志；未生成模拟的服务运行记录。'
+      : logs.busy ? '正在读取最近系统日志；已有内容暂保留，尚未取得本次结果。'
+      : logs.error ? '读取失败：' + logs.error + (logs.read ? ' 当前显示上次读取的旧数据，请手动刷新。' : ' 尚无已核实的日志数据，请手动刷新。')
+      : logs.read ? '从最近 ' + logs.scanned + ' 行系统日志中匹配 ' + logs.lines.length + ' 行。' +
+        (logs.truncated ? ' 本次系统日志输出已截断。' : ' 本次接口未报告输出截断。') + ' 环形缓冲可能已覆盖更早记录。'
+      : '尚未读取；进入此标签时读取一次，也可手动刷新。');
+    syncDnsLogControls();
+  }
+  function cancelDnsLogs(reset = false) {
+    const logs = state.dnsLogs;
+    logs.controller?.abort();
+    logs.controller = null;
+    logs.request++;
+    if (logs.busy && !reset) logs.error = '本次读取已取消。';
+    logs.busy = false;
+    if (reset) Object.assign(logs, { lines: [], read: false, scanned: 0, truncated: false, error: '' });
+    renderDnsLogs();
+  }
+  function isSmartdnsSystemLog(line) {
+    // Match the syslog header/program field, never a service name mentioned in another program's message.
+    return /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\s+\d{4})?\s+(?:[A-Za-z0-9_.-]+\s+)?[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*\s+(?:smartdns|r3g-dns-filter)(?:\[\d+\])?:\s?/i.test(line);
+  }
+  async function loadDnsLogs() {
+    if (state.dnsLogs.busy || state.view !== 'dns' || state.dnsTab !== 'logs' ||
+      !state.session?.authenticated || document.hidden || state.rebooting) return;
+    if (DEMO) { renderDnsLogs(); return; }
+    const logs = state.dnsLogs;
+    const epoch = state.epoch;
+    const viewEpoch = state.viewEpoch;
+    const request = ++logs.request;
+    const controller = new AbortController();
+    const current = () => epoch === state.epoch && viewEpoch === state.viewEpoch && state.view === 'dns' &&
+      state.dnsTab === 'logs' && logs.request === request && !controller.signal.aborted;
+    logs.busy = true;
+    logs.controller = controller;
+    logs.error = '';
+    renderDnsLogs();
+    try {
+      if (!online()) throw new ApiError('OFFLINE', '浏览器当前离线。');
+      // This existing read helper bounds cancellable GET retries to an eight-second read window.
+      const data = await readAfterWrite('logs', controller);
+      if (!current()) return;
+      if (!data || !Array.isArray(data.lines) || data.lines.length > 150 || typeof data.truncated !== 'boolean' ||
+        !data.lines.every(line => typeof line === 'string' && line.length <= 2048 && bytesOf(line) <= 2048 && !/[\r\n\0]/.test(line)) ||
+        data.lines.reduce((total, line) => total + bytesOf(line) + 1, 0) > 32768)
+        throw new ApiError('INVALID_RESPONSE', '系统日志响应格式或大小不符合最近150行的接口约定。');
+      logs.lines = data.lines.filter(isSmartdnsSystemLog);
+      logs.scanned = data.lines.length;
+      logs.truncated = data.truncated;
+      logs.read = true;
+    } catch (error) {
+      if (!current()) return;
+      if (authError(error)) { handleError(error, '读取 SmartDNS 运行日志失败'); return; }
+      logs.error = describeError(error);
+    } finally {
+      if (logs.request === request) {
+        logs.busy = false;
+        logs.controller = null;
+        if (current()) renderDnsLogs();
+      }
+    }
   }
   function dnsSubscriptionControl(list, suffix) {
     return optionalId('dns-' + list + '-subscription-' + suffix);
@@ -8879,34 +9026,38 @@
     const baseline = state.config.dns;
     const key = list + '_subscriptions';
     if (!group?.writable || !Array.isArray(baseline?.[key])) return;
-    const payload = dnsPayloadFromBaseline(baseline, baseline.rules, baseline.overrides);
-    if (baseline.mode === 'udp') delete payload.rules;
+    // Only this saved list participates; never submit another editor's draft or service settings.
+    const payload = { [key]: baseline[key].map(({ name, url, enabled }) => ({ name, url, enabled })) };
     const index = row ? payload[key].findIndex(item => item.url === row.url && item.name === row.name && item.enabled === row.enabled) : -1;
     if (row && (!group.rows.includes(row) || index < 0)) {
       flash('未找到对应的已保存订阅，请重新读取。', 'warning');
       return;
     }
     if (!details) payload[key].splice(index, 1);
-    else if (row) payload[key][index] = details;
-    else payload[key].push(details);
-    const matches = data => Array.isArray(data[key]) && data[key].length === payload[key].length &&
-      payload[key].every(expected => data[key].some(item => item.url === expected.url &&
-        item.name === expected.name && item.enabled === expected.enabled));
+    else {
+      const { name, url, enabled } = details;
+      if (row) payload[key][index] = { name, url, enabled };
+      else payload[key].push({ name, url, enabled });
+    }
+    const epoch = state.epoch;
+    const viewEpoch = state.viewEpoch;
     const saved = await commitDns(payload, details ? '订阅已保存。' : '订阅已删除。', data => {
       if (action === 'edit') closeDnsSubscriptionEditor(list);
       if (details && row) Object.assign(row, details);
       const existing = new Map(group.rows.map(item => [item.url, item]));
       group.rows = data[key].map(item => Object.assign(existing.get(item.url) || {}, item));
       renderDnsSubscriptionTable(list);
-    }, matches);
-    if (saved && state.view === 'dns' && !optionalId('dns-panel-lists')?.hidden && !group.editing) {
+    });
+    if (saved && epoch === state.epoch && viewEpoch === state.viewEpoch && state.view === 'dns' &&
+      state.dnsSubscriptions[list] === group && !optionalId('dns-panel-lists')?.hidden &&
+      !DNS_LISTS.some(name => state.dnsSubscriptions[name]?.editing)) {
       const next = details && row ? group.controls.get(row)?.[action] : null;
       (next || optionalId('dns-add-' + list + '-subscription'))?.focus({ preventScroll: true });
     }
   }
   function canRefreshDnsSubscription(list, row) {
     const saved = state.config.dns;
-    return !DEMO && saved?.enabled && saved.mode !== 'udp' &&
+    return !DEMO && saved?.service_configured && saved.filter_linked &&
       row.enabled && saved[list + '_subscriptions']?.some(item => item.enabled && item.url === row.url);
   }
   async function refreshDnsSubscription(list, row) {
@@ -8967,9 +9118,128 @@
       });
     });
   }
+  function syncDnsFixedPageControls() {
+    const data = state.config.dns;
+    const blocked = Boolean(writeBlocked()) || !state.ready.has('dns') || !data.service_configured;
+    for (const id of ['dns-enabled', 'dns-mode']) {
+      $(id).disabled = true;
+      $(id).closest('.form-row').hidden = true;
+    }
+    text('dns-routing', '系统管理：SmartDNS 固定 53；保存配置为' + (data.service_enabled ? '启用' : '停用') +
+      '，监听端口 ' + (data.listen_port === null ? '未显式配置' : data.listen_port) + '。未验证进程或实际监听。');
+    text('dns-routing-help', '统一 DNS 经现有多 WAN 策略；一线故障切换允许短暂超时。本次只回读配置，不证明联网或故障切换。');
+    const warning = optionalId('dns-routing-warning');
+    if (warning) {
+      warning.hidden = data.service_configured && data.filter_linked;
+      warning.textContent = !data.service_configured ? '固定53架构尚未接入；可查看保存数据，写入已禁用。'
+        : !data.filter_linked ? '保存时将接入受管规则/名单include；不删除其它用户配置。' : '';
+    }
+    DNS_UPSTREAM_IDS.forEach((id, index) => {
+      text(['dns-primary-label', 'dns-secondary-label', 'dns-upstream-3-label', 'dns-upstream-4-label'][index], '上游DNS' + (index + 1));
+      const saved = data.upstreams[index];
+      $(id).readOnly = Boolean(saved && !saved.editable);
+      $(id).disabled = blocked || Boolean(saved && !saved.editable);
+      const row = optionalId(id + '-row');
+      if (row) row.hidden = false;
+      const outlet = optionalId(id + '-outlet');
+      if (outlet) { outlet.disabled = blocked || Boolean(saved && !saved.editable); outlet.hidden = false; outlet.setAttribute('aria-label', '上游协议（非DNS提供者或WAN绑定）'); }
+      const status = optionalId(id + '-outlet-status');
+      if (status) {
+        status.hidden = !saved;
+        status.textContent = saved ? '已保存：' + (saved.enabled ? '启用' : '停用') + ' · ' +
+          (saved.group ? '组 ' + saved.group : '无额外命名组') + ' · ' +
+          (saved.excluded ? '不加入默认组' : '加入默认组') + (saved.port ? ' · 端口 ' + saved.port : '') : '';
+      }
+    });
+    text('dns-primary-help', data.upstream_source === 'system-resolver'
+      ? '未配置独立活动上游：保留系统/WAN自动 DNS 来源，不填入公共 DNS；是否成功读取由最终服务接线与运行验证确认。'
+      : '按行修改UDP地址或DoH URL；未改行及其分组/默认成员/TLS参数保留。清空可编辑旧行表示明确删除该行。');
+    text('dns-secondary-help', '右侧选择上游协议，不是WAN绑定；新地址默认加入默认组，原TCP/TLS/其它协议行保持只读，不会被清空。');
+    text('dns-outlets-help', '右侧为协议/已有分组，不是WAN出口；“保留组”不改原组或默认组成员。统一DNS使用原多WAN策略，不新增WAN2专用解析器。');
+    text('dns-mode-help', '上游配置类型：' + data.transport + '。' + (data.upstreams.length
+      ? data.upstreams.map((row, index) => `${index + 1}. ${row.enabled ? '启用' : '停用'} ${row.type || '未显式类型'} ${row.address}` +
+        (row.port ? ':' + row.port : '') + (row.use_proxy ? '（已配置经代理）' : '') + (row.group ? ' · 组 ' + row.group : '')).join('；')
+      : '独立上游列表为空；系统 resolver 路径' + (data.system_resolver_file ? '：' + data.system_resolver_file : '未显式配置。')));
+    for (const id of ['dns-block-aaaa', 'dns-dualstack', 'dns-serve-expired', 'dns-cache-size', 'dns-save-settings',
+      'dns-save-domains', 'dns-blacklist-domains', 'dns-whitelist-domains']) $(id).disabled = blocked;
+    text('dns-dualstack-help', '保留双栈偏好；AAAA 过滤开启时有效优选关闭。横杠表示未显式配置，不保存未修改项。');
+    $('dns-intercept').disabled = blocked;
+    $('dns-force-proxy').disabled = blocked || !data.proxy_configured && !$('dns-force-proxy').checked && !$('dns-force-proxy').indeterminate;
+    $('dns-force-proxy-row').hidden = false;
+    $('dns-serve-expired-row').hidden = false;
+    $('dns-add-rule').disabled = $('dns-add-override').disabled = blocked;
+    for (const row of [...state.dnsRows, ...state.dnsOverrides]) {
+      row.fields.forEach(control => { control.disabled = blocked; });
+      row.remove.disabled = blocked;
+    }
+    text('dns-rules-mode-note', '仅可选择真实活动服务器分组；代理查询须使用全代理的命名组，默认组可能含直连自动DNS。配置载入不代表实际解析或故障切换已测。');
+    text('dns-lists-mode-note', '黑白名单、订阅与手填域名仍在原入口；保存不修改上游或服务架构。配置回读不等于 DNS 运行验证。');
+    DNS_LISTS.forEach(list => {
+      const group = state.dnsSubscriptions[list];
+      const locked = blocked || !group?.writable;
+      ['name', 'url', 'stage', 'cancel'].forEach(suffix => {
+        const control = dnsSubscriptionControl(list, suffix);
+        if (control) control.disabled = locked || !group.editing;
+      });
+      const add = optionalId('dns-add-' + list + '-subscription');
+      if (add) add.disabled = locked || Boolean(group?.editing) || group.rows.length >= MAX_DNS_SUBSCRIPTIONS;
+      group?.controls?.forEach(({ toggle, edit, remove, refresh }, row) => {
+        toggle.disabled = remove.disabled = locked || group.editing?.row === row;
+        edit.disabled = locked || Boolean(group.editing);
+        refresh.disabled = locked || !canRefreshDnsSubscription(list, row);
+      });
+    });
+  }
+  function collectDnsFixedPreferences() {
+    const data = state.config.dns, payload = {};
+    for (const [key, id] of [['block_aaaa', 'dns-block-aaaa'], ['dualstack', 'dns-dualstack'], ['serve_expired', 'dns-serve-expired']]) {
+      const control = $(id);
+      if (!control.indeterminate && control.checked !== data[key]) payload[key] = control.checked;
+    }
+    const raw = $('dns-cache-size').value;
+    if (!(raw === '' && data.cache_size === null)) {
+      const value = Number(raw);
+      fail(/^\d+$/.test(raw) && Number.isInteger(value) && value >= 0 && value <= 65535,
+        '缓存大小必须为0–65535的整数；未显式配置时可保持空白。', $('dns-cache-size'));
+      if (value !== data.cache_size) payload.cache_size = value;
+    }
+    const changes = [];
+    DNS_UPSTREAM_IDS.forEach((id, index) => {
+      const saved = data.upstreams[index], address = $(id).value.trim();
+      const [type, group] = $(id + '-outlet').value.split('|');
+      if (saved && !saved.editable) return;
+      if (saved && address === saved.address && type === saved.type && (group === undefined || group === saved.group) || !saved && !address) return;
+      if (saved && !address) { changes.push({ id: saved.id, remove: true }); return; }
+      fail(type === 'https' ? validDnsHttps(address) : type === 'udp' && validDnsAddress(address), '请填写有效UDP地址或HTTPS DoH URL。', $(id));
+      changes.push({ id: saved?.id || '', address, type, ...(group === undefined ? {} : { group }) });
+    });
+    if (changes.length) payload.upstreams = changes;
+    for (const [key, id] of [['intercept', 'dns-intercept'], ['force_proxy', 'dns-force-proxy']]) {
+      if (!$(id).indeterminate && $(id).checked !== data[key]) payload[key] = $(id).checked;
+    }
+    const rules = state.dnsRows.map(row => ({ name: row.name.value, domain: row.domain.value.trim().toLowerCase(),
+      mode: Object.hasOwn(payload, 'force_proxy') ? payload.force_proxy ? 'proxy' : 'forward' : row.mode.value, target: row.target.value }));
+    const overrides = state.dnsOverrides.map(row => ({ name: row.name.value, domain: row.domain.value.trim().toLowerCase(), ip: row.ip.value.trim() }));
+    if (!dnsRecordRowsEqual(rules, data.rules, ['name', 'domain', 'mode', 'target'])) {
+      fail(rules.every(rule => validRecordName(rule.name) && validDnsDomain(rule.domain) && data.groups.includes(rule.target)), '请检查域名转发名称、域名和实际分组。');
+      payload.rules = rules;
+    }
+    if (!dnsRecordRowsEqual(overrides, data.overrides, ['name', 'domain', 'ip']) ||
+        data.overrides_status !== 'managed-smartdns-include' && overrides.length > 0) {
+      fail(overrides.every(row => validRecordName(row.name) && validDnsDomain(row.domain) && validDNS(row.ip)), '请检查覆盖名称、域名和单播地址。');
+      payload.overrides = overrides;
+    }
+    return payload;
+  }
   function syncDnsControls() {
+    syncDnsLogControls();
     const form = optionalId('dns-form');
     if (!form) return;
+    // Only the complete versioned contract enables the fixed-service page.
+    if (state.config.dns?.contract === 'fixed53-page-v2') {
+      syncDnsFixedPageControls();
+      return;
+    }
     const blocked = Boolean(writeBlocked()) || !state.ready.has('dns');
     const enabled = $('dns-enabled').checked;
     const mode = ['udp', 'multi', 'doh', 'proxy'].includes($('dns-mode').value) ? $('dns-mode').value : 'udp';
@@ -10958,6 +11228,7 @@
     $('system-zone-preset').value = 'custom';
   }
   function collectDns(settingsOnly = false) {
+    if (state.config.dns?.contract === 'fixed53-page-v2') return collectDnsFixedPreferences();
     const enabled = $('dns-enabled').checked;
     const selectedMode = $('dns-mode').value;
     const mode = enabled ? selectedMode : 'udp';
@@ -11095,9 +11366,9 @@
         const adding = [...state.dnsRows, ...state.dnsOverrides].find(row => row.adding);
         fail(!adding, '请先将新增条目加入列表，或取消新增。', adding?.domain);
       }
-      payload = { ...dnsPayloadFromBaseline(baseline, baseline.rules, baseline.overrides),
-        ...(scope === 'lists' ? collectDnsDomains() : collectDns(true)) };
-      if (scope === 'lists' && baseline.mode === 'udp') delete payload.rules;
+      payload = scope === 'lists' ? collectDnsDomains()
+        : collectDns(true);
+      fail(Object.keys(payload).length > 0, '没有更改；未提交的配置保持原值。');
     } catch (error) { flash(error.message, 'error'); return; }
     await commitDns(payload, scope === 'lists' ? '手填域名已保存。' : 'DNS 设置已保存。', data => {
       if (scope === 'lists') renderDnsDomains(data);
@@ -11105,20 +11376,35 @@
       state.dnsDirty.delete(scope);
       if (!state.dnsDirty.size) state.dirty.delete('dns');
       updateDirty('dns');
-    }, scope === 'lists' ? data => DNS_LIST_FIELDS.every(([key]) => {
-      const domains = new Set(data[key]);
-      return domains.size === payload[key].length && payload[key].every(domain => domains.has(domain));
-    }) : data => dnsSettingsMatch(payload, data));
+    }, scope === 'lists' ? undefined : data => dnsSettingsMatch(payload, data));
+  }
+  function dnsListsOnlyPayload(payload) {
+    const keys = Object.keys(payload);
+    return keys.length > 0 && keys.every(key => DNS_LIST_WRITE_FIELDS.includes(key));
+  }
+  function dnsListFieldsMatch(payload, data) {
+    return Object.keys(payload).every(key => {
+      const expected = payload[key];
+      const actual = data[key];
+      if (!Array.isArray(expected) || !Array.isArray(actual) || expected.length !== actual.length) return false;
+      if (key.endsWith('_subscriptions')) return expected.every(row => actual.some(item =>
+        item.name === row.name && item.url === row.url && item.enabled === row.enabled));
+      const values = new Set(actual);
+      return values.size === expected.length && expected.every(value => values.has(value));
+    });
+  }
+  function dnsRecordRowsEqual(expected, actual, keys) {
+    return Array.isArray(expected) && Array.isArray(actual) && expected.length === actual.length &&
+      expected.every((row, index) => keys.every(key => (row[key] ?? '') === (actual[index][key] ?? '')));
   }
   function dnsSettingsMatch(payload, data) {
-    const fields = ['enabled', 'primary', 'secondary', 'block_aaaa', 'mode', 'force_proxy', 'dualstack',
-      'intercept', 'serve_expired', 'cache_size'];
-    const upstreams = data.upstreams ?? [data.primary, data.secondary].filter(Boolean);
-    const rowsMatch = (expected, actual, keys) => expected.length === actual.length &&
-      expected.every((row, index) => keys.every(key => key === 'name' ? (row.name || '') === (actual[index].name || '') : row[key] === actual[index][key]));
-    return fields.every(key => payload[key] === data[key]) && dnsListEqual(payload.upstreams, upstreams) &&
-      rowsMatch(payload.rules, data.rules, ['name', 'domain', 'mode', 'target']) &&
-      rowsMatch(payload.overrides, data.overrides ?? [], ['name', 'domain', 'ip']);
+    return Object.keys(payload).length > 0 && Object.keys(payload).every(key =>
+      DNS_SETTINGS_WRITE_FIELDS.includes(key) && (key === 'upstreams' ? payload[key].every(change => change.remove
+        ? !data.upstreams.some(row => row.id === change.id)
+        : data.upstreams.some(row => (!change.id || row.id === change.id) && row.address === change.address && row.type === change.type &&
+          (change.group === undefined || row.group === change.group)))
+        : ['rules', 'overrides'].includes(key) ? dnsRecordRowsEqual(payload[key], data[key], key === 'rules' ? ['name', 'domain', 'mode', 'target'] : ['name', 'domain', 'ip']) &&
+          (key !== 'overrides' || data.overrides_status === 'managed-smartdns-include') : payload[key] === data[key]));
   }
   async function readAfterWrite(action, parent = null) {
     const controller = new AbortController();
@@ -11134,6 +11420,11 @@
   async function readDnsAfterWrite() { return readAfterWrite('dns'); }
   async function commitDns(payload, successMessage, update, matches) {
     if (writeBlocked() || state.view !== 'dns' || !state.ready.has('dns')) return false;
+    const listsOnly = dnsListsOnlyPayload(payload);
+    if (!listsOnly && !Object.keys(payload).every(key => DNS_SETTINGS_WRITE_FIELDS.includes(key))) {
+      flash('服务架构字段不可写；草稿保留，未发送请求。', 'warning');
+      return false;
+    }
     if (bytesOf(JSON.stringify(payload)) > 65536) {
       flash('DNS 配置超过 65,536 字节，请减少条目。', 'error');
       return false;
@@ -11141,6 +11432,10 @@
     const epoch = state.epoch;
     const viewEpoch = state.viewEpoch;
     const current = () => epoch === state.epoch && viewEpoch === state.viewEpoch && state.view === 'dns';
+    const focused = listsOnly ? document.activeElement : null;
+    const matchesWrite = data => listsOnly
+      ? dnsListFieldsMatch(payload, data) && (!matches || matches(data))
+      : dnsSettingsMatch(payload, data) && (!matches || matches(data));
     state.writing = true;
     window.clearTimeout(state.statusTimer); window.clearTimeout(state.logsTimer);
     syncWriteAccess();
@@ -11151,15 +11446,17 @@
       applied = true;
       const data = await readDnsAfterWrite();
       if (!current()) return false;
-      if (!validConfig('dns', data) || !matches(data)) throw new ApiError('INVALID_RESPONSE', '未能核实保存后的 DNS 配置。');
+      if (!validConfig('dns', data) || !matchesWrite(data))
+        throw new ApiError('INVALID_RESPONSE', listsOnly ? '未能核实保存后的 DNS 名单。' : '未能核实本次提交的 DNS 设置。');
       state.config.dns = data;
       update(data);
-      flash(modeText(successMessage, '演示配置已保存到本页内存，未写入真实设备。'), 'success');
+      flash(modeText(successMessage + ' 这是配置回读，不是运行或故障切换验证。',
+      '演示配置已保存到本页内存，未写入真实设备；不执行 DNS 查询或线路验证。'), 'success');
       return true;
     } catch (error) {
       if (!current()) return false;
       if (authError(error)) handleError(error, '保存 DNS 配置失败');
-      else if (uncertainCommit(error)) {
+      else if (uncertainCommit(error) || ['commit_failed_may_be_applied', 'dns_lists_reload_failed_committed', 'dns_lists_finish_failed'].includes(error.code)) {
         state.ready.delete('dns');
         flash('DNS：' + commitWarning(error) + '草稿仍显示在本页。', 'warning');
       } else if (applied || ['TIMEOUT', 'NETWORK_ERROR', 'ABORTED', 'RESPONSE_TOO_LARGE', 'INVALID_RESPONSE', 'INCOMPATIBLE_APPLY', 'INCOMPATIBLE_PENDING'].includes(error.code)) {
@@ -11171,6 +11468,8 @@
       if (epoch === state.epoch) {
         state.writing = false;
         syncWriteAccess();
+        if (current() && focused?.isConnected && !focused.disabled && !focused.closest('[hidden]'))
+          focused.focus({ preventScroll: true });
         scheduleStatus(); scheduleLogs();
       }
     }
@@ -11203,15 +11502,10 @@
         ...(pppoe ? [wan.password_clear ? '明确清除已保存的宽带密码' : wan.password ? '更新宽带密码（不展示）' : '保留已保存的宽带密码'] : [])
       ];
     }
-    if (key === 'dns') return [
-      'DNS：' + (payload.enabled ? '启用' : '停用') + ' · ' + ({ udp: 'dnsmasq UDP', multi: 'SmartDNS 多上游', doh: 'SmartDNS DoH', proxy: 'SmartDNS 代理' })[payload.mode],
-      '首选DNS / 备用DNS：' + (payload.primary || '未配置') + (payload.secondary ? ' / ' + payload.secondary : ''),
-      'AAAA 过滤：' + (payload.block_aaaa ? '启用' : '停用') + ' · 缓存：' + payload.cache_size,
-      '双栈优选：' + (!payload.dualstack ? '关闭' : payload.block_aaaa ? '已勾选（AAAA 过滤优先）' : '已勾选') +
-        ' · 局域网强制 DNS：' + (payload.intercept ? '开启' : '关闭'),
-      '上游经代理查询：' + (payload.force_proxy ? '开启' : '关闭') + ' · 过期缓存：' + (payload.serve_expired ? '允许' : '关闭'),
-      'SmartDNS 域名规则：' + payload.rules.length + ' 条 · DNS 覆盖：' + payload.overrides.length + ' 条'
-    ];
+    if (key === 'dns') return Object.keys(payload).filter(key => DNS_SETTINGS_WRITE_FIELDS.includes(key))
+      .map(key => ({ cache_size: '缓存大小', serve_expired: '过期缓存', block_aaaa: 'AAAA过滤', dualstack: '双栈偏好',
+        upstreams: '上游行修改', force_proxy: '上游经代理', overrides: 'DNS覆盖', rules: '域名转发', intercept: '主LAN强制DNS' })[key] +
+        '：' + (Array.isArray(payload[key]) ? payload[key].length + '条' : typeof payload[key] === 'boolean' ? payload[key] ? '开启' : '关闭' : payload[key]));
     if (key === 'vlan') return payload.ports.map(port => ({ lan1: 'LAN 1', lan2: 'LAN 2', wan: 'WAN' })[port.id] + '：' + (port.enabled ? '启用' : '停用') + ' / VLAN ' + port.vid + (port.ipaddr ? ' / ' + port.ipaddr + ' ' + port.netmask : '') + (port.macaddr ? ' / MAC ' + port.macaddr : ''));
     if (key === 'ipv6') return ['WAN IPv6：' + (payload.wan.enabled ? '启用' : '停用') + ' · ' + ({ dhcpv6: 'DHCPv6', relay: '中继', static: '静态' })[payload.wan.mode] + ' / ' + payload.wan.interface + (payload.wan.ipaddr ? ' / ' + payload.wan.ipaddr + '/' + payload.wan.prefixlen : ''), 'LAN IPv6：' + (payload.lan.enabled ? '启用' : '停用') + ' · ' + ({ stateful: '有状态', stateless: '无状态', both: '有状态与无状态' })[payload.lan.mode] + ' / ' + payload.lan.interface + ' / ' + ({ auto: '自动前缀', static: '静态前缀', relay: '中继前缀' })[payload.lan.type] + (payload.lan.ipaddr ? ' / ' + payload.lan.ipaddr : ''), 'WAN DNS：' + (payload.wan.dns.join('、') || '无'), 'LAN 通告 DNS：' + (payload.lan.dns.join('、') || '无')];
     if (key === 'static-routes') return ['静态路由：' + payload.routes.filter(route => route.enabled).length + ' 条启用 / ' + payload.routes.length + ' 条配置', ...payload.routes.filter(route => route.enabled).slice(0, 12).map(route => (route.family === 'ipv4' ? 'IPv4 ' : 'IPv6 ') + route.target + ' / ' + route.mask + ' → ' + (route.gateway || route.interface) + ' · 优先级 ' + route.metric)];
@@ -11581,6 +11875,7 @@
         if (next !== undefined) { event.preventDefault(); setDnsTab(buttons[next].dataset.dnsTab, true); }
       });
     });
+    optionalId('dns-logs-refresh')?.addEventListener('click', () => { void loadDnsLogs(); });
     all('[data-network-tab]').forEach((button, _, allButtons) => {
       button.addEventListener('click', () => setNetworkTab(button.dataset.networkTab));
       button.addEventListener('keydown', event => {
