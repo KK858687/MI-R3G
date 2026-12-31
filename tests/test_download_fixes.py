@@ -977,9 +977,9 @@ include {self.build / "include/download.mk"}
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def probe(self, *, url="https://github.com/jvoisin/fortify-headers.git", version="e3fee64643279c144efd3d6856ed4e818c0d5ca2",
-              subdir="fortify-headers-1.1", file="fortify-headers-1.1.tar.xz",
-              hash="f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad"):
+    def probe(self, *, url="https://github.com/libbpf/libbpf", version="v1.7.0",
+              subdir="libbpf-1.7.0", file="libbpf-1.7.0.tar.xz",
+              hash="c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5"):
         # GNU make treats any nonempty MIRROR value, including 0, as enabled.
         return self.prelude() + f'''define Download/probe
 URL:={url}
@@ -993,12 +993,9 @@ endef
 $(eval $(call Download,probe))
 '''
 
-    def test_exact_source_identities_select_rawgit_before_any_archive_request(self):
+    def test_exact_libbpf_identity_selects_rawgit_before_any_archive_request(self):
         self.assertNotIn("dl_github_archive.py", self.make(self.probe()).stdout)
-        self.assertNotIn("dl_github_archive.py", self.make(self.probe(
-            url="https://github.com/libbpf/libbpf", version="v1.7.0", subdir="libbpf-1.7.0",
-            file="libbpf-1.7.0.tar.xz", hash="c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5")).stdout)
-        for changed in ({"url": "https://github.com/another/fortify-headers.git"}, {"version": "other"},
+        for changed in ({"url": "https://github.com/another/libbpf"}, {"version": "other"},
                         {"subdir": "other"}, {"file": "other.tar.xz"}, {"hash": "0" * 64}):
             with self.subTest(changed=changed):
                 self.assertIn("dl_github_archive.py", self.make(self.probe(**changed)).stdout)
@@ -1166,8 +1163,140 @@ $(eval $(call Download,wireguard))
                 output = self.make(source(*changed)).stdout
                 self.assertNotIn("https://sources.cdn.openwrt.org", output)
 
+    def test_erofs_first_request_uses_exact_verified_codeload_entity_and_original_hash(self):
+        def source(file, hash, url, url_file=""):
+            return self.prelude() + f"""define Download/erofs
+FILE:={file}
+HASH:={hash}
+URL:={url}
+URL_FILE:={url_file}
+endef
+$(eval $(call Download,erofs))
+"""
+        file = "erofs-utils-1.8.10.tar.gz"
+        hash = "05eb4edebe11decce6ecb34e98d2f80c8cd283c2f2967d8ba7efd58418570514"
+        url = "https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git/snapshot/"
+        codeload = "https://codeload.github.com/erofs/erofs-utils/tar.gz/refs/tags"
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        helper = scripts / "download.pl"
+        helper.write_text(f"#!{sys.executable}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+        helper.chmod(0o755)
+        output = self.make(source(file, hash, url), dry=False)
+        arguments = json.loads(output.stdout)
+        self.assertEqual(arguments, [str(self.dl), file, hash, "v1.8.10", codeload])
+        self.assertEqual(arguments[-1] + "/" + arguments[-2],
+                         "https://codeload.github.com/erofs/erofs-utils/tar.gz/refs/tags/v1.8.10")
+        for changed in (("other.tar.gz", hash, url), (file, "0" * 64, url),
+                        (file, hash, "https://example.invalid/"),
+                        (file + " other.tar.gz", hash, url),
+                        (file, hash + " " + hash, url),
+                        (file, hash, url + " https://example.invalid/"),
+                        (file, hash, url, "another-url-file")):
+            with self.subTest(changed=changed):
+                commands = self.make(source(*changed)).stdout
+                self.assertNotIn(codeload, commands)
+
+    def test_mt76_only_complete_pinned_identity_bypasses_mirror_for_existing_github_helper(self):
+        identity = {"url": "https://github.com/openwrt/mt76",
+                    "version": "be5ce7910521492d4a2e4ce7ee3843680a46c047",
+                    "subdir": "mt76-2026-09-01-be5ce791",
+                    "file": "mt76-2026-09-01-be5ce791.tar.xz",
+                    "hash": "dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259"}
+        def source(values):
+            return self.probe(**values).replace("MIRROR:=\n", "MIRROR:=1\n")
+        commands = self.make(source(identity)).stdout
+        self.assertNotIn("download.pl", commands)
+        self.assertIn("dl_github_archive.py", commands)
+        for flag, value in (("url", identity["url"]), ("version", identity["version"]),
+                            ("subdir", identity["subdir"]), ("source", identity["file"]),
+                            ("hash", identity["hash"])):
+            self.assertIn('--' + flag + '="' + value + '"', commands)
+        for field in identity:
+            substituted = {"url": "https://github.com/other/mt76", "file": "other.tar.xz"}.get(field, "changed")
+            extended = identity[field] + (" other.tar.xz" if field == "file" else " another")
+            for value in (substituted, extended):
+                with self.subTest(field=field, value=value):
+                    changed = {**identity, field: value}
+                    commands = self.make(source(changed)).stdout
+                    self.assertIn("download.pl", commands)
+                    self.assertLess(commands.index("download.pl"), commands.index("dl_github_archive.py"))
+
+    def test_mt76_direct_helper_still_refuses_permanent_errors_without_mirror_or_rawgit(self):
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        mirror = scripts / "download.pl"
+        mirror.write_text("#!/bin/sh\nprintf 'UNEXPECTED-MIRROR\\n'\nexit 0\n", encoding="utf-8")
+        mirror.chmod(0o755)
+        helper = scripts / "dl_github_archive.py"
+        source = self.probe(url="https://github.com/openwrt/mt76",
+                            version="be5ce7910521492d4a2e4ce7ee3843680a46c047",
+                            subdir="mt76-2026-09-01-be5ce791", file="mt76-2026-09-01-be5ce791.tar.xz",
+                            hash="dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259")
+        source = source.replace("MIRROR:=\n", "MIRROR:=1\n")
+        insertion = source.index("define Download/probe")
+        rawgit = "define DownloadMethod/rawgit\n\tprintf 'UNEXPECTED-RAWGIT\\n'\nendef\n"
+        source = source[:insertion] + rawgit + source[insertion:]
+        for code in (0, 65):
+            with self.subTest(code=code):
+                helper.write_text(f"#!/bin/sh\nprintf 'EXACT-GITHUB-REQUEST\\n'\nexit {code}\n", encoding="utf-8")
+                helper.chmod(0o755)
+                output = self.make(source, dry=False, success=code == 0)
+                self.assertEqual(output.stdout.splitlines(), ["EXACT-GITHUB-REQUEST"])
+                self.assertNotIn("UNEXPECTED-MIRROR", output.stdout)
+                self.assertNotIn("UNEXPECTED-RAWGIT", output.stdout)
+                if code == 65:
+                    self.assertIn("Permanent GitHub method failure (exit 65); NOT retrying.", output.stderr)
+
+    def test_fortify_default_format_uses_original_zst_hash_only_for_complete_pinned_identity(self):
+        identity = {"PKG_NAME": "fortify-headers", "PKG_VERSION": "1.1", "PKG_SOURCE_PROTO": "git",
+                    "PKG_SOURCE_URL": "https://github.com/jvoisin/fortify-headers.git",
+                    "PKG_SOURCE_VERSION": "e3fee64643279c144efd3d6856ed4e818c0d5ca2",
+                    "PKG_SOURCE_SUBDIR": "fortify-headers-1.1",
+                    "PKG_MIRROR_HASH": "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad"}
+        def source(values):
+            settings = "".join(name + ":=" + value + "\n" for name, value in values.items())
+            return settings + self.prelude() + "$(eval $(call Download,default))\n"
+        hash = identity["PKG_MIRROR_HASH"]
+        file = "fortify-headers-1.1.tar.zst"
+        commands = self.make(source(identity)).stdout
+        self.assertIn('"' + str(self.dl) + '" "' + file + '" "' + hash + '" ""', commands)
+        self.assertIn("dl_github_archive.py", commands)
+        self.assertNotIn("fortify-headers-1.1.tar.xz", commands)
+        automatic_subdir = dict(identity)
+        del automatic_subdir["PKG_SOURCE_SUBDIR"]
+        self.assertIn(file, self.make(source(automatic_subdir)).stdout)
+        for field in identity:
+            value = {"PKG_SOURCE_PROTO": "github_archive",
+                     "PKG_SOURCE_URL": "https://github.com/other/fortify-headers.git"}.get(field, "changed")
+            with self.subTest(field=field):
+                changed = {**identity, field: value}
+                commands = self.make(source(changed)).stdout
+                self.assertIn(changed["PKG_SOURCE_SUBDIR"] + ".tar.xz", commands)
+                self.assertNotIn(".tar.zst", commands)
+        explicit = {**identity, "PKG_SOURCE": "explicit-source.tar.xz"}
+        self.assertIn("explicit-source.tar.xz", self.make(source(explicit)).stdout)
+        self.assertNotIn(".tar.zst", self.make(source(explicit)).stdout)
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        mirror = scripts / "download.pl"
+        mirror.write_text(f"#!{sys.executable}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+        mirror.chmod(0o755)
+        helper = scripts / "dl_github_archive.py"
+        helper.write_text("#!/bin/sh\nprintf 'UNEXPECTED-GITHUB\\n' >&2\nexit 65\n", encoding="utf-8")
+        helper.chmod(0o755)
+        for code in (0, 65):
+            with self.subTest(code=code):
+                mirror.write_text(f"#!{sys.executable}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\nraise SystemExit({code})\n", encoding="utf-8")
+                output = self.make(source(identity), dry=False, success=code == 0)
+                self.assertEqual(json.loads(output.stdout), [str(self.dl), file, hash, ""])
+                self.assertNotIn("UNEXPECTED-GITHUB", output.stderr)
+                self.assertNotIn("Packing checkout...", output.stdout)
+                if code == 65:
+                    self.assertIn("Permanent mirror download failure (exit 65); NOT retrying.", output.stderr)
+
     def test_wrong_cache_stops_before_retrieval_and_is_not_deleted(self):
-        cache = self.dl / "fortify-headers-1.1.tar.xz"
+        cache = self.dl / "libbpf-1.7.0.tar.xz"
         cache.write_bytes(b"existing corrupt cache")
         output = self.make(self.probe(), success=False)
         self.assertIn("Hash", output.stderr)
