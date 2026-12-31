@@ -3,29 +3,538 @@
 set -eu
 umask 077
 
-# LEDE ships dnsmasq with 8192. Keep other configured sizes and values
-# saved through the R3G DNS page; replace the inherited package default.
+# Bootstrap image defaults or the known R3G advanced/native/automatic saves.
+# This script is a one-shot UCI default, NOT a daemon or a live migration.
+# Compose with the reviewed fixed53 SmartDNS init and dnsmasq localuse guard.
 main='dhcp.@dnsmasq[0]'
-[ "$(uci -q get "$main")" = dnsmasq ] || exit 1
-if ! uci -q get "$main.r3g_dns_enabled" >/dev/null; then
-	case "$(uci -q get "$main.cachesize" || :)" in
-		''|8192) uci set "$main.cachesize=1500"; uci commit dhcp ;;
+smart='smartdns.@smartdns[0]'
+auto_resolv=/tmp/resolv.conf.d/resolv.conf.auto
+# Resolver contents are public; do not put this under the private 0700 UI dir.
+local_resolv=/etc/r3g-dns-resolv.conf
+rules_file=/etc/smartdns/conf.d/r3g-ui.conf
+filter_file=/etc/smartdns/r3g-filter.conf
+work='' tmp='' resolver_tmp='' include_tmp=''
+cleanup() {
+	[ -z "$tmp" ] || rm -f "$tmp"
+	[ -z "$resolver_tmp" ] || rm -f "$resolver_tmp"
+	[ -z "$include_tmp" ] || rm -f "$include_tmp"
+	if [ -n "$work" ]; then
+		rm -f "$work/local" "$work/legacy" "$work/current-server" "$work/rom-server" "$work/disable-servers" "$work/current-normal" "$work/rom-normal" "$work/override-ips"
+		rmdir "$work" || :
+	fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+refuse() {
+	logger -t r3g-dns "Fixed53 bootstrap incomplete: $*; inspect pending state, not a completed migration"
+	exit 1
+}
+get() { uci -q get "$1" || :; }
+rom_get() { uci -q -c /rom/etc/config get "$1" || :; }
+has() { uci -q get "$1" >/dev/null; }
+# Literal validation only: no route/availability probe before S20 networking.
+# Override targets may equal the LAN address; upstream servers still may not.
+native_dns_literal() {
+	awk -v ip="$1" -v lan="$(get network.lan.ipaddr)" -v override="${2:-0}" '
+	function quad(s, a,n,i) {
+		n=split(s,a,/[.]/); if(n!=4) return 0
+		for(i=1;i<=4;i++) if(a[i]!~/^[0-9]+$/ || length(a[i])>3 ||
+			(length(a[i])>1 && substr(a[i],1,1)=="0") || a[i]+0>255) return 0
+		return 1
+	}
+	BEGIN {
+		if(index(ip,":")==0) {
+			if(!quad(ip)) exit 1
+			split(ip,a,/[.]/); exit !(a[1]+0>0 && a[1]+0!=127 && a[1]+0<224 && (override==1 || ip!=lan))
+		}
+		s=tolower(ip); if(length(s)>45 || s~/[^0-9a-f:.]/) exit 1
+		if(index(s,".")) {
+			t=s; sub(/^.*:/,"",t); if(!quad(t)) exit 1
+			split(t,a,/[.]/); s=substr(s,1,length(s)-length(t)) sprintf("%x:%x",a[1]*256+a[2],a[3]*256+a[4])
+		}
+		p=index(s,"::")
+		if(p) {
+			l=substr(s,1,p-1); r=substr(s,p+2); if(index(r,"::")) exit 1
+			nl=(l==""?0:split(l,L,":")); nr=(r==""?0:split(r,R,":")); z=8-nl-nr
+			if(z<1) exit 1
+			for(i=1;i<=nl;i++) g[i]=L[i]
+			for(i=nl+1;i<=nl+z;i++) g[i]="0"
+			for(i=1;i<=nr;i++) g[nl+z+i]=R[i]
+		} else if(split(s,g,":")!=8) exit 1
+		for(i=1;i<=8;i++) {
+			if(g[i]!~/^[0-9a-f]+$/ || length(g[i])>4) exit 1
+			sub(/^0+/,"",g[i]); if(g[i]=="") g[i]="0"
+		}
+		if(g[1]~/^ff[0-9a-f][0-9a-f]$/ || g[1]~/^fe[89ab][0-9a-f]$/) exit 1
+		zero=1; for(i=1;i<=7;i++) if(g[i]!="0") zero=0
+		if(zero && (g[8]=="0" || g[8]=="1")) exit 1
+		zero=1; for(i=1;i<=5;i++) if(g[i]!="0") zero=0
+		if(zero && g[6]=="ffff") exit 1
+		exit 0
+	}' </dev/null
+}
+
+[ "$(get "$main")" = dnsmasq ] && ! has 'dhcp.@dnsmasq[1]' || refuse 'expected one dnsmasq instance'
+[ "$(get "$smart")" = smartdns ] && ! has 'smartdns.@smartdns[1]' || refuse 'expected one SmartDNS section'
+[ "$(rom_get "$main")" = dnsmasq ] && [ "$(rom_get "$smart")" = smartdns ] || refuse 'missing image-default config'
+state="$(get "$main.r3g_fixed53_bootstrap")"
+case "$state" in ''|pending|1) ;; *) refuse 'unknown bootstrap marker' ;; esac
+legacy=0 native_count=0 native1='' native2=''
+if [ "$state" != 1 ] && has "$main.r3g_dns_enabled"; then
+	case "$(get "$smart.r3g_mode"):$(get "$main.r3g_dns_enabled")" in
+		multi:1|doh:1|proxy:1)
+			[ "$(get "$main.server")" = '127.0.0.1#6053' ] &&
+				[ "$(get "$main.allservers")" = 0 ] &&
+				[ "$(get "$smart.old_auto_set_dnsmasq")" = 0 ] &&
+				[ "$(get "$smart.bind_device")" = 1 ] &&
+				[ "$(get "$smart.bind_device_name")" = lo ] || refuse 'not the known R3G local-forwarder save'
+			legacy=1 ;;
+		udp:0|udp:1)
+			[ "$(get "$smart.old_auto_set_dnsmasq")" = 0 ] || refuse 'unknown native DNS owner'
+			legacy=native
+			if [ "$(get "$main.r3g_dns_enabled")" = 1 ]; then
+				values="$(get "$main.server")"
+				case "$values" in ''|*[!0-9A-Fa-f:.\ ]*) refuse 'native DNS is not a plain literal list' ;; esac
+				for address in $values; do
+					native_dns_literal "$address" || refuse 'invalid or local native DNS literal'
+					native_count=$((native_count + 1))
+					case "$native_count" in 1) native1="$address" ;; 2) native2="$address" ;; *) refuse 'more than two native DNS servers' ;; esac
+				done
+				[ "$native_count" -gt 0 ] && [ "$native1" != "$native2" ] || refuse 'empty or duplicate native DNS list'
+			else
+				! has "$main.server" || refuse 'disabled custom DNS still has a foreign forwarder'
+			fi
+			[ "$(get "$main.allservers")" = "$([ "$native_count" = 2 ] && printf 1 || printf 0)" ] || refuse 'native allservers does not match the saved page'
+			case "$(get "$main.noresolv")" in 0|1) ;; *) refuse 'unknown native resolver mode' ;; esac
+			if [ "$(get "$main.r3g_dns_enabled")" = 0 ]; then
+				[ "$(get "$main.noresolv")" = 0 ] || { [ "$state" = pending ] && [ "$(get "$main.noresolv")" = 1 ]; } || refuse 'disabled custom DNS did not use WAN automatic DNS'
+			fi ;;
+		*) refuse 'unknown saved DNS mode/owner' ;;
 	esac
 fi
+for package in dhcp smartdns; do
+	changes=$(uci -q changes "$package") || refuse "cannot read $package pending changes"
+	[ -z "$changes" ] || refuse "uncommitted $package changes"
+done
+if [ "$state" != 1 ]; then
+	# Defaults can also be invoked by postinst: do not live-switch DNS servers.
+	if pidof dnsmasq >/dev/null || pidof smartdns >/dev/null; then
+		refuse 'services are already running; this is not a cold bootstrap'
+	fi
+fi
+
+# Architecture checks precede the explicit native-server transfer plan below.
+# Never touch network.*.dns/peerdns, dnsmasq cachesize/hosts/tags/leases.
+architecture() {
+	local key="$1" wanted="$2" value baseline
+	value="$(get "$key")"
+	baseline="$(rom_get "$key")"
+	if [ "$legacy" = 1 ]; then
+		case "$key" in
+			"$main.port") case "$value" in ''|53) baseline="$value" ;; esac ;;
+			"$main.noresolv"|"$smart.enabled") baseline=1 ;;
+			"$smart.port") baseline=6053 ;;
+			"$smart.auto_set_dnsmasq") baseline=0 ;;
+		esac
+	elif [ "$legacy" = native ]; then
+		case "$key" in
+			"$main.port") case "$value" in ''|53) baseline="$value" ;; esac ;;
+			"$main.noresolv") baseline="$value" ;;
+			"$smart.enabled") baseline=0 ;;
+			"$smart.port") [ "$value" != 6053 ] || baseline=6053 ;;
+			"$smart.auto_set_dnsmasq") baseline=0 ;;
+		esac
+	fi
+	case "$state" in
+		'') [ "$value" = "$baseline" ] || refuse "custom $key" ;;
+		pending) [ "$value" = "$baseline" ] || [ "$value" = "$wanted" ] || refuse "changed pending $key" ;;
+		1) [ "$value" = "$wanted" ] || refuse "changed fixed $key" ;;
+	esac
+}
+architecture "$main.port" 0
+architecture "$main.localuse" 0
+architecture "$main.noresolv" 1
+architecture "$main.resolvfile" "$auto_resolv"
+architecture "$smart.enabled" 1
+architecture "$smart.port" 53
+architecture "$smart.auto_set_dnsmasq" 0
+case "$(get "$main.disabled")" in ''|0) ;; *) refuse 'dnsmasq is disabled' ;; esac
+[ "$(get dhcp.lan)" = dhcp ] && [ "$(get dhcp.lan.interface)" = lan ] || refuse 'no default LAN pool'
+[ "$(get network.lan.proto)" = static ] || refuse 'LAN must remain static'
+lan_ip="$(get network.lan.ipaddr)"
+valid_ipv4() {
+	local old_ifs="$IFS" octet
+	case "$1" in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+	IFS=.; set -- $1; IFS="$old_ifs"
+	[ "$#" -eq 4 ] || return 1
+	[ "$1" -ne 0 ] && [ "$1" -ne 127 ] && [ "$1" -lt 224 ] || return 1
+	for octet in "$@"; do
+		case "$octet" in ''|0[0-9]*) return 1 ;; esac
+		[ "${#octet}" -le 3 ] && [ "$octet" -le 255 ] || return 1
+	done
+}
+valid_ipv4 "$lan_ip" || refuse 'unsupported LAN IPv4'
+# Do not silently remove DNS advertisement from another active DHCPv4 pool.
+# Ignored/disabled pools and every host/tag section are not edited here.
+i=0 lan_pools=0
+while has "dhcp.@dhcp[$i]"; do
+	[ "$i" -lt 64 ] || refuse 'too many DHCP pools for this bootstrap'
+	pool="dhcp.@dhcp[$i]"
+	if [ "$(get "$pool.ignore")" != 1 ] && [ "$(get "$pool.dhcpv4")" != disabled ]; then
+		[ "$(get "$pool.interface")" = lan ] || refuse 'another active DHCPv4 pool needs explicit DNS review'
+		lan_pools=$((lan_pools + 1))
+	fi
+	i=$((i + 1))
+done
+[ "$lan_pools" -eq 1 ] || refuse 'default LAN pool is disabled or duplicated'
+# This bounded first-boot path does not reinterpret arbitrary raw DHCP options.
+# In particular, never overwrite a per-device/tag DNS exception or a forced DNS.
+for key in "$main.dhcp_option" "$main.dhcp_option_force" dhcp.lan.dhcp_option_force; do
+	! has "$key" || refuse "existing $key needs option-by-option migration"
+done
+add_router_dns=0
+if has dhcp.lan.dhcp_option; then
+	case "$(get dhcp.lan.dhcp_option)" in
+		6,0.0.0.0|"6,$lan_ip") ;;
+		*) refuse 'custom/multiple/raw LAN options; none were replaced' ;;
+	esac
+else
+	[ "$state" != 1 ] || refuse 'fixed LAN DNS advertisement was removed'
+	add_router_dns=1
+fi
+
+# Recognise the exact stock resolver link at runtime; never overwrite a foreign
+# /etc/resolv.conf, arbitrary /tmp file, or an upstream file reached by symlink.
+[ -L /rom/etc/resolv.conf ] && [ "$(readlink /rom/etc/resolv.conf)" = /tmp/resolv.conf ] || refuse 'unknown image resolver link'
+[ -L /etc/resolv.conf ] || refuse 'local resolver is not a recognised symlink'
+domain="$(get "$main.domain")"
+case "$domain" in *[!A-Za-z0-9.-]*) refuse 'custom local search syntax' ;; esac
+work=$(mktemp -d /tmp/r3g-dns-bootstrap.XXXXXX) || refuse 'cannot create bootstrap workspace'
+# First prove the existing project includes and initialise only absent/empty
+# defaults later. A saved nonempty rule/filter file is never rewritten here.
+for directory in /etc/smartdns /etc/smartdns/conf.d; do
+	[ ! -L "$directory" ] && { [ ! -e "$directory" ] || [ -d "$directory" ]; } || refuse 'foreign SmartDNS directory'
+done
+for file in "$rules_file" "$filter_file"; do
+	[ ! -L "$file" ] && { [ ! -e "$file" ] || [ -f "$file" ]; } || refuse 'foreign project include path'
+done
+case "$(get "$smart.conf_files")" in
+	''|"$rules_file"|"$filter_file"|"$rules_file $filter_file"|"$filter_file $rules_file") ;;
+	*) refuse 'unmanaged/duplicate SmartDNS config includes' ;;
+esac
+rules_filter_links=0
+if [ -s "$rules_file" ]; then
+	: > "$work/override-ips" || refuse 'cannot prepare managed override validation'
+	rules_filter_links=$(awk -v include="conf-file $filter_file" -v addresses="$work/override-ips" '
+		function domain_ok(d, a,n,i) {
+			if(length(d)>253 || d!~/^[A-Za-z0-9.-]+$/) return 0
+			n=split(d,a,/[.]/)
+			for(i=1;i<=n;i++) if(!length(a[i]) || length(a[i])>63 || a[i]~/^-|-$/) return 0
+			return 1
+		}
+		$0=="# r3g-ui-overrides-begin" {
+			if(inside || blocks++) {bad=1; exit}
+			inside=1; next
+		}
+		$0=="# r3g-ui-overrides-end" {
+			if(!inside) {bad=1; exit}
+			inside=0; next
+		}
+		inside {
+			if($0!~/^address \/[A-Za-z0-9.-]+\/[0-9A-Fa-f:.]+$/ || ++records>32 ||
+				split(substr($0,10),field,"/")!=2 || !domain_ok(field[1])) {bad=1; exit}
+			print field[2] > addresses
+			next
+		}
+		/^#/ || /^$/ { next }
+		$0==include { n++; next }
+		$0=="serve-expired yes" || $0=="serve-expired no" ||
+		$0=="dualstack-ip-selection yes" || $0=="dualstack-ip-selection no" { next }
+		/^domain-rules \/[A-Za-z0-9.*_-]+\/ -nameserver [A-Za-z0-9_]+( # r3g-ui-proxy)?$/ { next }
+		{ bad=1 }
+		END { if(bad || inside || n>1) exit 1; print n+0 }
+	' "$rules_file") || refuse 'unknown nonempty managed rule file; original retained'
+	# Numeric unicast validation is shared, but this is a DNS answer target,
+	# not an upstream. Tags must be paired even on completed-state reruns.
+	while IFS= read -r override_ip; do
+		native_dns_literal "$override_ip" 1 || refuse 'invalid managed override address; original retained'
+	done < "$work/override-ips" || refuse 'cannot read managed override validation input'
+else
+	# The new empty default below contains one nested filter link.
+	rules_filter_links=1
+fi
+if [ -s "$rules_file" ] && [ "$rules_filter_links" = 1 ]; then
+	case "$(get "$smart.conf_files")" in
+		"$rules_file $filter_file"|"$filter_file $rules_file") refuse 'filter is already linked twice; original includes retained' ;;
+	esac
+fi
+if [ -s "$filter_file" ]; then
+	[ "$(head -n 1 "$filter_file")" = '# R3G Lite SmartDNS filter; generated file.' ] || refuse 'unknown nonempty filter file; original retained'
+fi
+for file in /etc/smartdns/custom.conf /etc/smartdns/address.conf /etc/smartdns/blacklist-ip.conf; do
+	[ ! -L "$file" ] && { [ ! -e "$file" ] || [ -f "$file" ]; } || refuse 'foreign raw SmartDNS include path'
+	if [ -f "$file" ]; then
+		awk '/^[ \t]*(#.*)?$/ {next} {bad=1} END {exit bad}' "$file" || refuse 'custom raw SmartDNS directives require explicit migration'
+	fi
+done
+
+# Turning a previously stopped SmartDNS on must not activate stale servers.
+# Preserve their rows; disable only exact image rows or known R3G-managed rows.
+if [ "$state" != 1 ] && [ "$legacy" != 1 ]; then
+	for kind in group server-group client-rule domain-rule domain-rule-list ip-rule ip-rule-list; do
+		! has "smartdns.@$kind[0]" || refuse 'saved server/client/domain groups require explicit migration'
+	done
+	: > "$work/disable-servers" || refuse 'cannot prepare native server plan'
+	i=0
+	while has "smartdns.@server[$i]"; do
+		[ "$i" -lt 64 ] || refuse 'too many saved SmartDNS rows'
+		server="smartdns.@server[$i]"
+		uci -q show "$server" > "$work/current-server" || refuse 'cannot read saved server row'
+		row="$(head -n 1 "$work/current-server")"
+		case "$row" in
+			smartdns.r3g_native_dns_1=server|smartdns.r3g_native_dns_2=server)
+				[ "$state" = pending ] || refuse 'native migration row name already belongs to saved configuration'
+				case "$row" in *dns_1=*) expected="$native1" ;; *) expected="$native2" ;; esac
+				[ -n "$expected" ] || refuse 'pending native row conflicts with the saved native DNS list'
+				awk -F= 'NR==1 {next} {n=split($1,a,/[.]/); if(n!=3 || a[3]!~/^(enabled|ip|type|port|r3g_managed|r3g_outlet|exclude_default_group|use_proxy)$/) bad=1} END {exit bad}' "$work/current-server" || refuse 'foreign fields in pending native row'
+				for pair in "ip=$expected" enabled=1 type=udp port=53 r3g_managed=1 r3g_outlet=auto exclude_default_group=0 use_proxy=0; do
+					key="${pair%%=*}" value="${pair#*=}" saved="$(get "$server.${pair%%=*}")"
+					[ -z "$saved" ] || [ "$saved" = "$value" ] || refuse 'changed pending native row'
+				done ;;
+			*)
+				[ -z "$(get "$server.server_group")" ] || refuse 'saved server group would change native routing'
+				if [ "$(get "$server.r3g_managed")" = 1 ]; then
+					awk -F= 'NR==1 {next} {n=split($1,a,/[.]/); if(n!=3 || a[3]!~/^(r3g_managed|enabled|ip|type|r3g_outlet|set_mark|server_group|exclude_default_group|use_proxy)$/) bad=1} END {exit bad}' "$work/current-server" || refuse 'foreign fields in saved managed server'
+					[ "$(get "$server.exclude_default_group")" = 0 ] || refuse 'excluded saved upstream requires group migration'
+				else
+					uci -q -c /rom/etc/config show "$server" > "$work/rom-server" || refuse 'foreign SmartDNS server row'
+					awk '!/^[^=]+[.]enabled=/' "$work/current-server" > "$work/current-normal" &&
+					awk '!/^[^=]+[.]enabled=/' "$work/rom-server" > "$work/rom-normal" &&
+					cmp -s "$work/current-normal" "$work/rom-normal" || refuse 'modified image SmartDNS server row'
+				fi
+				printf '%s\n' "$server" >> "$work/disable-servers" || refuse 'cannot record stale server row' ;;
+		esac
+		i=$((i + 1))
+	done
+	if [ "$legacy" = native ]; then
+		native_cache="$(get "$main.cachesize")" native_aaaa="$(get "$main.filter_aaaa")" native_dual="$(get "$smart.r3g_dualstack")"
+		case "$native_cache" in ''|*[!0-9]*) refuse 'unknown native cache value' ;; esac
+		[ "${#native_cache}" -le 5 ] && [ "$native_cache" -le 65535 ] || refuse 'native cache outside page bounds'
+		case "$native_aaaa" in 0|1) ;; *) refuse 'unknown native AAAA preference' ;; esac
+		case "$native_dual" in 0|1) ;; *) refuse 'unknown saved dualstack preference' ;; esac
+		effective_dual=0
+		[ "$native_dual:$native_aaaa" != 1:0 ] || effective_dual=1
+		if [ -s "$rules_file" ]; then
+			awk -v dual="$effective_dual" '
+				$0=="dualstack-ip-selection yes" && dual!=1 {bad=1}
+				$0=="dualstack-ip-selection no" && dual!=0 {bad=1}
+				END {exit bad}
+			' "$rules_file" || refuse 'saved inactive rule preference conflicts with the native page; original retained'
+		fi
+	fi
+fi
+{
+	printf '%s\n' '# R3G fixed53 local resolver; never use as SmartDNS upstream.' &&
+	{ [ -z "$domain" ] || printf 'search %s\n' "$domain"; } &&
+	printf '%s\n' 'nameserver 127.0.0.1' &&
+	{ [ ! -e /proc/sys/net/ipv6 ] || printf '%s\n' 'nameserver ::1'; }
+} > "$work/local" || refuse 'cannot prepare local resolver contents'
+{
+	{ [ -z "$domain" ] || printf 'search %s\n' "$domain"; } &&
+	printf '%s\n' 'nameserver 127.0.0.1' &&
+	{ [ ! -e /proc/sys/net/ipv6 ] || printf '%s\n' 'nameserver ::1'; }
+} > "$work/legacy" || refuse 'cannot prepare recognised legacy resolver contents'
+if [ -L "$local_resolv" ] || { [ -e "$local_resolv" ] && { [ ! -f "$local_resolv" ] || ! cmp -s "$work/local" "$local_resolv"; }; }; then
+	refuse 'foreign persistent local resolver file'
+fi
+case "$(readlink /etc/resolv.conf)" in
+	"$local_resolv")
+		[ "$state" != '' ] || refuse 'unrecognised managed resolver'
+		;;
+	/tmp/resolv.conf)
+		# Pinned S10 recreates this exact temporary link on every cold boot.
+		if [ -L /tmp/resolv.conf ]; then
+			[ "$(readlink /tmp/resolv.conf)" = "$auto_resolv" ] || refuse 'custom temporary resolver link'
+		elif [ -e /tmp/resolv.conf ]; then
+			[ -f /tmp/resolv.conf ] && cmp -s "$work/legacy" /tmp/resolv.conf || refuse 'custom temporary resolver contents'
+		fi
+		;;
+	*) refuse 'custom local resolver target' ;;
+esac
+[ ! -L /tmp/resolv.conf.d ] && { [ ! -e /tmp/resolv.conf.d ] || [ -d /tmp/resolv.conf.d ]; } || refuse 'foreign upstream directory'
+[ ! -L "$auto_resolv" ] && { [ ! -e "$auto_resolv" ] || [ -f "$auto_resolv" ]; } || refuse 'foreign upstream file'
+if [ -f "$auto_resolv" ]; then
+	# Reject an already-local WAN source; do not rewrite saved dns/peerdns.
+	awk -v lan="$lan_ip" '
+		$1 == "nameserver" && ($2 ~ /^127[.]/ || $2 == "::1" ||
+			$2 == "0.0.0.0" || $2 == "::" || $2 == lan) { bad = 1 }
+		END { exit bad }
+	' "$auto_resolv" || refuse 'upstream file names this resolver or cannot be read'
+fi
+[ -x /etc/init.d/smartdns ] && [ -x /etc/init.d/dnsmasq ] || refuse 'missing installed services'
+
+# Preserve the original R3G 8192/absent-image-default -> 1500 intent only
+# while both saved cache fields still match the image and no DNS page was saved.
+# In particular, a non-image SmartDNS cache value is never overwritten here.
+image_cache_default=0
+if [ "$state" != 1 ] && ! has "$main.r3g_dns_enabled" &&
+	[ "$(get "$main.cachesize")" = "$(rom_get "$main.cachesize")" ] &&
+	[ "$(get "$smart.cache_size")" = "$(rom_get "$smart.cache_size")" ]; then
+	case "$(rom_get "$main.cachesize")" in ''|8192) image_cache_default=1 ;; esac
+fi
+
+if [ "$state" != 1 ]; then
+	# Use one UCI retry/completion field, not a new journal or lifecycle.
+	# boot/postinst may commit pending UCI changes even after a failed default.
+	uci set "$main.r3g_fixed53_bootstrap=pending" || refuse 'cannot stage retry marker'
+	uci commit dhcp || refuse 'cannot persist retry marker'
+	if [ "$legacy" != 1 ]; then
+		while IFS= read -r server; do
+			uci set "$server.enabled=0" || refuse 'cannot keep stale saved server inactive'
+		done < "$work/disable-servers" || refuse 'cannot read native server transition plan'
+		for number in 1 2; do
+			case "$number" in 1) address="$native1" ;; *) address="$native2" ;; esac
+			[ -n "$address" ] || continue
+			server="smartdns.r3g_native_dns_$number"
+			uci set "$server=server" || refuse 'cannot create named native server row'
+			for pair in "ip=$address" enabled=1 type=udp port=53 r3g_managed=1 r3g_outlet=auto exclude_default_group=0 use_proxy=0; do
+				uci set "$server.$pair" || refuse 'cannot preserve a native UDP server field'
+			done
+		done
+		if [ "$legacy" = native ]; then
+			uci set "$smart.cache_size=$native_cache" || refuse 'cannot transfer native cache setting'
+			uci set "$smart.force_aaaa_soa=$native_aaaa" || refuse 'cannot transfer native AAAA setting'
+			uci set "$smart.dualstack_ip_selection=$effective_dual" || refuse 'cannot retain dualstack preference with AAAA precedence'
+		fi
+	fi
+	uci set "$main.port=0" || refuse 'cannot disable dnsmasq DNS'
+	uci set "$main.localuse=0" || refuse 'cannot release dnsmasq resolver ownership'
+	uci set "$main.noresolv=1" || refuse 'cannot disable dnsmasq upstream reads'
+	# Piku's native resolver source must remain netifd's WAN file, not /etc.
+	uci set "$main.resolvfile=$auto_resolv" || refuse 'cannot preserve independent WAN resolver path'
+	if [ "$add_router_dns" = 1 ]; then
+		uci add_list 'dhcp.lan.dhcp_option=6,0.0.0.0' || refuse 'cannot add LAN router DNS option'
+	fi
+	uci commit dhcp || refuse 'cannot persist DHCP-only configuration'
+	uci set "$smart.enabled=1" || refuse 'cannot enable fixed SmartDNS configuration'
+	uci set "$smart.port=53" || refuse 'cannot fix SmartDNS port'
+	uci set "$smart.auto_set_dnsmasq=0" || refuse 'cannot disable SmartDNS dnsmasq rewriting'
+	if [ "$image_cache_default" = 1 ]; then
+		uci set "$smart.cache_size=1500" || refuse 'cannot retain the R3G image-default cache intent'
+	fi
+fi
+
+# Publish only missing/zero-byte project defaults. Existing nonempty contents
+# remain unchanged, including subscription metadata/cache and forwarding rules.
+mkdir -p /etc/smartdns/conf.d || refuse 'cannot create project include directory'
+for file in "$filter_file" "$rules_file"; do
+	if [ ! -s "$file" ]; then
+		include_tmp=$(mktemp /etc/smartdns/.r3g-bootstrap-include.XXXXXX) || refuse 'cannot stage default include'
+		if [ "$file" = "$filter_file" ]; then
+			printf '%s\n' '# R3G Lite SmartDNS filter; generated file.' > "$include_tmp" || refuse 'cannot write empty filter header'
+		else
+			printf '%s\n' '# R3G Lite SmartDNS managed preferences/rules.' "conf-file $filter_file" > "$include_tmp" || refuse 'cannot wire empty managed rule file'
+		fi
+		[ ! -L "$file" ] && [ ! -s "$file" ] || refuse 'include changed before default publication'
+		chmod 600 "$include_tmp" && mv -f "$include_tmp" "$file" || refuse 'cannot publish default include'
+		include_tmp=''
+	fi
+done
+# Canonical list form, with exactly one filter link overall. Do not add the
+# direct link when the unchanged managed file already includes the filter.
+uci -q delete "$smart.conf_files" || { ! has "$smart.conf_files"; } || refuse 'cannot normalise project include list'
+uci add_list "$smart.conf_files=$rules_file" || refuse 'cannot wire managed preferences/rules'
+if [ "$rules_filter_links" = 0 ]; then
+	uci add_list "$smart.conf_files=$filter_file" || refuse 'cannot wire preserved filter include'
+fi
+uci commit smartdns || refuse 'cannot persist fixed SmartDNS/server/include configuration'
+
+# Offline publication is part of a first/cold migration, before completion.
+# apply consumes committed UCI, retains cached subscriptions and never fetches
+# or restarts. Its existing candidate cmp avoids another flash write if empty.
+if [ "$state" != 1 ]; then
+	(
+		PATH=/usr/sbin:/usr/bin:/sbin:/bin
+		export PATH LC_ALL=C
+		lock_dir=/var/lock
+		lock_file="$lock_dir/r3g-ui.lock"
+		lock_tmp=''
+		trap '[ -z "$lock_tmp" ] || rm -f "$lock_tmp"' EXIT
+		trap 'exit 1' HUP INT TERM
+		uid=$(id -u) && [ "$uid" = 0 ] || exit 1
+		[ ! -L /usr/sbin/r3g-dns-filter ] && [ -f /usr/sbin/r3g-dns-filter ] &&
+			[ -x /usr/sbin/r3g-dns-filter ] || exit 1
+		# Same root-owned sticky/non-writable parent and 0600, one-link regular
+		# file contract as r3g-dns-filter::prepare_lock and CGI global_lock.
+		ls -ldn "$lock_dir" | awk -v uid="$uid" '
+			NR==1 && $3==uid && ($1=="drwxrwxrwt" || $1~/^drwx.-..-.$/) {ok=1}
+			END {exit !ok}' || exit 1
+		if [ ! -e "$lock_file" ] && [ ! -L "$lock_file" ]; then
+			lock_tmp=$(mktemp "$lock_dir/.r3g-lock.XXXXXX") || exit 1
+			ln -T "$lock_tmp" "$lock_file" 2>/dev/null || :
+			rm -f "$lock_tmp" || exit 1
+			lock_tmp=''
+		fi
+		ls -ldn "$lock_file" | awk -v uid="$uid" '
+			NR==1 && $1=="-rw-------" && $2==1 && $3==uid {ok=1}
+			END {exit !ok}' || exit 1
+		exec 9< "$lock_file" || exit 1
+		flock -n -x 9 || exit 3
+		for pending in /tmp/r3g-ui/apply.json /tmp/r3g-ui/reboot /etc/r3g-ui/rollback/marker.json; do
+			[ ! -e "$pending" ] && [ ! -L "$pending" ] || exit 3
+		done
+		# Exactly one synchronous invocation; no retry on busy/error/unknown exit.
+		/usr/sbin/r3g-dns-filter apply
+	) || refuse 'offline filter publication failed or lock unsafe/busy; inspect include, bootstrap remains pending'
+fi
+
+# Keep /tmp/resolv.conf and netifd's auto file independent and unmodified when
+# they already exist. A persistent dedicated local file survives /tmp cleanup.
+mkdir -p /tmp/resolv.conf.d || refuse 'cannot create independent WAN resolver directory'
+if [ ! -e "$auto_resolv" ]; then
+	(set -C; : > "$auto_resolv") || refuse 'cannot create independent WAN resolver file'
+fi
+if [ ! -e "$local_resolv" ]; then
+	resolver_tmp=$(mktemp /etc/.r3g-dns-resolv.XXXXXX) || refuse 'cannot create local resolver temporary file'
+	cat "$work/local" > "$resolver_tmp" || refuse 'cannot write local resolver temporary file'
+	chmod 644 "$resolver_tmp" || refuse 'cannot set public resolver permissions'
+	mv -f "$resolver_tmp" "$local_resolv" || refuse 'cannot install local resolver file'
+	resolver_tmp=''
+fi
+if [ "$(readlink /etc/resolv.conf)" = /tmp/resolv.conf ]; then
+	ln -sf "$local_resolv" /etc/resolv.conf || refuse 'cannot install local resolver link'
+fi
+[ "$(readlink /etc/resolv.conf)" = "$local_resolv" ] && cmp -s "$work/local" "$local_resolv" || refuse 'local resolver installation failed'
+# enabled UCI is not procd boot registration. Never start/reload services here:
+# the first-boot caller and the other reviewed init own serial boot activation.
+/etc/init.d/dnsmasq enable || refuse 'dnsmasq enable failed'
+/etc/init.d/smartdns enable || refuse 'SmartDNS enable failed'
+[ "$(readlink /etc/rc.d/S19dnsmasq)" = ../init.d/dnsmasq ] || refuse 'dnsmasq boot link missing'
+[ "$(readlink /etc/rc.d/S19smartdns)" = ../init.d/smartdns ] || refuse 'SmartDNS START=19 boot link missing'
 
 # Preserve other root jobs. Use the same directory as the LEDE cron service;
 # on first boot the service has not yet created its spool symlink. BusyBox
 # crontab also notifies a running crond. The updater skips disabled/empty lists.
 cron_dir=/etc/crontabs
-mkdir -p "$cron_dir"
+mkdir -p "$cron_dir" || refuse 'cannot create cron directory'
 entry='0 4 * * * /usr/sbin/r3g-dns-filter refresh 2>&1 | logger -t r3g-dns-filter'
 root="$cron_dir/root"
 [ ! -L "$root" ] && { [ ! -e "$root" ] || [ -f "$root" ]; } || exit 1
 if [ ! -f "$root" ] || ! grep -Fqx "$entry" "$root"; then
-	tmp=$(mktemp /tmp/r3g-dns-cron.XXXXXX)
-	trap 'rm -f "$tmp"' EXIT
-	trap 'exit 1' HUP INT TERM
-	if [ -f "$root" ]; then awk '{ print }' "$root" > "$tmp"; fi
-	printf '%s\n' "$entry" >> "$tmp"
-	crontab -c "$cron_dir" "$tmp"
+	tmp=$(mktemp /tmp/r3g-dns-cron.XXXXXX) || refuse 'cannot prepare cron temporary file'
+	if [ -f "$root" ]; then awk '{ print }' "$root" > "$tmp" || refuse 'cannot preserve root cron'; fi
+	printf '%s\n' "$entry" >> "$tmp" || refuse 'cannot append DNS refresh cron'
+	crontab -c "$cron_dir" "$tmp" || refuse 'cannot install DNS refresh cron'
 fi
+
+# Complete only after checked writes, resolver ownership, enable links and cron.
+if [ "$state" != 1 ]; then
+	uci set "$main.r3g_fixed53_bootstrap=1" || refuse 'cannot stage completion marker'
+	if ! uci commit dhcp; then
+		# Do not retry the failed commit. Keep the outer boot caller's later
+		# unconditional commit from treating our staged completion as success.
+		uci set "$main.r3g_fixed53_bootstrap=pending" || refuse 'completion commit and retry-marker staging failed'
+		refuse 'cannot persist completion; retry marker left staged'
+	fi
+fi
+exit 0
