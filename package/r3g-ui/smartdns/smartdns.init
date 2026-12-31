@@ -1,0 +1,710 @@
+#!/bin/sh /etc/rc.common
+
+# Copyright (C) 2018-2025 Ruilin Peng (Nick) <pymumu@gmail.com>.
+# R3G v1 fixed-service adaptation, installed by the SmartDNS recipe;
+# based on PikuZheng/smartdns
+# 74ea4c730d5cf2849eed5502efec67bb96c254e3.
+# GPLv3 (or later); distributed without any warranty.
+# Full license: http://www.gnu.org/licenses/
+
+START=19
+STOP=82
+NAME=smartdns
+USE_PROCD=1
+
+SMARTDNS_CONF_DIR="/etc/smartdns"
+SMARTDNS_DEFAULT_FORWARDING_FILE="$SMARTDNS_CONF_DIR/domain-forwarding.list"
+SMARTDNS_DEFAULT_DOMAIN_BLOCK_FILE="$SMARTDNS_CONF_DIR/domain-block.list"
+SMARTDNS_DOMAIN_ALLOW_FILE="$SMARTDNS_CONF_DIR/domain-allow.list"
+SMARTDNS_SUBSCRIPTION_DIR="$SMARTDNS_CONF_DIR/subscription"
+SMARTDNS_CONF_DOWNLOAD_DIR="$SMARTDNS_CONF_DIR/conf.d"
+SMARTDNS_DOWNLOAD_DIR="$SMARTDNS_CONF_DIR/download"
+SMARTDNS_VAR_CONF_DIR="/var/etc/smartdns"
+SMARTDNS_CONF="$SMARTDNS_VAR_CONF_DIR/smartdns.conf"
+SMARTDNS_CONF_TMP="${SMARTDNS_CONF}.tmp"
+SMARTDNS_AUTO_RESOLV="/tmp/resolv.conf.d/resolv.conf.auto"
+SMARTDNS_UPSTREAM_RESOLV="$SMARTDNS_VAR_CONF_DIR/upstream-resolv.conf"
+ADDRESS_CONF="$SMARTDNS_CONF_DIR/address.conf"
+BLACKLIST_IP_CONF="$SMARTDNS_CONF_DIR/blacklist-ip.conf"
+CUSTOM_CONF="$SMARTDNS_CONF_DIR/custom.conf"
+
+# No UCI writes, dnsmasq takeover/restore, downloader, watchdog or private ABI.
+# Autostart enablement and dnsmasq port=0/option 6 belong to first-boot code.
+service_triggers()
+{
+	procd_add_reload_trigger firewall
+	procd_add_reload_trigger smartdns
+	procd_add_reload_trigger network dhcp
+	# DNS/address changes also occur on dynamic/IPv6 logical interfaces. The
+	# existing raw procd trigger consumes every netifd interface notification;
+	# it never selects a WAN or needs the retired outlet hotplug/helper.
+	procd_add_raw_trigger "interface.*" 1000 /etc/init.d/smartdns reload
+}
+
+conf_append()
+{
+	printf '%s%s%s\n' "$1" "${2:+ }" "$2" >> "$SMARTDNS_CONF_TMP" || R3G_RENDER_ERROR=1
+}
+
+get_tz()
+{
+	local tzfile tz=""
+	SET_TZ=""
+	[ -e /etc/localtime ] && return
+	for tzfile in /etc/TZ /var/etc/TZ; do
+		[ ! -e "$tzfile" ] || tz="$(cat "$tzfile" 2>/dev/null)"
+	done
+	SET_TZ="$tz"
+}
+
+# Resolve the real L3 LAN device through the existing netifd shell API.
+# An absent/down LAN never falls back to an unbound socket or lo-only DNS.
+fixed53_lan_device()
+{
+	local dev=""
+	[ -r /lib/functions/network.sh ] || return 1
+	. /lib/functions/network.sh
+	network_flush_cache
+	network_is_up lan && network_get_device dev lan || return 1
+	case "$dev" in ''|lo|*[!A-Za-z0-9_.-]*) return 1 ;; esac
+	[ -d "/sys/class/net/$dev" ] || return 1
+	R3G_LAN_DEVICE="$dev"
+}
+
+# The bootstrap's auto file is netifd input, never /etc/resolv.conf or the
+# loopback resolver. Snapshot only numeric, non-local nameservers into /var.
+# Native DNS queries read this snapshot; no WAN choice, public DNS fallback,
+# edits to netifd data or extra polling process are introduced here.
+fixed53_upstreams()
+{
+	local address family route="$SMARTDNS_VAR_CONF_DIR/upstream-route.tmp"
+	local list="$SMARTDNS_VAR_CONF_DIR/upstream-addresses.tmp"
+	local draft="$SMARTDNS_VAR_CONF_DIR/upstream-resolv.conf.tmp"
+	R3G_AUTO_SERVERS=0
+	[ ! -L /tmp/resolv.conf.d ] && [ ! -L "$SMARTDNS_AUTO_RESOLV" ] || return 1
+	[ ! -L "$draft" ] && [ ! -L "$list" ] && [ ! -L "$route" ] &&
+		[ ! -L "$SMARTDNS_UPSTREAM_RESOLV" ] || return 1
+	: > "$draft" && : > "$list" || return 1
+	if [ -e "$SMARTDNS_AUTO_RESOLV" ]; then
+		[ -f "$SMARTDNS_AUTO_RESOLV" ] && [ -r "$SMARTDNS_AUTO_RESOLV" ] || return 1
+		# netifd emits one numeric address per nameserver line. Unsupported
+		# resolver syntax is rejected, not evaluated or copied as directives.
+		awk '
+			/^[ \t]*(#|$)/ { next }
+			$1 != "nameserver" { next }
+			NF != 2 || $2 !~ /^[0-9A-Fa-f:.]+$/ { bad = 1; exit }
+			!seen[$2]++ { print $2 }
+			END { if (bad) exit 1 }
+		' "$SMARTDNS_AUTO_RESOLV" > "$list" || return 1
+	fi
+	while IFS= read -r address; do
+		case "$address" in
+			0.0.0.0|127.*|::)
+				logger -t smartdns -p daemon.warn 'ignored a local/unspecified automatic DNS address'
+				continue
+				;;
+		esac
+		case "$address" in *:*) family=-6 ;; *) family=-4 ;; esac
+		# ip-full asks the kernel to parse/canonicalize the address. It also
+		# recognizes expanded ::1 and any of this router's assigned addresses.
+		ip -o "$family" route get "$address" > "$route" 2>/dev/null || {
+			logger -t smartdns -p daemon.warn 'ignored an automatic DNS address with no usable route'
+			continue
+		}
+		if grep -Eq '^local[[:space:]]' "$route"; then
+			logger -t smartdns -p daemon.warn 'ignored a router-local automatic DNS address'
+			continue
+		fi
+		printf 'nameserver %s\n' "$address" >> "$draft" || return 1
+		R3G_AUTO_SERVERS=$((R3G_AUTO_SERVERS + 1))
+	done < "$list"
+	mv -f "$draft" "$SMARTDNS_UPSTREAM_RESOLV" || return 1
+	# Only these named, volatile working files are removed.
+	rm -f "$list" "$route"
+}
+
+# These are the only generated listeners. @device is Piku's native bind
+# syntax, not an interface-name guess; no saved bind_device/port flags apply.
+conf_append_bind()
+{
+	local device
+	for device in "$R3G_LAN_DEVICE" lo; do
+		conf_append bind "[::]:53@$device"
+		conf_append bind-tcp "[::]:53@$device"
+	done
+}
+
+# Keep user rule includes, including r3g-ui.conf -> r3g-filter.conf. Stage
+# bounded volatile copies: old log/audit preferences do not reopen logging
+# or make otherwise valid rules fail. Source files and cache directives stay
+# untouched. Listener/plugin/resolver changes remain an explicit failure.
+# This is a line-oriented policy screen, not a SmartDNS syntax parser.
+fixed53_check_file()
+{
+	local file="$1" depth="$2" includes child id stage map bytes
+	[ "$depth" -le 8 ] && [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+	R3G_INCLUDE_COUNT=$((R3G_INCLUDE_COUNT + 1))
+	bytes="$(wc -c < "$file")" || return 1
+	[ "$R3G_INCLUDE_COUNT" -le 64 ] && [ "$bytes" -le 4194304 ] || return 1
+	R3G_INCLUDE_BYTES=$((R3G_INCLUDE_BYTES + bytes))
+	[ "$R3G_INCLUDE_BYTES" -le 16777216 ] || return 1
+	id="$R3G_INCLUDE_COUNT"
+	stage="$SMARTDNS_VAR_CONF_DIR/checked-$id.conf"
+	map="$SMARTDNS_VAR_CONF_DIR/include-map-$id.tmp"
+	[ ! -L "$stage" ] && [ ! -L "$map" ] || return 1
+	includes="$(awk -v depth="$depth" -v lan="$R3G_LAN_DEVICE" -v upstream="$SMARTDNS_UPSTREAM_RESOLV" '
+		/^[ \t]*(#|$)/ { next }
+		{
+			key = tolower($1)
+			if ($1 !~ /^[A-Za-z][A-Za-z0-9_.-]*$/ || $0 ~ /\\[ \t]*$/) { bad = 1; exit }
+			if (key == "bind" || key == "bind-tcp") {
+				if (depth || NF != 2 || ($2 != "[::]:53@" lan && $2 != "[::]:53@lo")) { bad = 1; exit }
+				if (++binds[key SUBSEP $2] != 1) { bad = 1; exit }
+				listeners++
+			} else if (key ~ /^bind-/ || key == "plugin" || key ~ /^smartdns-ui[.]/) {
+				bad = 1; exit
+			} else if (key ~ /^log-/ || key ~ /^audit-/) {
+				# Includes may contain old logging settings. They are omitted
+				# only from the volatile copy below, never from the source.
+				if (depth) next
+				if (NF != 2 || ++logs[key] != 1 ||
+				    !((key == "log-syslog" && $2 == "yes") ||
+				      (key == "log-level" && $2 == "warn") ||
+				      (key == "log-file" && $2 == "/dev/null") ||
+				      (key == "audit-enable" && $2 == "no"))) { bad = 1; exit }
+			} else if (key == "resolv-file") {
+				if (depth || NF != 2 || $2 != upstream || ++resolvers != 1) { bad = 1; exit }
+			} else if (key == "conf-file") {
+				if (NF != 2) { bad = 1; exit }
+				path = $2
+				q = substr(path, 1, 1)
+				if (q == "\"" || q == sprintf("%c", 39)) {
+					if (substr(path, length(path), 1) != q) { bad = 1; exit }
+					path = substr(path, 2, length(path) - 2)
+				}
+				if (path !~ /^\/[A-Za-z0-9_./-]+$/) { bad = 1; exit }
+				print path
+			}
+		}
+		END {
+			if (bad || (!depth && (listeners != 4 || resolvers != 1 || !logs["log-syslog"] ||
+			    !logs["log-level"] || !logs["log-file"] || !logs["audit-enable"]))) exit 1
+		}
+	' "$file")" || return 1
+	: > "$map" || return 1
+	for child in $includes; do
+		fixed53_check_file "$child" "$((depth + 1))" || return 1
+		printf '%s %s\n' "$child" "$R3G_CHECKED_CONF" >> "$map" || return 1
+	done
+	# Only conf-file targets and locked log/audit lines are normalized. Other
+	# source lines (cache/TTL/address/forwarding rules/comments) pass unchanged.
+	awk -v depth="$depth" -v mappings="$map" '
+		function include_path(p, q) {
+			q = substr(p, 1, 1)
+			if (q == "\"" || q == sprintf("%c", 39)) p = substr(p, 2, length(p) - 2)
+			return p
+		}
+		BEGIN {
+			while ((rc = (getline line < mappings)) > 0) {
+				split(line, pair, " "); target[pair[1]] = pair[2]
+			}
+			close(mappings)
+			if (rc < 0) { bad = 1; exit }
+		}
+		{
+			key = tolower($1)
+			if (depth && (key ~ /^log-/ || key ~ /^audit-/)) next
+			if (key == "conf-file") {
+				path = include_path($2)
+				if (!(path in target)) { bad = 1; exit }
+				print "conf-file " target[path]
+			} else print $0
+		}
+		END { if (bad) exit 1 }
+	' "$file" > "$stage" || return 1
+	[ "$depth" = 0 ] || R3G_SOURCE_INCLUDES="$R3G_SOURCE_INCLUDES $file"
+	R3G_CHECKED_CONF="$stage"
+	rm -f "$map"
+}
+
+# Only our numbered volatile copies/maps; no source include, cache, lease,
+# subscription or user directory is removed. Avoid accumulation across reloads.
+fixed53_discard_staging()
+{
+	local id="$1"
+	while [ "$id" -le 64 ]; do
+		rm -f "$SMARTDNS_VAR_CONF_DIR/checked-$id.conf" \
+			"$SMARTDNS_VAR_CONF_DIR/include-map-$id.tmp" || return 1
+		id=$((id + 1))
+	done
+}
+
+load_server()
+{
+	local section="$1"
+	local ADDITIONAL_ARGS="" DNS_ADDRESS="" IS_URI="0"
+	config_get_bool enabled "$section" "enabled" "1"
+	config_get port "$section" "port" ""
+	config_get type "$section" "type" "udp"
+	config_get ip "$section" "ip" ""
+	config_get tls_host_verify "$section" "tls_host_verify" ""
+	config_get no_check_certificate "$section" "no_check_certificate" "0"
+	config_get host_name "$section" "host_name" ""
+	config_get http_host "$section" "http_host" ""
+	config_get server_group "$section" "server_group" ""
+	config_get_bool exclude_default_group "$section" "exclude_default_group" "0"
+	config_get blacklist_ip "$section" "blacklist_ip" "0"
+	config_get check_edns "$section" "check_edns" "0"
+	config_get spki_pin "$section" "spki_pin" ""
+	config_get addition_arg "$section" "addition_arg" ""
+	config_get set_mark "$section" "set_mark" ""
+	config_get_bool use_proxy "$section" "use_proxy" "0"
+	config_get fallback "$section" "fallback" "0"
+	[ "$enabled" = "0" ] && return
+	[ -n "$ip" ] && [ -n "$type" ] || return
+	SERVER="server"
+	if [ "$type" = "tcp" ]; then SERVER="server-tcp"
+	elif [ "$type" = "tls" ]; then SERVER="server-tls"
+	elif [ "$type" = "https" ]; then SERVER="server-https"
+	elif [ "$type" = "quic" ]; then SERVER="server-quic"
+	elif [ "$type" = "h3" ]; then SERVER="server-h3"
+	fi
+	if echo "$ip" | grep "://" >/dev/null 2>&1; then
+		IS_URI="1"
+	elif echo "$ip" | grep ":" >/dev/null 2>&1; then
+		if ! echo "$ip" | grep -q "\\[" >/dev/null 2>&1; then ip="[$ip]"; fi
+	fi
+	[ -z "$tls_host_verify" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -tls-host-verify $tls_host_verify"
+	[ "$no_check_certificate" = "0" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -no-check-certificate"
+	[ -z "$host_name" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -host-name $host_name"
+	[ -z "$http_host" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -http-host $http_host"
+	[ -z "$server_group" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -group $server_group"
+	[ "$exclude_default_group" = "0" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -exclude-default-group"
+	[ "$blacklist_ip" = "0" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -blacklist-ip"
+	[ "$check_edns" = "0" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -check-edns"
+	[ -z "$spki_pin" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -spki-pin $spki_pin"
+	[ -z "$set_mark" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -set-mark $set_mark"
+	[ "$use_proxy" = "0" ] || ADDITIONAL_ARGS="$ADDITIONAL_ARGS -proxy default-proxy"
+	[ "$fallback" = "1" ] && addition_arg="$addition_arg -fallback"
+	if [ -z "$port" ] || [ "$IS_URI" = "1" ]; then DNS_ADDRESS="$ip"
+	else DNS_ADDRESS="$ip:$port"
+	fi
+	conf_append "$SERVER" "$DNS_ADDRESS $ADDITIONAL_ARGS $addition_arg"
+	[ "$exclude_default_group" != "0" ] || R3G_DEFAULT_SERVERS=$((R3G_DEFAULT_SERVERS + 1))
+}
+
+load_domain_rules()
+{
+	local section="$1" domain_set_args="" domain_set_name="domain" block_domain_set_file=""
+	config_get server_group "$section" "server_group" ""
+	[ -z "$server_group" ] || domain_set_args="$domain_set_args -nameserver $server_group"
+	config_get speed_check_mode "$section" "speed_check_mode" ""
+	[ -z "$speed_check_mode" ] || domain_set_args="$domain_set_args -speed-check-mode $speed_check_mode"
+	config_get dualstack_ip_selection "$section" "dualstack_ip_selection" ""
+	[ "$dualstack_ip_selection" = "no" ] && domain_set_args="$domain_set_args -dualstack-ip-selection no"
+	[ "$dualstack_ip_selection" = "yes" ] && domain_set_args="$domain_set_args -dualstack-ip-selection yes"
+	config_get_bool force_aaaa_soa "$section" "force_aaaa_soa" "0"
+	[ "$force_aaaa_soa" = "1" ] && domain_set_args="$domain_set_args -address #6"
+	config_get ipset_name "$section" "ipset_name" ""
+	[ -z "$ipset_name" ] || domain_set_args="$domain_set_args -ipset $ipset_name"
+	config_get nftset_name "$section" "nftset_name" ""
+	[ -z "$nftset_name" ] || domain_set_args="$domain_set_args -nftset '$nftset_name'"
+	config_get addition_flag "$section" "addition_flag" ""
+	[ -z "$addition_flag" ] || domain_set_args="$domain_set_args $addition_flag"
+	config_get forwarding_domain_set_file "$section" "forwarding_domain_set_file" ""
+	[ ! -f "$forwarding_domain_set_file" ] || {
+		conf_append "domain-set" "-name ${domain_set_name}-forwarding-file -file '$forwarding_domain_set_file'"
+		conf_append "domain-rules" "/domain-set:${domain_set_name}-forwarding-file/ $domain_set_args"
+	}
+	[ -z "$domain_set_args" ] || [ ! -f "$SMARTDNS_DEFAULT_FORWARDING_FILE" ] || {
+		conf_append "domain-set" "-name ${domain_set_name}-forwarding-list -file $SMARTDNS_DEFAULT_FORWARDING_FILE"
+		conf_append "domain-rules" "/domain-set:${domain_set_name}-forwarding-list/ $domain_set_args"
+	}
+	config_get block_domain_set_file "$section" "block_domain_set_file" ""
+	[ ! -f "$block_domain_set_file" ] || {
+		conf_append "domain-set" "-name ${domain_set_name}-block-file -file '$block_domain_set_file'"
+		conf_append "domain-rules" "/domain-set:${domain_set_name}-block-file/ -address #"
+	}
+	[ ! -f "$SMARTDNS_DEFAULT_DOMAIN_BLOCK_FILE" ] || {
+		conf_append "domain-set" "-name ${domain_set_name}-block-list -file $SMARTDNS_DEFAULT_DOMAIN_BLOCK_FILE"
+		conf_append "domain-rules" "/domain-set:${domain_set_name}-block-list/ -address #"
+	}
+}
+
+client_rule_addr_append() { conf_append "client-rules" "$1"; }
+append_line() { printf '%s\n' "$1" >> "$2" || R3G_RENDER_ERROR=1; }
+
+# Existing Piku group/rule loading only; no new UI or grouping policy.
+load_group_settings()
+{
+	local section="$1" match="$2" soa=""
+	config_get server_group "$section" "server_group" ""
+	[ -z "$server_group" ] || conf_append "nameserver" "$server_group"
+	config_get speed_check_mode "$section" "speed_check_mode" ""
+	[ -z "$speed_check_mode" ] || conf_append "speed-check-mode" "$speed_check_mode"
+	config_get dualstack_ip_selection "$section" "dualstack_ip_selection" ""
+	[ -z "$dualstack_ip_selection" ] && [ "$match" = "client" ] && dualstack_ip_selection="0"
+	[ "$dualstack_ip_selection" = "0" ] && conf_append "dualstack-ip-selection" "no"
+	[ "$dualstack_ip_selection" = "1" ] && conf_append "dualstack-ip-selection" "yes"
+	config_get force_aaaa_soa "$section" "force_aaaa_soa" "0"
+	[ "$force_aaaa_soa" = "1" ] && soa="$soa 28"
+	config_get force_https_soa "$section" "force_https_soa" "1"
+	[ "$force_https_soa" = "1" ] && soa="$soa 65"
+	config_get ipset_name "$section" "ipset_name" ""
+	[ -z "$ipset_name" ] || conf_append "ipset" "$ipset_name"
+	config_get nftset_name "$section" "nftset_name" ""
+	[ -z "$nftset_name" ] || conf_append "nftset" "$nftset_name"
+	config_list_foreach "$section" "conf_files" conf_append_conf_files
+	config_get group_flags "$section" "group_flags" ""
+	[ -z "$group_flags" ] || conf_append "domain-rules" "/./ $group_flags"
+	[ -z "$soa$qtype_soa_list" ] || conf_append "force-qtype-SOA" "-"
+	[ -z "$soa" ] || conf_append "force-qtype-SOA" "$soa"
+	config_get block_domain_set_file "$section" "block_domain_set_file" ""
+	[ ! -f "$block_domain_set_file" ] || {
+		conf_append "domain-set" "-name client-block-file-${section} -file '$block_domain_set_file'"
+		conf_append "domain-rules" "/domain-set:client-block-file-${section}/ -address #"
+	}
+}
+
+load_domain_group()
+{
+	local section="$1" scope="$2" typed="$SMARTDNS_VAR_CONF_DIR/group-$1.list"
+	local file url list n="0" match_args=""
+	: > "$typed" || { R3G_RENDER_ERROR=1; return 1; }
+	config_list_foreach "$section" "domain" append_line "$typed"
+	config_get file "$section" "domain_file" ""
+	config_get url "$section" "domain_url" ""
+	[ -z "$url" ] || url="$SMARTDNS_SUBSCRIPTION_DIR/$section.list"
+	set --
+	for list in "$typed" "$file" "$url"; do
+		[ -n "$list" ] && [ -s "$list" ] && set -- "$@" "$list"
+	done
+	[ "$#" -gt 0 ] || return
+	conf_append "group-begin" "domain-group-${section}"
+	[ "$scope" = "outside" ] && { conf_append "group-match" "-domain ."; match_args="-g default "; }
+	for list; do
+		n=$((n + 1))
+		conf_append "domain-set" "-name domain-group-${section}-$n -file '$list'"
+		conf_append "group-match" "${match_args}-domain domain-set:domain-group-${section}-$n"
+	done
+	load_group_settings "$section" "domain"
+	conf_append "group-end"
+}
+
+load_client_rules()
+{
+	local section="$1" pass="$2" client_set_name="$1" match scope
+	config_get_bool enabled "$section" "enabled" "0"
+	[ "$enabled" = "1" ] || return
+	config_get match "$section" "match" "client"
+	[ "$match" != "domain" ] || {
+		config_get scope "$section" "domain_scope" "inside"
+		[ "$scope" = "outside" ] && match="outside"
+	}
+	[ "$match" = "$pass" ] || return
+	[ "$match" = "client" ] || { load_domain_group "$section" "$scope"; return; }
+	conf_append "group-begin" "client-group-${section}"
+	config_list_foreach "$section" "client_addr" client_rule_addr_append
+	config_get client_addr_file "$section" "client_addr_file" ""
+	[ ! -f "$client_addr_file" ] || {
+		conf_append "ip-set" "-name client-rule-list-${client_set_name} -file '$client_addr_file'"
+		conf_append "client-rules" "ip-set:client-rule-list-${client_set_name}"
+	}
+	load_group_settings "$section" "client"
+	conf_append "group-end"
+}
+
+load_block_subscription()
+{
+	local section="$1"
+	config_get_bool enabled "$section" "enabled" "1"
+	[ "$enabled" = "1" ] || return
+	[ ! -s "$SMARTDNS_SUBSCRIPTION_DIR/$section.list" ] || {
+		conf_append "domain-set" "-name block-subscription-$section -file '$SMARTDNS_SUBSCRIPTION_DIR/$section.list'"
+		conf_append "domain-rules" "/domain-set:block-subscription-$section/ -address #"
+	}
+	[ ! -s "$SMARTDNS_SUBSCRIPTION_DIR/$section.allow" ] || {
+		conf_append "domain-set" "-name allow-subscription-$section -file '$SMARTDNS_SUBSCRIPTION_DIR/$section.allow'"
+		conf_append "domain-rules" "/domain-set:allow-subscription-$section/ -address -"
+	}
+}
+
+load_domain_rule_list()
+{
+	local section="$1" domain_set_args="" domain_set_name="$1"
+	config_get_bool enabled "$section" "enabled" "0"
+	[ "$enabled" = "1" ] || return
+	config_get server_group "$section" "server_group" ""
+	[ -z "$server_group" ] || domain_set_args="$domain_set_args -nameserver $server_group"
+	config_get block_domain_type "$section" "block_domain_type" ""
+	[ "$block_domain_type" = "all" ] && domain_set_args="$domain_set_args -address #"
+	[ "$block_domain_type" = "ipv4" ] && domain_set_args="$domain_set_args -address #4"
+	[ "$block_domain_type" = "ipv6" ] && domain_set_args="$domain_set_args -address #6"
+	config_get speed_check_mode "$section" "speed_check_mode" ""
+	[ -z "$speed_check_mode" ] || domain_set_args="$domain_set_args -speed-check-mode $speed_check_mode"
+	config_get dualstack_ip_selection "$section" "dualstack_ip_selection" ""
+	[ "$dualstack_ip_selection" = "no" ] && domain_set_args="$domain_set_args -dualstack-ip-selection no"
+	[ "$dualstack_ip_selection" = "yes" ] && domain_set_args="$domain_set_args -dualstack-ip-selection yes"
+	config_get_bool force_aaaa_soa "$section" "force_aaaa_soa" "0"
+	[ "$force_aaaa_soa" = "1" ] && domain_set_args="$domain_set_args -address #6"
+	config_get ipset_name "$section" "ipset_name" ""
+	[ -z "$ipset_name" ] || domain_set_args="$domain_set_args -ipset $ipset_name"
+	config_get nftset_name "$section" "nftset_name" ""
+	[ -z "$nftset_name" ] || domain_set_args="$domain_set_args -nftset '$nftset_name'"
+	config_get domain_list_file "$section" "domain_list_file" ""
+	[ -f "$domain_list_file" ] || return
+	config_get addition_flag "$section" "addition_flag" ""
+	[ -z "$addition_flag" ] || domain_set_args="$domain_set_args $addition_flag"
+	[ -n "$domain_set_args" ] || return
+	conf_append "domain-set" "-name domain-rule-list-${domain_set_name} -file '$domain_list_file'"
+	conf_append "domain-rules" "/domain-set:domain-rule-list-${domain_set_name}/ $domain_set_args"
+}
+
+ip_rule_addr_append() { conf_append "ip-rules" "$1 $IP_set_args"; }
+
+load_IP_rule_list()
+{
+	local section="$1" IP_set_args=""
+	config_get_bool enabled "$section" "enabled" "0"
+	[ "$enabled" = "1" ] || return
+	config_get ip_set_file "$section" "ip_set_file" ""
+	config_get_bool whitelist_ip "$section" "whitelist_ip" "0"
+	[ "$whitelist_ip" = "1" ] && IP_set_args="$IP_set_args -whitelist-ip"
+	config_get_bool blacklist_ip "$section" "blacklist_ip" "0"
+	[ "$blacklist_ip" = "1" ] && IP_set_args="$IP_set_args -blacklist-ip"
+	config_get_bool ignore_ip "$section" "ignore_ip" "0"
+	[ "$ignore_ip" = "1" ] && IP_set_args="$IP_set_args -ignore-ip"
+	config_get_bool bogus_nxdomain "$section" "bogus_nxdomain" "0"
+	[ "$bogus_nxdomain" = "1" ] && IP_set_args="$IP_set_args -bogus-nxdomain"
+	config_get ip_alias "$section" "ip_alias" ""
+	[ -z "$ip_alias" ] || { ip_alias="$(echo "$ip_alias" | sed 's/ /,/g')"; IP_set_args="$IP_set_args -ip-alias $ip_alias"; }
+	config_get addition_flag "$section" "addition_flag" ""
+	[ -z "$addition_flag" ] || IP_set_args="$IP_set_args $addition_flag"
+	[ -n "$IP_set_args" ] || return
+	[ ! -f "$ip_set_file" ] || {
+		conf_append "ip-set" "-name ip-rule-list-file-${section} -file '$ip_set_file'"
+		conf_append "ip-rules" "ip-set:ip-rule-list-file-${section} $IP_set_args"
+	}
+	config_list_foreach "$section" "ip_addr" ip_rule_addr_append
+}
+
+conf_append_conf_files()
+{
+	local fullpath="$1"
+	case "$fullpath" in /*) ;; *) fullpath="$SMARTDNS_CONF_DOWNLOAD_DIR/$1" ;; esac
+	[ ! -f "$fullpath" ] || conf_append "conf-file" "'$fullpath'"
+}
+
+conf_append_hosts_files()
+{
+	local fullpath="$1"
+	case "$fullpath" in /*) ;; *) fullpath="$SMARTDNS_DOWNLOAD_DIR/$1" ;; esac
+	[ ! -f "$fullpath" ] || conf_append "hosts-file" "'$fullpath'"
+}
+
+load_service()
+{
+	local section="$1" file
+	local dnsmasq_lease_file odhcpd_lease_file
+	dnsmasq_lease_file="$(uci -q get dhcp.@dnsmasq[0].leasefile)"
+	odhcpd_lease_file="$(uci -q get dhcp.odhcpd.leasefile)"
+	[ -n "$dnsmasq_lease_file" ] || dnsmasq_lease_file="/tmp/dhcp.leases"
+	qtype_soa_list=""
+	config_get server_name "$section" "server_name" ""
+	[ -z "$server_name" ] || conf_append "server-name" "$server_name"
+	# Keep existing settings; no new prefetch/response/transport default.
+	config_get speed_check_mode "$section" "speed_check_mode" ""
+	[ -z "$speed_check_mode" ] || conf_append "speed-check-mode" "$speed_check_mode"
+	config_get dualstack_ip_selection "$section" "dualstack_ip_selection" "0"
+	[ "$dualstack_ip_selection" = "0" ] && conf_append "dualstack-ip-selection" "no"
+	config_get prefetch_domain "$section" "prefetch_domain" "0"
+	[ "$prefetch_domain" = "1" ] && conf_append "prefetch-domain" "yes"
+	config_get serve_expired "$section" "serve_expired" "1"
+	if [ "$serve_expired" = "0" ]; then conf_append "serve-expired" "no"
+	else conf_append "serve-expired" "yes"
+	fi
+	config_get cache_size "$section" "cache_size" ""
+	[ -z "$cache_size" ] || conf_append "cache-size" "$cache_size"
+	config_get_bool resolve_local_hostnames "$section" "resolve_local_hostnames" "1"
+	[ "$resolve_local_hostnames" != "1" ] || {
+		conf_append "dnsmasq-lease-file" "$dnsmasq_lease_file"
+		[ -z "$odhcpd_lease_file" ] || conf_append "odhcpd-lease-file" "$odhcpd_lease_file"
+	}
+	config_get force_aaaa_soa "$section" "force_aaaa_soa" "0"
+	[ "$force_aaaa_soa" = "1" ] && qtype_soa_list="$qtype_soa_list 28"
+	config_get force_https_soa "$section" "force_https_soa" "1"
+	[ "$force_https_soa" = "1" ] && qtype_soa_list="$qtype_soa_list 65"
+	config_get ipset_name "$section" "ipset_name" ""
+	[ -z "$ipset_name" ] || conf_append "ipset" "$ipset_name"
+	config_get nftset_name "$section" "nftset_name" ""
+	[ -z "$nftset_name" ] || conf_append "nftset" "$nftset_name"
+	config_get ipset_no_speed "$section" "ipset_no_speed" ""
+	[ -z "$ipset_no_speed" ] || conf_append "ipset-no-speed" "$ipset_no_speed"
+	config_get nftset_no_speed "$section" "nftset_no_speed" ""
+	[ -z "$nftset_no_speed" ] || conf_append "nftset-no-speed" "$nftset_no_speed"
+	config_get rr_ttl "$section" "rr_ttl" ""
+	[ -z "$rr_ttl" ] || conf_append "rr-ttl" "$rr_ttl"
+	config_get rr_ttl_min "$section" "rr_ttl_min" ""
+	[ -z "$rr_ttl_min" ] || conf_append "rr-ttl-min" "$rr_ttl_min"
+	config_get rr_ttl_max "$section" "rr_ttl_max" ""
+	[ -z "$rr_ttl_max" ] || conf_append "rr-ttl-max" "$rr_ttl_max"
+	config_get rr_ttl_reply_max "$section" "rr_ttl_reply_max" ""
+	[ -z "$rr_ttl_reply_max" ] || conf_append "rr-ttl-reply-max" "$rr_ttl_reply_max"
+	# No query/audit logging, no log file on NAND, and no WebUI plugin.
+	conf_append "log-syslog" "yes"
+	conf_append "log-level" "warn"
+	conf_append "log-file" "/dev/null"
+	conf_append "audit-enable" "no"
+	config_get cache_file "$section" "cache_file" "$SMARTDNS_CONF_DIR/smartdns.cache"
+	config_get_bool cache_persist "$section" "cache_persist" "0"
+	if [ "$cache_persist" = "1" ]; then
+		conf_append "cache-persist" "yes"
+		conf_append "cache-file" "$cache_file"
+	else
+		conf_append "cache-persist" "no"
+		# Do not remove an existing user's persistent cache.
+	fi
+	config_get proxy_server "$section" "proxy_server" ""
+	[ -z "$proxy_server" ] || conf_append "proxy-server" "$proxy_server -name default-proxy"
+	config_get dns64 "$section" "dns64" ""
+	[ -z "$dns64" ] || conf_append "dns64" "$dns64"
+	config_get ddns_domain "$section" "ddns_domain" ""
+	[ -z "$ddns_domain" ] || conf_append "ddns-domain" "$ddns_domain"
+	config_get local_domain "$section" "local_domain" ""
+	[ -z "$local_domain" ] || conf_append "local-domain" "$local_domain"
+	config_get_bool mdns_lookup "$section" "mdns_lookup" "0"
+	[ "$mdns_lookup" = "1" ] && conf_append "mdns-lookup" "yes"
+	[ -z "$qtype_soa_list" ] || conf_append "force-qtype-SOA" "$qtype_soa_list"
+	# Always explicit, even when netifd has not produced an auto file yet.
+	conf_append "resolv-file" "$SMARTDNS_UPSTREAM_RESOLV"
+	conf_append_bind
+	config_foreach load_server "server"
+	[ "$R3G_DEFAULT_SERVERS" -gt 0 ] || [ "$R3G_AUTO_SERVERS" -gt 0 ] || return 1
+	config_list_foreach "$section" "conf_files" conf_append_conf_files
+	config_list_foreach "$section" "hosts_files" conf_append_hosts_files
+	config_foreach load_client_rules "client-rule" "client"
+	config_foreach load_domain_rules "domain-rule"
+	config_foreach load_domain_rule_list "domain-rule-list"
+	config_foreach load_IP_rule_list "ip-rule"
+	config_foreach load_IP_rule_list "ip-rule-list"
+	# Read old published lists only; their downloader/cron is not installed here.
+	config_foreach load_block_subscription "block-subscription"
+	[ ! -s "$SMARTDNS_DOMAIN_ALLOW_FILE" ] || {
+		conf_append "domain-set" "-name domain-allow-list -file $SMARTDNS_DOMAIN_ALLOW_FILE"
+		conf_append "domain-rules" "/domain-set:domain-allow-list/ -address -"
+	}
+	for file in "$ADDRESS_CONF" "$BLACKLIST_IP_CONF" "$CUSTOM_CONF"; do
+		[ ! -f "$file" ] || conf_append "conf-file" "'$file'"
+	done
+	config_foreach load_client_rules "client-rule" "outside"
+	config_foreach load_client_rules "client-rule" "domain"
+	[ "$R3G_RENDER_ERROR" = 0 ] || return 1
+	fixed53_check_file "$SMARTDNS_CONF_TMP" 0 || return 1
+	mv -f "$R3G_CHECKED_CONF" "$SMARTDNS_CONF" || return 1
+	rm -f "$SMARTDNS_CONF_TMP" || return 1
+	fixed53_discard_staging "$((R3G_INCLUDE_COUNT + 1))" || return 1
+	procd_open_instance "smartdns"
+	get_tz
+	[ -z "$SET_TZ" ] || procd_set_param env TZ="$SET_TZ"
+	procd_set_param command /usr/sbin/smartdns -f -c "$SMARTDNS_CONF"
+	procd_set_param respawn 3600 5 5
+	procd_set_param limits core="0"
+	procd_set_param file "$SMARTDNS_CONF" /etc/config/smartdns
+	procd_append_param file "$SMARTDNS_AUTO_RESOLV" "$SMARTDNS_UPSTREAM_RESOLV"
+	# The policy screen accepts only space/glob-free absolute include paths.
+	# file is procd configuration tracking, not an independent file watcher.
+	[ -z "$R3G_SOURCE_INCLUDES" ] || procd_append_param file $R3G_SOURCE_INCLUDES
+	procd_set_param netdev "$R3G_LAN_DEVICE" lo
+	procd_set_param term_timeout 60
+	procd_close_instance
+	R3G_START_RESULT=0
+}
+
+select_service_section()
+{
+	R3G_MAIN_COUNT=$((R3G_MAIN_COUNT + 1))
+	R3G_MAIN_SECTION="$1"
+}
+
+# S10 defaults and S18 recovery may fail without cancelling rcS's S19 queue.
+# A marker is admission evidence only: also recheck the real unique sections
+# and canonical fields. Never perform migration or repair from this init.
+fixed53_admission()
+{
+	local port localuse noresolv resolvfile enabled automatic marker
+	R3G_MAIN_COUNT=0
+	R3G_MAIN_SECTION=""
+	config_load dhcp || return 1
+	config_foreach select_service_section dnsmasq
+	[ "$R3G_MAIN_COUNT" = 1 ] || return 1
+	config_get port "$R3G_MAIN_SECTION" port ""
+	config_get localuse "$R3G_MAIN_SECTION" localuse ""
+	config_get noresolv "$R3G_MAIN_SECTION" noresolv ""
+	config_get resolvfile "$R3G_MAIN_SECTION" resolvfile ""
+	config_get marker "$R3G_MAIN_SECTION" r3g_fixed53_bootstrap ""
+	[ "$port:$localuse:$noresolv:$marker" = "0:0:1:1" ] &&
+		[ "$resolvfile" = "$SMARTDNS_AUTO_RESOLV" ] || return 1
+	R3G_MAIN_COUNT=0
+	R3G_MAIN_SECTION=""
+	config_load smartdns || return 1
+	config_foreach select_service_section smartdns
+	[ "$R3G_MAIN_COUNT" = 1 ] || return 1
+	config_get enabled "$R3G_MAIN_SECTION" enabled ""
+	config_get port "$R3G_MAIN_SECTION" port ""
+	config_get automatic "$R3G_MAIN_SECTION" auto_set_dnsmasq ""
+	[ "$enabled:$port:$automatic" = "1:53:0" ]
+}
+
+start_service()
+{
+	R3G_START_RESULT=1
+	R3G_RENDER_ERROR=0
+	R3G_DEFAULT_SERVERS=0
+	R3G_AUTO_SERVERS=0
+	R3G_INCLUDE_COUNT=0
+	R3G_INCLUDE_BYTES=0
+	R3G_SOURCE_INCLUDES=""
+	R3G_CHECKED_CONF=""
+	R3G_MAIN_COUNT=0
+	R3G_MAIN_SECTION=""
+	R3G_LAN_DEVICE=""
+	umask 077
+	fixed53_lan_device || {
+		logger -t smartdns -p daemon.warn 'fixed DNS not started: LAN device is not ready'
+		return 1
+	}
+	fixed53_admission || {
+		logger -t smartdns -p daemon.warn 'fixed DNS not started: fixed53 bootstrap admission is incomplete or foreign'
+		return 1
+	}
+	mkdir -p "$SMARTDNS_VAR_CONF_DIR" || return 1
+	fixed53_upstreams || {
+		logger -t smartdns -p daemon.warn 'fixed DNS not started: automatic upstream source could not be screened'
+		return 1
+	}
+	[ ! -L "$SMARTDNS_CONF_TMP" ] && [ ! -L "$SMARTDNS_CONF" ] || return 1
+	: > "$SMARTDNS_CONF_TMP" || return 1
+	load_service "$R3G_MAIN_SECTION" || {
+		logger -t smartdns -p daemon.warn 'fixed DNS not started: configuration could not be published safely'
+		# Only this named volatile draft is removed, never user rules/cache.
+		rm -f "$SMARTDNS_CONF_TMP"
+		fixed53_discard_staging 1
+		return 1
+	}
+}
+
+# Pinned rc.common calls this after closing the procd request; preserve local
+# rendering failures instead of reporting that a missing/down LAN started DNS.
+# This is not a process-readiness or packet-probe success claim.
+service_started()
+{
+	return "${R3G_START_RESULT:-1}"
+}
+
+reload_service()
+{
+	# The normal procd stop/start path also withdraws stale LAN bindings.
+	# Neither operation writes dhcp/smartdns UCI or restores dnsmasq DNS.
+	stop
+	start
+}
