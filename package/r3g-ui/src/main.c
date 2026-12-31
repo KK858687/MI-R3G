@@ -210,6 +210,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--recover")) return apply_boot_restore();
     if (argc == 2 && !strcmp(argv[1], "--watchdog")) return watchdog_loop();
     if (argc == 2 && !strcmp(argv[1], "--upnp-tick")) return upnp_tick();
+    if (argc == 2 && !strncmp(argv[1], "--upnp25-", 9)) return upnp25_command(argv[1]);
     if (argc == 2 && !strcmp(argv[1], "--schedule-tick")) return schedule_tick();
     if (argc != 1) return 2;
     alarm(30);
