@@ -1200,21 +1200,29 @@ $(eval $(call Download,erofs))
                 commands = self.make(source(*changed)).stdout
                 self.assertNotIn(codeload, commands)
 
-    def test_mt76_only_complete_pinned_identity_bypasses_mirror_for_existing_github_helper(self):
+    def test_mt76_only_complete_pinned_identity_preselects_verified_native_rawgit(self):
         identity = {"url": "https://github.com/openwrt/mt76",
                     "version": "be5ce7910521492d4a2e4ce7ee3843680a46c047",
                     "subdir": "mt76-2026-09-01-be5ce791",
                     "file": "mt76-2026-09-01-be5ce791.tar.xz",
                     "hash": "dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259"}
-        def source(values):
-            return self.probe(**values).replace("MIRROR:=\n", "MIRROR:=1\n")
+        def source(values, url_file=""):
+            probe = self.probe(**values).replace("MIRROR:=\n", "MIRROR:=1\n")
+            return probe.replace("PROTO:=git\n", "PROTO:=git\nURL_FILE:=" + url_file + "\n")
         commands = self.make(source(identity)).stdout
         self.assertNotIn("download.pl", commands)
-        self.assertIn("dl_github_archive.py", commands)
-        for flag, value in (("url", identity["url"]), ("version", identity["version"]),
-                            ("subdir", identity["subdir"]), ("source", identity["file"]),
-                            ("hash", identity["hash"])):
-            self.assertIn('--' + flag + '="' + value + '"', commands)
+        self.assertNotIn("dl_github_archive.py", commands)
+        self.assertIn("--no-recurse-submodules " + identity["url"] + " " + identity["subdir"] + " &&", commands)
+        self.assertIn("checkout --no-recurse-submodules " + identity["version"], commands)
+        self.assertIn("xz -zc -7e > " + str(self.tmp / "dl" / identity["file"]), commands)
+        self.assertIn('= "' + identity["hash"] + '" ]', commands)
+        self.assertLess(commands.index("does not match"),
+                        commands.index("mv " + str(self.tmp / "dl" / identity["file"])))
+        state = source(identity) + """identity:
+	@printf '%s\\n' '$(URL)' '$(call dl_method,$(URL),$(PROTO))' '$(r3g_mt76_direct_github)' '$(r3g_openwrt_rawgit_url)'
+"""
+        output = self.make(state, target="identity", dry=False)
+        self.assertEqual(output.stdout.splitlines(), [identity["url"], "r3g_verified_rawgit", identity["hash"], ""])
         for field in identity:
             substituted = {"url": "https://github.com/other/mt76", "file": "other.tar.xz"}.get(field, "changed")
             extended = identity[field] + (" other.tar.xz" if field == "file" else " another")
@@ -1224,8 +1232,14 @@ $(eval $(call Download,erofs))
                     commands = self.make(source(changed)).stdout
                     self.assertIn("download.pl", commands)
                     self.assertLess(commands.index("download.pl"), commands.index("dl_github_archive.py"))
+        with self.subTest(url_file="not-empty"):
+            commands = self.make(source(identity, "another-url-file")).stdout
+            self.assertIn("download.pl", commands)
+            self.assertIn("dl_github_archive.py", commands)
+            self.assertLess(commands.index("download.pl"), commands.index("dl_github_archive.py"))
 
-    def test_mt76_direct_helper_still_refuses_permanent_errors_without_mirror_or_rawgit(self):
+
+    def test_mt76_explicit_helper_still_refuses_permanent_errors_without_mirror_or_rawgit(self):
         scripts = self.root / "safe-scripts"
         scripts.mkdir()
         mirror = scripts / "download.pl"
@@ -1237,6 +1251,7 @@ $(eval $(call Download,erofs))
                             subdir="mt76-2026-09-01-be5ce791", file="mt76-2026-09-01-be5ce791.tar.xz",
                             hash="dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259")
         source = source.replace("MIRROR:=\n", "MIRROR:=1\n")
+        source = source.replace("PROTO:=git\n", "PROTO:=github_archive\n")
         insertion = source.index("define Download/probe")
         rawgit = "define DownloadMethod/rawgit\n\tprintf 'UNEXPECTED-RAWGIT\\n'\nendef\n"
         source = source[:insertion] + rawgit + source[insertion:]
@@ -1351,6 +1366,12 @@ $(eval $(call Download,fakeroot))
               "file": "libubox-2026-07-21-e7608b69.tar.xz",
               "hash": "a9863bb68b0dc011bfdbd70b7c294a40d4cc693677ecb90feca04215e44c76b1"},
              "https://github.com/openwrt/libubox.git"),
+            ({"url": "https://git.openwrt.org/project/firmware-utils.git",
+              "version": "a1d9589f1ea1b96529ac10fef5d164ff3aa03dc7",
+              "subdir": "firmware-utils-2026-09-30-a1d9589f",
+              "file": "firmware-utils-2026-09-30-a1d9589f.tar.xz",
+              "hash": "4505add3953407dea2be34b541b2b4734fecf25174ca6242dba9e75726dc9fe1"},
+             "https://github.com/openwrt/firmware-utils.git"),
         )
 
     def openwrt_rawgit_probe(self, identity, url_file=""):
@@ -1456,7 +1477,14 @@ raise SystemExit(int(os.environ['R3G_RAWGIT_CODE']))
 ''', encoding="utf-8")
         git.chmod(0o755)
         requests = self.root / "rawgit-requests.jsonl"
-        for identity, clone_url in self.openwrt_rawgit_identities():
+        native_identities = (*self.openwrt_rawgit_identities(),
+                             ({"url": "https://github.com/openwrt/mt76",
+                               "version": "be5ce7910521492d4a2e4ce7ee3843680a46c047",
+                               "subdir": "mt76-2026-09-01-be5ce791",
+                               "file": "mt76-2026-09-01-be5ce791.tar.xz",
+                               "hash": "dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259"},
+                              "https://github.com/openwrt/mt76"))
+        for identity, clone_url in native_identities:
             for code in (65, 128, 143):
                 with self.subTest(file=identity["file"], code=code):
                     if requests.exists():
