@@ -91,7 +91,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 +r3g_yafut_direct_github = $(if $(strip $(URL_FILE)),,$(and $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(filter https://github.com/kempniu/yafut.git,$(URL)),$(filter 2b45baaf1cced47af8f22dd3acbf1df2f04c7510,$(VERSION)),$(filter yafut-2024-05-13-2b45baaf,$(SUBDIR)),$(filter yafut-2024-05-13-2b45baaf.tar.xz,$(FILE)),$(filter 9cc6b4c485ce16d44b67ebf79e8bee1e07aecde112da739cf33e8714ac3842e7,$(MIRROR_HASH))))
 +
 +# These exact pinned identities use official clones, never GitHub fast archives.
-+r3g_openwrt_rawgit_url = $(if $(strip $(URL_FILE)),,$(if $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(or $(if $(and $(filter https://git.openwrt.org/project/libnl-tiny.git,$(URL)),$(filter 40493a655d8caa2ccf5206dde1e733abe2920432,$(VERSION)),$(filter libnl-tiny-2025-12-02-40493a65,$(SUBDIR)),$(filter libnl-tiny-2025-12-02-40493a65.tar.xz,$(FILE)),$(filter bc237573e0d0ddf32af19445df1734774d330610167b041e034db642a6c84ff1,$(MIRROR_HASH))),https://github.com/openwrt/libnl-tiny.git),$(if $(and $(filter https://git.openwrt.org/project/libubox.git,$(URL)),$(filter e7608b69283d919d031d13cc8e21692503f5dbea,$(VERSION)),$(filter libubox-2026-07-21-e7608b69,$(SUBDIR)),$(filter libubox-2026-07-21-e7608b69.tar.xz,$(FILE)),$(filter a9863bb68b0dc011bfdbd70b7c294a40d4cc693677ecb90feca04215e44c76b1,$(MIRROR_HASH))),https://github.com/openwrt/libubox.git),$(if $(and $(filter https://git.openwrt.org/project/firmware-utils.git,$(URL)),$(filter a1d9589f1ea1b96529ac10fef5d164ff3aa03dc7,$(VERSION)),$(filter firmware-utils-2026-09-30-a1d9589f,$(SUBDIR)),$(filter firmware-utils-2026-09-30-a1d9589f.tar.xz,$(FILE)),$(filter 4505add3953407dea2be34b541b2b4734fecf25174ca6242dba9e75726dc9fe1,$(MIRROR_HASH))),https://github.com/openwrt/firmware-utils.git),$(if $(and $(filter https://git.openwrt.org/project/udebug.git,$(URL)),$(filter 75843a1bfcc99019fdb9bda8cafd28dc821c2be0,$(VERSION)),$(filter udebug-2026-07-08-75843a1b,$(SUBDIR)),$(filter udebug-2026-07-08-75843a1b.tar.xz,$(FILE)),$(filter 62c6a16af9bcae87b1da402ed18d066cb90b0cf3bc0e682c0f1178100a0f11d1,$(MIRROR_HASH))),https://github.com/openwrt/udebug.git))))
++r3g_openwrt_rawgit_url = $(if $(strip $(URL_FILE)),,$(if $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(or $(if $(and $(filter https://git.openwrt.org/project/libnl-tiny.git,$(URL)),$(filter 40493a655d8caa2ccf5206dde1e733abe2920432,$(VERSION)),$(filter libnl-tiny-2025-12-02-40493a65,$(SUBDIR)),$(filter libnl-tiny-2025-12-02-40493a65.tar.xz,$(FILE)),$(filter bc237573e0d0ddf32af19445df1734774d330610167b041e034db642a6c84ff1,$(MIRROR_HASH))),https://github.com/openwrt/libnl-tiny.git),$(if $(and $(filter https://git.openwrt.org/project/libubox.git,$(URL)),$(filter e7608b69283d919d031d13cc8e21692503f5dbea,$(VERSION)),$(filter libubox-2026-07-21-e7608b69,$(SUBDIR)),$(filter libubox-2026-07-21-e7608b69.tar.xz,$(FILE)),$(filter a9863bb68b0dc011bfdbd70b7c294a40d4cc693677ecb90feca04215e44c76b1,$(MIRROR_HASH))),https://github.com/openwrt/libubox.git),$(if $(and $(filter https://git.openwrt.org/project/firmware-utils.git,$(URL)),$(filter a1d9589f1ea1b96529ac10fef5d164ff3aa03dc7,$(VERSION)),$(filter firmware-utils-2026-09-30-a1d9589f,$(SUBDIR)),$(filter firmware-utils-2026-09-30-a1d9589f.tar.xz,$(FILE)),$(filter 4505add3953407dea2be34b541b2b4734fecf25174ca6242dba9e75726dc9fe1,$(MIRROR_HASH))),https://github.com/openwrt/firmware-utils.git),$(if $(and $(filter https://git.openwrt.org/project/udebug.git,$(URL)),$(filter 75843a1bfcc99019fdb9bda8cafd28dc821c2be0,$(VERSION)),$(filter udebug-2026-07-08-75843a1b,$(SUBDIR)),$(filter udebug-2026-07-08-75843a1b.tar.xz,$(FILE)),$(filter 62c6a16af9bcae87b1da402ed18d066cb90b0cf3bc0e682c0f1178100a0f11d1,$(MIRROR_HASH))),https://github.com/openwrt/udebug.git),$(if $(and $(filter https://git.openwrt.org/project/firewall4.git,$(URL)),$(filter 18fc0ead19faf06b8ce7ec5be84957278e942dfa,$(VERSION)),$(filter firewall4-2024-12-18-18fc0ead,$(SUBDIR)),$(filter firewall4-2024-12-18-18fc0ead.tar.xz,$(FILE)),$(filter 790c846317645e2325ca41c9e1d8bec6f1a4af2959cd33ac710de30b2b86f8cd,$(MIRROR_HASH))),https://github.com/openwrt/firewall4.git),$(if $(and $(filter https://git.openwrt.org/project/netifd.git,$(URL)),$(filter 7901e66c5f273bceee8981bc8a0c8b0e60945f60,$(VERSION)),$(filter netifd-2025-05-23-7901e66c,$(SUBDIR)),$(filter netifd-2025-05-23-7901e66c.tar.xz,$(FILE)),$(filter 82c9ffdc91822b10f08b1facb0f50192af0095362a8185002fe14be1163a5671,$(MIRROR_HASH))),https://github.com/openwrt/netifd.git))))
 +
  define wrap_mirror
 -$(if $(if $(MIRROR),$(filter-out x,$(MIRROR_HASH))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( $(3) ),$(3)) \
@@ -99,18 +99,18 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  $(if $(filter check,$(1)), \
  	$(call check_hash,$(FILE),$(MIRROR_HASH),$(2)MIRROR_$(call hash_var,$(MIRROR_MD5SUM))) \
  	$(call check_md5,$(MIRROR_MD5SUM),$(2)MIRROR_MD5SUM,$(2)MIRROR_HASH) \
-@@ -198,6 +228,10 @@
- 	$(call wrap_mirror,$(1),$(2), \
- 		$(call DownloadMethod/rawgit) \
+@@ -200,6 +230,10 @@
  	)
-+endef
-+
-+define DownloadMethod/r3g_verified_rawgit
-+	$(call DownloadMethod/rawgit)
  endef
  
++define DownloadMethod/r3g_verified_rawgit
++	$(if $(r3g_yafut_direct_github),$(call r3g_yafut_rawgit),$(call DownloadMethod/rawgit))
++endef
++
  define DownloadMethod/github_archive
-@@ -209,26 +243,43 @@
+ 	$(call wrap_mirror,$(1),$(2), \
+ 		$(SCRIPT_DIR)/dl_github_archive.py \
+@@ -209,26 +243,110 @@
  			--subdir="$(SUBDIR)" \
  			--source="$(FILE)" \
  			--hash="$(MIRROR_HASH)" \
@@ -159,10 +159,77 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 -	rm -rf $(SUBDIR);
 +	rm -rf $(SUBDIR); \
 +	} || { r3g_rc=$$$$?; echo "error: Cannot build or publish verified git checkout archive $(FILE) (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }
++endef
++
++# Only this complete pinned yafut may populate its one reviewed gitlink.
++# Keep generic rawgit refusal intact; no batch updater or branch tracking.
++define r3g_yafut_rawgit
++	( $(if $(r3g_yafut_direct_github),:,{ echo "error: Unapproved yafut source identity; NOT retrying." >&2; exit 65; }) && \
++	$(if $(strip $(OPTS)),{ echo "error: Custom yafut clone options are unsupported; NOT retrying." >&2; exit 65; },:) && \
++	unset GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_TEMPLATE_DIR GIT_SHALLOW_FILE GIT_ASKPASS SSH_ASKPASS && \
++	export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=7 && \
++	export GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null GIT_CONFIG_KEY_1=protocol.allow GIT_CONFIG_VALUE_1=never && \
++	export GIT_CONFIG_KEY_2=protocol.https.allow GIT_CONFIG_VALUE_2=always GIT_CONFIG_KEY_3=http.sslVerify GIT_CONFIG_VALUE_3=true && \
++	export GIT_CONFIG_KEY_4=credential.helper GIT_CONFIG_VALUE_4= GIT_CONFIG_KEY_5=init.templateDir GIT_CONFIG_VALUE_5= && \
++	export GIT_CONFIG_KEY_6=http.followRedirects GIT_CONFIG_VALUE_6=false && \
++	{ echo "Checking out files from the git repository..."; \
++	mkdir -p $(TMP_DIR)/dl && \
++	cd $(TMP_DIR)/dl && \
++	rm -rf $(SUBDIR) && \
++	[ \! -d $(SUBDIR) ] && \
++	git -c submodule.recurse=false clone --no-recurse-submodules $(URL) $(SUBDIR) && \
++	(cd $(SUBDIR) && git -c submodule.recurse=false checkout --no-recurse-submodules $(VERSION) && \
++	r3g_head=`git rev-parse --verify HEAD` && \
++	r3g_index=`git ls-files --stage` && \
++	r3g_links=`printf '%s\n' "$$$$r3g_index" | sed -n '/^160000 /p'` && \
++	{ [ "$$$$r3g_head" = '2b45baaf1cced47af8f22dd3acbf1df2f04c7510' ] && \
++	  [ "$$$$r3g_links" = "`printf '160000 03dc2925ee6468fb6ed2c0cad4f3184ed7d3cc46 0\tlib/yaffs2'`" ] && \
++	  [ -f .gitmodules ] && [ ! -L .gitmodules ] && [ -d lib ] && [ ! -L lib ] && [ ! -L lib/yaffs2 ] || \
++	  { echo "error: Unapproved yafut superproject or gitlink layout; NOT retrying." >&2; exit 65; }; \
++	} && \
++	r3g_modules=`GIT_CONFIG_COUNT=0 git config --no-includes --file .gitmodules --list` && \
++	{ [ "$$$$r3g_modules" = "`printf '%s\n' 'submodule.yaffs2.path=lib/yaffs2' 'submodule.yaffs2.url=https://github.com/kempniu/yaffs2.git' 'submodule.yaffs2.branch=pending-upstream-patches-main'`" ] || \
++	  { echo "error: Unapproved yafut submodule configuration; NOT retrying." >&2; exit 65; }; \
++	} && \
++	git -c submodule.recurse=false clone --no-checkout --no-recurse-submodules https://github.com/kempniu/yaffs2.git lib/yaffs2 && \
++	(cd lib/yaffs2 && git -c submodule.recurse=false checkout --no-recurse-submodules 03dc2925ee6468fb6ed2c0cad4f3184ed7d3cc46 && \
++	r3g_head=`git rev-parse --verify HEAD` && \
++	{ [ "$$$$r3g_head" = '03dc2925ee6468fb6ed2c0cad4f3184ed7d3cc46' ] || \
++	  { echo "error: Unapproved yafut submodule HEAD; NOT retrying." >&2; exit 65; }; \
++	} && \
++	r3g_index=`git ls-files --stage` && { \
++		printf '%s\n' "$$$$r3g_index" | grep -q '^160000 '; r3g_rc=$$$$?; \
++		[ "$$$$r3g_rc" -eq 1 ] || { echo "error: Nested yafut gitlinks or an unreadable submodule index are unsupported; NOT retrying." >&2; exit 65; }; \
++	}) && \
++	git submodule absorbgitdirs -- lib/yaffs2 && \
++	{ [ -f lib/yaffs2/.git ] && [ ! -L lib/yaffs2/.git ] || \
++	  { echo "error: Unsupported yafut submodule gitfile layout; NOT retrying." >&2; exit 65; }; \
++	} && \
++	r3g_gitfile=`cat lib/yaffs2/.git` && \
++	{ [ "$$$$r3g_gitfile" = 'gitdir: ../../.git/modules/yaffs2' ] || \
++	  { echo "error: Unsupported yafut submodule gitfile content; NOT retrying." >&2; exit 65; }; \
++	}) && \
++	echo "Packing checkout..." && \
++	TAR_TIMESTAMP=`cd $(SUBDIR) && git log -1 --format='@%ct'` && export TAR_TIMESTAMP && \
++	rm -rf $(SUBDIR)/.git && \
++	$(TAR) --numeric-owner --owner=0 --group=0 --mode=a-s --sort=name \
++		$$$${TAR_TIMESTAMP:+--mtime="$$$$TAR_TIMESTAMP"} -c $(SUBDIR) > "$(TMP_DIR)/dl/$(FILE).tar" && \
++	$(call dl_pack,$(TMP_DIR)/dl/$(FILE)) < "$(TMP_DIR)/dl/$(FILE).tar" && \
++	rm "$(TMP_DIR)/dl/$(FILE).tar" && \
++	{ r3g_hash=`$(MKHASH) sha256 "$(TMP_DIR)/dl/$(FILE)"` && \
++	  [ "$$$$r3g_hash" = "$(MIRROR_HASH)" ] || { \
++		echo "Hash of the git checkout archive $(FILE) does not match $(MIRROR_HASH)." >&2; \
++		exit 65; \
++	  }; \
++	} && \
++	mv $(TMP_DIR)/dl/$(FILE) $(DL_DIR)/ && \
++	rm -rf $(SUBDIR); \
++	} || { r3g_rc=$$$$?; echo "error: Cannot build or publish verified git checkout archive $(FILE) (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }; \
++	)
  endef
  
  define DownloadMethod/bzr
-@@ -284,6 +335,8 @@
+@@ -284,6 +402,8 @@
  Validate/cvs=VERSION SUBDIR
  Validate/svn=VERSION SUBDIR
  Validate/git=VERSION SUBDIR
@@ -171,7 +238,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  Validate/bzr=VERSION SUBDIR
  Validate/hg=VERSION SUBDIR
  Validate/darcs=VERSION SUBDIR
-@@ -320,6 +373,7 @@
+@@ -320,6 +440,7 @@
  define Download
    $(eval $(Download/Defaults))
    $(eval $(Download/$(1)))
