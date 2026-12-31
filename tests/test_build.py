@@ -591,6 +591,19 @@ class NetworkRetryTests(unittest.TestCase):
         rc, calls, delays = self.exercise([(0, "Hash of the downloaded file does not match\nlater mirror success")])
         self.assertEqual((rc, len(calls), delays), (1, 1, []))
 
+    def test_upstream_zero_exit_cannot_hide_a_terminal_make_download_failure(self):
+        text = ("make[2]: *** [Makefile:42: fixture.tar.xz] Error 65\n"
+                "ERROR: fixture failed to build.\n"
+                "make[1]: *** [Makefile:99: download] Error 1\n")
+        rc, calls, delays = self.exercise([(0, text), (0, "must not run")])
+        self.assertNotEqual(rc, 0)
+        self.assertEqual((len(calls), delays), (1, []))
+
+    def test_successful_download_probe_noise_is_not_reclassified_as_failure(self):
+        rc, calls, delays = self.exercise([(0, "/bin/sh: fixture-gcc: command not found\n"
+                                             "fixture download complete")])
+        self.assertEqual((rc, len(calls), delays), (0, 1, []))
+
     def test_each_ci_integrity_event_wins_over_success_and_parallel_timeout(self):
         errors = [line for line in self.download_attempt_log().splitlines()
                   if "Wrong hash" in line or "Hash of the downloaded file does not match" in line]
@@ -686,8 +699,31 @@ class NetworkRetryTests(unittest.TestCase):
                     if mode == "fetch":
                         self.assertEqual(command[-6:], ["fixture", "fetch", "--depth=1", "--no-tags", "origin", sha])
                         self.assertIn("credential.helper=", command)
+                        self.assertNotIn("-s", command)
                     else:
-                        self.assertEqual(command, ["make", "-C", "fixture", "-j2", "download", "V=s"])
+                        self.assertEqual(command, ["make", "-s", "-C", "fixture", "-j2", "download", "V=s"])
+
+    def test_cli_silent_download_keeps_jobs_attempts_deadline_and_cancellation(self):
+        # V=s is not make's -s: recipe echoes can contain an unexecuted hash error.
+        for jobs in range(1, 5):
+            for signum in (None, self.retry.signal.SIGINT, self.retry.signal.SIGTERM):
+                with self.subTest(jobs=jobs, signum=signum), \
+                        mock.patch.object(self.retry.signal, "signal") as signals, \
+                        mock.patch.object(sys, "argv", ["retry", "--attempts", "6",
+                                                      "download", "fixture", str(jobs)]), \
+                        mock.patch.object(self.retry, "run_retry") as run, \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    def attempt(*_args):
+                        if signum is not None:
+                            handlers = dict(call.args for call in signals.call_args_list)
+                            handlers[signum](signum, None)
+                        return 7
+
+                    run.side_effect = attempt
+                    self.assertEqual(self.retry.main(), 7 if signum is None else 128 + signum)
+                    run.assert_called_once_with(
+                        ["make", "-s", "-C", "fixture", "-j" + str(jobs), "download", "V=s"],
+                        "download", 6, 1200, None)
 
     def test_runner_times_out_a_safe_local_child(self):
         # This is only a private Python child waiting on an event, not Git, make,
