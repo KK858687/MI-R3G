@@ -120,7 +120,7 @@ def provenance(build, project, scope, installed=True):
     records = {}
     for name, hashes in files.items():
         actual = hashlib.sha256(read_checked(base / name)).hexdigest()
-        require(actual == hashes[state], f"download-fix {state} mismatch: {name}")
+        require(actual == hashes[state], f"download-fix {state} mismatch: {name}; expected_sha256={hashes[state]}; actual_sha256={actual}")
         records[name] = {**hashes, "sha256": actual}
     recipes = {}
     if scope == "lede":
