@@ -1510,6 +1510,18 @@ $(eval $(call Download,fakeroot))
               "file": "udebug-2026-07-08-75843a1b.tar.xz",
               "hash": "62c6a16af9bcae87b1da402ed18d066cb90b0cf3bc0e682c0f1178100a0f11d1"},
              "https://github.com/openwrt/udebug.git"),
+            ({"url": "https://git.openwrt.org/project/firewall4.git",
+              "version": "18fc0ead19faf06b8ce7ec5be84957278e942dfa",
+              "subdir": "firewall4-2024-12-18-18fc0ead",
+              "file": "firewall4-2024-12-18-18fc0ead.tar.xz",
+              "hash": "790c846317645e2325ca41c9e1d8bec6f1a4af2959cd33ac710de30b2b86f8cd"},
+             "https://github.com/openwrt/firewall4.git"),
+            ({"url": "https://git.openwrt.org/project/netifd.git",
+              "version": "7901e66c5f273bceee8981bc8a0c8b0e60945f60",
+              "subdir": "netifd-2025-05-23-7901e66c",
+              "file": "netifd-2025-05-23-7901e66c.tar.xz",
+              "hash": "82c9ffdc91822b10f08b1facb0f50192af0095362a8185002fe14be1163a5671"},
+             "https://github.com/openwrt/netifd.git"),
         )
 
     def openwrt_rawgit_probe(self, identity, url_file=""):
@@ -1682,6 +1694,209 @@ $(eval $(call Download,cache))
                     output = self.make(source, success=available)
                     self.assertNotIn("download.pl", output.stdout)
                     self.assertEqual(cache.read_bytes(), body)
+
+    def test_yafut_submodule_support_is_private_exact_and_preserves_generic_rawgit(self):
+        text = (self.build / "include/download.mk").read_text(encoding="utf-8")
+        generic = text.split("define DownloadMethod/rawgit\n", 1)[1].split("\nendef", 1)[0]
+        self.assertEqual(hashlib.sha256(generic.encode()).hexdigest(), "174a4b94df905c919aa0ba8edd4dd49dbf05d748ebcd7e2f6007f1f7767ec02d")
+        special = text.split("define r3g_yafut_rawgit\n", 1)[1].split("\nendef", 1)[0]
+        wrapper = text.split("define DownloadMethod/r3g_verified_rawgit\n", 1)[1].split("\nendef", 1)[0]
+        self.assertEqual(wrapper.strip(), "$(if $(r3g_yafut_direct_github),$(call r3g_yafut_rawgit),$(call DownloadMethod/rawgit))")
+        self.assertNotIn("define DownloadMethod/r3g_yafut", text)
+        for forbidden in ("submodule update", "--recursive", "--remote", "--branch", "--insecure", "sslVerify=false"):
+            self.assertNotIn(forbidden, special)
+        for required in ("GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_PARAMETERS",
+                         "core.hooksPath", "GIT_CONFIG_VALUE_0=/dev/null", "protocol.allow", "GIT_CONFIG_VALUE_1=never",
+                         "protocol.https.allow", "http.sslVerify", "GIT_CONFIG_VALUE_3=true", "init.templateDir",
+                         "git config --no-includes --file .gitmodules --list", "git submodule absorbgitdirs -- lib/yaffs2",
+                         "gitdir: ../../.git/modules/yaffs2", "--numeric-owner --owner=0 --group=0 --mode=a-s --sort=name"):
+            self.assertIn(required, special)
+        self.assertEqual(special.count("git ls-files --stage"), 2)
+        self.assertLess(special.index("Nested yafut gitlinks"), special.index("submodule absorbgitdirs"))
+        self.assertLess(special.index("submodule absorbgitdirs"), special.index('echo "Packing checkout..."'))
+        self.assertLess(special.index('$(MKHASH) sha256'), special.index("mv $(TMP_DIR)/dl/$(FILE)"))
+        self.assertIn("rm -rf $(SUBDIR)/.git &&", special)
+        self.assertNotIn("--exclude", special)
+        self.assertNotIn("git archive", special)
+
+    def test_yafut_submodule_commands_never_select_for_partial_or_extended_identity(self):
+        identity = self.yafut_rawgit_identity()
+        child = "https://github.com/kempniu/yaffs2.git"
+        commands = self.make(self.openwrt_rawgit_probe(identity)).stdout
+        self.assertIn("clone --no-checkout --no-recurse-submodules " + child + " lib/yaffs2", commands)
+        self.assertIn("checkout --no-recurse-submodules 03dc2925ee6468fb6ed2c0cad4f3184ed7d3cc46", commands)
+        self.assertIn("git submodule absorbgitdirs -- lib/yaffs2", commands)
+        self.assertNotIn("submodule update", commands)
+        for field in identity:
+            substituted = {"url": "https://github.com/other/yafut.git", "file": "another.tar.xz"}.get(field, "changed")
+            extended = identity[field] + (" another.tar.xz" if field == "file" else " another")
+            for value in (substituted, extended):
+                with self.subTest(field=field, value=value):
+                    changed = {**identity, field: value}
+                    commands = self.make(self.openwrt_rawgit_probe(changed)).stdout
+                    self.assertNotIn(child, commands)
+                    self.assertNotIn("absorbgitdirs", commands)
+                    self.assertNotIn("core.hooksPath", commands)
+        commands = self.make(self.openwrt_rawgit_probe(identity, "another-url-file")).stdout
+        self.assertNotIn(child, commands)
+        self.assertNotIn("absorbgitdirs", commands)
+
+    def yafut_failure_boundary(self):
+        safe_bin = self.root / "safe-yafut-bin"
+        safe_bin.mkdir()
+        git = safe_bin / "git"
+        git.write_text("#!" + sys.executable + "\n" + r'''import json,os,signal,sys
+from pathlib import Path
+args = sys.argv[1:]
+case = os.environ['R3G_YAFUT_CASE']
+code = int(os.environ['R3G_YAFUT_CODE'])
+parent = '2b45baaf1cced47af8f22dd3acbf1df2f04c7510'
+child = '03dc2925ee6468fb6ed2c0cad4f3184ed7d3cc46'
+with open(os.environ['R3G_YAFUT_REQUESTS'], 'a') as stream:
+    stream.write(json.dumps({'args': args, 'cwd': str(Path.cwd()),
+                            'git_config': {key: value for key, value in os.environ.items()
+                                           if key.startswith('GIT_CONFIG') or key == 'GIT_TERMINAL_PROMPT'}}) + '\n')
+if args[:2] == ['-c', 'submodule.recurse=false']:
+    args = args[2:]
+inside_child = Path.cwd().name == 'yaffs2'
+def fail(phase):
+    if case == phase:
+        raise SystemExit(code)
+if args[0] == 'clone':
+    is_child = 'https://github.com/kempniu/yaffs2.git' in args
+    fail('child-clone' if is_child else 'super-clone')
+    if case == 'child-signal' and is_child:
+        os.kill(os.getpid(), signal.SIGTERM)
+    target = Path(args[-1])
+    target.mkdir(parents=True, exist_ok=True)
+    (target / '.git').mkdir()
+    if not is_child:
+        (target / 'lib').mkdir()
+        if case == 'modules-symlink':
+            (target / '.gitmodules').symlink_to(target / 'missing-untrusted-config')
+        else:
+            (target / '.gitmodules').write_text('# isolated failure boundary, not an upstream fixture\n')
+elif args[:1] == ['checkout']:
+    fail('child-checkout' if inside_child else 'super-checkout')
+elif args == ['rev-parse', '--verify', 'HEAD']:
+    print('0' * 40 if case == ('child-head' if inside_child else 'super-head') else (child if inside_child else parent))
+elif args == ['ls-files', '--stage']:
+    fail('child-index-error' if inside_child else 'super-index-error')
+    print('100644 ' + 'a' * 40 + ' 0\tordinary')
+    if inside_child:
+        if case == 'nested-gitlink':
+            print('160000 ' + 'b' * 40 + ' 0\tnested')
+    else:
+        if case != 'missing-gitlink':
+            print('160000 ' + ('0' * 40 if case == 'wrong-gitlink-oid' else child) +
+                  (' 1\t' if case == 'unmerged-gitlink' else ' 0\t') +
+                  ('lib/other' if case == 'wrong-gitlink-path' else 'lib/yaffs2'))
+        if case == 'extra-gitlink':
+            print('160000 ' + 'c' * 40 + ' 0\textra')
+elif args == ['config', '--no-includes', '--file', '.gitmodules', '--list']:
+    fail('modules-read-error')
+    print('submodule.yaffs2.path=' + ('../elsewhere' if case == 'modules-path' else 'lib/yaffs2'))
+    url = 'https://github.com/kempniu/yaffs2.git'
+    if case == 'modules-url':
+        url = 'https://example.invalid/another.git'
+    if case == 'modules-http':
+        url = url.replace('https://', 'http://')
+    print('submodule.yaffs2.url=' + url)
+    print('submodule.yaffs2.branch=' + ('another' if case == 'modules-branch' else 'pending-upstream-patches-main'))
+    if case == 'modules-duplicate':
+        print('submodule.yaffs2.url=' + url)
+    if case == 'modules-include':
+        print('include.path=/never-read-untrusted')
+    if case == 'modules-update':
+        print('submodule.yaffs2.update=!untrusted-command')
+elif args == ['submodule', 'absorbgitdirs', '--', 'lib/yaffs2']:
+    fail('absorb-error')
+    gitfile = Path('lib/yaffs2/.git')
+    gitfile.rmdir()
+    if case == 'gitfile-symlink':
+        gitfile.symlink_to(Path('missing-untrusted-gitdir'))
+    else:
+        gitfile.write_text('gitdir: ' + ('/untrusted/absolute' if case == 'gitfile-content' else '../../.git/modules/yaffs2') + '\n')
+else:
+    print('UNEXPECTED-YAFUT-GIT-STAGE', file=sys.stderr)
+    raise SystemExit(99)
+''', encoding="utf-8")
+        git.chmod(0o755)
+        requests = self.root / "yafut-requests.jsonl"
+        environment = {**os.environ, "PATH": str(safe_bin) + os.pathsep + os.environ.get("PATH", ""),
+                       "R3G_YAFUT_REQUESTS": str(requests)}
+        return environment, requests
+
+    def test_yafut_rejects_custom_options_before_any_clone(self):
+        environment, requests = self.yafut_failure_boundary()
+        environment.update({"R3G_YAFUT_CASE": "super-clone", "R3G_YAFUT_CODE": "99"})
+        source = self.openwrt_rawgit_probe(self.yafut_rawgit_identity()).replace("PROTO:=git\n", "PROTO:=git\nOPTS:=--recurse-submodules\n")
+        output = self.make(source, dry=False, success=False, env=environment)
+        self.assertIn("Custom yafut clone options are unsupported; NOT retrying.", output.stderr)
+        self.assertFalse(requests.exists())
+        self.assertNotIn("Packing checkout...", output.stdout)
+
+    def test_yafut_fixed_submodule_layout_failures_never_pack_or_request_another_source(self):
+        environment, requests = self.yafut_failure_boundary()
+        cases = ("super-head", "missing-gitlink", "wrong-gitlink-path", "wrong-gitlink-oid", "unmerged-gitlink",
+                 "extra-gitlink", "super-index-error", "modules-symlink", "modules-path", "modules-url", "modules-http",
+                 "modules-branch", "modules-duplicate", "modules-include", "modules-update", "modules-read-error",
+                 "child-head", "nested-gitlink", "child-index-error", "absorb-error", "gitfile-symlink", "gitfile-content")
+        for case in cases:
+            with self.subTest(case=case):
+                if requests.exists():
+                    requests.unlink()
+                output = self.make(self.openwrt_rawgit_probe(self.yafut_rawgit_identity()), dry=False, success=False,
+                                   env={**environment, "R3G_YAFUT_CASE": case, "R3G_YAFUT_CODE": "65"})
+                calls = [json.loads(line) for line in requests.read_text().splitlines()]
+                clones = [call for call in calls if "clone" in call["args"]]
+                self.assertLessEqual(len(clones), 2)
+                self.assertEqual(clones[0]["args"], ["-c", "submodule.recurse=false", "clone", "--no-recurse-submodules",
+                                                     "https://github.com/kempniu/yafut.git", self.yafut_rawgit_identity()["subdir"]])
+                if len(clones) == 2:
+                    self.assertEqual(clones[1]["args"], ["-c", "submodule.recurse=false", "clone", "--no-checkout",
+                                                         "--no-recurse-submodules", "https://github.com/kempniu/yaffs2.git", "lib/yaffs2"])
+                else:
+                    self.assertNotIn("Packing checkout...", output.stdout)
+                if case.startswith("modules-") or case in ("super-head", "missing-gitlink", "wrong-gitlink-path",
+                                                            "wrong-gitlink-oid", "unmerged-gitlink", "extra-gitlink", "super-index-error"):
+                    self.assertEqual(len(clones), 1)
+                for call in calls:
+                    config = call["git_config"]
+                    self.assertEqual(config["GIT_CONFIG_COUNT"], "0" if call["args"][0] == "config" else "7")
+                    self.assertEqual(config["GIT_CONFIG_NOSYSTEM"], "1")
+                    self.assertEqual(config["GIT_CONFIG_GLOBAL"], "/dev/null")
+                    self.assertEqual(config["GIT_CONFIG_KEY_0"], "core.hooksPath")
+                    self.assertEqual(config["GIT_CONFIG_VALUE_0"], "/dev/null")
+                    self.assertEqual(config["GIT_CONFIG_KEY_3"], "http.sslVerify")
+                    self.assertEqual(config["GIT_CONFIG_VALUE_3"], "true")
+                    self.assertNotIn("GIT_CONFIG_PARAMETERS", config)
+                self.assertIn("(exit 65); NOT retrying.", output.stderr)
+                self.assertNotIn("Packing checkout...", output.stdout)
+                self.assertNotIn("UNEXPECTED-YAFUT-GIT-STAGE", output.stderr)
+                self.assertNotIn("Retry scheduled", output.stderr)
+                self.assertNotIn("download.pl", output.stdout)
+                self.assertNotIn("dl_github_archive.py", output.stdout)
+                self.assertFalse((self.dl / self.yafut_rawgit_identity()["file"]).exists())
+
+    def test_yafut_child_clone_checkout_errors_and_signal_are_terminal_without_pack(self):
+        environment, requests = self.yafut_failure_boundary()
+        for case, code in (*((phase, code) for phase in ("child-clone", "child-checkout") for code in (65, 128, 143)),
+                           ("child-signal", 143)):
+            with self.subTest(case=case, code=code):
+                if requests.exists():
+                    requests.unlink()
+                output = self.make(self.openwrt_rawgit_probe(self.yafut_rawgit_identity()), dry=False, success=False,
+                                   env={**environment, "R3G_YAFUT_CASE": case, "R3G_YAFUT_CODE": str(code)})
+                calls = [json.loads(line) for line in requests.read_text().splitlines()]
+                self.assertEqual(sum("clone" in call["args"] for call in calls), 2)
+                self.assertEqual(calls[-1]["args"][2], "checkout" if case == "child-checkout" else "clone")
+                self.assertIn("(exit " + str(code) + "); NOT retrying.", output.stderr)
+                self.assertNotIn("Packing checkout...", output.stdout)
+                self.assertNotIn("Retry scheduled", output.stderr)
+                self.assertNotIn("UNEXPECTED-YAFUT-GIT-STAGE", output.stderr)
+                self.assertFalse((self.dl / self.yafut_rawgit_identity()["file"]).exists())
+
 
     @unittest.skipUnless(GNU_TAR and XZ, "Actual GNU tar and xz required for the local verified rawgit archive fixture.")
     def test_rawgit_local_archive_hash_and_tar_compressor_failure_paths(self):
