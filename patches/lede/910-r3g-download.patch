@@ -1,0 +1,553 @@
+Subject: [PATCH] download: scope sources, verify integrity, and fail closed on permanent failures
+
+--- a/include/download.mk
++++ b/include/download.mk
+@@ -22,8 +22,10 @@
+ export DOWNLOAD_CHECK_CERTIFICATE:=$(CONFIG_DOWNLOAD_CHECK_CERTIFICATE)
+ export DOWNLOAD_TOOL_CUSTOM:=$(CONFIG_DOWNLOAD_TOOL_CUSTOM)
+ 
++# These exact pinned sources repeatedly produced non-equivalent fast archives.
++# Select the original checkout format before requests, not after a bad hash.
+ define dl_method_git
+-$(if $(filter https://github.com/% git://github.com/%,$(1)),github_archive,git)
++$(if $(or $(and $(filter https://github.com/jvoisin/fortify-headers.git,$(1)),$(filter e3fee64643279c144efd3d6856ed4e818c0d5ca2,$(VERSION)),$(filter fortify-headers-1.1,$(SUBDIR)),$(filter fortify-headers-1.1.tar.xz,$(FILE)),$(filter f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad,$(MIRROR_HASH))),$(and $(filter https://github.com/libbpf/libbpf,$(1)),$(filter v1.7.0,$(VERSION)),$(filter libbpf-1.7.0,$(SUBDIR)),$(filter libbpf-1.7.0.tar.xz,$(FILE)),$(filter c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5,$(MIRROR_HASH)))),r3g_verified_rawgit,$(if $(filter https://github.com/% git://github.com/%,$(1)),github_archive,git))
+ endef
+ 
+ # Try to guess the download method from the URL
+@@ -64,17 +66,18 @@
+ endef
+ 
+ gen_sha256sum = $(shell $(MKHASH) sha256 $(DL_DIR)/$(1))
++gen_download_hash = $(shell r3g_expected='$(2)'; if [ "$${#r3g_expected}" -eq 32 ]; then $(MKHASH) md5 "$(DL_DIR)/$(1)"; elif [ "$${#r3g_expected}" -eq 64 ]; then $(MKHASH) sha256 "$(DL_DIR)/$(1)"; fi)
+ 
+ # Used in Build/CoreTargets and HostBuild/Core as an integrity check for
+-# downloaded files.  It will add a FORCE rule if the sha256 hash does not
+-# match, so that the download can be more thoroughly handled by download.pl.
++# downloaded files. It uses the original MD5/SHA256 algorithm and stops if it cannot
++# match. A bad existing cache is an integrity failure, never auto-redownloaded.
+ define check_download_integrity
+   expected_hash:=$(strip $(if $(filter-out x,$(HASH)),$(HASH),$(MIRROR_HASH)))
+   $$(if $$(and $(FILE),$$(wildcard $(DL_DIR)/$(FILE)), \
+ 	       $$(filter undefined,$$(flavor DownloadChecked/$(FILE)))), \
+     $$(eval DownloadChecked/$(FILE):=1) \
+-    $$(if $$(filter-out $$(call gen_sha256sum,$(FILE)),$$(expected_hash)), \
+-      $(DL_DIR)/$(FILE): FORCE) \
++    $$(if $$(and $$(expected_hash),$$(filter $$(call gen_download_hash,$(FILE),$$(expected_hash)),$$(expected_hash))),, \
++      $$(error Hash of cached file $(FILE) does not match $$(expected_hash); refusing automatic deletion or redownload)) \
+   )
+ endef
+ 
+@@ -143,7 +146,7 @@
+ endef
+ 
+ define DownloadMethod/default
+-	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(URL_FILE)" $(foreach url,$(URL),"$(url)") \
++	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(URL_FILE)" $(if $(and $(filter wireguard-tools-1.0.20250521.tar.xz,$(FILE)),$(filter b6f2628b85b1b23cc06517ec9c74f82d52c4cdbd020f3dd2f00c972a1782950e,$(HASH)),$(filter https://git.zx2c4.com/wireguard-tools/snapshot/,$(URL))),"https://sources.cdn.openwrt.org",$(foreach url,$(URL),"$(url)")) \
+ 	$(if $(filter check,$(1)), \
+ 		$(call check_hash,$(FILE),$(HASH),$(2)$(call hash_var,$(MD5SUM))) \
+ 		$(call check_md5,$(MD5SUM),$(2)MD5SUM,$(2)HASH) \
+@@ -153,8 +156,17 @@
+ # $(1): "check"
+ # $(2): "PKG_" if <name> as in Download/<name> is "default", otherwise "Download/<name>:"
+ # $(3): shell command sequence to do the download
++define r3g_download_backoff
++r3g_sleep=; \
++trap 'kill "$$$$r3g_sleep" 2>/dev/null; wait "$$$$r3g_sleep" 2>/dev/null; echo "error: Download fallback cancelled; NOT retrying." >&2; exit 130' INT; \
++trap 'kill "$$$$r3g_sleep" 2>/dev/null; wait "$$$$r3g_sleep" 2>/dev/null; echo "error: Download fallback cancelled; NOT retrying." >&2; exit 143' TERM; \
++sleep 2 & r3g_sleep=$$$$!; \
++wait "$$$$r3g_sleep" || { r3g_rc=$$$$?; echo "error: Download fallback wait failed; NOT retrying." >&2; exit "$$$$r3g_rc"; }; \
++trap - INT TERM;
++endef
++
+ define wrap_mirror
+-$(if $(if $(MIRROR),$(filter-out x,$(MIRROR_HASH))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( $(3) ),$(3)) \
++$(if $(if $(MIRROR),$(filter-out x,$(MIRROR_HASH))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( r3g_rc=$$$$?; [ "$$$$r3g_rc" -eq 75 ] || { echo "error: Permanent mirror download failure (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }; $(call r3g_download_backoff) $(3) ),$(3)) \
+ $(if $(filter check,$(1)), \
+ 	$(call check_hash,$(FILE),$(MIRROR_HASH),$(2)MIRROR_$(call hash_var,$(MIRROR_MD5SUM))) \
+ 	$(call check_md5,$(MIRROR_MD5SUM),$(2)MIRROR_MD5SUM,$(2)MIRROR_HASH) \
+@@ -198,6 +210,10 @@
+ 	$(call wrap_mirror,$(1),$(2), \
+ 		$(call DownloadMethod/rawgit) \
+ 	)
++endef
++
++define DownloadMethod/r3g_verified_rawgit
++	$(call DownloadMethod/rawgit)
+ endef
+ 
+ define DownloadMethod/github_archive
+@@ -209,26 +225,43 @@
+ 			--subdir="$(SUBDIR)" \
+ 			--source="$(FILE)" \
+ 			--hash="$(MIRROR_HASH)" \
+-		|| ( $(call DownloadMethod/rawgit) ); \
++		|| ( r3g_rc=$$$$?; if [ "$$$$r3g_rc" -ne 76 ]; then [ "$$$$r3g_rc" -eq 75 ] || { echo "error: Permanent GitHub method failure (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }; $(call r3g_download_backoff) fi; $(call DownloadMethod/rawgit) ); \
+ 	)
+ endef
+ 
+ # Only intends to be called as a submethod from other DownloadMethod
+ define DownloadMethod/rawgit
+-	echo "Checking out files from the git repository..."; \
++	printf '%s\n' '$(MIRROR_HASH)' | grep -Eqx '[0-9a-f]{64}' || { \
++		echo "Hash of the git checkout archive $(FILE) has missing or invalid SHA-256 MIRROR_HASH." >&2; \
++		exit 65; \
++	}; \
++	{ echo "Checking out files from the git repository..."; \
+ 	mkdir -p $(TMP_DIR)/dl && \
+ 	cd $(TMP_DIR)/dl && \
+ 	rm -rf $(SUBDIR) && \
+ 	[ \! -d $(SUBDIR) ] && \
+-	git clone $(OPTS) $(URL) $(SUBDIR) && \
+-	(cd $(SUBDIR) && git checkout $(VERSION) && \
+-	git submodule update --init --recursive) && \
++	git -c submodule.recurse=false clone $(OPTS) --no-recurse-submodules $(URL) $(SUBDIR) && \
++	(cd $(SUBDIR) && git -c submodule.recurse=false checkout --no-recurse-submodules $(VERSION) && \
++	r3g_index=`git ls-files --stage` && { \
++		printf '%s\n' "$$$$r3g_index" | grep -q '^160000 '; r3g_rc=$$$$?; \
++		[ "$$$$r3g_rc" -eq 1 ] || { echo "error: Git submodules or an unreadable submodule index are unsupported by this fail-closed download hotfix." >&2; exit 65; }; \
++	}) && \
+ 	echo "Packing checkout..." && \
+-	export TAR_TIMESTAMP=`cd $(SUBDIR) && git log -1 --format='@%ct'` && \
++	TAR_TIMESTAMP=`cd $(SUBDIR) && git log -1 --format='@%ct'` && export TAR_TIMESTAMP && \
+ 	rm -rf $(SUBDIR)/.git && \
+-	$(call dl_tar_pack,$(TMP_DIR)/dl/$(FILE),$(SUBDIR)) && \
++	$(TAR) --numeric-owner --owner=0 --group=0 --mode=a-s --sort=name \
++		$$$${TAR_TIMESTAMP:+--mtime="$$$$TAR_TIMESTAMP"} -c $(SUBDIR) > "$(TMP_DIR)/dl/$(FILE).tar" && \
++	$(call dl_pack,$(TMP_DIR)/dl/$(FILE)) < "$(TMP_DIR)/dl/$(FILE).tar" && \
++	rm "$(TMP_DIR)/dl/$(FILE).tar" && \
++	{ r3g_hash=`$(MKHASH) sha256 "$(TMP_DIR)/dl/$(FILE)"` && \
++	  [ "$$$$r3g_hash" = "$(MIRROR_HASH)" ] || { \
++		echo "Hash of the git checkout archive $(FILE) does not match $(MIRROR_HASH)." >&2; \
++		exit 65; \
++	  }; \
++	} && \
+ 	mv $(TMP_DIR)/dl/$(FILE) $(DL_DIR)/ && \
+-	rm -rf $(SUBDIR);
++	rm -rf $(SUBDIR); \
++	} || { r3g_rc=$$$$?; echo "error: Cannot build or publish verified git checkout archive $(FILE) (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }
+ endef
+ 
+ define DownloadMethod/bzr
+@@ -284,6 +317,8 @@
+ Validate/cvs=VERSION SUBDIR
+ Validate/svn=VERSION SUBDIR
+ Validate/git=VERSION SUBDIR
++Validate/github_archive=VERSION SUBDIR MIRROR_HASH
++Validate/r3g_verified_rawgit=VERSION SUBDIR MIRROR_HASH
+ Validate/bzr=VERSION SUBDIR
+ Validate/hg=VERSION SUBDIR
+ Validate/darcs=VERSION SUBDIR
+@@ -320,6 +355,7 @@
+ define Download
+   $(eval $(Download/Defaults))
+   $(eval $(Download/$(1)))
++  $(call check_download_integrity)
+   $(foreach FIELD,URL FILE $(Validate/$(call dl_method,$(URL),$(PROTO))),
+     ifeq ($($(FIELD)),)
+       $$(error Download/$(1) is missing the $(FIELD) field.)
+--- a/scripts/dl_github_archive.py
++++ b/scripts/dl_github_archive.py
+@@ -7,20 +7,25 @@
+ 
+ import argparse
+ import calendar
++import contextlib
+ import datetime
+ import errno
+ import fcntl
+ import hashlib
++import http.client
+ import json
+ import os
+ import os.path
+ import re
+ import shutil
++import signal
+ import ssl
+ import subprocess
+ import sys
+ import time
+ import urllib.request
++import urllib.error
++import socket
+ 
+ TMPDIR = os.environ.get('TMP_DIR') or '/tmp'
+ TMPDIR_DL = os.path.join(TMPDIR, 'dl')
+@@ -28,6 +33,13 @@
+ 
+ class PathException(Exception): pass
+ class DownloadGitHubError(Exception): pass
++class DownloadGitHubPermanentError(DownloadGitHubError): pass
++class DownloadGitHubMethodUnavailable(DownloadGitHubError): pass
++
++
++def cancel_download(signum, _frame):
++    sys.stderr.write('error: GitHub download cancelled; NOT retrying.\n')
++    sys.exit(128 + signum)
+ 
+ 
+ class Path(object):
+@@ -267,7 +279,9 @@
+                     dir1 = os.path.join(dir_untar.path, self.subdir)
+                     # submodules check
+                     if self._has_submodule(dir0):
+-                        raise self._error('Fetching submodules is not yet supported')
++                        # .gitmodules alone is not proof of a gitlink. Delegate
++                        # structural inspection to rawgit, not a network retry.
++                        raise DownloadGitHubMethodUnavailable('Archive has .gitmodules; verified gitlink inspection required')
+                     # rename subdir
+                     os.rename(dir0, dir1)
+                     # repack
+@@ -288,13 +302,15 @@
+         try:
+             st = os.stat(m)
+             return st.st_size > 0
+         except OSError as e:
+-            return e.errno != errno.ENOENT
++            if e.errno == errno.ENOENT:
++                return False
++            raise
+ 
+     def _init_owner_repo(self):
+         m = self.__repo_url_regex.search(self.url)
+         if m is None:
+-            raise self._error('Invalid github url: {}'.format(self.url))
++            raise DownloadGitHubPermanentError('Invalid github url: {}'.format(self.url))
+         owner = m.group('owner')
+         repo = m.group('repo')
+         if repo.endswith('.git'):
+@@ -309,7 +325,7 @@
+         elif len(xhash) == 32:
+             self.hasher = hashlib.md5()
+         else:
+-            raise self._error('Requires sha256sum for verification')
++            raise DownloadGitHubPermanentError('Requires sha256sum for verification')
+         self.xhash = xhash
+ 
+     def _hash_check(self, f):
+@@ -321,7 +337,7 @@
+                 self.hasher.update(d)
+         xhash = self.hasher.hexdigest()
+         if xhash != self.xhash:
+-            raise self._error('Wrong hash (probably caused by .gitattributes), expecting {}, got {}'.format(self.xhash, xhash))
++            raise DownloadGitHubPermanentError('{}: Wrong hash, expecting {}, got {}'.format(self.source, self.xhash, xhash))
+ 
+     def _init_commit_ts(self):
+         if self.commit_ts is not None:
+@@ -350,7 +366,7 @@
+         if not version_is_sha1sum:
+             apis.insert(0, apis.pop())
+         reasons = ''
+-        for api in apis:
++        for attempt, api in enumerate(apis):
+             url = api['url']
+             attr_path = api['attr_path']
+             try:
+@@ -362,13 +378,19 @@
+                 self.commit_ts = ct
+                 self.commit_ts_cache.set(url, ct)
+                 return
+-            except Exception as e:
++            except DownloadGitHubPermanentError:
++                raise
++            except DownloadGitHubError as e:
+                 reasons += '\n' + ("  {}: {}".format(url, e))
++                if attempt + 1 < len(apis):
++                    # The installed INT/TERM handler exits, so sleep cannot
++                    # resume into a second request after cancellation.
++                    time.sleep(2)
+         raise self._error('Cannot fetch commit ts:{}'.format(reasons))
+ 
+     def _init_commit_ts_remote_get(self, url, attrpath):
+-        resp = self._make_request(url)
+-        data = resp.read()
++        with contextlib.closing(self._make_request(url)) as resp:
++            data = self._request_io(resp.read)
+         date = json.loads(data)
+         for attr in attrpath:
+             date = date[attr]
+@@ -381,10 +403,9 @@
+         """Fetch tarball of the specified version ref."""
+         ref = self.version
+         url = self._make_repo_url_path('tarball', ref)
+-        resp = self._make_request(url)
+-        with open(path, 'wb') as fout:
++        with contextlib.closing(self._make_request(url)) as resp, open(path, 'wb') as fout:
+             while True:
+-                d = resp.read(4096)
++                d = self._request_io(resp.read, 4096)
+                 if not d:
+                     break
+                 fout.write(d)
+@@ -403,15 +424,37 @@
+             'User-Agent': 'OpenWrt',
+         }
+         req = urllib.request.Request(url, headers=headers)
+-        sslcontext = ssl._create_unverified_context()
+-        fileobj = urllib.request.urlopen(req, context=sslcontext)
+-        return fileobj
++        sslcontext = ssl.create_default_context()
++        return self._request_io(urllib.request.urlopen, req, context=sslcontext, timeout=30)
++
++    @staticmethod
++    def _request_io(operation, *args, **kwargs):
++        """Classify only response I/O, never JSON, local writes or entity hashes."""
++        try:
++            return operation(*args, **kwargs)
++        except urllib.error.HTTPError as error:
++            kind = DownloadGitHubError if error.code in (408, 425, 429, 500, 502, 503, 504) else DownloadGitHubPermanentError
++            try:
++                raise kind('HTTP {} requesting {}'.format(error.code, error.url)) from error
++            finally:
++                error.close()
++        except Exception as error:
++            reason = error.reason if isinstance(error, urllib.error.URLError) else error
++            transport_eof = (ssl.SSLEOFError, ssl.SSLZeroReturnError)
++            if isinstance(reason, ssl.SSLError) and not isinstance(reason, transport_eof):
++                raise DownloadGitHubPermanentError('TLS certificate/protocol verification failed: {}'.format(reason)) from error
++            if isinstance(reason, (TimeoutError, ConnectionError, socket.gaierror,
++                                   http.client.IncompleteRead, EOFError) + transport_eof):
++                raise DownloadGitHubError('Network response interrupted: {}'.format(reason)) from error
++            raise DownloadGitHubPermanentError('Unclassified response I/O failure: {}'.format(reason)) from error
+ 
+     def _error(self, msg):
+         return DownloadGitHubError('{}: {}'.format(self.source, msg))
+ 
+ 
+ def main():
++    signal.signal(signal.SIGINT, cancel_download)
++    signal.signal(signal.SIGTERM, cancel_download)
+     parser = argparse.ArgumentParser()
+     parser.add_argument('--dl-dir', default=os.getcwd(), help='Download dir')
+     parser.add_argument('--url', help='Download URL')
+@@ -426,7 +469,14 @@
+     except Exception as ex:
+         sys.stderr.write('{}: Download from {} failed\n'.format(args.source, args.url))
+         sys.stderr.write('{}\n'.format(ex))
+-        sys.exit(1)
++        if isinstance(ex, DownloadGitHubMethodUnavailable):
++            sys.exit(76) # method selection only; rawgit rejects actual gitlinks
++        # 75 permits transport fallback only; 76 above is structural selection.
++        # Integrity, TLS/auth and unclassified local failures stop immediately.
++        permanent = not isinstance(ex, DownloadGitHubError) or isinstance(ex, DownloadGitHubPermanentError)
++        if permanent:
++            sys.stderr.write("error: Permanent GitHub download failure; no fallback.\n")
++        sys.exit(65 if permanent else 75)
+ 
+ if __name__ == '__main__':
+     main()
+--- a/scripts/download.pl
++++ b/scripts/download.pl
+@@ -23,6 +23,14 @@
+ my $scriptdir = dirname($0);
+ my @mirrors;
+ my $ok;
++
++# 65 is permanent: callers must not hide integrity/TLS/auth/local errors with
++# another source. Only explicit transport failures may try the next mirror.
++sub fail_permanent {
++	my $message = shift;
++	print STDERR "error: $message\n";
++	exit 65;
++}
+ 
+ my $check_certificate = $ENV{DOWNLOAD_CHECK_CERTIFICATE} eq "y";
+ my $custom_tool = $ENV{DOWNLOAD_TOOL_CUSTOM};
+@@ -89,6 +97,10 @@
+ 
+ sub select_tool {
+ 	$custom_tool =~ tr/"//d;
++	fail_permanent("TLS certificate verification must remain enabled.") unless $check_certificate;
++	fail_permanent("Unclassified custom download tool/options are not permitted.")
++		if ($custom_tool && $custom_tool ne "curl" && $custom_tool ne "wget") ||
++		   ($ENV{CURL_OPTIONS} || '') ne '' || ($ENV{WGET_OPTIONS} || '') ne '';
+ 	if ($custom_tool) {
+ 		return $custom_tool;
+ 	}
+@@ -107,15 +119,11 @@
+ 	my $filename = shift;
+ 
+ 	if ($download_tool eq "curl") {
+-		return (qw(curl -f --connect-timeout 20 --retry 5 --location),
+-			$check_certificate ? () : '--insecure',
+-			shellwords($ENV{CURL_OPTIONS} || ''),
+-			$url);
++		# Disable curlrc and all built-in retries: inspect this one transfer
++		# before any further request. A successful empty body is still hashed.
++		return (qw(curl -q -f --connect-timeout 20 --max-time 120 --retry 0 --location), $url);
+ 	} elsif ($download_tool eq "wget") {
+-		return (qw(wget --tries=5 --timeout=20 --output-document=-),
+-			$check_certificate ? () : '--no-check-certificate',
+-			shellwords($ENV{WGET_OPTIONS} || ''),
+-			$url);
++		return (qw(wget --no-config --tries=1 --timeout=20 --output-document=-), $url);
+ 	} elsif ($download_tool eq "aria2c") {
+ 		my $additional_mirrors = join(" ", map "$_/$filename", @_);
+ 		my @chArray = ('a'..'z', 'A'..'Z', 0..9);
+@@ -139,7 +147,7 @@
+ }
+ 
+ my $hash_cmd = hash_cmd();
+-$hash_cmd or ($file_hash eq "skip") or die "Cannot find appropriate hash command, ensure the provided hash is either a MD5 or SHA256 checksum.\n";
++$hash_cmd or fail_permanent("Cannot find appropriate hash command; an expected MD5 or SHA256 checksum is required.");
+ 
+ sub download
+ {
+@@ -183,52 +191,64 @@
+ 		}
+ 
+ 		print("Copying $filename from $link\n");
+-		copy($link, "$target/$filename.dl");
++		copy($link, "$target/$filename.dl") or fail_permanent("Cannot copy local download $filename: $!");
+ 
+ 		$hash_cmd and do {
+ 			if (system("cat '$target/$filename.dl' | $hash_cmd > '$target/$filename.hash'")) {
+-				print("Failed to generate hash for $filename\n");
+-				return;
++				fail_permanent("Failed to generate hash for $filename");
+ 			}
+ 		};
+ 	} else {
+ 		my @cmd = download_cmd("$mirror/$download_filename", $download_filename, @additional_mirrors);
+ 		print STDERR "+ ".join(" ",@cmd)."\n";
+-		open(FETCH_FD, '-|', @cmd) or die "Cannot launch aria2c, curl or wget.\n";
+-		$hash_cmd and do {
+-			open MD5SUM, "| $hash_cmd > '$target/$filename.hash'" or die "Cannot launch $hash_cmd.\n";
+-		};
+-		open OUTPUT, "> $target/$filename.dl" or die "Cannot create file $target/$filename.dl: $!\n";
+-		my $buffer;
+-		while (read FETCH_FD, $buffer, 1048576) {
+-			$hash_cmd and print MD5SUM $buffer;
+-			print OUTPUT $buffer;
+-		}
+-		$hash_cmd and close MD5SUM;
+-		close FETCH_FD;
+-		close OUTPUT;
+-
+-		if ($? >> 8) {
+-			print STDERR "Download failed.\n";
++		open(FETCH_FD, '-|', @cmd) or fail_permanent("Cannot launch approved downloader: $!");
++		open MD5SUM, "| $hash_cmd > '$target/$filename.hash'" or fail_permanent("Cannot launch hash command: $!");
++		open OUTPUT, "> $target/$filename.dl" or fail_permanent("Cannot create file $target/$filename.dl: $!");
++		my ($buffer, $count);
++		my $writes_ok = 1;
++		while (defined($count = read FETCH_FD, $buffer, 1048576) && $count > 0) {
++			$writes_ok = 0 unless print MD5SUM $buffer;
++			$writes_ok = 0 unless print OUTPUT $buffer;
++		}
++		my $read_ok = defined($count);
++		my $hash_ok = close MD5SUM;
++		my $fetch_ok = close FETCH_FD;
++		my $fetch_status = $?; # capture immediately, before any other close/system
++		my $output_ok = close OUTPUT;
++		fail_permanent("Failed to generate file hash or save $filename")
++			unless $read_ok && $writes_ok && $hash_ok && $output_ok;
++		if (!$fetch_ok) {
++			my $signal = $fetch_status & 127;
++			if ($signal) {
++				print STDERR "error: Downloader terminated by signal $signal; NOT retrying.\n";
++				exit(128 + $signal);
++			}
++			my $code = $fetch_status >> 8;
++			my $transport = $download_tool eq "curl" ?
++				scalar(grep { $_ == $code } (5, 6, 7, 18, 28, 52, 55, 56, 92)) :
++				($download_tool eq "wget" && $code == 4);
++			fail_permanent("TLS/authentication/HTTP or unclassified download failure (tool $download_tool exit $code); NOT retrying.")
++				unless $transport;
++			print STDERR "Transient network download failure (tool $download_tool exit $code); next mirror after 2s.\n";
+ 			cleanup();
++			sleep 2; # finite mirror list; INT/TERM handlers exit, never restart
+ 			return;
+ 		}
+ 	}
+ 
+ 	$hash_cmd and do {
+ 		my $sum = `cat "$target/$filename.hash"`;
+-		$sum =~ /^(\w+)\s*/ or die "Could not generate file hash\n";
++		$sum =~ /^(\w+)\s*/ or fail_permanent("Could not generate file hash");
+ 		$sum = $1;
+ 
+ 		if ($sum ne $file_hash) {
+-			print STDERR "Hash of the downloaded file does not match (file: $sum, requested: $file_hash) - deleting download.\n";
+-			cleanup();
+-			return;
++			fail_permanent("Hash of the downloaded file does not match (file: $sum, requested: $file_hash); preserving failed download and stopping.");
+ 		}
+ 	};
+ 
+-	unlink "$target/$filename";
+-	system("mv", "$target/$filename.dl", "$target/$filename");
++	fail_permanent("Cannot overwrite an existing download $filename") if -e "$target/$filename" || -l "$target/$filename";
++	system("mv", "$target/$filename.dl", "$target/$filename") == 0
++		or fail_permanent("Cannot publish verified download $filename");
+ 	cleanup();
+ }
+ 
+@@ -313,29 +333,32 @@
+ push @mirrors, 'https://sources.openwrt.org';
+ push @mirrors, 'https://mirror2.openwrt.org/sources';
+ 
++fail_permanent("Unsafe existing local download $filename") if -l "$target/$filename" || (-e "$target/$filename" && !-f "$target/$filename");
+ if (-f "$target/$filename") {
+ 	$hash_cmd and do {
+ 		if (system("cat '$target/$filename' | $hash_cmd > '$target/$filename.hash'")) {
+-			die "Failed to generate hash for $filename\n";
++			fail_permanent("Failed to generate hash for $filename");
+ 		}
+ 
+ 		my $sum = `cat "$target/$filename.hash"`;
+-		$sum =~ /^(\w+)\s*/ or die "Could not generate file hash\n";
++		$sum =~ /^(\w+)\s*/ or fail_permanent("Could not generate file hash");
+ 		$sum = $1;
+ 
+ 		cleanup();
+ 		exit 0 if $sum eq $file_hash;
+ 
+-		die "Hash of the local file $filename does not match (file: $sum, requested: $file_hash) - deleting download.\n";
+-		unlink "$target/$filename";
++		fail_permanent("Hash of the local file $filename does not match (file: $sum, requested: $file_hash); refusing deletion or redownload.");
+ 	};
+ }
+ 
++$SIG{INT} = sub { print STDERR "error: Download cancelled by SIGINT; NOT retrying.\n"; cleanup(); exit 130; };
++$SIG{TERM} = sub { print STDERR "error: Download cancelled by SIGTERM; NOT retrying.\n"; cleanup(); exit 143; };
++$SIG{PIPE} = sub { print STDERR "error: Local download pipe failed; NOT retrying.\n"; exit 141; };
+ $download_tool = select_tool();
+ 
+ while (!-f "$target/$filename") {
+ 	my $mirror = shift @mirrors;
+-	$mirror or die "No more mirrors to try - giving up.\n";
++	if (!$mirror) { print STDERR "No more mirrors to try - giving up.\n"; exit 75; }
+ 
+ 	download($mirror, $url_filename, @mirrors);
+ 	if (!-f "$target/$filename" && $url_filename ne $filename) {
+@@ -343,4 +366,4 @@
+ 	}
+ }
+ 
+-$SIG{INT} = \&cleanup;
++exit 0;
+--- a/package/kernel/mac80211/broadcom.mk
++++ b/package/kernel/mac80211/broadcom.mk
+@@ -92,7 +92,9 @@
+   URL:=$(PKG_B43_FWV4_SOURCE_URL)
+   HASH:=$(PKG_B43_FWV4_HASH)
+ endef
++ifneq ($(filter y m,$(CONFIG_PACKAGE_kmod-b43)),)
+ $(eval $(call Download,b43))
++endif
+ 
+ define KernelPackage/b43
+   $(call KernelPackage/mac80211/Default)
+@@ -375,7 +377,11 @@
+   URL:=$(PKG_BRCMSMAC_FW_SOURCE_URL)
+   HASH:=$(PKG_BRCMSMAC_FW_HASH)
+ endef
++ifneq ($(filter y m,$(CONFIG_PACKAGE_kmod-brcmsmac)),)
++ifeq ($(CONFIG_BRCMSMAC_USE_FW_FROM_WL),y)
+ $(eval $(call Download,brcmsmac))
++endif
++endif
+ 
+ define KernelPackage/brcmsmac
+   $(call KernelPackage/mac80211/Default)
