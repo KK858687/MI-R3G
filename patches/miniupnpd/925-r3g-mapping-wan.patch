@@ -1,0 +1,2000 @@
+--- a/Makefile.linux_nft
++++ b/Makefile.linux_nft
+@@ -65,7 +65,7 @@
+ include $(SRCDIR)/objects.mk
+ 
+ # sources in the netfilter_nft/ directory
+-NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o r3g_control.o r3g_acl.o
++NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o r3g_control.o r3g_acl.o r3g_wan28.o
+ 
+ ALLOBJS = $(BASEOBJS) $(LNXOBJS) $(NETFILTEROBJS) $(OTHEROBJS)
+ 
+--- a/minissdp.c
++++ b/minissdp.c
+@@ -33,6 +33,7 @@
+ #include "miniupnpdpath.h"
+ #include "upnphttp.h"
+ #include "upnpglobalvars.h"
++#include "r3g_wan28.h"
+ #include "minissdp.h"
+ #include "upnputils.h"
+ #include "getroute.h"
+@@ -658,6 +659,16 @@
+ 	{"urn:schemas-upnp-org:service:WANIPConnection:", 1, uuidvalue_wcd},
+ #endif /* IGD_V2 */
+ 	{"urn:schemas-upnp-org:service:WANCommonInterfaceConfig:", 1, uuidvalue_wan},
++#ifdef IGD_V2
++	{"urn:schemas-upnp-org:device:WANConnectionDevice:", 2, r3g_wan28_uuid_wcd},
++	{"urn:schemas-upnp-org:device:WANDevice:", 2, r3g_wan28_uuid_wan},
++	{"urn:schemas-upnp-org:service:WANIPConnection:", 2, r3g_wan28_uuid_wcd},
++#else
++	{"urn:schemas-upnp-org:device:WANConnectionDevice:", 1, r3g_wan28_uuid_wcd},
++	{"urn:schemas-upnp-org:device:WANDevice:", 1, r3g_wan28_uuid_wan},
++	{"urn:schemas-upnp-org:service:WANIPConnection:", 1, r3g_wan28_uuid_wcd},
++#endif
++	{"urn:schemas-upnp-org:service:WANCommonInterfaceConfig:", 1, r3g_wan28_uuid_wan},
+ #ifdef ADVERTISE_WANPPPCONN
+ 	/* We use WAN IP Connection, not PPP connection,
+ 	 * but buggy control points may try to use WanPPPConnection
+@@ -820,6 +831,7 @@
+ 
+ 		/* iterate all services / devices */
+ 		for(i = 0; known_service_types[i].s; i++) {
++			if (r3g_wan28_ssdp_skip(known_service_types[i].uuid)) continue;
+ 			if(i==0)
+ 				ver_str[0] = '\0';
+ 			else
+@@ -1247,6 +1259,7 @@
+ 			/* Responds to request with a device as ST header */
+ 			for(i = 0; known_service_types[i].s; i++)
+ 			{
++				if (r3g_wan28_ssdp_skip(known_service_types[i].uuid)) continue;
+ 				l = (int)strlen(known_service_types[i].s);
+ 				if(l<=st_len && (0 == memcmp(st, known_service_types[i].s, l))
+ #ifdef UPNP_STRICT
+@@ -1295,7 +1308,7 @@
+ #endif
+ 					                 known_service_types[i].uuid,
+ 					                 delay);
+-					break;
++					/* Same service type can exist on both WANConnectionDevices. */
+ 				}
+ 			}
+ 			/* Responds to request with ST: ssdp:all */
+@@ -1308,6 +1321,7 @@
+ 				syslog(LOG_INFO, "ssdp:all found");
+ 				for(i=0; known_service_types[i].s; i++)
+ 				{
++					if (r3g_wan28_ssdp_skip(known_service_types[i].uuid)) continue;
+ #ifdef DELAY_MSEARCH_RESPONSE
+ 					delay += delay_increment;
+ #endif
+@@ -1353,6 +1367,18 @@
+ 				                 https_port,
+ #endif
+ 				                 uuidvalue_wcd, delay);
++			}
++			/* WAN2 UUID advertisements use the same LAN root description, whose
++			 * WAN2 device points exclusively at the WAN2 control/event URLs. */
++			for (i = 0; r3g_wan28_get(2) && i < 2; ++i) {
++				const char *uuid = i ? r3g_wan28_uuid_wcd : r3g_wan28_uuid_wan;
++				if ((st_len == 8 && !memcmp(st, "ssdp:all", 8)) ||
++				    (st_len == (int)strlen(uuid) && !memcmp(st, uuid, st_len)))
++					SendSSDPResponse(s, sender, uuid, strlen(uuid), "", announced_host, http_port,
++#ifdef ENABLE_HTTPS
++					                 https_port,
++#endif
++					                 uuid, delay);
+ 			}
+ 			/* responds to request by UUID value */
+ 			l = (int)strlen(uuidvalue_igd);
+@@ -1506,6 +1532,7 @@
+ 		{
+ #endif
+ 		    for(i=0; known_service_types[i].s; i++) {
++			if (r3g_wan28_ssdp_skip(known_service_types[i].uuid)) continue;
+ 				if(i==0)
+ 					ver_str[0] = '\0';
+ 				else
+@@ -1567,6 +1594,7 @@
+ 		return -1;
+ 	}
+ 	for(i = 0; known_service_types[i].s; i++) {
++		if (r3g_wan28_ssdp_skip(known_service_types[i].uuid)) continue;
+ 		buffer[0] = 4;	/* request type 4 : submit service */
+ 		if(i==0)
+ 			ver_str[0] = '\0';
+--- a/miniupnpd.c
++++ b/miniupnpd.c
+@@ -2223,7 +2223,7 @@
+ 		return 1;
+ 	}
+ #ifdef USE_NFTABLES
+-	if (r3g_acl_init() < 0)
++	if (r3g_mwan_init() < 0 || r3g_acl_init() < 0)
+ 		return 1;
+ #endif
+ #ifdef ENABLE_UPNPPINHOLE
+@@ -2775,6 +2775,11 @@
+ #endif
+ 	while(!quitting)
+ 	{
++#ifdef USE_NFTABLES
++		/* A changed address/device stops this one instance; it never silently
++		 * rebinds mappings or transfers established connections to another WAN. */
++		if (!r3g_mwan_current()) { quitting = 1; break; }
++#endif
+ #ifdef USE_TIME_AS_BOOTID
+ 		/* Correct startup_time if it was set with a RTC close to 0 */
+ 		if((upnp_bootid<60*60*24) && (time(NULL)>60*60*24))
+@@ -3063,6 +3068,7 @@
+ 
+ #ifdef USE_NFTABLES
+ 		r3g_acl_tick(&timeout);
++		if (timeout.tv_sec > 1) { timeout.tv_sec = 1; timeout.tv_usec = 0; }
+ #endif
+ 		if(select(max_fd+1, &readset, &writeset, 0, &timeout) < 0)
+ 		{
+@@ -3358,6 +3364,10 @@
+ #ifdef USE_NFTABLES
+ 	r3g_control_close(s_r3g);
+ 	r3g_acl_shutdown();
++	if (r3g_mwan_stop() < 0) {
++		syslog(LOG_ERR, "UPnP25 cleanup unconfirmed; dirty state blocks restart");
++		return_code = 1;
++	}
+ #endif
+ 
+ 	syslog(LOG_NOTICE, "shutting down MiniUPnPd");
+--- a/netfilter_nft/nftnlrdr.c
++++ b/netfilter_nft/nftnlrdr.c
+@@ -51,6 +51,7 @@
+ #include "nftnlrdr.h"
+ 
+ #include "nftnlrdr_misc.h"
++#include "../r3g_wan28.h"
+ 
+ #ifdef DEBUG
+ #define d_printf(x) do { printf x; } while (0)
+@@ -327,6 +328,21 @@
+ }
+ 
+ static int
++r3g_wan28_tuple_available(const char *ifname, in_addr_t internal, unsigned short port, int proto)
++{
++	rule_t *p;
++	unsigned int count = 0;
++	/* Caller already read GEN and refreshed; do not replace its live lists. */
++	LIST_FOREACH(p, &head_redirect, entry) {
++		char name[IFNAMSIZ];
++		const char *device = r3g_rule_ifname(p, name);
++		if (++count > R3G_PAIR_INVENTORY_MAX || !device) return 0;
++		if (p->nat_addr == internal && p->nat_port == port && p->proto == proto && strcmp(device, ifname)) return 0;
++	}
++	return 1;
++}
++
++static int
+ r3g_same_target(const rule_t *r, const rule_t *f)
+ {
+ 	return r->proto == f->proto && r->nat_addr == f->daddr &&
+@@ -336,15 +352,15 @@
+ }
+ 
+ static int
+-r3g_find_filter(const rule_t *redirect, rule_t **filter)
++r3g_find_filter_in(const struct rule_list *filters, const rule_t *redirect, rule_t **filter)
+ {
+ 	rule_t *p;
+ 	*filter = NULL;
+ 	/* Older, untagged forwards have no reliable association with a filter.
+ 	 * Restoring those leases with this daemon tags both rules. */
+-	if (redirect->mapping_eport != redirect->dport || r3g_refresh_filter() < 0)
+-		return -1;
+-	LIST_FOREACH(p, &head_filter, entry) {
++	if (redirect->mapping_eport != redirect->dport)
++		return -1;
++	LIST_FOREACH(p, filters, entry) {
+ 		if (p->type != RULE_FILTER || p->filter_action != NF_ACCEPT || !p->handle ||
+ 		    p->sport || !r3g_same_target(redirect, p) ||
+ 		    p->mapping_eport != redirect->dport || p->created != redirect->created ||
+@@ -357,6 +373,58 @@
+ 	return *filter ? 0 : -1;
+ }
+ 
++static int
++r3g_find_filter(const rule_t *redirect, rule_t **filter)
++{
++	*filter = NULL;
++	if (redirect->mapping_eport != redirect->dport || r3g_refresh_filter() < 0) return -1;
++	return r3g_find_filter_in(&head_filter, redirect, filter);
++}
++
++/* Safe even while the caller holds old live-cache pointers: only independent
++ * temporary lists are refreshed/freed. No call to r3g_mwan_current or repair. */
++int
++r3g_nft_pair_current(const char *ifname, unsigned int expected)
++{
++	struct rule_list redirects, filters;
++	rule_t *p, *q, *filter;
++	uint32_t before, after;
++	unsigned int nd = 0, nf = 0;
++	int result = 0;
++	LIST_INIT(&redirects);
++	LIST_INIT(&filters);
++	if (!r3g_valid_ifname(ifname) || expected > R3G_PAIR_INVENTORY_MAX ||
++	    r3g_nft_generation(&before) < 0 || r3g_nft_pair_snapshot(&redirects, &filters) < 0)
++		goto done;
++	LIST_FOREACH(p, &redirects, entry) {
++		char name[IFNAMSIZ];
++		const char *device = r3g_rule_ifname(p, name);
++		if (++nd > expected || !r3g_ipv4_redirect(p) || !device || !r3g_wan28_line(device) ||
++		    p->sport || p->mapping_eport != p->dport ||
++		    r3g_find_filter_in(&filters, p, &filter) < 0)
++			goto done;
++		LIST_FOREACH(q, &redirects, entry) {
++			if (q != p && (q->handle == p->handle ||
++			    (q->proto == p->proto && q->dport == p->dport &&
++			     !strcmp(q->ingress_ifname, p->ingress_ifname))))
++				goto done;
++		}
++	}
++	LIST_FOREACH(p, &filters, entry) {
++		if (++nf > expected || !p->handle) goto done;
++		LIST_FOREACH(q, &filters, entry)
++			if (q != p && q->handle == p->handle) goto done;
++	}
++	/* Each unique (proto,eport) selects exactly one matching filter with equal
++	 * internal tuple, ingress identity, created and expires. Equal total counts
++	 * exclude orphan filters; no snapshot pointer escapes this predicate. */
++	if (nd == expected && nf == expected && r3g_nft_generation(&after) == 0 && before == after)
++		result = 1;
++done:
++	r3g_nft_pair_snapshot_free(&redirects, &filters);
++	return result;
++}
++
+ int
+ r3g_nft_delete_mapping(const struct r3g_mapping *m)
+ {
+@@ -381,7 +449,7 @@
+                   const char *desc, unsigned int expires, uint64_t created, int replace)
+ {
+ 	rule_t *old_redirect, *old_filter = NULL;
+-	struct nftnl_rule *redirect = NULL, *filter = NULL;
++	struct nftnl_rule *redirect = NULL, *filter = NULL, *route = NULL;
+ 	struct in_addr remote = { 0 }, internal;
+ 	uint32_t generation;
+ 	int rc, result = -1;
+@@ -391,6 +459,7 @@
+ 	     (inet_pton(AF_INET, rhost, &remote) != 1 || !remote.s_addr)) ||
+ 	    r3g_nft_generation(&generation) < 0 || r3g_refresh_redirect() < 0)
+ 		return -1;
++	if (!r3g_wan28_line(ifname) || !r3g_wan28_tuple_available(ifname, internal.s_addr, iport, proto)) return -1;
+ 	rc = r3g_find_redirect(ifname, eport, proto, &old_redirect);
+ 	if (rc != (replace ? 0 : 1))
+ 		return -1;
+@@ -404,9 +473,12 @@
+ 	                         internal.s_addr, iport, NULL, NULL);
+ 	filter = rule_set_filter(nft_ipv4_family, ifname, proto, remote.s_addr, internal.s_addr,
+ 	                         eport, iport, 0, NULL, NULL);
+-	if (redirect && filter && r3g_nft_set_userdata(redirect, desc, created, eport, expires) == 0 &&
++	route = r3g_mwan_rule(ifname, internal.s_addr, iport, (uint8_t)proto, remote.s_addr);
++	if (redirect && filter && route && r3g_nft_set_userdata(redirect, desc, created, eport, expires) == 0 &&
+ 	    r3g_nft_set_userdata(filter, desc, created, eport, expires) == 0)
+-		result = r3g_nft_write_pair(redirect, filter, old_redirect, old_filter, generation);
++		result = r3g_nft_write_pair(redirect, filter, old_redirect, old_filter, generation, route);
++	if (route)
++		nftnl_rule_free(route);
+ 	if (redirect)
+ 		nftnl_rule_free(redirect);
+ 	if (filter)
+--- a/netfilter_nft/nftnlrdr_misc.c
++++ b/netfilter_nft/nftnlrdr_misc.c
+@@ -546,6 +546,9 @@
+ 	const char * table;
+ 	const char * chain;
+ 	enum rule_type type;
++	struct rule_list *target; /* NULL preserves the existing live-cache path. */
++	unsigned int limit, seen;
++	uint32_t family;
+ };
+ 
+ /* A leading NUL distinguishes metadata from legacy C-string descriptions. */
+@@ -587,6 +590,11 @@
+ 	struct nftnl_expr_iter *itr;
+ #define CB_DATA(field) ((struct table_cb_data *)data)->field
+ 
++	if (CB_DATA(target) &&
++	    ((nlh->nlmsg_flags & NLM_F_DUMP_INTR) ||
++	     nlh->nlmsg_type != ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE) ||
++	     ++CB_DATA(seen) > CB_DATA(limit)))
++		return MNL_CB_ERROR;
+ 	syslog(LOG_DEBUG, "table_cb(%p, %p) %s %s %d", nlh, data, CB_DATA(table), CB_DATA(chain), CB_DATA(type));
+ 	rule = nftnl_rule_alloc();
+ 	if (rule == NULL) {
+@@ -666,7 +674,15 @@
+ 
+ 				if (!r->table || !r->chain)
+ 					result = MNL_CB_ERROR;
+-				if (result == MNL_CB_OK) switch (r->type) {
++				if (CB_DATA(target)) {
++					if (r->family != CB_DATA(family) ||
++					    (r->type == RULE_NAT && r->nat_type != NFT_NAT_DNAT))
++						result = MNL_CB_ERROR;
++					if (result == MNL_CB_OK) {
++						LIST_INSERT_HEAD(CB_DATA(target), r, entry);
++						r = NULL;
++					}
++				} else if (result == MNL_CB_OK) switch (r->type) {
+ 				case RULE_NAT:
+ 					switch (r->nat_type) {
+ 					case NFT_NAT_SNAT:
+@@ -693,6 +709,7 @@
+ 				}
+ 			} else {
+ 				syslog(LOG_WARNING, "unexpected table or chain in rule dump");
++				if (CB_DATA(target)) result = MNL_CB_ERROR;
+ 			}
+ 			if (r != NULL) {
+ 				free(r->table);
+@@ -888,20 +905,31 @@
+ }
+ 
+ static int
+-dump_chain(struct mnl_socket *socket, uint32_t seq, struct rule_list *head,
+-           const char *table, const char *chain, uint32_t family, enum rule_type type,
+-           int bounded)
++dump_private_done(const struct nlmsghdr *nlh, void *data)
++{
++	return nlh->nlmsg_flags & NLM_F_DUMP_INTR ? MNL_CB_ERROR : dump_done(nlh, data);
++}
++
++static int
++dump_chain_into(struct mnl_socket *socket, uint32_t seq, struct rule_list *head,
++            const char *table, const char *chain, uint32_t family, enum rule_type type,
++            int bounded, unsigned int private_limit)
+ {
+ 	char buf[MNL_SOCKET_BUFFER_SIZE];
+ 	struct nlmsghdr *nlh;
+ 	struct table_cb_data data;
+ 	struct nftnl_rule *rule;
+ 	int ret;
+-	ssize_t n;
++	ssize_t n, sent;
+ 	int64_t deadline = 0;
+ 
+ 	static mnl_cb_t control[NLMSG_MIN_TYPE] = {
+ 		[NLMSG_DONE] = dump_done,
++		[NLMSG_ERROR] = dump_unexpected,
++		[NLMSG_OVERRUN] = dump_unexpected,
++	};
++	static mnl_cb_t private_control[NLMSG_MIN_TYPE] = {
++		[NLMSG_DONE] = dump_private_done,
+ 		[NLMSG_ERROR] = dump_unexpected,
+ 		[NLMSG_OVERRUN] = dump_unexpected,
+ 	};
+@@ -920,7 +948,8 @@
+ 	nftnl_rule_nlmsg_build_payload(nlh, rule);
+ 	nftnl_rule_free(rule);
+ 
+-	if (mnl_socket_sendto(socket, nlh, nlh->nlmsg_len) < 0) {
++	sent = mnl_socket_sendto(socket, nlh, nlh->nlmsg_len);
++	if (sent < 0 || (private_limit && sent != (ssize_t)nlh->nlmsg_len)) {
+ 		log_error("mnl_socket_sendto() FAILED: %m");
+ 		return -1;
+ 	}
+@@ -928,6 +957,10 @@
+ 	data.table = table;
+ 	data.chain = chain;
+ 	data.type = type;
++	data.target = private_limit ? head : NULL;
++	data.limit = private_limit;
++	data.seen = 0;
++	data.family = family;
+ 	if (bounded) {
+ 		deadline = r3g_monotonic_ms();
+ 		if (deadline < 0)
+@@ -947,7 +980,7 @@
+ 		/* https://git.netfilter.org/libmnl/tree/src/callback.c#n48 */
+ 		errno = 0;
+ 		ret = mnl_cb_run2(buf, n, seq, mnl_socket_get_portid(socket), table_cb, &data,
+-		                  control, NLMSG_MIN_TYPE);
++		                  private_limit ? private_control : control, NLMSG_MIN_TYPE);
+ 		if (ret <= -1 /*== MNL_CB_ERROR*/) {
+ 			syslog(LOG_DEBUG, "%s: mnl_cb_run returned %d: %m",
+ 			       "refresh_nft_cache", ret);
+@@ -957,6 +990,41 @@
+ 	/* ret == MNL_CB_STOP */
+ 
+ 	return 0;
++}
++
++static int
++dump_chain(struct mnl_socket *socket, uint32_t seq, struct rule_list *head,
++           const char *table, const char *chain, uint32_t family, enum rule_type type,
++           int bounded)
++{
++	return dump_chain_into(socket, seq, head, table, chain, family, type, bounded, 0);
++}
++
++void
++r3g_nft_pair_snapshot_free(struct rule_list *redirects, struct rule_list *filters)
++{
++	flush_nft_cache(redirects);
++	flush_nft_cache(filters);
++}
++
++int
++r3g_nft_pair_snapshot(struct rule_list *redirects, struct rule_list *filters)
++{
++	struct mnl_socket *socket;
++	int rc = -1;
++	/* Internal callers pass two distinct, initially empty local lists only. */
++	LIST_INIT(redirects);
++	LIST_INIT(filters);
++	socket = r3g_netlink();
++	if (!socket) return -1;
++	if (!dump_chain_into(socket, 1, redirects, nft_nat_table, nft_prerouting_chain,
++	                     nft_nat_family, RULE_NAT, 1, R3G_PAIR_INVENTORY_MAX) &&
++	    !dump_chain_into(socket, 2, filters, nft_table, nft_forward_chain,
++	                     nft_ipv4_family, RULE_FILTER, 1, R3G_PAIR_INVENTORY_MAX))
++		rc = 0;
++	mnl_socket_close(socket);
++	if (rc) r3g_nft_pair_snapshot_free(redirects, filters);
++	return rc;
+ }
+ 
+ static int
+@@ -1584,22 +1652,30 @@
+ 	return result;
+ }
+ 
++#include "r3g_mwan.inc"
++
+ int
+ r3g_nft_write_pair(struct nftnl_rule *redirect, struct nftnl_rule *filter,
+-                   rule_t *old_redirect, rule_t *old_filter, uint32_t generation)
+-{
+-	struct nftnl_rule *r = NULL, *f = NULL, *rules[4];
++                   rule_t *old_redirect, rule_t *old_filter, uint32_t generation,
++                   struct nftnl_rule *route)
++{
++	struct nftnl_rule *r = NULL, *f = NULL, *rules[MW25_LIMIT + 5];
++	struct nftnl_rule *rebuilt[MW25_LIMIT], *flush = NULL;
++	rule_t *p;
+ 	struct mnl_socket *sock = NULL;
+ 	struct mnl_nlmsg_batch *batch = NULL;
+ 	struct nlmsghdr *nlh;
+-	char buf[MNL_SOCKET_BUFFER_SIZE * 2], ack[MNL_SOCKET_BUFFER_SIZE];
+-	unsigned int confirmed = 0, i, count = 0;
++	char *buf = NULL, ack[MNL_SOCKET_BUFFER_SIZE];
++	unsigned char confirmed[MW25_LIMIT + 7] = {0};
++	unsigned int acks = 0, i, count = 0, nr = 0, owned;
+ 	ssize_t n;
+ 	int remaining, result = -1;
+ 	int64_t deadline;
+ 
+ 	if ((!old_redirect != !old_filter) || (!redirect != !filter) ||
+-	    (!old_redirect && !redirect) || !generation)
++	    (!old_redirect && !redirect) || !generation || (!!redirect != !!route) ||
++	    mw25.uncertain || (!mw25.stopping && !r3g_mwan_current()) ||
++	    (mw25.stopping && redirect) || mw25_owned_count(&owned))
+ 		goto done;
+ 	if (old_redirect) {
+ 		r = rule_del_handle(old_redirect);
+@@ -1613,10 +1689,30 @@
+ 		rules[count++] = redirect;
+ 		rules[count++] = filter;
+ 	}
++	/* Rebuild only the reserved, owner-checked route chain, in the SAME
++	 * generation-guarded transaction as the DNAT/filter change. Duplicate
++	 * internal tuples on the same WAN are harmless; cross-WAN conflicts are refused. */
++	flush = nftnl_rule_alloc();
++	if (!flush) goto done;
++	nftnl_rule_set_u32(flush, NFTNL_RULE_FAMILY, NFPROTO_INET);
++	nftnl_rule_set_str(flush, NFTNL_RULE_TABLE, "mwan3");
++	nftnl_rule_set_str(flush, NFTNL_RULE_CHAIN, MW25_CHAIN);
++	rules[count++] = flush;
++	LIST_FOREACH(p, &head_redirect, entry) {
++		if (old_redirect && p->handle == old_redirect->handle) continue;
++		if (nr >= MW25_LIMIT - (route ? 1U : 0U) || p->type != RULE_NAT ||
++		    p->nat_type != NFT_NAT_DNAT || !r3g_wan28_line(p->ingress_ifname)) goto done;
++		rebuilt[nr] = r3g_mwan_rule(p->ingress_ifname, p->nat_addr, p->nat_port, p->proto, p->saddr);
++		if (!rebuilt[nr]) goto done;
++		rules[count++] = rebuilt[nr++];
++	}
++	if (route) rules[count++] = route;
++	buf = malloc(512U * 1024U + 16384U);
++	if (!buf) goto done;
+ 	sock = r3g_netlink();
+ 	if (!sock)
+ 		goto done;
+-	batch = mnl_nlmsg_batch_start(buf, MNL_SOCKET_BUFFER_SIZE);
++	batch = mnl_nlmsg_batch_start(buf, 512U * 1024U);
+ 	if (!batch)
+ 		goto done;
+ 	nft_mnl_batch_put(mnl_nlmsg_batch_current(batch), NFNL_MSG_BATCH_BEGIN, 1);
+@@ -1625,7 +1721,7 @@
+ 	if (!mnl_nlmsg_batch_next(batch))
+ 		goto done;
+ 	for (i = 0; i < count; ++i) {
+-		int deleting = old_redirect && i < 2;
++		int deleting = (old_redirect && i < 2) || rules[i] == flush;
+ 		struct nftnl_rule *rule = rules[i];
+ 		nlh = nftnl_rule_nlmsg_build_hdr(mnl_nlmsg_batch_current(batch),
+ 		                                 deleting ? NFT_MSG_DELRULE : NFT_MSG_NEWRULE,
+@@ -1645,14 +1741,16 @@
+ 	/* Invalidate even if communication fails after the kernel commits. */
+ 	rule_list_redirect_validate = RULE_CACHE_INVALID;
+ 	rule_list_filter_validate = RULE_CACHE_INVALID;
+-	if (mnl_socket_sendto(sock, mnl_nlmsg_batch_head(batch), mnl_nlmsg_batch_size(batch)) < 0)
++	mw25.uncertain = 1; /* send/ACK ambiguity never retries or grants success */
++	if (mnl_socket_sendto(sock, mnl_nlmsg_batch_head(batch), mnl_nlmsg_batch_size(batch)) !=
++	    (ssize_t)mnl_nlmsg_batch_size(batch))
+ 		goto done;
+ 	deadline = r3g_monotonic_ms();
+ 	if (deadline < 0)
+ 		goto done;
+ 	deadline += R3G_NETLINK_TIMEOUT_MS;
+ 	/* The pinned kernel acknowledges the batch end only after commit. */
+-	while (confirmed != ((1U << (count + 1)) - 1)) {
++	while (acks != count + 1) {
+ 		n = r3g_receive(sock, ack, sizeof(ack), deadline);
+ 		if (n <= 0)
+ 			goto done;
+@@ -1666,11 +1764,16 @@
+ 			err = mnl_nlmsg_get_payload(nlh);
+ 			if (err->error || nlh->nlmsg_seq < 2 || nlh->nlmsg_seq > 2 + count)
+ 				goto done;
+-			confirmed |= 1U << (nlh->nlmsg_seq - 2);
++			if (!confirmed[nlh->nlmsg_seq - 2]) {
++				confirmed[nlh->nlmsg_seq - 2] = 1;
++				++acks;
++			}
+ 		}
+ 		if (remaining)
+ 			goto done;
+ 	}
++	mw25.uncertain = 0;
++	mw25.expected = nr + (route ? 1U : 0U);
+ 	result = 0;
+ done:
+ 	if (batch)
+@@ -1681,13 +1784,16 @@
+ 		nftnl_rule_free(r);
+ 	if (f)
+ 		nftnl_rule_free(f);
++	for (i = 0; i < nr; ++i) nftnl_rule_free(rebuilt[i]);
++	if (flush) nftnl_rule_free(flush);
++	free(buf);
+ 	return result;
+ }
+ 
+ int
+ r3g_nft_delete_pair(rule_t *redirect, rule_t *filter, uint32_t generation)
+ {
+-	return r3g_nft_write_pair(NULL, NULL, redirect, filter, generation);
++	return r3g_nft_write_pair(NULL, NULL, redirect, filter, generation, NULL);
+ }
+ 
+ int
+--- a/netfilter_nft/nftnlrdr_misc.h
++++ b/netfilter_nft/nftnlrdr_misc.h
+@@ -151,11 +151,18 @@
+                          uint64_t created, uint16_t mapping_eport, uint32_t expires);
+ int r3g_refresh_redirect(void);
+ int r3g_refresh_filter(void);
++/* Private, bounded inventories never replace head_redirect/head_filter or
++ * their validity flags. The caller must bracket dumps/validation with GEN. */
++#define R3G_PAIR_INVENTORY_MAX 128U
++int r3g_nft_pair_snapshot(struct rule_list *redirects, struct rule_list *filters);
++void r3g_nft_pair_snapshot_free(struct rule_list *redirects, struct rule_list *filters);
++int r3g_nft_pair_current(const char *ifname, unsigned int expected);
+ int r3g_nft_generation(uint32_t *generation);
+ int r3g_valid_ifname(const char *ifname);
+ int r3g_nft_delete_pair(rule_t *redirect, rule_t *filter, uint32_t generation);
+ int r3g_nft_write_pair(struct nftnl_rule *redirect, struct nftnl_rule *filter,
+-                       rule_t *old_redirect, rule_t *old_filter, uint32_t generation);
++                       rule_t *old_redirect, rule_t *old_filter, uint32_t generation,
++                       struct nftnl_rule *route);
+ int refresh_nft_cache_filter(void);
+ int refresh_nft_cache_redirect(void);
+ int refresh_nft_cache_peer(void);
+--- /dev/null
++++ b/netfilter_nft/r3g_mwan.inc
+@@ -0,0 +1,221 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Original mapping-tuple routing, included after the existing nft helpers.
++ * One process, two explicit service WANs; no sampler/history/token machinery. */
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include "../getifaddr.h"
++#include "../r3g_mapping.h"
++#include "../upnpglobalvars.h"
++#include "../r3g_wan28.h"
++
++#define MW25_CHAIN "r3g_upnp25_route"
++#define MW25_LIMIT 128U
++#define MW25_DIRTY "/var/run/r3g-upnp25.dirty"
++static const char mw25_tag[] = "R3G25-route-v1";
++static struct {
++    int lock, ready, stopping, uncertain, reason;
++    char wan[IFNAMSIZ], lan[IFNAMSIZ];
++    in_addr_t ip;
++    unsigned int wan_index, lan_index, mark, mask, table, expected;
++} mw25 = { .lock = -1 };
++static int mw25_owned_count(unsigned int *count);
++
++int r3g_mwan_current(void)
++{
++    char text[INET_ADDRSTRLEN];
++    struct in_addr ip;
++    unsigned int count;
++    int reason = 0;
++    /* Pair failure is latched for this process; only the old stop path remains. */
++    if (!mw25.ready || mw25.uncertain || mw25.reason == 4) return 0;
++    if (if_nametoindex(mw25.wan) != mw25.wan_index || if_nametoindex(mw25.lan) != mw25.lan_index) reason = 1;
++    else if (getifaddr(mw25.wan, text, sizeof(text), &ip, NULL) || ip.s_addr != mw25.ip) reason = 2;
++    else if (!r3g_wan28_current()) reason = 2;
++    else if (mw25_owned_count(&count) || count != mw25.expected) reason = 3;
++    else if (!r3g_nft_pair_current(mw25.wan, mw25.expected)) reason = 4;
++    if (reason && reason != mw25.reason)
++        syslog(LOG_ERR, "UPnP25 stopping: %s (no automatic WAN switch)",
++            reason == 1 ? "L3 device identity changed/unavailable" :
++            reason == 2 ? "same-WAN IPv4 changed/unavailable" :
++            reason == 3 ? "owned route-chain inventory changed/unavailable" : "fresh DNAT/filter pair inventory changed/unavailable");
++    mw25.reason = reason;
++    return reason == 0;
++}
++
++/* A lock is held until process exit, never explicitly unlocked or unlinked.
++ * Dirty persists on crash, uncertain ACK or incomplete cleanup: no auto-replay. */
++int r3g_mwan_init(void)
++{
++    char bytes[192], ip[INET_ADDRSTRLEN], extra;
++    struct stat st, guard;
++    struct in_addr address;
++    int fd, n, dirty;
++    if (mw25.lock >= 0) return -1;
++    /* fd9 is the supervisor's inherited OFD, not a pidfile/kill(0) guess. */
++    if (fstat(9, &st) || lstat("/var/run/r3g-upnp25.guard", &guard) ||
++        !S_ISREG(st.st_mode) || st.st_uid || st.st_nlink != 1 || (st.st_mode & 077) ||
++        st.st_dev != guard.st_dev || st.st_ino != guard.st_ino ||
++        flock(9, LOCK_EX | LOCK_NB)) return -1;
++    mw25.lock = open("/var/run/r3g-upnp25.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
++    if (mw25.lock < 0 || fstat(mw25.lock, &st) || st.st_uid || !S_ISREG(st.st_mode) ||
++        st.st_nlink != 1 || (st.st_mode & 077) || flock(mw25.lock, LOCK_EX | LOCK_NB)) return -1;
++    fd = open("/var/run/r3g-upnp25.profile", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++    if (fd < 0) return -1;
++    n = fstat(fd, &st) || st.st_uid || !S_ISREG(st.st_mode) || st.st_nlink != 1 || (st.st_mode & 077) ? -1 :
++        (int)read(fd, bytes, sizeof(bytes) - 1);
++    close(fd);
++    if (n <= 0 || n >= (int)sizeof(bytes) - 1 || memchr(bytes, 0, (size_t)n)) return -1;
++    bytes[n] = 0;
++    if (sscanf(bytes, "v1 %15s %15s %15s %x %x %u %c", mw25.wan, mw25.lan, ip,
++        &mw25.mark, &mw25.mask, &mw25.table, &extra) != 6 ||
++        !r3g_valid_ifname(mw25.wan) || !r3g_valid_ifname(mw25.lan) ||
++        !strcmp(mw25.wan, mw25.lan) || !ext_if_name || strcmp(ext_if_name, mw25.wan) ||
++        inet_pton(AF_INET, ip, &address) != 1 || !address.s_addr ||
++        mw25.mask != 0x3f00 || !mw25.table || mw25.table > 60 ||
++        mw25.mark != mw25.table * 256U || nft_nat_family != NFPROTO_INET ||
++        strcmp(nft_nat_table, "fw4") || strcmp(nft_table, "fw4")) return -1;
++    mw25.ip = address.s_addr;
++    mw25.wan_index = if_nametoindex(mw25.wan);
++    mw25.lan_index = if_nametoindex(mw25.lan);
++    if (r3g_wan28_init(mw25.wan, mw25.ip, mw25.mark, mw25.mask, mw25.table)) return -1;
++    mw25.ready = 1;
++    if (!mw25.wan_index || !mw25.lan_index || !r3g_mwan_current()) return -1;
++    dirty = open(MW25_DIRTY, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++    if (dirty < 0) return -1;
++    if (write(dirty, "v1\n", 3) != 3 || fsync(dirty)) { close(dirty); return -1; }
++    close(dirty);
++    return 0;
++}
++
++static int mw25_bits(struct nftnl_rule *r, uint32_t mask, uint32_t value)
++{
++    struct nftnl_expr *e = nftnl_expr_alloc("bitwise");
++    if (!e) return -1;
++    nftnl_expr_set_u32(e, NFTNL_EXPR_BITWISE_SREG, NFT_REG_1);
++    nftnl_expr_set_u32(e, NFTNL_EXPR_BITWISE_DREG, NFT_REG_1);
++    nftnl_expr_set_u32(e, NFTNL_EXPR_BITWISE_LEN, sizeof(mask));
++    nftnl_expr_set(e, NFTNL_EXPR_BITWISE_MASK, &mask, sizeof(mask));
++    nftnl_expr_set(e, NFTNL_EXPR_BITWISE_XOR, &value, sizeof(value));
++    nftnl_rule_add_expr(r, e);
++    return 0;
++}
++
++struct nftnl_rule *r3g_mwan_rule(const char *wan, in_addr_t internal, uint16_t port,
++                               uint8_t proto, in_addr_t remote)
++{
++    struct nftnl_rule *r;
++    struct nftnl_expr *e;
++    uint8_t original = IP_CT_DIR_ORIGINAL;
++    uint32_t zero = 0, state = NF_CT_STATE_BIT(IP_CT_NEW), confirmed = IPS_CONFIRMED;
++    uint16_t sport = htons(port);
++    const struct r3g_wan28 *binding = r3g_wan28_get(r3g_wan28_line(wan));
++    if (!mw25.ready || mw25.uncertain || !r3g_wan28_line(wan) || !binding || !internal || !port ||
++        (proto != IPPROTO_TCP && proto != IPPROTO_UDP)) return NULL;
++    r = nftnl_rule_alloc();
++    if (!r) return NULL;
++    nftnl_rule_set_u32(r, NFTNL_RULE_FAMILY, NFPROTO_INET);
++    nftnl_rule_set_str(r, NFTNL_RULE_TABLE, "mwan3");
++    nftnl_rule_set_str(r, NFTNL_RULE_CHAIN, MW25_CHAIN);
++    nftnl_rule_set_data(r, NFTNL_RULE_USERDATA, mw25_tag, sizeof(mw25_tag));
++    if (r3g_match_ingress_ipv4(r, NFPROTO_INET, mw25.lan) < 0 ||
++        r3g_ct_load(r, NFT_CT_DIRECTION, -1) < 0 ||
++        expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &original, sizeof(original)) < 0 ||
++        r3g_ct_load(r, NFT_CT_STATE, -1) < 0 || mw25_bits(r, state, 0) < 0 ||
++        expr_add_cmp(r, NFT_REG_1, NFT_CMP_NEQ, &zero, sizeof(zero)) < 0 ||
++        r3g_ct_load(r, NFT_CT_STATUS, -1) < 0 || mw25_bits(r, confirmed, 0) < 0 ||
++        expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &zero, sizeof(zero)) < 0 ||
++        r3g_ct_load(r, NFT_CT_MARK, -1) < 0 || mw25_bits(r, mw25.mask, 0) < 0 ||
++        expr_add_cmp(r, NFT_REG_1, NFT_CMP_EQ, &zero, sizeof(zero)) < 0 ||
++        r3g_payload_eq(r, NFT_PAYLOAD_NETWORK_HEADER, offsetof(struct iphdr, saddr), &internal, 4) < 0 ||
++        r3g_payload_eq(r, NFT_PAYLOAD_NETWORK_HEADER, offsetof(struct iphdr, protocol), &proto, 1) < 0 ||
++        r3g_payload_eq(r, NFT_PAYLOAD_TRANSPORT_HEADER, offsetof(struct tcphdr, source), &sport, 2) < 0 ||
++        (remote && r3g_payload_eq(r, NFT_PAYLOAD_NETWORK_HEADER, offsetof(struct iphdr, daddr), &remote, 4) < 0) ||
++        expr_add_meta(r, NFT_META_MARK, NFT_REG_1) < 0 || mw25_bits(r, ~binding->mask, binding->mark) < 0) goto fail;
++    e = nftnl_expr_alloc("meta");
++    if (!e) goto fail;
++    nftnl_expr_set_u32(e, NFTNL_EXPR_META_KEY, NFT_META_MARK);
++    nftnl_expr_set_u32(e, NFTNL_EXPR_META_SREG, NFT_REG_1);
++    nftnl_rule_add_expr(r, e);
++    return r;
++fail:
++    nftnl_rule_free(r);
++    return NULL;
++}
++
++/* Check the reserved route chain before a generation-guarded rebuild. Foreign
++ * rules refuse the operation; never flush someone else's content by name. */
++static int mw25_owner_cb(const struct nlmsghdr *nlh, void *data)
++{
++    struct nftnl_rule *r = nftnl_rule_alloc();
++    unsigned int *count = data;
++    uint32_t len = 0;
++    const void *ud;
++    int result = MNL_CB_ERROR;
++    if (!r) return result;
++    if (nlh->nlmsg_type != ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE) ||
++        nftnl_rule_nlmsg_parse(nlh, r) < 0) goto done;
++    ud = nftnl_rule_get_data(r, NFTNL_RULE_USERDATA, &len);
++    if (nftnl_rule_get_u32(r, NFTNL_RULE_FAMILY) != NFPROTO_INET ||
++        !nftnl_rule_get_str(r, NFTNL_RULE_TABLE) || !nftnl_rule_get_str(r, NFTNL_RULE_CHAIN) ||
++        strcmp(nftnl_rule_get_str(r, NFTNL_RULE_TABLE), "mwan3") ||
++        strcmp(nftnl_rule_get_str(r, NFTNL_RULE_CHAIN), MW25_CHAIN) ||
++        !ud || len != sizeof(mw25_tag) || memcmp(ud, mw25_tag, len) || ++*count > MW25_LIMIT) goto done;
++    result = MNL_CB_OK;
++done:
++    nftnl_rule_free(r);
++    return result;
++}
++
++static int mw25_owned_count(unsigned int *count)
++{
++    struct mnl_socket *s = r3g_netlink();
++    struct nftnl_rule *r = nftnl_rule_alloc();
++    struct nlmsghdr *nlh;
++    char buf[16384];
++    int rc = -1, cb;
++    static mnl_cb_t control[NLMSG_MIN_TYPE] = {
++        [NLMSG_DONE] = dump_done, [NLMSG_ERROR] = dump_unexpected,
++        [NLMSG_OVERRUN] = dump_unexpected
++    };
++    int64_t deadline = r3g_monotonic_ms();
++    ssize_t n;
++    *count = 0;
++    if (!s || !r || deadline < 0) goto done;
++    nftnl_rule_set_str(r, NFTNL_RULE_TABLE, "mwan3");
++    nftnl_rule_set_str(r, NFTNL_RULE_CHAIN, MW25_CHAIN);
++    nlh = nftnl_rule_nlmsg_build_hdr(buf, NFT_MSG_GETRULE, NFPROTO_INET, NLM_F_DUMP, 1);
++    nftnl_rule_nlmsg_build_payload(nlh, r);
++    if (mnl_socket_sendto(s, nlh, nlh->nlmsg_len) != (ssize_t)nlh->nlmsg_len) goto done;
++    do {
++        n = r3g_receive(s, buf, sizeof(buf), deadline + R3G_NETLINK_TIMEOUT_MS);
++        if (n <= 0) goto done;
++        cb = mnl_cb_run2(buf, n, 1, mnl_socket_get_portid(s), mw25_owner_cb, count, control, NLMSG_MIN_TYPE);
++    } while (cb == MNL_CB_OK);
++    if (cb == MNL_CB_STOP) rc = 0;
++done:
++    if (r) nftnl_rule_free(r);
++    if (s) mnl_socket_close(s);
++    return rc;
++}
++
++int r3g_mwan_stop(void)
++{
++    struct r3g_mapping m;
++    unsigned int i, count, line;
++    int rc;
++    if (!mw25.ready || mw25.uncertain) return -1;
++    mw25.stopping = 1;
++    for (line = 1, i = 0; line <= 2 && i <= MW25_LIMIT; ) {
++        const char *name = r3g_wan28_ifname(line);
++        if (!name) { ++line; continue; }
++        rc = r3g_mapping_at(name, 0, &m);
++        if (rc == 1) { ++line; continue; }
++        if (rc || i == MW25_LIMIT || r3g_delete_mapping(&m)) return -1;
++        ++i;
++    }
++    if (mw25_owned_count(&count) || count || unlink(MW25_DIRTY)) return -1;
++    mw25.ready = 0;
++    return 0;
++}
+--- a/r3g_control.c
++++ b/r3g_control.c
+@@ -14,6 +14,7 @@
+ #include <unistd.h>
+ 
+ #include "r3g_mapping.h"
++#include "r3g_wan28.h"
+ #include "upnpglobalvars.h"
+ 
+ #define CONTROL_PATH "/var/run/r3g-upnp.sock"
+@@ -125,7 +126,7 @@
+ 	struct r3g_mapping m;
+ 	struct in_addr addr;
+ 	unsigned int index, port;
+-	char *field[6], *it = request;
++	char *field[7], *it = request;
+ 	size_t n = 0, j;
+ 	int rc;
+ 	char remote[INET_ADDRSTRLEN], internal[INET_ADDRSTRLEN];
+@@ -136,8 +137,18 @@
+ 		field[n++] = strsep(&it, " ");
+ 	if (it)
+ 		return "ERR\n";
+-	if (n == 2 && !strcmp(field[0], "LIST") && number(field[1], UINT_MAX, &index)) {
+-		rc = r3g_mapping_at(ext_if_name, index, &m);
++	if (n == 1 && !strcmp(field[0], "PING"))
++		return r3g_mwan_current() ? "UPNP28\n" : "ERR\n";
++	if (n == 2 && (!strcmp(field[0], "LIST") || !strcmp(field[0], "LIST2")) &&
++	    number(field[1], 128, &index)) {
++		int both = !strcmp(field[0], "LIST2"), count = both ? r3g_wan28_count(1) : 0;
++		const char *name = ext_if_name;
++		if (count < 0) return "ERR\n";
++		if (both && index >= (unsigned int)count) {
++			index -= (unsigned int)count; name = r3g_wan28_ifname(2);
++		}
++		if (!name) return "END\n";
++		rc = r3g_mapping_at(name, index, &m);
+ 		if (rc != 0)
+ 			return rc > 0 ? "END\n" : "ERR\n";
+ 		if (!inet_ntop(AF_INET, &m.internal, internal, sizeof(internal)) ||
+@@ -149,17 +160,23 @@
+ 			hex[2 * j + 1] = digits[c & 15];
+ 		}
+ 		hex[2 * j] = '\0';
+-		rc = snprintf(reply, size, "MAPPING %s %hu %s %s %hu %" PRIu64 " %s\n",
++		rc = snprintf(reply, size, "%s%s %s %hu %s %s %hu %" PRIu64 " %s\n",
++		              both ? "MAPPING2 " : "MAPPING", both ? (r3g_wan28_line(name) == 2 ? "wan2" : "wan") : "",
+ 		              m.proto == IPPROTO_TCP ? "TCP" : "UDP", m.eport,
+ 		              m.remote ? remote : "-", internal, m.iport, m.created, j ? hex : "-");
+ 		return rc >= 0 && (size_t)rc < size ? reply : "ERR\n";
+ 	}
+-	if (n != 6 || strcmp(field[0], "DEL"))
++	const char *name = ext_if_name;
++	if (n == 7 && !strcmp(field[0], "DEL2")) {
++		name = !strcmp(field[1], "wan") ? r3g_wan28_ifname(1) :
++		       !strcmp(field[1], "wan2") ? r3g_wan28_ifname(2) : NULL;
++		for (j = 1; j < 6; ++j) field[j] = field[j + 1];
++	} else if (n != 6 || strcmp(field[0], "DEL"))
+ 		return "ERR\n";
+ 	memset(&m, 0, sizeof(m));
+-	if (!r3g_valid_ifname(ext_if_name))
+-		return "ERR\n";
+-	strcpy(m.ifname, ext_if_name);
++	if (!r3g_valid_ifname(name))
++		return "ERR\n";
++	strcpy(m.ifname, name);
+ 	if (!strcmp(field[1], "TCP"))
+ 		m.proto = IPPROTO_TCP;
+ 	else if (!strcmp(field[1], "UDP"))
+--- a/r3g_mapping.h
++++ b/r3g_mapping.h
+@@ -11,6 +11,13 @@
+ 
+ #define R3G_DESC_MAX 256
+ #define R3G_ACL_DATAGRAM_MAX 65535
++
++int r3g_mwan_init(void);
++int r3g_mwan_current(void);
++int r3g_mwan_stop(void);
++struct nftnl_rule;
++struct nftnl_rule *r3g_mwan_rule(const char *wan, in_addr_t internal, uint16_t port,
++                               uint8_t proto, in_addr_t remote);
+ 
+ struct r3g_mapping {
+ 	char ifname[IFNAMSIZ];
+--- /dev/null
++++ b/r3g_wan28.c
+@@ -0,0 +1,213 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Two immutable service bindings and a bounded policy snapshot per process.
++ * No global-current-WAN swaps, sampling, threads, history or auto repair. */
++#include "config.h"
++#include "r3g_wan28.h"
++#include "r3g_mapping.h"
++#include "upnpglobalvars.h"
++#include "upnputils.h"
++#include "getifaddr.h"
++#include "macros.h"
++#include <arpa/inet.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <limits.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <syslog.h>
++
++char r3g_wan28_uuid_wan[42], r3g_wan28_uuid_wcd[42];
++static struct r3g_wan28 bindings[2];
++static struct { uint32_t first, last; } ranges[R3G_WAN28_MAX_RANGES];
++static unsigned int range_count;
++
++const struct r3g_wan28 *r3g_wan28_get(unsigned int line)
++{
++    if (!line) line = 1; /* legacy callers/URLs always mean WAN1 */
++    return line <= 2 && bindings[line - 1].ifindex ? &bindings[line - 1] : NULL;
++}
++const char *r3g_wan28_ifname(unsigned int line)
++{
++    const struct r3g_wan28 *b = r3g_wan28_get(line);
++    return b ? b->ifname : NULL;
++}
++unsigned int r3g_wan28_line(const char *name)
++{
++    unsigned int i;
++    for (i = 0; name && i < 2; ++i)
++        if (bindings[i].ifindex && !strcmp(name, bindings[i].ifname)) return i + 1;
++    return 0;
++}
++int r3g_wan28_current(void)
++{
++    struct in_addr ip;
++    char text[INET_ADDRSTRLEN];
++    const struct r3g_wan28 *b = r3g_wan28_get(2);
++    return !b || (if_nametoindex(b->ifname) == b->ifindex &&
++        !getifaddr(b->ifname, text, sizeof(text), &ip, NULL) && ip.s_addr == b->ipv4);
++}
++int r3g_wan28_external(unsigned int line, char *text, size_t size)
++{
++    struct in_addr a;
++    const struct r3g_wan28 *b = r3g_wan28_get(line);
++    if (size) text[0] = 0;
++    if (!b || size < INET_ADDRSTRLEN || !r3g_wan28_current() ||
++        getifaddr(b->ifname, text, (int)size, &a, NULL) < 0 || a.s_addr != b->ipv4 ||
++        (!GETFLAG(ALLOWPRIVATEIPV4MASK) && addr_is_reserved(&a))) {
++        if (size) text[0] = 0;
++        return -1;
++    }
++    return 0;
++}
++static int uuid_derive(char out[42], const char *base)
++{
++    static const char hex[] = "0123456789abcdef";
++    unsigned int i;
++    if (strlen(base) != 41) return -1;
++    memcpy(out, base, 42);
++    for (i = 0; i < 16; ++i) {
++        out[5] = hex[i];
++        if (strcmp(out, uuidvalue_igd) && strcmp(out, uuidvalue_wan) && strcmp(out, uuidvalue_wcd) &&
++            (out == r3g_wan28_uuid_wan || strcmp(out, r3g_wan28_uuid_wan))) return 0;
++    }
++    return -1;
++}
++int r3g_wan28_init(const char *wan, in_addr_t ip, unsigned int mark, unsigned int mask, unsigned int table)
++{
++    char row[192], address[16], extra;
++    struct in_addr a, z;
++    struct stat st;
++    int fd, ok = -1;
++    FILE *f;
++    struct r3g_wan28 *b = &bindings[1];
++    if (!r3g_valid_ifname(wan) || bindings[0].ifindex) return -1;
++    strcpy(bindings[0].ifname, wan); bindings[0].ipv4 = ip;
++    bindings[0].ifindex = if_nametoindex(wan);
++    bindings[0].mark = mark; bindings[0].mask = mask; bindings[0].table = table;
++    fd = open("/var/run/r3g-upnp28.policy", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++    if (fd < 0) return -1;
++    if (fstat(fd, &st) || st.st_uid || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
++        (st.st_mode & 077) || st.st_size > 8192 || !(f = fdopen(fd, "r"))) { close(fd); return -1; }
++    if (!fgets(row, sizeof(row), f)) goto done;
++    if (!strcmp(row, "off\n")) { ok = fgetc(f) == EOF && !ferror(f) ? 0 : -1; goto done; }
++    if (sscanf(row, "v2 %15s %15s %x %x %u %u %c", b->ifname, address, &b->mark, &b->mask,
++        &b->table, &b->ifindex, &extra) != 6 || !r3g_valid_ifname(b->ifname) ||
++        !strcmp(b->ifname, wan) || !b->ifindex || b->ifindex != if_nametoindex(b->ifname) ||
++        b->mask != mask || !b->table || b->table > 60 || b->table == table || b->mark != b->table * 256U ||
++        inet_pton(AF_INET, address, &a) != 1 || !a.s_addr || a.s_addr == ip) goto done;
++    b->ipv4 = a.s_addr;
++    while (fgets(row, sizeof(row), f)) {
++        char low[16], high[16];
++        if (range_count == R3G_WAN28_MAX_RANGES ||
++            sscanf(row, "allow %15s %15s %c", low, high, &extra) != 2 ||
++            inet_pton(AF_INET, low, &a) != 1 || inet_pton(AF_INET, high, &z) != 1 ||
++            ntohl(a.s_addr) > ntohl(z.s_addr)) goto done;
++        ranges[range_count].first = ntohl(a.s_addr); ranges[range_count++].last = ntohl(z.s_addr);
++    }
++    if (ferror(f) || !range_count || !r3g_wan28_current() ||
++        uuid_derive(r3g_wan28_uuid_wan, uuidvalue_wan) || uuid_derive(r3g_wan28_uuid_wcd, uuidvalue_wcd)) goto done;
++    ok = 0;
++done:
++    fclose(f);
++    return ok;
++}
++int r3g_wan28_policy(unsigned int line, in_addr_t internal)
++{
++    uint32_t ip = ntohl(internal);
++    unsigned int i, wanted = 1;
++    for (i = 0; i < range_count; ++i)
++        if (ip >= ranges[i].first && ip <= ranges[i].last) wanted = 2;
++    return r3g_wan28_get(line) && line == wanted;
++}
++static int proto(const char *p)
++{
++    return p && !strcmp(p, "TCP") ? IPPROTO_TCP : p && !strcmp(p, "UDP") ? IPPROTO_UDP : 0;
++}
++int r3g_wan28_add(unsigned int line, const char *remote, unsigned short eport, const char *internal,
++    unsigned short iport, const char *protocol, const char *desc, unsigned int duration)
++{
++    const struct r3g_wan28 *b = r3g_wan28_get(line);
++    struct in_addr ip;
++    if (!line) line = 1;
++    if (!b || inet_pton(AF_INET, internal, &ip) != 1 || !proto(protocol) || !r3g_wan28_current()) return -1;
++    if (!r3g_wan28_policy(line, ip.s_addr)) {
++        syslog(LOG_NOTICE, "UPnP28 service/policy mismatch; select the matching WAN service");
++        return -5; /* Explicit refusal, not a port collision/AddAny retry. */
++    }
++    return r3g_redirect_on(b->ifname, remote, eport, internal, iport, protocol, desc, duration);
++}
++int r3g_wan28_delete(unsigned int line, unsigned short eport, const char *protocol)
++{
++    struct r3g_mapping m;
++    const char *name = r3g_wan28_ifname(line);
++    if (!name || !proto(protocol) || r3g_mapping_lookup(name, eport, proto(protocol), &m)) return -1;
++    return r3g_delete_mapping(&m);
++}
++static int info(const struct r3g_mapping *m, unsigned short *iport, char *internal, int ilen,
++    char *desc, int dlen, char *remote, int rlen, unsigned int *duration)
++{
++    struct in_addr a = {m->internal};
++    unsigned int now = (unsigned int)upnp_time();
++    if (iport) *iport = m->iport;
++    if (internal && !inet_ntop(AF_INET, &a, internal, ilen)) return -1;
++    if (desc && dlen > 0) snprintf(desc, (size_t)dlen, "%s", m->desc);
++    if (remote && rlen > 0) { remote[0] = 0; a.s_addr = m->remote;
++        if (a.s_addr && !inet_ntop(AF_INET, &a, remote, rlen)) return -1; }
++    if (duration) *duration = m->expires > now ? m->expires - now : 0;
++    return 0;
++}
++int r3g_wan28_info(unsigned int line, unsigned short eport, const char *protocol, unsigned short *iport,
++    char *internal, int ilen, char *desc, int dlen, char *remote, int rlen, unsigned int *duration)
++{
++    struct r3g_mapping m;
++    const char *name = r3g_wan28_ifname(line);
++    if (!name || !proto(protocol) || r3g_mapping_lookup(name, eport, proto(protocol), &m)) return -1;
++    return info(&m, iport, internal, ilen, desc, dlen, remote, rlen, duration);
++}
++int r3g_wan28_index(unsigned int line, int index, unsigned short *eport, char *protocol, unsigned short *iport,
++    char *internal, int ilen, char *desc, int dlen, char *remote, int rlen, unsigned int *duration)
++{
++    struct r3g_mapping m;
++    const char *name = r3g_wan28_ifname(line);
++    if (index < 0 || !name || r3g_mapping_at(name, (unsigned int)index, &m)) return -1;
++    *eport = m.eport; memcpy(protocol, m.proto == IPPROTO_TCP ? "TCP" : "UDP", 4);
++    return info(&m, iport, internal, ilen, desc, dlen, remote, rlen, duration);
++}
++int r3g_wan28_count(unsigned int line)
++{
++    struct r3g_mapping m;
++    const char *name = r3g_wan28_ifname(line);
++    unsigned int i;
++    int rc;
++    for (i = 0; name && i <= 128; ++i) {
++        rc = r3g_mapping_at(name, i, &m);
++        if (rc == 1) return (int)i;
++        if (rc) return -1;
++    }
++    return -1;
++}
++unsigned short *r3g_wan28_ports(unsigned int line, unsigned short first, unsigned short last,
++    const char *protocol, unsigned int *count)
++{
++    unsigned short *ports;
++    struct r3g_mapping m;
++    const char *name = r3g_wan28_ifname(line);
++    unsigned int i, n = 0;
++    int rc, p = proto(protocol);
++    *count = UINT_MAX;
++    if (!name || !p || first > last || !(ports = malloc(128 * sizeof(*ports)))) return NULL;
++    for (i = 0; i <= 128; ++i) {
++        rc = r3g_mapping_at(name, i, &m);
++        if (rc == 1) { *count = n; return ports; }
++        if (rc || i == 128) break;
++        if (m.proto == p && m.eport >= first && m.eport <= last) ports[n++] = m.eport;
++    }
++    free(ports);
++    return NULL;
++}
++int r3g_wan28_ssdp_skip(const char *uuid)
++{
++    return (uuid == r3g_wan28_uuid_wan || uuid == r3g_wan28_uuid_wcd) && !r3g_wan28_get(2);
++}
+--- /dev/null
++++ b/r3g_wan28.h
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++#ifndef R3G_WAN28_H
++#define R3G_WAN28_H
++#include <net/if.h>
++#include <netinet/in.h>
++#include <stdint.h>
++#include <stddef.h>
++#define R3G_WAN28_PREFIX "/r3g/wan2"
++#define R3G_WAN28_MAX_RANGES 128U
++struct r3g_wan28 {
++    char ifname[IFNAMSIZ];
++    in_addr_t ipv4;
++    unsigned int ifindex, mark, mask, table;
++};
++extern char r3g_wan28_uuid_wan[42], r3g_wan28_uuid_wcd[42];
++int r3g_wan28_init(const char *wan, in_addr_t ip, unsigned int mark, unsigned int mask, unsigned int table);
++const struct r3g_wan28 *r3g_wan28_get(unsigned int line);
++const char *r3g_wan28_ifname(unsigned int line);
++unsigned int r3g_wan28_line(const char *ifname);
++int r3g_wan28_current(void);
++int r3g_wan28_external(unsigned int line, char *text, size_t size);
++int r3g_wan28_policy(unsigned int line, in_addr_t internal);
++int r3g_wan28_add(unsigned int line, const char *remote, unsigned short eport, const char *internal,
++                  unsigned short iport, const char *protocol, const char *desc, unsigned int duration);
++int r3g_wan28_delete(unsigned int line, unsigned short eport, const char *protocol);
++int r3g_wan28_info(unsigned int line, unsigned short eport, const char *protocol, unsigned short *iport,
++    char *internal, int ilen, char *desc, int dlen, char *remote, int rlen, unsigned int *duration);
++int r3g_wan28_index(unsigned int line, int index, unsigned short *eport, char *protocol, unsigned short *iport,
++    char *internal, int ilen, char *desc, int dlen, char *remote, int rlen, unsigned int *duration);
++int r3g_wan28_count(unsigned int line);
++unsigned short *r3g_wan28_ports(unsigned int line, unsigned short first, unsigned short last,
++                               const char *protocol, unsigned int *count);
++int r3g_wan28_ssdp_skip(const char *uuid);
++char *getVarsWANIPCn2(int *len);
++char *getVarsWANCfg2(int *len);
++#endif
+--- a/upnpdescgen.c
++++ b/upnpdescgen.c
+@@ -23,6 +23,7 @@
+ #include "upnpurns.h"
+ #include "getconnstatus.h"
+ #include "macros.h"
++#include "r3g_wan28.h"
+ 
+ 
+ /* Event magical values codes */
+@@ -1018,6 +1019,41 @@
+ {
+ 	char * str;
+ 	int tmplen;
++	/* Retain optional WAN1 services; append one IPv4 WAN2 service tree.
++	 * No global URL, UUID or currently-selected-WAN mutation. */
++	struct XMLElt tree[sizeof(rootDesc) / sizeof(rootDesc[0]) + 41];
++	const struct XMLElt *desc = rootDesc;
++	if (r3g_wan28_get(2)) {
++		unsigned int i, n = sizeof(rootDesc) / sizeof(rootDesc[0]) - 1;
++		unsigned int shift = n + 2 - 19;
++		memcpy(tree, rootDesc, sizeof(rootDesc));
++		for (i = 0; i < 18; ++i)
++			if (tree[i].eltname && !strcmp(tree[i].eltname, "deviceList")) tree[i].data = INITHELPER(n,2);
++		tree[n].eltname = "device"; tree[n].data = INITHELPER(19,13);
++		tree[n + 1].eltname = "device"; tree[n + 1].data = INITHELPER(19 + shift,13);
++		for (i = 19; i < 58; ++i) {
++			unsigned long k;
++			tree[i + shift] = rootDesc[i];
++			if (rootDesc[i].eltname[0] == '/') continue;
++			k = (unsigned long)rootDesc[i].data;
++			tree[i + shift].data = INITHELPER((k & 0xffff) + shift,k >> 16);
++		}
++		tree[20 + shift].data = "WAN2";
++		tree[28 + shift].data = r3g_wan28_uuid_wan;
++		tree[34 + shift].data = "urn:upnp-org:serviceId:WANCommonIFC2";
++		tree[35 + shift].data = R3G_WAN28_PREFIX WANCFG_PATH;
++		tree[36 + shift].data = R3G_WAN28_PREFIX WANCFG_CONTROLURL;
++		tree[37 + shift].data = R3G_WAN28_PREFIX WANCFG_EVENTURL;
++		tree[40 + shift].data = "WAN2 IPv4 connection";
++		tree[48 + shift].data = r3g_wan28_uuid_wcd;
++		tree[50 + shift].data = INITHELPER(51 + shift,1);
++		tree[54 + shift].data = "urn:upnp-org:serviceId:WANIPConn2";
++		tree[55 + shift].data = R3G_WAN28_PREFIX WANIPC_PATH;
++		tree[56 + shift].data = R3G_WAN28_PREFIX WANIPC_CONTROLURL;
++		tree[57 + shift].data = R3G_WAN28_PREFIX WANIPC_EVENTURL;
++		tree[n + 41].eltname = NULL; tree[n + 41].data = NULL;
++		desc = tree;
++	}
+ 	tmplen = 2048;
+ 	str = (char *)malloc(tmplen);
+ 	if(str == NULL)
+@@ -1025,7 +1061,7 @@
+ 	* len = strlen(xmlver);
+ 	/*strcpy(str, xmlver); */
+ 	memcpy(str, xmlver, *len + 1);
+-	str = genXML(str, len, &tmplen, rootDesc, force_igd1);
++	str = genXML(str, len, &tmplen, desc, force_igd1);
+ 	str[*len] = '\0';
+ 	return str;
+ }
+@@ -1241,12 +1277,15 @@
+ 
+ #ifdef ENABLE_EVENTS
+ static char *
+-genEventVars(int * len, const struct serviceDesc * s)
++genEventVars(int * len, const struct serviceDesc * s, unsigned int line)
+ {
+ 	char tmp[16];
+ 	const struct stateVar * v;
+ 	char * str;
+ 	int tmplen;
++	const char *wan = r3g_wan28_ifname(line);
++	*len = 0;
++	if (!wan || !r3g_wan28_current()) return NULL;
+ 	tmplen = 512;
+ 	str = (char *)malloc(tmplen);
+ 	if(str == NULL)
+@@ -1273,7 +1312,7 @@
+ 			case CONNECTIONSTATUS_MAGICALVALUE:
+ 				/* or get_wan_connection_status_str(ext_if_name) */
+ 				str = strcat_str(str, len, &tmplen,
+-				   upnpallowedvalues[18 + get_wan_connection_status(ext_if_name)]);
++				   upnpallowedvalues[18 + get_wan_connection_status(wan)]);
+ 				break;
+ #ifdef ENABLE_6FC_SERVICE
+ 			case FIREWALLENABLED_MAGICALVALUE:
+@@ -1300,22 +1339,18 @@
+ #endif
+ 			case PORTMAPPINGNUMBEROFENTRIES_MAGICALVALUE:
+ 				/* Port mapping number of entries magical value */
+-				snprintf(tmp, sizeof(tmp), "%d",
+-				         upnp_get_portmapping_number_of_entries());
++				{
++					int count = r3g_wan28_count(line);
++					if (count < 0) { free(str); return NULL; }
++					snprintf(tmp, sizeof(tmp), "%d", count);
++				}
+ 				str = strcat_str(str, len, &tmplen, tmp);
+ 				break;
+ 			case EXTERNALIPADDRESS_MAGICALVALUE:
+-				/* External ip address magical value */
+-				if(use_ext_ip_addr)
+-					str = strcat_str(str, len, &tmplen, use_ext_ip_addr);
+-				else {
+-					struct in_addr addr;
++				{
+ 					char ext_ip_addr[INET_ADDRSTRLEN];
+-					if(getifaddr(ext_if_name, ext_ip_addr, INET_ADDRSTRLEN, &addr, NULL) < 0 || (!GETFLAG(ALLOWPRIVATEIPV4MASK) && addr_is_reserved(&addr))) {
+-						str = strcat_str(str, len, &tmplen, "0.0.0.0");
+-					} else {
+-						str = strcat_str(str, len, &tmplen, ext_ip_addr);
+-					}
++					r3g_wan28_external(line, ext_ip_addr, sizeof(ext_ip_addr));
++					str = strcat_str(str, len, &tmplen, ext_ip_addr);
+ 				}
+ 				break;
+ 			case DEFAULTCONNECTIONSERVICE_MAGICALVALUE:
+@@ -1350,23 +1385,23 @@
+ char *
+ getVarsWANIPCn(int * l)
+ {
+-	return genEventVars(l,
+-                        &scpdWANIPCn);
+-}
++	return genEventVars(l, &scpdWANIPCn, 1);
++}
++
++char *getVarsWANIPCn2(int *l) { return genEventVars(l, &scpdWANIPCn, 2); }
++char *getVarsWANCfg2(int *l) { return genEventVars(l, &scpdWANCfg, 2); }
+ 
+ char *
+ getVarsWANCfg(int * l)
+ {
+-	return genEventVars(l,
+-	                    &scpdWANCfg);
++	return genEventVars(l, &scpdWANCfg, 1);
+ }
+ 
+ #ifdef ENABLE_L3F_SERVICE
+ char *
+ getVarsL3F(int * l)
+ {
+-	return genEventVars(l,
+-	                    &scpdL3F);
++	return genEventVars(l, &scpdL3F, 1);
+ }
+ #endif
+ 
+@@ -1374,8 +1409,7 @@
+ char *
+ getVars6FC(int * l)
+ {
+-	return genEventVars(l,
+-	                    &scpd6FC);
++	return genEventVars(l, &scpd6FC, 1);
+ }
+ #endif
+ 
+@@ -1383,8 +1417,7 @@
+ char *
+ getVarsDP(int * l)
+ {
+-	return genEventVars(l,
+-	                    &scpdDP);
++	return genEventVars(l, &scpdDP, 1);
+ }
+ #endif
+ 
+--- a/upnpevents.c
++++ b/upnpevents.c
+@@ -37,6 +37,7 @@
+ #include "upnpglobalvars.h"
+ #include "upnpdescgen.h"
+ #include "upnputils.h"
++#include "r3g_wan28.h"
+ 
+ #ifdef ENABLE_EVENTS
+ /*enum subscriber_service_enum {
+@@ -90,6 +91,28 @@
+ /* notify list */
+ LIST_HEAD(listheadnotif, upnp_event_notify) notifylist = { NULL };
+ 
++static enum subscriber_service_enum
++service_for_url(const char *eventurl)
++{
++	if (!eventurl) return 0;
++	if (!strcmp(eventurl, WANCFG_EVENTURL)) return EWanCFG;
++	if (!strcmp(eventurl, WANIPC_EVENTURL)) return EWanIPC;
++	if (r3g_wan28_get(2)) {
++		if (!strcmp(eventurl, R3G_WAN28_PREFIX WANCFG_EVENTURL)) return EWanCFG2;
++		if (!strcmp(eventurl, R3G_WAN28_PREFIX WANIPC_EVENTURL)) return EWanIPC2;
++	}
++#ifdef ENABLE_L3F_SERVICE
++	if (!strcmp(eventurl, L3F_EVENTURL)) return EL3F;
++#endif
++#ifdef ENABLE_6FC_SERVICE
++	if (!strcmp(eventurl, WANIP6FC_EVENTURL)) return E6FC;
++#endif
++#ifdef ENABLE_DP_SERVICE
++	if (!strcmp(eventurl, DP_EVENTURL)) return EDP;
++#endif
++	return 0;
++}
++
+ /* create a new subscriber */
+ static struct subscriber *
+ newSubscriber(const char * eventurl, const char * callback, int callbacklen)
+@@ -100,23 +123,8 @@
+ 	tmp = calloc(1, sizeof(struct subscriber)+callbacklen+1);
+ 	if(!tmp)
+ 		return NULL;
+-	if(strcmp(eventurl, WANCFG_EVENTURL)==0)
+-		tmp->service = EWanCFG;
+-	else if(strcmp(eventurl, WANIPC_EVENTURL)==0)
+-		tmp->service = EWanIPC;
+-#ifdef ENABLE_L3F_SERVICE
+-	else if(strcmp(eventurl, L3F_EVENTURL)==0)
+-		tmp->service = EL3F;
+-#endif
+-#ifdef ENABLE_6FC_SERVICE
+-	else if(strcmp(eventurl, WANIP6FC_EVENTURL)==0)
+-		tmp->service = E6FC;
+-#endif
+-#ifdef ENABLE_DP_SERVICE
+-	else if(strcmp(eventurl, DP_EVENTURL)==0)
+-		tmp->service = EDP;
+-#endif
+-	else {
++	tmp->service = service_for_url(eventurl);
++	if (!tmp->service) {
+ 		free(tmp);
+ 		return NULL;
+ 	}
+@@ -197,11 +205,11 @@
+ 
+ /* renew a subscription (update the timeout) */
+ const char *
+-upnpevents_renewSubscription(const char * sid, int sidlen, int timeout)
++upnpevents_renewSubscription(const char * eventurl, const char * sid, int sidlen, int timeout)
+ {
+ 	struct subscriber * sub;
+ 	for(sub = subscriberlist.lh_first; sub != NULL; sub = sub->entries.le_next) {
+-		if((sidlen == 41) && (memcmp(sid, sub->uuid, 41) == 0)) {
++		if(sub->service == service_for_url(eventurl) && (sidlen == 41) && (memcmp(sid, sub->uuid, 41) == 0)) {
+ #ifdef UPNP_STRICT
+ 			/* check if the subscription already timeouted */
+ 			if(sub->timeout && upnp_time() > sub->timeout)
+@@ -215,13 +223,13 @@
+ }
+ 
+ int
+-upnpevents_removeSubscriber(const char * sid, int sidlen)
++upnpevents_removeSubscriber(const char * eventurl, const char * sid, int sidlen)
+ {
+ 	struct subscriber * sub;
+ 	if(!sid)
+ 		return -1;
+ 	for(sub = subscriberlist.lh_first; sub != NULL; sub = sub->entries.le_next) {
+-		if((sidlen == 41) && (memcmp(sid, sub->uuid, 41) == 0)) {
++		if(sub->service == service_for_url(eventurl) && (sidlen == 41) && (memcmp(sid, sub->uuid, 41) == 0)) {
+ 			if(sub->notify) {
+ 				sub->notify->sub = NULL;
+ 			}
+@@ -240,7 +248,8 @@
+ {
+ 	struct subscriber * sub;
+ 	for(sub = subscriberlist.lh_first; sub != NULL; sub = sub->entries.le_next) {
+-		if(sub->service == service && sub->notify == NULL)
++		if((sub->service == service || (service == EWanIPC && sub->service == EWanIPC2) ||
++		    (service == EWanCFG && sub->service == EWanCFG2)) && sub->notify == NULL)
+ 			upnp_event_create_notify(sub);
+ 	}
+ }
+@@ -437,6 +446,12 @@
+ 	case EWanIPC:
+ 		xml = getVarsWANIPCn(&l);
+ 		break;
++	case EWanIPC2:
++		xml = getVarsWANIPCn2(&l);
++		break;
++	case EWanCFG2:
++		xml = getVarsWANCfg2(&l);
++		break;
+ #ifdef ENABLE_L3F_SERVICE
+ 	case EL3F:
+ 		xml = getVarsL3F(&l);
+@@ -456,6 +471,7 @@
+ 		xml = NULL;
+ 		l = 0;
+ 	}
++	if (!xml) { obj->state = EError; return; }
+ 	obj->buffersize = 1024;
+ 	for (;;) {
+ 		obj->buffer = malloc(obj->buffersize);
+--- a/upnpevents.h
++++ b/upnpevents.h
+@@ -16,6 +16,8 @@
+ enum subscriber_service_enum {
+  EWanCFG = 1,
+  EWanIPC,
++ EWanCFG2,
++ EWanIPC2,
+ #ifdef ENABLE_L3F_SERVICE
+  EL3F,
+ #endif
+@@ -36,10 +38,10 @@
+                          int timeout);
+ 
+ int
+-upnpevents_removeSubscriber(const char * sid, int sidlen);
++upnpevents_removeSubscriber(const char * eventurl, const char * sid, int sidlen);
+ 
+ const char *
+-upnpevents_renewSubscription(const char * sid, int sidlen, int timeout);
++upnpevents_renewSubscription(const char * eventurl, const char * sid, int sidlen, int timeout);
+ 
+ void upnpevents_selectfds(fd_set *readset, fd_set *writeset, int * max_fd);
+ void upnpevents_processfds(fd_set *readset, fd_set *writeset);
+--- a/upnphttp.c
++++ b/upnphttp.c
+@@ -27,6 +27,7 @@
+ #include "upnpdescgen.h"
+ #include "miniupnpdpath.h"
+ #include "upnpsoap.h"
++#include "r3g_wan28.h"
+ #include "upnpevents.h"
+ #include "upnputils.h"
+ #if defined(RANDOMIZE_URLS) || defined(DYNAMIC_OS_VERSION) || defined(IGD_V2)
+@@ -714,7 +715,7 @@
+ 				BuildResp2_upnphttp(h, 400, "Incompatible header fields", 0, 0);
+ 			} else {
+ #endif /* UPNP_STRICT */
+-				sid = upnpevents_renewSubscription(h->req_buf + h->req_SIDOff,
++				sid = upnpevents_renewSubscription(path, h->req_buf + h->req_SIDOff,
+ 				                                   h->req_SIDLen, h->req_Timeout);
+ 				if(!sid) {
+ 					BuildResp2_upnphttp(h, 412, "Precondition Failed", 0, 0);
+@@ -746,7 +747,7 @@
+ 		BuildResp2_upnphttp(h, 400, "Incompatible header fields", 0, 0);
+ 	} else
+ #endif
+-	if(upnpevents_removeSubscriber(h->req_buf + h->req_SIDOff, h->req_SIDLen) < 0) {
++	if(upnpevents_removeSubscriber(path, h->req_buf + h->req_SIDOff, h->req_SIDLen) < 0) {
+ 		BuildResp2_upnphttp(h, 412, "Precondition Failed", 0, 0);
+ 	} else {
+ 		BuildResp_upnphttp(h, 0, 0);
+@@ -852,8 +853,30 @@
+ 	p = HttpUrl + strlen(random_url) + 1;
+ 	memmove(HttpUrl, p, strlen(p) + 1);
+ #endif /* RANDOMIZE_URLS */
++	h->r3g_line = 1;
++	h->r3g_service = 0;
++	if (!strncmp(HttpUrl, R3G_WAN28_PREFIX "/", sizeof(R3G_WAN28_PREFIX))) {
++		if (!r3g_wan28_get(2)) { Send404(h); return; }
++		h->r3g_line = 2;
++		memmove(HttpUrl, HttpUrl + strlen(R3G_WAN28_PREFIX), strlen(HttpUrl + strlen(R3G_WAN28_PREFIX)) + 1);
++		if (strcmp(HttpUrl, WANIPC_PATH) && strcmp(HttpUrl, WANCFG_PATH) &&
++		    strcmp(HttpUrl, WANIPC_CONTROLURL) && strcmp(HttpUrl, WANCFG_CONTROLURL) &&
++		    strcmp(HttpUrl, WANIPC_EVENTURL) && strcmp(HttpUrl, WANCFG_EVENTURL)) { Send404(h); return; }
++	}
++	if (!strcmp(HttpUrl, WANIPC_CONTROLURL)) h->r3g_service = 1;
++	else if (!strcmp(HttpUrl, WANCFG_CONTROLURL)) h->r3g_service = 2;
++#ifdef ENABLE_L3F_SERVICE
++	else if (h->r3g_line == 1 && !strcmp(HttpUrl, L3F_CONTROLURL)) h->r3g_service = 3;
++#endif
++#ifdef ENABLE_6FC_SERVICE
++	else if (h->r3g_line == 1 && !strcmp(HttpUrl, WANIP6FC_CONTROLURL)) h->r3g_service = 4;
++#endif
++#ifdef ENABLE_DP_SERVICE
++	else if (h->r3g_line == 1 && !strcmp(HttpUrl, DP_CONTROLURL)) h->r3g_service = 5;
++#endif
+ 	if(strcmp("POST", HttpCommand) == 0)
+ 	{
++		if (!h->r3g_service) { Send404(h); return; }
+ 		h->req_command = EPost;
+ 		ProcessHTTPPOST_upnphttp(h);
+ 	}
+@@ -896,12 +919,18 @@
+ 	else if(strcmp("SUBSCRIBE", HttpCommand) == 0)
+ 	{
+ 		h->req_command = ESubscribe;
+-		ProcessHTTPSubscribe_upnphttp(h, HttpUrl);
++		if (h->r3g_line == 2) {
++			char scoped[160]; snprintf(scoped, sizeof(scoped), R3G_WAN28_PREFIX "%s", HttpUrl);
++			ProcessHTTPSubscribe_upnphttp(h, scoped);
++		} else ProcessHTTPSubscribe_upnphttp(h, HttpUrl);
+ 	}
+ 	else if(strcmp("UNSUBSCRIBE", HttpCommand) == 0)
+ 	{
+ 		h->req_command = EUnSubscribe;
+-		ProcessHTTPUnSubscribe_upnphttp(h, HttpUrl);
++		if (h->r3g_line == 2) {
++			char scoped[160]; snprintf(scoped, sizeof(scoped), R3G_WAN28_PREFIX "%s", HttpUrl);
++			ProcessHTTPUnSubscribe_upnphttp(h, scoped);
++		} else ProcessHTTPUnSubscribe_upnphttp(h, HttpUrl);
+ 	}
+ #else
+ 	else if(strcmp("SUBSCRIBE", HttpCommand) == 0)
+--- a/upnphttp.h
++++ b/upnphttp.h
+@@ -48,6 +48,7 @@
+ 
+ struct upnphttp {
+ 	int socket;
++	unsigned int r3g_line, r3g_service; /* URL context: WAN1/2; IPC/CFG/legacy L3F/6FC/DP */
+ 	struct in_addr clientaddr;	/* client address */
+ #ifdef ENABLE_IPV6
+ 	int ipv6;
+--- a/upnpredirect.c
++++ b/upnpredirect.c
+@@ -382,6 +382,10 @@
+  */
+ int reload_from_lease_file(void)
+ {
++#ifdef USE_NFTABLES
++	/* 25 deliberately rebuilds application mappings, never replays old leases. */
++	return 0;
++#endif
+ 	FILE * fd;
+ 	unsigned short eport, iport;
+ 	char * proto;
+@@ -528,7 +532,7 @@
+  * calls OS/fw dependent implementation of the redirection.
+  * protocol should be the string "TCP" or "UDP"
+  * returns: 0 on success
+- *          -1 failed to redirect
++ *          -1 failure, including kernel-committed/lease-failed (not rollback)
+  *          -2 already redirected
+  *          -3 permission check failed
+  *          -4 already redirected (other mechanism)
+@@ -660,6 +664,10 @@
+ 			} else {
+ 				r = update_portmapping_desc_timestamp(ifname, eport, proto, desc, timestamp);
+ 			}
++			/* The kernel update is already committed. Preserve its expiry even
++			 * when the following lease persistence reports partial failure. */
++			if (r == 0 && timestamp && (!nextruletoclean_timestamp || timestamp < nextruletoclean_timestamp))
++				nextruletoclean_timestamp = timestamp;
+ #ifdef ENABLE_LEASEFILE
+ 			if(r == 0) {
+ 				if (lease_file_remove(ifname, eport, proto) < 0 ||
+@@ -669,11 +677,13 @@
+ #else
+ 				                   0) < 0)
+ #endif
+-					syslog(LOG_ERR, "could not update mapping lease");
++				{
++					syslog(LOG_ERR, "mapping committed on %s %hu/%s; lease update failed; retained, no automatic kernel replay",
++					       ifname, eport, protocol);
++					r = -1;
++				}
+ 			}
+ #endif /* ENABLE_LEASEFILE */
+-			if (r == 0 && timestamp && (!nextruletoclean_timestamp || timestamp < nextruletoclean_timestamp))
+-				nextruletoclean_timestamp = timestamp;
+ 			return r;
+ 		} else {
+ 			syslog(LOG_INFO, "port %hu %s (rhost '%s') already redirected to %s:%hu",
+@@ -758,9 +768,15 @@
+ 		return -1;
+ 	}
+ #endif
++	/* DNAT/filter/route already committed: report partial failure without
++	 * deleting the live mapping, retrying it or skipping expiry/events. */
++	int result = 0;
+ #ifdef ENABLE_LEASEFILE
+-	if (lease_file_add(ifname, eport, iaddr, iport, proto, rhost, desc, timestamp, created) < 0)
+-		syslog(LOG_ERR, "could not save mapping lease");
++	if (lease_file_add(ifname, eport, iaddr, iport, proto, rhost, desc, timestamp, created) < 0) {
++		syslog(LOG_ERR, "mapping committed on %s %hu/%s; lease save failed; retained, no automatic kernel replay",
++		       ifname, eport, proto_itoa(proto));
++		result = -1;
++	}
+ #endif
+ 	if(timestamp > 0) {
+ 		if(!nextruletoclean_timestamp || (timestamp < nextruletoclean_timestamp))
+@@ -771,7 +787,7 @@
+ 	 * inform the subscribers */
+ 	upnp_event_var_change_notify(EWanIPC);
+ #endif
+-	return 0;
++	return result;
+ }
+ 
+ 
+--- a/upnpsoap.c
++++ b/upnpsoap.c
+@@ -24,6 +24,8 @@
+ #include "config.h"
+ #include "upnpglobalvars.h"
+ #include "upnphttp.h"
++#include "r3g_wan28.h"
++#include "r3g_mapping.h"
+ #include "upnpsoap.h"
+ #include "upnpreplyparse.h"
+ #include "upnpredirect.h"
+@@ -150,7 +152,7 @@
+ 	int bodylen;
+ 	struct ifdata data;
+ 
+-	r = getifstats(ext_if_name, &data);
++	r = getifstats(r3g_wan28_ifname(h->r3g_line), &data);
+ 	bodylen = snprintf(body, sizeof(body), resp,
+ 	         action, ns, /* was "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1" */
+ #ifdef UPNP_STRICT
+@@ -182,7 +184,7 @@
+ 	int bodylen;
+ 	struct ifdata data;
+ 
+-	r = getifstats(ext_if_name, &data);
++	r = getifstats(r3g_wan28_ifname(h->r3g_line), &data);
+ 	/* TotalBytesReceived
+ 	 * This variable represents the cumulative counter for total number of
+ 	 * bytes received downstream across all connection service instances on
+@@ -219,7 +221,7 @@
+ 	int bodylen;
+ 	struct ifdata data;
+ 
+-	r = getifstats(ext_if_name, &data);
++	r = getifstats(r3g_wan28_ifname(h->r3g_line), &data);
+ 	bodylen = snprintf(body, sizeof(body), resp,
+ 	         action, ns,/*"urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1",*/
+ #ifdef UPNP_STRICT
+@@ -251,7 +253,7 @@
+ 	int bodylen;
+ 	struct ifdata data;
+ 
+-	r = getifstats(ext_if_name, &data);
++	r = getifstats(r3g_wan28_ifname(h->r3g_line), &data);
+ 	bodylen = snprintf(body, sizeof(body), resp,
+ 	         action, ns, /* was "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1" */
+ #ifdef UPNP_STRICT
+@@ -289,22 +291,24 @@
+ 	                             * Initializing, Unavailable (Optional) */
+ 	const char * wan_access_type = "Cable"; /* DSL, POTS, Cable, Ethernet */
+ 	char ext_ip_addr[INET_ADDRSTRLEN];
+-
+-	if((downstream_bitrate == 0) || (upstream_bitrate == 0))
+-	{
+-		if(getifstats(ext_if_name, &data) >= 0)
++	unsigned long down = h->r3g_line == 1 ? downstream_bitrate : 0;
++	unsigned long up = h->r3g_line == 1 ? upstream_bitrate : 0;
++
++	if(down == 0 || up == 0)
++	{
++		if(getifstats(r3g_wan28_ifname(h->r3g_line), &data) >= 0)
+ 		{
+-			if(downstream_bitrate == 0) downstream_bitrate = data.baudrate;
+-			if(upstream_bitrate == 0) upstream_bitrate = data.baudrate;
+-		}
+-	}
+-	if(getifaddr(ext_if_name, ext_ip_addr, INET_ADDRSTRLEN, NULL, NULL) < 0) {
++			if(down == 0) down = data.baudrate;
++			if(up == 0) up = data.baudrate;
++		}
++	}
++	if(getifaddr(r3g_wan28_ifname(h->r3g_line), ext_ip_addr, INET_ADDRSTRLEN, NULL, NULL) < 0) {
+ 		status = "Down";
+ 	}
+ 	bodylen = snprintf(body, sizeof(body), resp,
+ 	    action, ns, /* was "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1" */
+ 	    wan_access_type,
+-	    upstream_bitrate, downstream_bitrate,
++	    up, down,
+ 	    status, action);
+ 	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+ 		/* snprintf() output was truncated */
+@@ -334,7 +338,7 @@
+ 	 * Unconfigured, Connecting, Connected, PendingDisconnect,
+ 	 * Disconnecting, Disconnected */
+ 
+-	status = get_wan_connection_status_str(ext_if_name);
++	status = get_wan_connection_status_str(r3g_wan28_ifname(h->r3g_line));
+ 	uptime = upnp_get_uptime();
+ 	bodylen = snprintf(body, sizeof(body), resp,
+ 		action, ns, /*SERVICE_TYPE_WANIPC,*/
+@@ -403,42 +407,9 @@
+ 	/* Does that method need to work with IPv6 ?
+ 	 * There is usually no NAT with IPv6 */
+ 
+-#ifndef MULTIPLE_EXTERNAL_IP
+-	if(use_ext_ip_addr)
+-	{
+-		strncpy(ext_ip_addr, use_ext_ip_addr, INET_ADDRSTRLEN);
+-		ext_ip_addr[INET_ADDRSTRLEN - 1] = '\0';
+-	}
+-	else
+-	{
+-		struct in_addr addr;
+-		if(getifaddr(ext_if_name, ext_ip_addr, INET_ADDRSTRLEN, &addr, NULL) < 0)
+-		{
+-			syslog(LOG_ERR, "Failed to get ip address for interface %s",
+-				ext_if_name);
+-			ext_ip_addr[0] = '\0';
+-		} else if (addr_is_reserved(&addr)) {
+-			if (GETFLAG(ALLOWPRIVATEIPV4MASK)) {
+-				syslog(LOG_WARNING, "IGNORED : private/reserved address %s is not suitable for external IP", ext_ip_addr);
+-			} else {
+-				syslog(LOG_NOTICE, "private/reserved address %s is not suitable for external IP", ext_ip_addr);
+-				ext_ip_addr[0] = '\0';
+-			}
+-		}
+-	}
+-#else
+-	struct lan_addr_s * lan_addr;
+-	ext_ip_addr[0] = '\0';
+-	for(lan_addr = lan_addrs.lh_first; lan_addr != NULL; lan_addr = lan_addr->list.le_next)
+-	{
+-		if( (h->clientaddr.s_addr & lan_addr->mask.s_addr)
+-		   == (lan_addr->addr.s_addr & lan_addr->mask.s_addr))
+-		{
+-			strncpy(ext_ip_addr, lan_addr->ext_ip_str, INET_ADDRSTRLEN);
+-			break;
+-		}
+-	}
+-#endif
++	/* URL service identity, never the caller IP, last mapping or a global
++	 * externally-forced address. The supervisor supplies exact L3 bindings. */
++	r3g_wan28_external(h->r3g_line, ext_ip_addr, sizeof(ext_ip_addr));
+ 	/* WANIPConnection:2 Service 2.3.13 :
+ 	 * When the external IP address could not be retrieved by the gateway
+ 	 * (for example, because the interface is down or because there was a
+@@ -610,7 +581,7 @@
+ 	       action, eport, int_ip, iport, protocol, desc, leaseduration,
+ 	       r_host ? r_host : "NULL");
+ 
+-	r = upnp_redirect(r_host, eport, int_ip, iport, protocol, desc, leaseduration);
++	r = r3g_wan28_add(h->r3g_line, r_host, eport, int_ip, iport, protocol, desc, leaseduration);
+ 
+ 	ClearNameValueList(&data);
+ 
+@@ -638,6 +609,9 @@
+ 	 * 732 - WildCardNotPermittedInIntPort (added in IGD v2) */
+ 	switch(r)
+ 	{
++	case -5:
++		SoapError(h, 501, "Selected WAN service does not match mapping policy");
++		break;
+ 	case 0:	/* success */
+ 		bodylen = snprintf(body, sizeof(body), resp,
+ 		                   action, ns/*SERVICE_TYPE_WANIPC*/);
+@@ -772,8 +746,8 @@
+ 
+ 	/* first try the port asked in request, then
+ 	 * try +1, -1, +2, -2, etc. */
+-	r = upnp_redirect(r_host, eport, int_ip, iport, protocol, desc, leaseduration);
+-	if (r != 0 && r != -1) {
++	r = r3g_wan28_add(h->r3g_line, r_host, eport, int_ip, iport, protocol, desc, leaseduration);
++	if (r != 0 && r != -1 && r != -5) {
+ 		unsigned short eport_below, eport_above;
+ 		struct in_addr address;
+ 		uint32_t allowed_eports[65536 / 32];
+@@ -799,8 +773,8 @@
+ 			}
+ 			if (!(allowed_eports[eport / 32] & ((uint32_t)1U << (eport % 32))))
+ 				continue;	/* not allowed */
+-			r = upnp_redirect(r_host, eport, int_ip, iport, protocol, desc, leaseduration);
+-			if (r == 0 || r == -1) {
++			r = r3g_wan28_add(h->r3g_line, r_host, eport, int_ip, iport, protocol, desc, leaseduration);
++			if (r == 0 || r == -1 || r == -5) {
+ 				/* OK or failure : Stop */
+ 				break;
+ 			}
+@@ -813,6 +787,9 @@
+ 
+ 	switch(r)
+ 	{
++	case -5:
++		SoapError(h, 501, "Selected WAN service does not match mapping policy");
++		break;
+ 	case 1:	/* exhausted possible mappings */
+ 		SoapError(h, 728, "NoPortMapsAvailable");
+ 		break;
+@@ -901,7 +878,7 @@
+ 	 * We prevent several Port Mapping with same external port
+ 	 * but different remoteHost to be set up, so that is not
+ 	 * a priority. */
+-	r = upnp_get_redirection_infos(eport, protocol, &iport,
++	r = r3g_wan28_info(h->r3g_line, eport, protocol, &iport,
+ 	                               int_ip, sizeof(int_ip),
+ 	                               desc, sizeof(desc),
+ 	                               NULL, 0,
+@@ -1008,7 +985,7 @@
+ 		struct in_addr int_ip_addr;
+ 		unsigned short iport;
+ 		unsigned int leaseduration = 0;
+-		r = upnp_get_redirection_infos(eport, protocol, &iport,
++		r = r3g_wan28_info(h->r3g_line, eport, protocol, &iport,
+ 		                               int_ip, sizeof(int_ip),
+ 		                               NULL, 0, NULL, 0,
+ 		                               &leaseduration);
+@@ -1030,7 +1007,7 @@
+ 		}
+ 	}
+ 
+-	r = upnp_delete_redirection(eport, protocol);
++	r = r3g_wan28_delete(h->r3g_line, eport, protocol);
+ 
+ 	if(r < 0)
+ 	{
+@@ -1104,8 +1081,19 @@
+ 	syslog(LOG_INFO, "%s: deleting external ports: %hu-%hu, protocol: %s",
+ 	       action, startport, endport, protocol);
+ 
+-	port_list = upnp_get_portmappings_in_range(startport, endport,
++	port_list = r3g_wan28_ports(h->r3g_line, startport, endport,
+ 	                                           protocol, &number);
++	if (!port_list || number > 128) {
++		SoapError(h, 501, "Action Failed"); ClearNameValueList(&data); free(port_list); return;
++	}
++	/* Preflight every owner before deleting the first entry. */
++	if (GETFLAG(SECUREMODEMASK)) for (i = 0; i < number; ++i) {
++		char ip[INET_ADDRSTRLEN]; unsigned short port;
++		if (r3g_wan28_info(h->r3g_line, port_list[i], protocol, &port, ip, sizeof(ip), NULL, 0, NULL, 0, NULL) ||
++		    inet_addr(ip) != h->clientaddr.s_addr) {
++			SoapError(h, 606, "Action not authorized"); ClearNameValueList(&data); free(port_list); return;
++		}
++	}
+ 	if(number == 0)
+ 	{
+ 		SoapError(h, 730, "PortMappingNotFound");
+@@ -1116,11 +1104,13 @@
+ 
+ 	for(i = 0; i < number; i++)
+ 	{
+-		r = upnp_delete_redirection(port_list[i], protocol);
++		r = r3g_wan28_delete(h->r3g_line, port_list[i], protocol);
+ 		syslog(LOG_INFO, "%s: deleting external port: %hu, protocol: %s: %s",
+ 		       action, port_list[i], protocol, r < 0 ? "failed" : "ok");
++		if (r) break; /* Do not report success after any partial/unknown failure. */
+ 	}
+ 	free(port_list);
++	if (r) { SoapError(h, 501, "Action Failed"); ClearNameValueList(&data); return; }
+ 	bodylen = snprintf(body, sizeof(body), resp,
+ 	                   action, ns, action);
+ 	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+@@ -1191,7 +1181,7 @@
+ 	syslog(LOG_INFO, "%s: index=%d", action, (int)index);
+ 
+ 	rhost[0] = '\0';
+-	r = upnp_get_redirection_infos_by_index((int)index, &eport, protocol, &iport,
++	r = r3g_wan28_index(h->r3g_line, (int)index, &eport, protocol, &iport,
+                                             iaddr, sizeof(iaddr),
+ 	                                        desc, sizeof(desc),
+ 	                                        rhost, sizeof(rhost),
+@@ -1343,8 +1333,11 @@
+ 	memcpy(body+bodylen, list_start, sizeof(list_start));
+ 	bodylen += (sizeof(list_start) - 1);
+ 
+-	port_list = upnp_get_portmappings_in_range(startport, endport,
++	port_list = r3g_wan28_ports(h->r3g_line, startport, endport,
+ 	                                           protocol, &list_size);
++	if (!port_list || list_size > 128) {
++		SoapError(h, 501, "Action Failed"); ClearNameValueList(&data); free(body); free(port_list); return;
++	}
+ 	/* loop through port mappings */
+ 	for(i = 0; number > 0 && i < list_size; i++)
+ 	{
+@@ -1365,7 +1358,7 @@
+ 			}
+ 		}
+ 		rhost[0] = '\0';
+-		r = upnp_get_redirection_infos(port_list[i], protocol, &iport,
++		r = r3g_wan28_info(h->r3g_line, port_list[i], protocol, &iport,
+ 		                               int_ip, sizeof(int_ip),
+ 		                               desc, sizeof(desc),
+ 		                               rhost, sizeof(rhost),
+@@ -1583,7 +1576,7 @@
+ 	{
+ 		const char * status;
+ 
+-		status = get_wan_connection_status_str(ext_if_name);
++		status = get_wan_connection_status_str(r3g_wan28_ifname(h->r3g_line));
+ 		bodylen = snprintf(body, sizeof(body), resp,
+                            action, ns,/*"urn:schemas-upnp-org:control-1-0",*/
+ 		                   status, action);
+@@ -1611,8 +1604,9 @@
+ 	else if(strcmp(var_name, "PortMappingNumberOfEntries") == 0)
+ 	{
+ 		char strn[10];
+-		snprintf(strn, sizeof(strn), "%i",
+-		         upnp_get_portmapping_number_of_entries());
++		int count = r3g_wan28_count(h->r3g_line);
++		if (count < 0) { SoapError(h, 501, "Action Failed"); ClearNameValueList(&data); return; }
++		snprintf(strn, sizeof(strn), "%i", count);
+ 		bodylen = snprintf(body, sizeof(body), resp,
+                            action, ns,/*"urn:schemas-upnp-org:control-1-0",*/
+ 		                   strn, action);
+@@ -2604,6 +2598,8 @@
+ 	char * p;
+ 	int i, len, methodlen;
+ 	char namespace[256];
++	if (!r3g_wan28_get(h->r3g_line) || !r3g_mwan_current() || n <= 0 ||
++	    (h->r3g_line == 2 && h->r3g_service == 0)) { SoapError(h, 501, "Action Failed"); return; }
+ 
+ 	/* SoapAction example :
+ 	 * urn:schemas-upnp-org:service:WANIPConnection:1#GetStatusInfo */
+@@ -2614,6 +2610,7 @@
+ 		namespace[i] = '\0';
+ 		p++;
+ 		methodlen = n - (int)(p - action);
++		if (methodlen <= 0) { SoapError(h, 401, "Invalid Action"); return; }
+ 		if(p[methodlen-1] == '"') {
+ 			methodlen--;	/* remove the ending " */
+ 		}
+@@ -2622,6 +2619,26 @@
+ 		for(i = 0; soapMethods[i].methodName; i++) {
+ 			len = strlen(soapMethods[i].methodName);
+ 			if((len == methodlen) && memcmp(p, soapMethods[i].methodName, len) == 0) {
++				const char *ns = namespace[0] == '"' ? namespace + 1 : namespace;
++				const char *method = soapMethods[i].methodName;
++				unsigned int service = 1;
++				const char *required = NULL;
++				if (!strncmp(method, "GetTotal", 8) || !strcmp(method, "GetCommonLinkProperties")) {
++					service = 2; required = "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1";
++				} else if (!strcmp(method, "SetDefaultConnectionService") || !strcmp(method, "GetDefaultConnectionService")) {
++					service = 3; required = "urn:schemas-upnp-org:service:Layer3Forwarding:1";
++				} else if (strstr(method, "Pinhole") || !strcmp(method, "GetFirewallStatus")) {
++					service = 4; required = "urn:schemas-upnp-org:service:WANIPv6FirewallControl:1";
++				} else if (!strcmp(method, "SendSetupMessage") || !strcmp(method, "GetSupportedProtocols") ||
++				           !strcmp(method, "GetAssignedRoles")) {
++					service = 5; required = "urn:schemas-upnp-org:service:DeviceProtection:1";
++				}
++				if (service != h->r3g_service || (required ? strcmp(ns, required) :
++				    (strcmp(ns, "urn:schemas-upnp-org:service:WANIPConnection:1") &&
++				     strcmp(ns, "urn:schemas-upnp-org:service:WANIPConnection:2") &&
++				     (strcmp(method, "QueryStateVariable") || strcmp(ns, "urn:schemas-upnp-org:control-1-0"))))) {
++					SoapError(h, 401, "Invalid Action"); return;
++				}
+ #ifdef DEBUG
+ 				syslog(LOG_DEBUG, "Remote Call of SoapMethod '%s' %s",
+ 				       soapMethods[i].methodName, namespace);
