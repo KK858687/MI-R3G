@@ -110,12 +110,53 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  define DownloadMethod/github_archive
  	$(call wrap_mirror,$(1),$(2), \
  		$(SCRIPT_DIR)/dl_github_archive.py \
-@@ -209,26 +243,110 @@
+@@ -209,26 +243,152 @@
  			--subdir="$(SUBDIR)" \
  			--source="$(FILE)" \
  			--hash="$(MIRROR_HASH)" \
 -		|| ( $(call DownloadMethod/rawgit) ); \
 +		|| ( r3g_rc=$$$$?; if [ "$$$$r3g_rc" -ne 76 ]; then [ "$$$$r3g_rc" -eq 75 ] || { echo "error: Permanent GitHub method failure (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }; $(call r3g_download_backoff) fi; $(call DownloadMethod/rawgit) ); \
++	)
++endef
++
++# Restore only this original LEDE entity's pipe/FIFO compressor input semantics.
++r3g_firewall4_stream = $(if $(strip $(URL_FILE)),,$(and $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(filter https://git.openwrt.org/project/firewall4.git,$(URL)),$(filter 18fc0ead19faf06b8ce7ec5be84957278e942dfa,$(VERSION)),$(filter firewall4-2024-12-18-18fc0ead,$(SUBDIR)),$(filter firewall4-2024-12-18-18fc0ead.tar.xz,$(FILE)),$(filter 790c846317645e2325ca41c9e1d8bec6f1a4af2959cd33ac710de30b2b86f8cd,$(MIRROR_HASH))))
++
++# Build hosts are Linux. A private O_RDWR FIFO anchor permits either child to
++# fail before opening its endpoint without leaving its peer blocked in open().
++# Both children first acquire their real endpoint, then close the inherited
++# anchor and exec, keeping the recorded PID the actual tar/compressor process.
++define r3g_firewall4_stream_pack
++	( umask 077; \
++	r3g_pack_dir="$(TMP_DIR)/dl/.r3g-fw4-stream-$$$$$$$$"; \
++	r3g_pack_owned=0; r3g_fifo_owned=0; r3g_tar_pid=; r3g_xz_pid=; \
++	r3g_pack_cleanup() { \
++		[ -z "$$$$r3g_tar_pid" ] || { kill -KILL "$$$$r3g_tar_pid" 2>/dev/null; wait "$$$$r3g_tar_pid" 2>/dev/null; }; \
++		[ -z "$$$$r3g_xz_pid" ] || { kill -KILL "$$$$r3g_xz_pid" 2>/dev/null; wait "$$$$r3g_xz_pid" 2>/dev/null; }; \
++		exec 3>&-; r3g_clean_rc=0; \
++		[ "$$$$r3g_fifo_owned" -eq 0 ] || rm -- "$$$$r3g_pack_dir/stream" || r3g_clean_rc=65; \
++		[ "$$$$r3g_pack_owned" -eq 0 ] || rmdir -- "$$$$r3g_pack_dir" || r3g_clean_rc=65; \
++		return "$$$$r3g_clean_rc"; \
++	}; \
++	trap 'r3g_rc=$$$$?; trap - 0 INT TERM HUP; r3g_pack_cleanup || { [ "$$$$r3g_rc" -ne 0 ] || r3g_rc=65; }; exit "$$$$r3g_rc"' 0; \
++	trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; \
++	mkdir -- "$$$$r3g_pack_dir" || exit 65; r3g_pack_owned=1; \
++	mkfifo -m 600 -- "$$$$r3g_pack_dir/stream" || exit 65; r3g_fifo_owned=1; \
++	exec 3<>"$$$$r3g_pack_dir/stream" || exit 65; \
++	( trap - 0 INT TERM HUP; exec 4>"$$$$r3g_pack_dir/stream" || exit 65; exec 3>&-; \
++	  exec $(TAR) --numeric-owner --owner=0 --group=0 --mode=a-s --sort=name \
++		$$$${TAR_TIMESTAMP:+--mtime="$$$$TAR_TIMESTAMP"} -c $(SUBDIR) >&4 4>&- \
++	) & r3g_tar_pid=$$$$!; \
++	( trap - 0 INT TERM HUP; exec 4<"$$$$r3g_pack_dir/stream" || exit 65; exec 3>&-; \
++	  exec $(call dl_pack,$(TMP_DIR)/dl/$(FILE)) <&4 4<&- \
++	) & r3g_xz_pid=$$$$!; \
++	exec 3>&-; \
++	r3g_tar_rc=0; wait "$$$$r3g_tar_pid" || r3g_tar_rc=$$$$?; r3g_tar_pid=; \
++	[ "$$$$r3g_tar_rc" -eq 0 ] || kill -KILL "$$$$r3g_xz_pid" 2>/dev/null; \
++	r3g_xz_rc=0; wait "$$$$r3g_xz_pid" || r3g_xz_rc=$$$$?; r3g_xz_pid=; \
++	[ "$$$$r3g_tar_rc" -eq 0 ] && [ "$$$$r3g_xz_rc" -eq 0 ] || { \
++		echo "error: Pinned firewall4 stream pack failed (tar $$$$r3g_tar_rc; compressor $$$$r3g_xz_rc); NOT retrying." >&2; exit 65; \
++	}; \
  	)
  endef
  
@@ -145,13 +186,14 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 +	TAR_TIMESTAMP=`cd $(SUBDIR) && git log -1 --format='@%ct'` && export TAR_TIMESTAMP && \
  	rm -rf $(SUBDIR)/.git && \
 -	$(call dl_tar_pack,$(TMP_DIR)/dl/$(FILE),$(SUBDIR)) && \
++	$(if $(r3g_firewall4_stream),$(call r3g_firewall4_stream_pack), \
 +	$(TAR) --numeric-owner --owner=0 --group=0 --mode=a-s --sort=name \
 +		$$$${TAR_TIMESTAMP:+--mtime="$$$$TAR_TIMESTAMP"} -c $(SUBDIR) > "$(TMP_DIR)/dl/$(FILE).tar" && \
 +	$(call dl_pack,$(TMP_DIR)/dl/$(FILE)) < "$(TMP_DIR)/dl/$(FILE).tar" && \
-+	rm "$(TMP_DIR)/dl/$(FILE).tar" && \
++	rm "$(TMP_DIR)/dl/$(FILE).tar") && \
 +	{ r3g_hash=`$(MKHASH) sha256 "$(TMP_DIR)/dl/$(FILE)"` && \
 +	  [ "$$$$r3g_hash" = "$(MIRROR_HASH)" ] || { \
-+		echo "Hash of the git checkout archive $(FILE) does not match $(MIRROR_HASH)." >&2; \
++		echo "Hash of the git checkout archive $(FILE) does not match $(MIRROR_HASH) (got $$$$r3g_hash)." >&2; \
 +		exit 65; \
 +	  }; \
 +	} && \
@@ -229,7 +271,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  endef
  
  define DownloadMethod/bzr
-@@ -284,6 +402,8 @@
+@@ -284,6 +444,8 @@
  Validate/cvs=VERSION SUBDIR
  Validate/svn=VERSION SUBDIR
  Validate/git=VERSION SUBDIR
@@ -238,7 +280,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  Validate/bzr=VERSION SUBDIR
  Validate/hg=VERSION SUBDIR
  Validate/darcs=VERSION SUBDIR
-@@ -320,6 +440,7 @@
+@@ -320,6 +482,7 @@
  define Download
    $(eval $(Download/Defaults))
    $(eval $(Download/$(1)))
@@ -439,7 +481,17 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
      main()
 --- a/scripts/download.pl
 +++ b/scripts/download.pl
-@@ -23,6 +23,14 @@
+@@ -12,6 +12,9 @@
+ use File::Basename;
+ use File::Copy;
+ use Text::ParseWords;
++use File::Temp ();
++use Fcntl qw(:mode);
++use POSIX ();
+ 
+ @ARGV > 2 or die "Syntax: $0 <target dir> <filename> <hash> <url filename> [<mirror> ...]\n";
+ 
+@@ -23,6 +26,14 @@
  my $scriptdir = dirname($0);
  my @mirrors;
  my $ok;
@@ -454,7 +506,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  
  my $check_certificate = $ENV{DOWNLOAD_CHECK_CERTIFICATE} eq "y";
  my $custom_tool = $ENV{DOWNLOAD_TOOL_CUSTOM};
-@@ -89,6 +97,10 @@
+@@ -89,6 +100,10 @@
  
  sub select_tool {
  	$custom_tool =~ tr/"//d;
@@ -465,7 +517,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  	if ($custom_tool) {
  		return $custom_tool;
  	}
-@@ -107,15 +119,19 @@
+@@ -107,15 +122,19 @@
  	my $filename = shift;
  
  	if ($download_tool eq "curl") {
@@ -493,16 +545,129 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  	} elsif ($download_tool eq "aria2c") {
  		my $additional_mirrors = join(" ", map "$_/$filename", @_);
  		my @chArray = ('a'..'z', 'A'..'Z', 0..9);
-@@ -139,7 +155,7 @@
+@@ -139,7 +158,120 @@
  }
  
  my $hash_cmd = hash_cmd();
 -$hash_cmd or ($file_hash eq "skip") or die "Cannot find appropriate hash command, ensure the provided hash is either a MD5 or SHA256 checksum.\n";
 +$hash_cmd or fail_permanent("Cannot find appropriate hash command; an expected MD5 or SHA256 checksum is required.");
++
++# Only this original entity may classify an independently observed HTTP503.
++# No URL normalization, new mirror, native checkout or HTTP-wide curl22 retry.
++sub r3g_squashfs_http503_identity {
++	my ($url, $download_filename) = @_;
++	return $download_tool eq 'curl' &&
++		$filename eq 'squashfs4-4.6.1.tar.xz' &&
++		$download_filename eq $filename &&
++		$file_hash eq 'fc625af657ca284d69fbc32e3bb572d0afd566cf816b7c1c1b66dda0a0c2760a' &&
++		$url eq 'https://sources.cdn.openwrt.org/squashfs4-4.6.1.tar.xz';
++}
++
++sub r3g_read_http_status {
++	my $stream = shift;
++	my $status = '';
++	while (length($status) < 4) {
++		my $count = read($stream, my $part, 4 - length($status));
++		return undef unless defined($count);
++		last if $count == 0;
++		$status .= $part;
++	}
++	# Exactly one three-byte final status and EOF; no newline, duplicate or suffix.
++	return $status =~ /\A[1-5][0-9]{2}\z/ ? $status : undef;
++}
++
++sub r3g_download_squashfs_http503 {
++	my ($url, $download_filename, @additional_mirrors) = @_;
++	fail_permanent('Unapproved HTTP status download identity; NOT retrying.')
++		unless r3g_squashfs_http503_identity($url, $download_filename);
++	my ($directory, $body);
++	eval {
++		$directory = File::Temp->newdir('r3g-http503-XXXXXXXX', DIR => $target);
++		$body = File::Temp->new(TEMPLATE => 'entity-XXXXXXXX', DIR => "$directory", UNLINK => 1);
++		1;
++	} or fail_permanent('Cannot create private HTTP entity channel; NOT retrying.');
++	my @directory_info = lstat("$directory");
++	my @created = stat($body);
++	fail_permanent('Unsafe private HTTP entity channel; NOT retrying.')
++		unless @directory_info && S_ISDIR($directory_info[2]) &&
++			($directory_info[2] & 0777) == 0700 && $directory_info[4] == $< &&
++			@created && S_ISREG($created[2]) && $created[3] == 1 &&
++			($created[2] & 0777) == 0600 && $created[4] == $<;
++	# curl's long-standing --output and --write-out %{http_code} use two channels:
++	# entity bytes go only to the private file; stdout pipe contains only status.
++	# No %{stderr}/%output{} feature, stderr parsing or body/status suffix splitting.
++	my @cmd = download_cmd($url, $download_filename, @additional_mirrors);
++	splice @cmd, -1, 0, '--output', $body->filename, '--write-out', '%{http_code}';
++	print STDERR "+ ".join(' ', @cmd)."\n";
++	open MD5SUM, "| $hash_cmd > '$target/$filename.hash'"
++		or fail_permanent("Cannot launch hash command: $!");
++	open OUTPUT, "> $target/$filename.dl"
++		or fail_permanent("Cannot create file $target/$filename.dl: $!");
++	my $fetch_pid;
++	my $cancel = sub {
++		my $code = shift;
++		# Reap/check only our child: never kill an already-reaped/reused PID.
++		if ($fetch_pid && waitpid($fetch_pid, POSIX::WNOHANG()) == 0) {
++			kill 'KILL', $fetch_pid;
++			waitpid($fetch_pid, 0);
++		}
++		print STDERR "error: HTTP status download cancelled; NOT retrying.\n";
++		cleanup();
++		exit $code;
++	};
++	local $SIG{INT} = sub { $cancel->(130); };
++	local $SIG{TERM} = sub { $cancel->(143); };
++	$fetch_pid = open(my $status_stream, '-|', @cmd)
++		or fail_permanent("Cannot launch approved downloader: $!");
++	my $http_status = r3g_read_http_status($status_stream);
++	my $fetch_ok = close $status_stream;
++	my $fetch_status = $?; # capture this child before close/hash/local operations
++	$fetch_pid = undef;
++	my @current = lstat($body->filename);
++	my @opened = stat($body);
++	fail_permanent('HTTP entity channel changed or became unreadable; NOT retrying.')
++		unless @current && @opened && S_ISREG($current[2]) && $current[3] == 1 &&
++			($current[2] & 0777) == 0600 && $current[4] == $< &&
++			$current[0] == $created[0] && $current[1] == $created[1] &&
++			$opened[0] == $created[0] && $opened[1] == $created[1] &&
++			seek($body, 0, 0);
++	my ($buffer, $count);
++	my $writes_ok = 1;
++	while (defined($count = read($body, $buffer, 1048576)) && $count > 0) {
++		$writes_ok = 0 unless print MD5SUM $buffer;
++		$writes_ok = 0 unless print OUTPUT $buffer;
++	}
++	my $read_ok = defined($count);
++	my $body_filename = $body->filename;
++	my $body_ok = close $body;
++	my $hash_ok = close MD5SUM;
++	my $output_ok = close OUTPUT;
++	fail_permanent("Failed to generate file hash or save $filename")
++		unless $read_ok && $writes_ok && $body_ok && $hash_ok && $output_ok;
++	unlink($body_filename) == 1 && rmdir("$directory")
++		or fail_permanent('Cannot remove private HTTP entity channel; NOT retrying.');
++	fail_permanent('Cannot collect HTTP downloader exit status; NOT retrying.') if $fetch_status < 0;
++	my $signal = $fetch_status & 127;
++	if ($signal) {
++		print STDERR "error: Downloader terminated by signal $signal; NOT retrying.\n";
++		exit(128 + $signal);
++	}
++	fail_permanent('Missing or invalid final HTTP status; NOT retrying.') unless defined($http_status);
++	my $code = $fetch_status >> 8;
++	if (!$fetch_ok && $code == 22 && $http_status eq '503') {
++		print STDERR "Transient HTTP503 for pinned squashfs source; next mirror after 2s.\n";
++		cleanup();
++		sleep 2; # existing next-mirror policy only; local INT/TERM handlers exit
++		return 0;
++	}
++	fail_permanent("TLS/authentication/HTTP or unclassified download failure (tool curl exit $code); NOT retrying.")
++		unless $fetch_ok && $code == 0 && $http_status =~ /\A2[0-9]{2}\z/;
++	return 1; # common original expected-hash gate still runs before publication
++}
  
  sub download
  {
-@@ -183,52 +199,64 @@
+@@ -183,52 +315,66 @@
  		}
  
  		print("Copying $filename from $link\n");
@@ -516,6 +681,8 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 +				fail_permanent("Failed to generate hash for $filename");
  			}
  		};
++	} elsif (r3g_squashfs_http503_identity("$mirror/$download_filename", $download_filename)) {
++		return unless r3g_download_squashfs_http503("$mirror/$download_filename", $download_filename, @additional_mirrors);
  	} else {
  		my @cmd = download_cmd("$mirror/$download_filename", $download_filename, @additional_mirrors);
  		print STDERR "+ ".join(" ",@cmd)."\n";
@@ -592,7 +759,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  	cleanup();
  }
  
-@@ -313,29 +341,32 @@
+@@ -313,29 +459,32 @@
  push @mirrors, 'https://sources.openwrt.org';
  push @mirrors, 'https://mirror2.openwrt.org/sources';
  
@@ -630,7 +797,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  
  	download($mirror, $url_filename, @mirrors);
  	if (!-f "$target/$filename" && $url_filename ne $filename) {
-@@ -343,4 +374,4 @@
+@@ -343,4 +492,4 @@
  	}
  }
  
