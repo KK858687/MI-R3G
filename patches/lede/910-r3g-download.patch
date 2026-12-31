@@ -2,19 +2,37 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 
 --- a/include/download.mk
 +++ b/include/download.mk
-@@ -22,8 +22,10 @@
+@@ -7,13 +7,16 @@
+ 
+ OPENWRT_GIT = $(PROJECT_GIT)
+ LEDE_GIT = $(PROJECT_GIT)
++
++# The complete pinned identity below hashes the zstd mirror entity, not xz.
++r3g_pinned_zst_source = $(and $(filter 7,$(words $(PKG_NAME) $(PKG_VERSION) $(PKG_SOURCE_PROTO) $(PKG_SOURCE_URL) $(PKG_SOURCE_VERSION) $(PKG_SOURCE_SUBDIR) $(PKG_MIRROR_HASH))),$(filter fortify-headers,$(PKG_NAME)),$(filter 1.1,$(PKG_VERSION)),$(filter git,$(PKG_SOURCE_PROTO)),$(filter https://github.com/jvoisin/fortify-headers.git,$(PKG_SOURCE_URL)),$(filter e3fee64643279c144efd3d6856ed4e818c0d5ca2,$(PKG_SOURCE_VERSION)),$(filter fortify-headers-1.1,$(PKG_SOURCE_SUBDIR)),$(filter f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad,$(PKG_MIRROR_HASH)))
+ 
+ ifdef PKG_SOURCE_VERSION
+   ifndef PKG_VERSION
+     PKG_VERSION := $(if $(PKG_SOURCE_DATE),$(PKG_SOURCE_DATE)-)$(call version_abbrev,$(PKG_SOURCE_VERSION))
+   endif
+   PKG_SOURCE_SUBDIR ?= $(PKG_NAME)-$(PKG_VERSION)
+-  PKG_SOURCE ?= $(PKG_SOURCE_SUBDIR).tar.xz
++  PKG_SOURCE ?= $(PKG_SOURCE_SUBDIR).tar.$(if $(r3g_pinned_zst_source),zst,xz)
+ endif
+ 
+ DOWNLOAD_RDEP=$(STAMP_PREPARED) $(HOST_STAMP_PREPARED)
+@@ -22,8 +25,10 @@
  export DOWNLOAD_CHECK_CERTIFICATE:=$(CONFIG_DOWNLOAD_CHECK_CERTIFICATE)
  export DOWNLOAD_TOOL_CUSTOM:=$(CONFIG_DOWNLOAD_TOOL_CUSTOM)
  
-+# These exact pinned sources repeatedly produced non-equivalent fast archives.
++# This exact pinned libbpf source produced a non-equivalent fast archive.
 +# Select the original checkout format before requests, not after a bad hash.
  define dl_method_git
 -$(if $(filter https://github.com/% git://github.com/%,$(1)),github_archive,git)
-+$(if $(or $(and $(filter https://github.com/jvoisin/fortify-headers.git,$(1)),$(filter e3fee64643279c144efd3d6856ed4e818c0d5ca2,$(VERSION)),$(filter fortify-headers-1.1,$(SUBDIR)),$(filter fortify-headers-1.1.tar.xz,$(FILE)),$(filter f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad,$(MIRROR_HASH))),$(and $(filter https://github.com/libbpf/libbpf,$(1)),$(filter v1.7.0,$(VERSION)),$(filter libbpf-1.7.0,$(SUBDIR)),$(filter libbpf-1.7.0.tar.xz,$(FILE)),$(filter c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5,$(MIRROR_HASH)))),r3g_verified_rawgit,$(if $(filter https://github.com/% git://github.com/%,$(1)),github_archive,git))
++$(if $(and $(filter https://github.com/libbpf/libbpf,$(1)),$(filter v1.7.0,$(VERSION)),$(filter libbpf-1.7.0,$(SUBDIR)),$(filter libbpf-1.7.0.tar.xz,$(FILE)),$(filter c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5,$(MIRROR_HASH))),r3g_verified_rawgit,$(if $(filter https://github.com/% git://github.com/%,$(1)),github_archive,git))
  endef
  
  # Try to guess the download method from the URL
-@@ -64,17 +66,18 @@
+@@ -64,17 +69,18 @@
  endef
  
  gen_sha256sum = $(shell $(MKHASH) sha256 $(DL_DIR)/$(1))
@@ -37,16 +55,20 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
    )
  endef
  
-@@ -143,7 +146,7 @@
+@@ -142,8 +148,11 @@
+ 	echo "ERROR: No download method available"; false
  endef
  
++# This exact codeload entity matches the pinned erofs archive hash byte-for-byte.
++r3g_erofs_codeload = $(if $(strip $(URL_FILE)),,$(and $(filter 3,$(words $(FILE) $(HASH) $(URL))),$(filter erofs-utils-1.8.10.tar.gz,$(FILE)),$(filter 05eb4edebe11decce6ecb34e98d2f80c8cd283c2f2967d8ba7efd58418570514,$(HASH)),$(filter https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git/snapshot/,$(URL))))
++
  define DownloadMethod/default
 -	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(URL_FILE)" $(foreach url,$(URL),"$(url)") \
-+	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(URL_FILE)" $(if $(and $(filter wireguard-tools-1.0.20250521.tar.xz,$(FILE)),$(filter b6f2628b85b1b23cc06517ec9c74f82d52c4cdbd020f3dd2f00c972a1782950e,$(HASH)),$(filter https://git.zx2c4.com/wireguard-tools/snapshot/,$(URL))),"https://sources.cdn.openwrt.org",$(foreach url,$(URL),"$(url)")) \
++	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(if $(r3g_erofs_codeload),v1.8.10,$(URL_FILE))" $(if $(r3g_erofs_codeload),"https://codeload.github.com/erofs/erofs-utils/tar.gz/refs/tags",$(if $(and $(filter wireguard-tools-1.0.20250521.tar.xz,$(FILE)),$(filter b6f2628b85b1b23cc06517ec9c74f82d52c4cdbd020f3dd2f00c972a1782950e,$(HASH)),$(filter https://git.zx2c4.com/wireguard-tools/snapshot/,$(URL))),"https://sources.cdn.openwrt.org",$(foreach url,$(URL),"$(url)"))) \
  	$(if $(filter check,$(1)), \
  		$(call check_hash,$(FILE),$(HASH),$(2)$(call hash_var,$(MD5SUM))) \
  		$(call check_md5,$(MD5SUM),$(2)MD5SUM,$(2)HASH) \
-@@ -153,8 +156,17 @@
+@@ -153,8 +162,20 @@
  # $(1): "check"
  # $(2): "PKG_" if <name> as in Download/<name> is "default", otherwise "Download/<name>:"
  # $(3): shell command sequence to do the download
@@ -59,13 +81,16 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 +trap - INT TERM;
 +endef
 +
++# Avoid the absent CDN object only for this complete pinned mt76 identity.
++r3g_mt76_direct_github = $(and $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(filter https://github.com/openwrt/mt76,$(URL)),$(filter be5ce7910521492d4a2e4ce7ee3843680a46c047,$(VERSION)),$(filter mt76-2026-09-01-be5ce791,$(SUBDIR)),$(filter mt76-2026-09-01-be5ce791.tar.xz,$(FILE)),$(filter dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259,$(MIRROR_HASH)))
++
  define wrap_mirror
 -$(if $(if $(MIRROR),$(filter-out x,$(MIRROR_HASH))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( $(3) ),$(3)) \
-+$(if $(if $(MIRROR),$(filter-out x,$(MIRROR_HASH))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( r3g_rc=$$$$?; [ "$$$$r3g_rc" -eq 75 ] || { echo "error: Permanent mirror download failure (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }; $(call r3g_download_backoff) $(3) ),$(3)) \
++$(if $(if $(r3g_mt76_direct_github),,$(if $(MIRROR),$(filter-out x,$(MIRROR_HASH)))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( r3g_rc=$$$$?; [ "$$$$r3g_rc" -eq 75 ] || { echo "error: Permanent mirror download failure (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }; $(call r3g_download_backoff) $(3) ),$(3)) \
  $(if $(filter check,$(1)), \
  	$(call check_hash,$(FILE),$(MIRROR_HASH),$(2)MIRROR_$(call hash_var,$(MIRROR_MD5SUM))) \
  	$(call check_md5,$(MIRROR_MD5SUM),$(2)MIRROR_MD5SUM,$(2)MIRROR_HASH) \
-@@ -198,6 +210,10 @@
+@@ -198,6 +219,10 @@
  	$(call wrap_mirror,$(1),$(2), \
  		$(call DownloadMethod/rawgit) \
  	)
@@ -76,7 +101,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  endef
  
  define DownloadMethod/github_archive
-@@ -209,26 +225,43 @@
+@@ -209,26 +234,43 @@
  			--subdir="$(SUBDIR)" \
  			--source="$(FILE)" \
  			--hash="$(MIRROR_HASH)" \
@@ -128,7 +153,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  endef
  
  define DownloadMethod/bzr
-@@ -284,6 +317,8 @@
+@@ -284,6 +326,8 @@
  Validate/cvs=VERSION SUBDIR
  Validate/svn=VERSION SUBDIR
  Validate/git=VERSION SUBDIR
@@ -137,7 +162,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  Validate/bzr=VERSION SUBDIR
  Validate/hg=VERSION SUBDIR
  Validate/darcs=VERSION SUBDIR
-@@ -320,6 +355,7 @@
+@@ -320,6 +364,7 @@
  define Download
    $(eval $(Download/Defaults))
    $(eval $(Download/$(1)))
