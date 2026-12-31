@@ -1,0 +1,1238 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Offline exact-byte Git/provenance and genuine-tool download-rule tests.
+
+No network. Complete pinned files are data; only selected patched Python AST
+methods run against trusted local boundaries. GNU make tests are explicit skips
+without actual GNU make/Bash, never a substitute parser. Not a firmware test.
+"""
+
+import ast
+import argparse
+import copy
+import calendar
+import contextlib
+import datetime
+import errno
+import hashlib
+import http.client
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE = ROOT / "tests/fixtures/download-fixes"
+SPEC = importlib.util.spec_from_file_location("r3g_download_fixes_test", ROOT / "scripts/download-fixes.py")
+FIXES = importlib.util.module_from_spec(SPEC)
+with mock.patch.object(sys, "dont_write_bytecode", True):
+    SPEC.loader.exec_module(FIXES)
+GIT = shutil.which("git")
+
+
+def actual_tool(name, environment, marker=None):
+    tool = os.environ.get(environment) or shutil.which(name)
+    if not tool:
+        return None
+    try:
+        version = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return tool if version.returncode == 0 and (not marker or marker in version.stdout) else None
+
+
+GNU_MAKE = actual_tool("make", "R3G_GNU_MAKE", "GNU Make")
+BASH = actual_tool("bash", "R3G_BASH", "GNU bash")
+PERL = actual_tool("perl", "R3G_PERL", "This is perl")
+GNU_TAR = actual_tool("tar", "R3G_GNU_TAR", "GNU tar")
+XZ = actual_tool("xz", "R3G_XZ", "XZ Utils")
+
+
+class FixtureCase(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="r3g-download-fixes-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.build = self.root / "build"
+        self.project = self.root / "project"
+        shutil.copytree(FIXTURE / "lede", self.build)
+        shutil.copytree(FIXTURE / "packages", self.build / "feeds/packages")
+        for relative in FIXES.PATCHES.values():
+            target = self.project / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, target)
+
+    def git(self, base, *args, **kwargs):
+        if not GIT:
+            self.skipTest("Real local Git required; no patch parser substitute.")
+        return subprocess.run([GIT, "-c", "core.autocrlf=false", "-C", str(base), *args],
+                              check=True, capture_output=True, timeout=30, **kwargs)
+
+    def initialize_git(self, scope):
+        base = self.build if scope == "lede" else self.build / "feeds/packages"
+        self.git(base, "init", "--quiet", "--template=")
+        names = list(FIXES.LEDE_FILES) + list(FIXES.SOURCE_RECIPES) if scope == "lede" else list(FIXES.FEED_FILES)
+        self.git(base, "add", "--", *names)
+        self.git(base, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--quiet", "--no-gpg-sign", "-m", "pinned original fixture")
+        return base
+
+    def install(self, scope):
+        self.initialize_git(scope)
+        return FIXES.apply(self.build, self.project, scope)
+
+
+class ProvenanceTests(FixtureCase):
+    def test_fixtures_are_complete_original_bytes_and_not_executable_downloads(self):
+        for scope, files in (("lede", FIXES.LEDE_FILES), ("packages", FIXES.FEED_FILES)):
+            record = FIXES.provenance(self.build, self.project, scope, installed=False)
+            self.assertEqual(record["files"].keys(), files.keys())
+            self.assertEqual(record["patch_sha256"], FIXES.PATCH_SHA256[scope])
+            self.assertEqual(record["revision"], FIXES.LEDE_COMMIT if scope == "lede" else FIXES.PACKAGES_COMMIT)
+            json.dumps(record)
+        self.assertEqual(FIXES.LEDE_COMMIT, "02072f4752abbdcea6276c79f284fc016b529fc6")
+        self.assertEqual(FIXES.PACKAGES_COMMIT, "96f770111db45309b676bfb672a780ec95ef7091")
+
+    def test_patches_apply_with_real_git_and_exact_after_bytes_in_both_scopes(self):
+        for scope in FIXES.PATCHES:
+            with self.subTest(scope=scope):
+                record = self.install(scope)
+                self.assertTrue(record["installed"])
+                base = self.build if scope == "lede" else self.build / "feeds/packages"
+                files = FIXES.LEDE_FILES if scope == "lede" else FIXES.FEED_FILES
+                changed = self.git(base, "diff", "--name-only").stdout.decode().splitlines()
+                self.assertEqual(set(changed), set(files))
+                for name, hashes in files.items():
+                    self.assertEqual(hashlib.sha256((base / name).read_bytes()).hexdigest(), hashes["after_sha256"])
+                with self.assertRaises(ValueError):
+                    FIXES.apply(self.build, self.project, scope)
+
+    def test_any_changed_before_file_refuses_before_git_or_writes(self):
+        for scope, files in (("lede", FIXES.LEDE_FILES), ("packages", FIXES.FEED_FILES)):
+            base = self.build if scope == "lede" else self.build / "feeds/packages"
+            for name in files:
+                path = base / name
+                original = path.read_bytes()
+                try:
+                    path.write_bytes(original + b"# user change\n")
+                    with self.subTest(scope=scope, name=name), mock.patch.object(FIXES, "git_apply") as apply:
+                        with self.assertRaises(ValueError):
+                            FIXES.apply(self.build, self.project, scope)
+                        apply.assert_not_called()
+                        self.assertEqual(path.read_bytes(), original + b"# user change\n")
+                finally:
+                    path.write_bytes(original)
+
+    def test_any_changed_after_file_or_partial_install_refuses(self):
+        self.install("lede")
+        for name in FIXES.LEDE_FILES:
+            path = self.build / name
+            correct = path.read_bytes()
+            path.write_bytes((FIXTURE / "lede" / name).read_bytes())
+            try:
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    FIXES.provenance(self.build, self.project, "lede")
+                with self.assertRaises(ValueError):
+                    FIXES.apply(self.build, self.project, "lede")
+            finally:
+                path.write_bytes(correct)
+
+    def test_changed_source_identity_is_not_an_allowed_tracked_edit(self):
+        self.assertFalse(set(FIXES.SOURCE_RECIPES) & set(FIXES.LEDE_FILES))
+        for name in FIXES.SOURCE_RECIPES:
+            path = self.build / name
+            original = path.read_bytes()
+            try:
+                path.write_bytes(original.replace(b"PKG_MIRROR_HASH:=", b"PKG_MIRROR_HASH:=0"))
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    FIXES.provenance(self.build, self.project, "lede", installed=False)
+            finally:
+                path.write_bytes(original)
+
+    def test_wrong_patch_bytes_refuse_even_with_original_rule_bytes(self):
+        for scope in FIXES.PATCHES:
+            path = self.project / FIXES.PATCHES[scope]
+            original = path.read_bytes()
+            try:
+                path.write_bytes(original + b"\n")
+                with self.subTest(scope=scope), self.assertRaises(ValueError):
+                    FIXES.provenance(self.build, self.project, scope, installed=False)
+            finally:
+                path.write_bytes(original)
+
+    def test_unknown_scope_and_non_boolean_installed_are_rejected(self):
+        for scope in ("all", "../lede", "", None):
+            with self.subTest(scope=scope), self.assertRaises(ValueError):
+                FIXES.provenance(self.build, self.project, scope)
+        for installed in (1, 0, "false", None):
+            with self.subTest(installed=installed), self.assertRaises(ValueError):
+                FIXES.provenance(self.build, self.project, "lede", installed=installed)
+
+    def test_failed_git_check_is_not_retried_and_does_not_apply(self):
+        with mock.patch.object(FIXES, "git_apply", side_effect=subprocess.CalledProcessError(1, ["git", "apply"])) as apply:
+            with self.assertRaises(subprocess.CalledProcessError):
+                FIXES.apply(self.build, self.project, "lede")
+        self.assertEqual(apply.call_count, 1)
+        self.assertTrue(apply.call_args.kwargs["check"])
+        FIXES.provenance(self.build, self.project, "lede", installed=False)
+
+    def test_change_between_check_and_write_is_not_overwritten(self):
+        name = next(iter(FIXES.LEDE_FILES))
+        path = self.build / name
+        original = path.read_bytes()
+        def changed(_base, _patch, *, check):
+            self.assertTrue(check)
+            path.write_bytes(original + b"# changed while checking\n")
+        with mock.patch.object(FIXES, "git_apply", side_effect=changed) as apply:
+            with self.assertRaises(ValueError):
+                FIXES.apply(self.build, self.project, "lede")
+        self.assertEqual(apply.call_count, 1)
+        self.assertEqual(path.read_bytes(), original + b"# changed while checking\n")
+
+    def test_hardlinked_file_is_rejected(self):
+        path = self.build / next(iter(FIXES.LEDE_FILES))
+        try:
+            os.link(path, self.root / "alias")
+        except OSError as error:
+            self.skipTest(f"Hardlinks unavailable: {error}")
+        with self.assertRaises(ValueError):
+            FIXES.provenance(self.build, self.project, "lede", installed=False)
+
+    def test_symlink_leaf_and_parent_are_rejected(self):
+        target = self.build / next(iter(FIXES.LEDE_FILES))
+        original = target.read_bytes()
+        alias = self.root / "original.txt"
+        alias.write_bytes(original)
+        target.unlink()
+        try:
+            target.symlink_to(alias)
+        except OSError as error:
+            target.write_bytes(original)
+            self.skipTest(f"Symlink creation unavailable: {error}")
+        with self.assertRaises(ValueError):
+            FIXES.provenance(self.build, self.project, "lede", installed=False)
+        target.unlink()
+        target.write_bytes(original)
+        linked = self.root / "linked-build"
+        linked.symlink_to(self.build, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            FIXES.provenance(linked, self.project, "lede", installed=False)
+
+
+class RuleTextAndASTTests(FixtureCase):
+    def setUp(self):
+        super().setUp()
+        self.install("lede")
+        self.install("packages")
+        self.download = (self.build / "include/download.mk").read_text(encoding="utf-8")
+        self.github = (self.build / "scripts/dl_github_archive.py").read_text(encoding="utf-8")
+        self.perl = (self.build / "scripts/download.pl").read_text(encoding="utf-8")
+
+    def github_method(self, name, **extra):
+        tree = ast.parse(self.github)
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "DownloadGitHubTarball")
+        method = copy.deepcopy(next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == name))
+        method.decorator_list = []
+        namespace = {"ssl": ssl, "urllib": types.SimpleNamespace(error=urllib.error), "hashlib": hashlib,
+                     "socket": socket, "http": http, "contextlib": contextlib, "calendar": calendar,
+                     "datetime": datetime, "json": json, "time": mock.Mock(), **extra}
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name in ("DownloadGitHubError", "DownloadGitHubPermanentError", "DownloadGitHubMethodUnavailable"):
+                exec(compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(node)], type_ignores=[])),
+                             "<patched-exceptions-only>", "exec"), namespace)
+        request_io = copy.deepcopy(next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_request_io"))
+        request_io.decorator_list = []
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[request_io, method], type_ignores=[])),
+                      "<patched-method-only>", "exec"), namespace)
+        return namespace
+
+    def github_receiver(self, **extra):
+        namespace = self.github_method("_request_io", **extra)
+        cls = copy.deepcopy(next(node for node in ast.parse(self.github).body
+                                 if isinstance(node, ast.ClassDef) and node.name == "DownloadGitHubTarball"))
+        names = {"_request_io", "_make_request", "_init_commit_ts_remote_get", "_init_commit_ts",
+                 "_fetch", "_make_repo_url_path", "_hash_check", "_error"}
+        cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])),
+                     "<exact-patched-response-methods>", "exec"), namespace)
+        return namespace, namespace["DownloadGitHubTarball"]()
+
+    def assert_no_outer_retry(self, diagnostic):
+        tree = ast.parse((ROOT / "scripts/network-retry.py").read_text(encoding="utf-8"))
+        names = {"INTEGRITY", "PERMANENT", "TRANSPORT_PREFIX", "TRANSIENT"}
+        nodes = [copy.deepcopy(node) for node in tree.body if
+                 (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in node.targets)) or
+                 (isinstance(node, ast.FunctionDef) and node.name == "retryable")]
+        namespace = {"re": re}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])),
+                     "<unchanged-exact-outer-retry-policy>", "exec"), namespace)
+        self.assertIsNotNone(namespace["PERMANENT"].search(diagnostic), diagnostic)
+        self.assertFalse(namespace["retryable"](["curl: (28) Operation timed out\n", diagnostic,
+                                                "make: *** [download] Error 137\n"], "download"))
+
+    def github_exit(self, namespace, operation):
+        """Actual patched main/handler, no downloader initialization or network."""
+        nodes = [copy.deepcopy(node) for node in ast.parse(self.github).body
+                 if isinstance(node, ast.FunctionDef) and node.name in ("main", "cancel_download")]
+        stderr = io.StringIO()
+        namespace.update({"argparse": argparse, "os": os,
+                          "sys": types.SimpleNamespace(stderr=stderr, exit=sys.exit),
+                          "signal": mock.Mock(SIGINT=signal.SIGINT, SIGTERM=signal.SIGTERM),
+                          "DownloadGitHubTarball": lambda _args: types.SimpleNamespace(download=operation)})
+        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])),
+                     "<exact-patched-main-and-cancellation>", "exec"), namespace)
+        with mock.patch.object(sys, "argv", ["local-fixture"]):
+            try:
+                namespace["main"]()
+            except SystemExit as error:
+                return error.code, stderr.getvalue()
+        return 0, stderr.getvalue()
+
+    def test_rawgit_verifies_original_hash_before_publish_and_does_not_skip_x(self):
+        rawgit = self.download.split("define DownloadMethod/rawgit\n", 1)[1].split("\nendef", 1)[0]
+        self.assertIn("[0-9a-f]{64}", rawgit)
+        self.assertLess(rawgit.index("$(MKHASH) sha256"), rawgit.index("mv $(TMP_DIR)/dl/$(FILE)"))
+        self.assertIn('[ "$$$$r3g_hash" = "$(MIRROR_HASH)" ]', rawgit)
+        self.assertIn("Hash of the git checkout archive", rawgit)
+        self.assertIn("does not match", rawgit)
+        # Two sequential files replace tar|compressor: either nonzero stops
+        # before hashing/publication, without relying on /bin/sh pipefail.
+        self.assertIn('> "$(TMP_DIR)/dl/$(FILE).tar" &&', rawgit)
+        self.assertIn('< "$(TMP_DIR)/dl/$(FILE).tar" &&', rawgit)
+
+    def test_bad_cache_does_not_become_force_redownload(self):
+        block = self.download.split("define check_download_integrity\n", 1)[1].split("\nendef", 1)[0]
+        self.assertNotIn(": FORCE", block)
+        self.assertIn("$(error Hash", block)
+
+    def test_wireguard_preference_is_bound_to_filename_original_hash_and_original_url(self):
+        block = self.download.split("define DownloadMethod/default\n", 1)[1].split("\nendef", 1)[0]
+        self.assertIn("wireguard-tools-1.0.20250521.tar.xz", block)
+        self.assertIn("b6f2628b85b1b23cc06517ec9c74f82d52c4cdbd020f3dd2f00c972a1782950e", block)
+        self.assertIn("https://git.zx2c4.com/wireguard-tools/snapshot/", block)
+        self.assertIn("https://sources.cdn.openwrt.org", block)
+
+    def test_tls_request_block_uses_hostname_verification_and_finite_wait_without_network(self):
+        boundary = types.SimpleNamespace(request=types.SimpleNamespace(Request=urllib.request.Request, urlopen=mock.Mock()),
+                                         error=urllib.error)
+        namespace, receiver = self.github_receiver(urllib=boundary)
+        receiver._make_request("/repos/example/local")
+        context = boundary.request.urlopen.call_args.kwargs["context"]
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        self.assertGreater(boundary.request.urlopen.call_args.kwargs["timeout"], 0)
+        self.assertNotIn("_create_unverified_context", self.github)
+
+    def test_tls_and_auth_errors_are_permanent_but_transport_can_request_verified_fallback(self):
+        boundary = types.SimpleNamespace(request=types.SimpleNamespace(Request=urllib.request.Request, urlopen=mock.Mock()),
+                                         error=urllib.error)
+        namespace, receiver = self.github_receiver(urllib=boundary)
+        permanent = namespace["DownloadGitHubPermanentError"]
+        transient = namespace["DownloadGitHubError"]
+        for error in (ssl.SSLCertVerificationError(1, "certificate verify failed"),
+                      urllib.error.URLError(ssl.SSLCertVerificationError(1, "hostname mismatch")),
+                      urllib.error.HTTPError("https://example.invalid", 401, "authentication required", {}, None),
+                      urllib.error.HTTPError("https://example.invalid", 403, "forbidden", {}, None),
+                      urllib.error.HTTPError("https://example.invalid", 404, "not found", {}, None),
+                      urllib.error.URLError("unclassified local reason")):
+            with self.subTest(error=error):
+                boundary.request.urlopen.side_effect = error
+                with self.assertRaises(permanent):
+                    receiver._make_request("/local-fixture")
+        for error in (TimeoutError("local timeout fixture"), urllib.error.URLError(TimeoutError()),
+                      urllib.error.HTTPError("https://example.invalid", 503, "unavailable", {}, None)):
+            with self.subTest(error=error):
+                boundary.request.urlopen.side_effect = error
+                with self.assertRaises(transient) as raised:
+                    receiver._make_request("/local-fixture")
+                self.assertNotIsInstance(raised.exception, permanent)
+
+    def test_commit_api_does_not_hide_first_permanent_failure_with_a_second_api(self):
+        namespace = self.github_method("_init_commit_ts")
+        permanent = namespace["DownloadGitHubPermanentError"]
+        receiver = types.SimpleNamespace(commit_ts=None, version="a" * 40,
+                                         _make_repo_url_path=lambda *parts: "/".join(parts),
+                                         commit_ts_cache=mock.Mock(),
+                                         _init_commit_ts_remote_get=mock.Mock(side_effect=permanent("certificate failed")))
+        receiver.commit_ts_cache.get.return_value = None
+        with self.assertRaises(permanent):
+            namespace["_init_commit_ts"](receiver)
+        self.assertEqual(receiver._init_commit_ts_remote_get.call_count, 1)
+
+    def test_body_transport_errors_use_75_at_both_real_response_read_sites_and_close(self):
+        errors = (TimeoutError("body timeout"), ConnectionResetError("body reset"),
+                  ssl.SSLEOFError(8, "transport EOF"), ssl.SSLZeroReturnError(6, "transport closed"),
+                  http.client.IncompleteRead(b"partial"), EOFError("HTTP response EOF"))
+        for phase in ("commit", "tarball"):
+            for error in errors:
+                with self.subTest(phase=phase, error=type(error).__name__):
+                    namespace, receiver = self.github_receiver()
+                    response = mock.Mock()
+                    response.read.side_effect = error
+                    receiver._make_request = mock.Mock(return_value=response)
+                    receiver.version = "a" * 40
+                    receiver.owner, receiver.repo = "local", "fixture"
+                    operation = (lambda: receiver._init_commit_ts_remote_get("/local", ("committer", "date"))) if phase == "commit" else (
+                        lambda: receiver._fetch(self.root / "partial.tar.gz"))
+                    code, diagnostic = self.github_exit(namespace, operation)
+                    self.assertEqual(code, 75, diagnostic)
+                    response.close.assert_called_once_with()
+                    receiver._make_request.assert_called_once()
+
+    def test_body_tls_auth_unknown_json_and_local_writes_remain_65_and_close(self):
+        errors = (ssl.SSLCertVerificationError(1, "certificate verify failed"),
+                  ssl.SSLError(1, "wrong version number"), OSError("unknown local fault"),
+                  urllib.error.HTTPError("https://local.invalid", 401, "authentication", {}, None))
+        for phase in ("commit", "tarball"):
+            for error in errors:
+                with self.subTest(phase=phase, error=type(error).__name__):
+                    namespace, receiver = self.github_receiver()
+                    response = mock.Mock()
+                    response.read.side_effect = error
+                    receiver._make_request = mock.Mock(return_value=response)
+                    receiver.owner, receiver.repo, receiver.version = "local", "fixture", "a" * 40
+                    operation = (lambda: receiver._init_commit_ts_remote_get("/local", ("committer", "date"))) if phase == "commit" else (
+                        lambda: receiver._fetch(self.root / "failed.tar.gz"))
+                    code, diagnostic = self.github_exit(namespace, operation)
+                    self.assertEqual(code, 65, diagnostic)
+                    response.close.assert_called_once_with()
+                    self.assert_no_outer_retry(diagnostic.splitlines()[-1])
+        namespace, receiver = self.github_receiver()
+        response = mock.Mock()
+        response.read.return_value = b"not JSON"
+        receiver._make_request = mock.Mock(return_value=response)
+        code, _ = self.github_exit(namespace, lambda: receiver._init_commit_ts_remote_get("/local", ("committer", "date")))
+        self.assertEqual(code, 65)
+        response.close.assert_called_once_with()
+        namespace, receiver = self.github_receiver()
+        response = mock.Mock()
+        receiver._make_request = mock.Mock(return_value=response)
+        receiver.owner, receiver.repo, receiver.version = "local", "fixture", "a" * 40
+        with mock.patch("builtins.open", side_effect=TimeoutError("LOCAL writer timed out")):
+            code, diagnostic = self.github_exit(namespace, lambda: receiver._fetch(self.root / "not-written"))
+        self.assertEqual(code, 65, diagnostic)
+        response.close.assert_called_once_with()
+        response.read.assert_not_called()
+        namespace, receiver = self.github_receiver()
+        response = mock.Mock()
+        response.read.side_effect = [b"trusted body", b""]
+        receiver._make_request = mock.Mock(return_value=response)
+        receiver.owner, receiver.repo, receiver.version = "local", "fixture", "a" * 40
+        writer = mock.mock_open()
+        writer.return_value.write.side_effect = ConnectionResetError("LOCAL writer failed")
+        with mock.patch("builtins.open", writer):
+            code, diagnostic = self.github_exit(namespace, lambda: receiver._fetch(self.root / "not-written"))
+        self.assertEqual(code, 65, diagnostic)
+        response.close.assert_called_once_with()
+
+    def test_successful_real_body_sites_close_responses_and_leave_entity_verification_separate(self):
+        namespace, receiver = self.github_receiver()
+        receiver.owner, receiver.repo, receiver.version = "local", "fixture", "a" * 40
+        response = mock.Mock()
+        response.read.return_value = b'{"committer":{"date":"2026-12-31T00:00:00Z"}}'
+        receiver._make_request = mock.Mock(return_value=response)
+        self.assertEqual(receiver._init_commit_ts_remote_get("/local", ("committer", "date")),
+                         calendar.timegm((2026, 12, 31, 0, 0, 0)))
+        response.close.assert_called_once_with()
+        response = mock.Mock()
+        response.read.side_effect = [b"untrusted-but-complete-entity", b""]
+        receiver._make_request.return_value = response
+        path = self.root / "entity.tar.gz"
+        receiver._fetch(path)
+        response.close.assert_called_once_with()
+        self.assertEqual(path.read_bytes(), b"untrusted-but-complete-entity")
+        receiver.hasher, receiver.xhash, receiver.source = hashlib.sha256(), "0" * 64, "entity.tar.gz"
+        code, diagnostic = self.github_exit(namespace, lambda: receiver._hash_check(path))
+        self.assertEqual(code, 65, diagnostic)
+        self.assertIn("Wrong hash", diagnostic)
+
+    def test_urlopen_transport_classification_matches_body_and_closes_http_errors(self):
+        boundary = types.SimpleNamespace(request=types.SimpleNamespace(Request=urllib.request.Request, urlopen=mock.Mock()),
+                                         error=urllib.error)
+        for error in (TimeoutError(), ConnectionResetError(), ssl.SSLEOFError(8, "EOF"),
+                      urllib.error.URLError(ConnectionResetError()), http.client.IncompleteRead(b"")):
+            with self.subTest(error=error):
+                namespace, receiver = self.github_receiver(urllib=boundary)
+                boundary.request.urlopen.side_effect = error
+                code, _ = self.github_exit(namespace, lambda: receiver._make_request("/local"))
+                self.assertEqual(code, 75)
+        for http_code, expected in ((401, 65), (403, 65), (404, 65), (429, 75), (503, 75)):
+            response_body = mock.Mock()
+            error = urllib.error.HTTPError("https://local.invalid", http_code, "local fixture", {}, response_body)
+            namespace, receiver = self.github_receiver(urllib=boundary)
+            boundary.request.urlopen.side_effect = error
+            code, _ = self.github_exit(namespace, lambda: receiver._make_request("/local"))
+            self.assertEqual(code, expected)
+            response_body.close.assert_called_once_with()
+
+    def test_commit_api_backoff_is_exactly_two_seconds_and_cancellation_never_requests_again(self):
+        for cancellation in (None, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(cancellation=cancellation):
+                events = []
+                namespace, receiver = self.github_receiver()
+                receiver.owner, receiver.repo, receiver.version = "local", "fixture", "a" * 40
+                receiver.commit_ts = None
+                receiver.commit_ts_cache = mock.Mock()
+                receiver.commit_ts_cache.get.return_value = None
+                def request(*_args):
+                    events.append("request")
+                    if events.count("request") == 1:
+                        raise namespace["DownloadGitHubError"]("timeout")
+                    return 42
+                def sleep(seconds):
+                    events.append(("sleep", seconds))
+                    if cancellation:
+                        namespace["cancel_download"](cancellation, None)
+                receiver._init_commit_ts_remote_get = request
+                namespace["time"].sleep.side_effect = sleep
+                code, diagnostic = self.github_exit(namespace, receiver._init_commit_ts)
+                self.assertEqual(code, 128 + cancellation if cancellation else 0, diagnostic)
+                self.assertEqual(events, ["request", ("sleep", 2)] + ([] if cancellation else ["request"]))
+                if cancellation:
+                    self.assert_no_outer_retry(diagnostic.strip())
+                else:
+                    self.assertEqual(receiver.commit_ts, 42)
+        namespace, receiver = self.github_receiver()
+        receiver.owner, receiver.repo, receiver.version = "local", "fixture", "a" * 40
+        receiver.commit_ts, receiver.commit_ts_cache = None, mock.Mock()
+        receiver.commit_ts_cache.get.return_value = None
+        receiver._init_commit_ts_remote_get = mock.Mock(side_effect=namespace["DownloadGitHubPermanentError"]("TLS failure"))
+        code, _ = self.github_exit(namespace, receiver._init_commit_ts)
+        self.assertEqual(code, 65)
+        receiver._init_commit_ts_remote_get.assert_called_once()
+        namespace["time"].sleep.assert_not_called()
+
+    def test_submodule_path_is_fail_closed_without_batch_update_or_silent_archive(self):
+        rawgit = self.download.split("define DownloadMethod/rawgit\n", 1)[1].split("\nendef", 1)[0]
+        self.assertNotIn("git submodule update", rawgit)
+        self.assertIn("--no-recurse-submodules", rawgit)
+        self.assertIn("git ls-files --stage", rawgit)
+        self.assertIn("'^160000 '", rawgit)
+        self.assertLess(rawgit.index("'^160000 '"), rawgit.index('echo "Packing checkout..."'))
+        tree = ast.parse(self.github)
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "DownloadGitHubTarball")
+        download = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "download")
+        guard = next(node for node in ast.walk(download) if isinstance(node, ast.If) and isinstance(node.test, ast.Call)
+                     and isinstance(node.test.func, ast.Attribute) and node.test.func.attr == "_has_submodule")
+        self.assertEqual(guard.body[0].exc.func.id, "DownloadGitHubMethodUnavailable")
+        # Only this structural guard may emit method-selection code 76;
+        # transport/permanent classifications cannot raise it.
+        raises = [node for node in ast.walk(cls) if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)
+                  and isinstance(node.exc.func, ast.Name) and node.exc.func.id == "DownloadGitHubMethodUnavailable"]
+        self.assertEqual(len(raises), 1)
+        self.assertIn(raises[0], guard.body)
+        namespace = self.github_method("_error")
+        code, diagnostic = self.github_exit(namespace, lambda: (_ for _ in ()).throw(namespace["DownloadGitHubMethodUnavailable"]("structural .gitmodules")))
+        self.assertEqual(code, 76, diagnostic)
+
+    def test_submodule_stat_errors_are_permanent_not_structural_method_selection(self):
+        tree = ast.parse(self.github)
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "DownloadGitHubTarball")
+        download = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "download")
+        guard = next(node for node in ast.walk(download) if isinstance(node, ast.If) and isinstance(node.test, ast.Call)
+                     and isinstance(node.test.func, ast.Attribute) and node.test.func.attr == "_has_submodule")
+        guard_code = compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(guard)], type_ignores=[])),
+                             "<exact-patched-submodule-guard>", "exec")
+        cases = (("missing", FileNotFoundError(errno.ENOENT, "absent"), None, 0),
+                 ("empty", None, 0, 0), ("present", None, 7, 76),
+                 ("denied", PermissionError(errno.EACCES, "denied"), None, 65),
+                 ("io", OSError(errno.EIO, "local I/O failure"), None, 65),
+                 ("not-directory", NotADirectoryError(errno.ENOTDIR, "bad local path"), None, 65),
+                 ("loop", OSError(errno.ELOOP, "local symlink loop"), None, 65),
+                 ("unknown", OSError("unknown local fault"), None, 65),
+                 ("local-timeout", TimeoutError("local stat timeout"), None, 65))
+        for label, error, size, expected in cases:
+            with self.subTest(case=label):
+                boundary = types.SimpleNamespace(path=os.path, stat=mock.Mock(side_effect=error,
+                                                       return_value=types.SimpleNamespace(st_size=size)))
+                namespace = self.github_method("_has_submodule", errno=errno)
+                receiver = types.SimpleNamespace(_has_submodule=lambda directory: namespace["_has_submodule"](None, directory))
+                def inspect_archive():
+                    # Only stat is a trusted fault boundary. Execute the actual
+                    # method, structural guard and main exception classification.
+                    with mock.patch.dict(namespace, {"os": boundary, "self": receiver, "dir0": "local-archive"}):
+                        exec(guard_code, namespace)
+                code, diagnostic = self.github_exit(namespace, inspect_archive)
+                self.assertEqual(code, expected, diagnostic)
+                boundary.stat.assert_called_once_with(os.path.join("local-archive", ".gitmodules"))
+                if expected == 65:
+                    self.assertIn("error: Permanent GitHub download failure; no fallback.", diagnostic)
+                    self.assert_no_outer_retry(diagnostic.splitlines()[-1])
+
+    def test_child_signal_and_rawgit_unknown_diagnostics_override_parallel_timeout(self):
+        diagnostics = ("error: Downloader terminated by signal 15; NOT retrying.",
+                       "error: Download cancelled by SIGINT; NOT retrying.",
+                       "error: Download cancelled by SIGTERM; NOT retrying.",
+                       "error: Local download pipe failed; NOT retrying.")
+        for diagnostic in diagnostics:
+            self.assertIn(diagnostic.replace("15", "$signal"), self.perl)
+            self.assert_no_outer_retry(diagnostic)
+        for diagnostic in ("error: Cannot build or publish verified git checkout archive local.tar.xz (exit 99); NOT retrying.",
+                           "error: Permanent mirror download failure (exit 143); NOT retrying.",
+                           "error: Permanent GitHub method failure (exit 137); NOT retrying."):
+            self.assert_no_outer_retry(diagnostic)
+
+    def test_cache_algorithm_comes_from_original_expected_hash_and_missing_mkhash_cannot_succeed(self):
+        helper = next(line for line in self.download.splitlines() if line.startswith("gen_download_hash ="))
+        self.assertIn('"$${#r3g_expected}" -eq 32', helper)
+        self.assertIn('$(MKHASH) md5', helper)
+        self.assertIn('"$${#r3g_expected}" -eq 64', helper)
+        block = self.download.split("define check_download_integrity\n", 1)[1].split("\nendef", 1)[0]
+        self.assertIn("gen_download_hash,$(FILE),$$(expected_hash)", block)
+        self.assertIn("$$(and $$(expected_hash),$$(filter", block)
+
+    def test_wrong_hash_exception_and_exit_contract_preclude_successful_fallback(self):
+        namespace = self.github_method("_hash_check")
+        permanent = namespace["DownloadGitHubPermanentError"]
+        bad = self.root / "empty-archive"
+        bad.write_bytes(b"")
+        receiver = types.SimpleNamespace(hasher=hashlib.sha256(), xhash="0" * 64, source="empty-archive")
+        with self.assertRaises(permanent):
+            namespace["_hash_check"](receiver, bad)
+        tree = ast.parse(self.github)
+        main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        stderr = io.StringIO()
+        namespace.update({"argparse": argparse, "os": os, "sys": types.SimpleNamespace(stderr=stderr, exit=sys.exit),
+                          "signal": mock.Mock(SIGINT=signal.SIGINT, SIGTERM=signal.SIGTERM),
+                          "cancel_download": mock.Mock()})
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(main)], type_ignores=[])),
+                     "<patched-exit-contract-only>", "exec"), namespace)
+        for error, expected in ((permanent("Wrong hash"), 65), (permanent("certificate failed"), 65),
+                                (namespace["DownloadGitHubError"]("transport timeout"), 75),
+                                (ValueError("unclassified local failure"), 65)):
+            with self.subTest(error=error), mock.patch.object(sys, "argv", ["local-fixture"]):
+                namespace["DownloadGitHubTarball"] = mock.Mock()
+                namespace["DownloadGitHubTarball"].return_value.download.side_effect = error
+                with self.assertRaises(SystemExit) as raised:
+                    namespace["main"]()
+                self.assertEqual(raised.exception.code, expected)
+
+    def test_perl_transfer_status_and_hash_failure_are_checked_before_publication(self):
+        self.assertIn("my $fetch_status = $?;", self.perl)
+        self.assertLess(self.perl.index("my $fetch_status = $?;"), self.perl.index("my $output_ok = close OUTPUT;"))
+        self.assertIn('fail_permanent("Hash of the downloaded file does not match', self.perl)
+        self.assertIn('fail_permanent("Hash of the local file $filename does not match', self.perl)
+        self.assertIn("unless $read_ok && $writes_ok && $hash_ok && $output_ok", self.perl)
+        self.assertIn('system("mv", "$target/$filename.dl", "$target/$filename") == 0', self.perl)
+        self.assertNotIn('unlink "$target/$filename"', self.perl)
+        self.assertIn("exit 65;", self.perl)
+
+    def test_perl_builtin_retries_and_tls_bypass_cannot_precede_status_classification(self):
+        command = self.perl.split("sub download_cmd {", 1)[1].split('} elsif ($download_tool eq "aria2c")', 1)[0]
+        self.assertIn("curl -q -f", command)
+        self.assertIn("--max-time 120 --retry 0", command)
+        self.assertIn("wget --no-config --tries=1", command)
+        self.assertNotIn("--insecure", command)
+        self.assertNotIn("--no-check-certificate", command)
+        select = self.perl.split("sub select_tool {", 1)[1].split("sub download_cmd", 1)[0]
+        self.assertIn("unless $check_certificate", select)
+        self.assertIn('$custom_tool ne "curl" && $custom_tool ne "wget"', select)
+        self.assertIn("($ENV{CURL_OPTIONS} || '') ne ''", select)
+        self.assertIn("($ENV{WGET_OPTIONS} || '') ne ''", select)
+        self.assertIn("exit 130", self.perl)
+        self.assertIn("exit 143", self.perl)
+
+
+@unittest.skipUnless(BASH, "An existing actual GNU Bash is required for shell grammar checks.")
+class ActualBashSyntaxTests(FixtureCase):
+    def shell_environment(self):
+        directories = [str(Path(tool).parent) for tool in (BASH, GIT) if tool]
+        return {**os.environ, "PATH": os.pathsep.join(directories + [os.environ.get("PATH", "")])}
+
+    def patched_download(self):
+        self.install("lede")
+        return (self.build / "include/download.mk").read_text(encoding="utf-8")
+
+    def test_real_bash_backoff_waits_two_seconds_or_exits_on_int_term_without_next_request(self):
+        text = self.patched_download()
+        backoff = text.split("define r3g_download_backoff\n", 1)[1].split("\nendef", 1)[0].replace("$$$$", "$")
+        for signame in (None, "INT", "TERM"):
+            with self.subTest(signal=signame):
+                events = self.root / (str(signame) + "-events")
+                environment = {**self.shell_environment(), "R3G_TEST_EVENTS": str(events).replace("\\", "/")}
+                # Only sleep is a trusted boundary. This minimal Git distribution
+                # has no sleep.exe, so the existing Python performs the real timer;
+                # for cancellation the background function
+                # signals its real parent Bash during wait (not a Python signal mock).
+                timer = 'exec "' + sys.executable.replace("\\", "/") + '" -c \'import time,sys;time.sleep(float(sys.argv[1]))\' "$1"; };\n'
+                sleep = 'sleep() { printf "sleep %s\\n" "$1" >> "$R3G_TEST_EVENTS"; ' + (
+                    'kill -s ' + signame + ' "$$"; ' if signame else '') + timer
+                script = sleep + backoff + '\nprintf "request\\n" >> "$R3G_TEST_EVENTS"\n'
+                output = subprocess.run([BASH, "-c", script], env=environment, capture_output=True, text=True, timeout=10)
+                self.assertEqual(output.returncode, 0 if not signame else (130 if signame == "INT" else 143), output.stderr)
+                self.assertEqual(events.read_text().splitlines(), ["sleep 2"] + ([] if signame else ["request"]))
+                if signame:
+                    self.assertIn("error: Download fallback cancelled; NOT retrying.", output.stderr)
+        for block in (text.split("define wrap_mirror\n", 1)[1].split("\nendef", 1)[0],
+                      text.split("define DownloadMethod/github_archive\n", 1)[1].split("\nendef", 1)[0]):
+            self.assertIn("$(call r3g_download_backoff)", block)
+            self.assertLess(block.index('-eq 75'), block.index("$(call r3g_download_backoff)"))
+
+    def test_real_git_index_submodule_guard_rejects_even_without_gitmodules(self):
+        text = self.patched_download()
+        guard = "r3g_index=`git ls-files --stage` && {" + text.split("r3g_index=`git ls-files --stage` && {", 1)[1].split("\n\t}) &&", 1)[0] + "\n}"
+        guard = guard.replace("$$$$", "$")
+        self.git(self.root, "init", "--quiet", "--template=")
+        (self.root / "ordinary").write_bytes(b"trusted local file\n")
+        (self.root / ".gitmodules").write_bytes(b"# inert file, no submodules\n")
+        self.git(self.root, "add", "ordinary", ".gitmodules")
+        for gitlink in (False, True):
+            with self.subTest(gitlink=gitlink):
+                if gitlink:
+                    self.git(self.root, "update-index", "--force-remove", ".gitmodules")
+                    self.git(self.root, "update-index", "--add", "--cacheinfo", "160000," + "a" * 40 + ",child")
+                output = subprocess.run([BASH, "-c", guard + '\nprintf "SAFE-PACK-REACHED\\n"\n'], cwd=self.root,
+                                        env=self.shell_environment(), capture_output=True, text=True, timeout=10)
+                self.assertEqual(output.returncode, 65 if gitlink else 0, output.stderr)
+                self.assertEqual("SAFE-PACK-REACHED" in output.stdout, not gitlink)
+                if gitlink:
+                    self.assertIn("error: Git submodules", output.stderr)
+
+    def test_exact_github_fallback_handler_distinguishes_structural_selection_from_retry(self):
+        text = self.patched_download()
+        block = text.split("define DownloadMethod/github_archive\n", 1)[1].split("\nendef", 1)[0]
+        handler = block.split("|| ( ", 1)[1].rsplit(" );", 1)[0]
+        # Execute the exact shell decision with explicit local action boundaries;
+        # this is not a make parser or a multi-eval expansion claim.
+        handler = handler.replace("$(call r3g_download_backoff)", "printf 'sleep 2\\n';")
+        handler = handler.replace("$(call DownloadMethod/rawgit)", "printf 'rawgit\\n'").replace("$$$$", "$")
+        self.assertNotIn("$(", handler)
+        for code in (1, 65, 75, 76, 130, 137, 143):
+            with self.subTest(code=code):
+                output = subprocess.run([BASH, "-c", f"(exit {code}) || ( " + handler + " )"],
+                                        env=self.shell_environment(), capture_output=True, text=True, timeout=10)
+                self.assertEqual(output.returncode, 0 if code in (75, 76) else code, output.stderr)
+                self.assertEqual(output.stdout.splitlines(), ["sleep 2", "rawgit"] if code == 75 else (["rawgit"] if code == 76 else []))
+
+    def test_exact_clone_options_disable_submodule_recursion_even_if_opts_requests_it(self):
+        text = self.patched_download()
+        source = self.root / "super"
+        source.mkdir()
+        self.git(source, "init", "--quiet", "--template=")
+        (source / ".gitmodules").write_text('[submodule "child"]\n\tpath = child\n\turl = ../nonexistent-local-child\n', encoding="utf-8")
+        self.git(source, "add", ".gitmodules")
+        self.git(source, "update-index", "--add", "--cacheinfo", "160000," + "a" * 40 + ",child")
+        self.git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--quiet", "--no-gpg-sign", "-m", "trusted local gitlink")
+        clone = next(line.strip().removesuffix(" && \\") for line in text.splitlines()
+                     if line.strip().startswith("git -c submodule.recurse=false clone "))
+        clone = clone.replace("$(OPTS)", "--recurse-submodules").replace("$(URL)", '"' + str(source).replace("\\", "/") + '"')
+        clone = clone.replace("$(SUBDIR)", '"' + str(self.root / "clone").replace("\\", "/") + '"')
+        self.assertNotIn("$(", clone)
+        output = subprocess.run([BASH, "-c", clone], env=self.shell_environment(), capture_output=True, text=True, timeout=15)
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertNotIn("Retry scheduled", output.stderr)
+        self.assertFalse((self.root / "clone/child/.git").exists())
+
+    def test_real_bash_rawgit_local_preflight_failure_is_permanent_and_preserves_status(self):
+        text = self.patched_download()
+        raw = text.split("define DownloadMethod/rawgit\n", 1)[1].split("\nendef", 1)[0]
+        raw = raw.replace('$(call dl_pack,$(TMP_DIR)/dl/$(FILE))', 'false')
+        for expression, literal in {"$(MIRROR_HASH)": "a" * 64, "$(FILE)": "local.tar.xz",
+                                    "$(TMP_DIR)": str(self.root).replace("\\", "/"), "$(SUBDIR)": "unused",
+                                    "$(OPTS)": "", "$(URL)": "https://never-request.invalid",
+                                    "$(VERSION)": "a" * 40, "$(TAR)": "false", "$(MKHASH)": "false",
+                                    "$(DL_DIR)": str(self.root).replace("\\", "/")}.items():
+            raw = raw.replace(expression, literal)
+        self.assertNotIn("$(", raw)
+        # The exact production shell is used with fixed arguments; a trusted
+        # mkdir failure guarantees no clone/download/archive command is reached.
+        output = subprocess.run([BASH, "-c", 'mkdir() { return 99; }; git() { echo UNEXPECTED-GIT >&2; return 88; };\n' + raw.replace("$$$$", "$")],
+                                env=self.shell_environment(), capture_output=True, text=True, timeout=10)
+        self.assertEqual(output.returncode, 99, output.stderr)
+        self.assertNotIn("UNEXPECTED-GIT", output.stderr)
+        self.assertIn("error: Cannot build or publish verified git checkout archive local.tar.xz (exit 99); NOT retrying.", output.stderr)
+
+    def test_actual_cache_hash_shell_selects_original_md5_sha256_and_fails_without_tool(self):
+        text = self.patched_download()
+        helper = next(line for line in text.splitlines() if line.startswith("gen_download_hash ="))
+        shell = helper.split("$(shell ", 1)[1][:-1]
+        body = b"trusted existing cache\n"
+        cache = self.root / "cache"
+        cache.write_bytes(body)
+        tool = self.root / "cache-hash.py"
+        tool.write_text("import hashlib,sys\nfrom pathlib import Path\nprint(hashlib.new(sys.argv[1],Path(sys.argv[2]).read_bytes()).hexdigest())\n", encoding="utf-8")
+        hash_tool = '"' + sys.executable.replace("\\", "/") + '" "' + str(tool).replace("\\", "/") + '"'
+        for algorithm in ("md5", "sha256"):
+            expected = hashlib.new(algorithm, body).hexdigest()
+            for available in (True, False):
+                with self.subTest(algorithm=algorithm, available=available):
+                    command = shell.replace("$(2)", expected).replace("$(MKHASH)", hash_tool if available else "r3g-missing-mkhash-no-substitute")
+                    command = command.replace("$(DL_DIR)/$(1)", str(cache).replace("\\", "/")).replace("$$", "$")
+                    self.assertNotIn("$(", command)
+                    output = subprocess.run([BASH, "-c", command], env=self.shell_environment(), capture_output=True, text=True, timeout=10)
+                    if available:
+                        self.assertEqual(output.returncode, 0, output.stderr)
+                        self.assertEqual(output.stdout.strip(), expected)
+                    else:
+                        self.assertNotEqual(output.returncode, 0)
+                        self.assertEqual(output.stdout.strip(), "")
+                    self.assertEqual(cache.read_bytes(), body)
+
+    def test_added_rawgit_shell_grammar_only_not_make_expansion(self):
+        self.install("lede")
+        text = (self.build / "include/download.mk").read_text(encoding="utf-8")
+        raw = text.split("define DownloadMethod/rawgit\n", 1)[1].split("\nendef", 1)[0]
+        # Fixed literal stand-ins let Bash inspect shell grammar only. This is
+        # not a make parser, does not execute the fragment, and says nothing
+        # about the skipped real multi-eval behavior tests below.
+        raw = raw.replace('$(call dl_pack,$(TMP_DIR)/dl/$(FILE))', 'xz -zc -7e > /fixture/output.tar.xz')
+        for expression, literal in {"$(MIRROR_HASH)": "a" * 64, "$(FILE)": "fixture.tar.xz",
+                                    "$(TMP_DIR)": "/fixture/tmp", "$(SUBDIR)": "fixture-source",
+                                    "$(OPTS)": "", "$(URL)": "https://example.invalid/unused",
+                                    "$(VERSION)": "a" * 40, "$(TAR)": "tar", "$(MKHASH)": "mkhash",
+                                    "$(DL_DIR)": "/fixture/dl"}.items():
+            raw = raw.replace(expression, literal)
+        self.assertNotIn("$(", raw)
+        raw = raw.replace("$$$$", "$")
+        for context in (raw, "( " + raw + " );", "false || ( r3g_rc=$?; [ \"$r3g_rc\" -eq 75 ] || exit \"$r3g_rc\"; " + raw + " );"):
+            with self.subTest(context=context[:30]):
+                result = subprocess.run([BASH, "-n"], input=context + "\n", capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(PERL and os.name == "posix", "Actual Perl on POSIX required for isolated downloader execution; no Perl emulator.")
+class GenuinePerlTests(FixtureCase):
+    """Patched rules execute only with trusted local stand-ins and invalid URLs."""
+    def setUp(self):
+        super().setUp()
+        self.install("lede")
+        self.bin = self.root / "safe-bin"
+        self.bin.mkdir()
+        self.dl = self.root / "dl"
+        self.dl.mkdir()
+        self.requests = self.root / "requests.jsonl"
+        self.body = b"trusted local download fixture\n"
+        self.hash = hashlib.sha256(self.body).hexdigest()
+        fake = f'''#!{sys.executable}
+import json,os,signal,sys
+from pathlib import Path
+if '--version' in sys.argv:
+    print('curl local-fixture')
+    raise SystemExit(0)
+requests = Path(os.environ['R3G_TEST_REQUESTS'])
+previous = requests.read_text().splitlines() if requests.exists() else []
+with requests.open('a') as stream:
+    stream.write(json.dumps(sys.argv) + '\\n')
+codes = json.loads(os.environ['R3G_TEST_CODES'])
+code = codes[min(len(previous), len(codes)-1)]
+if isinstance(code, str):
+    os.kill(os.getpid(), getattr(signal, 'SIG' + code))
+    raise SystemExit(99)
+if not code:
+    sys.stdout.buffer.write(bytes.fromhex(os.environ['R3G_TEST_BODY']))
+raise SystemExit(code)
+'''
+        for name in ("curl", "wget"):
+            path = self.bin / name
+            path.write_text(fake, encoding="utf-8")
+            path.chmod(0o755)
+        mkhash = self.bin / "mkhash"
+        mkhash.write_text(f'''#!{sys.executable}
+import hashlib,sys
+print(hashlib.new(sys.argv[1], sys.stdin.buffer.read()).hexdigest())
+''', encoding="utf-8")
+        mkhash.chmod(0o755)
+        self.environment = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
+                            "DOWNLOAD_CHECK_CERTIFICATE": "y", "DOWNLOAD_TOOL_CUSTOM": "",
+                            "CURL_OPTIONS": "", "WGET_OPTIONS": "", "DOWNLOAD_MIRROR": "",
+                            "TOPDIR": str(self.root), "MKHASH": str(mkhash),
+                            "R3G_TEST_REQUESTS": str(self.requests)}
+
+    def run_perl(self, codes, *, body=None, tool="", filename="fixture.tar.xz"):
+        self.environment.update({"R3G_TEST_CODES": json.dumps(codes), "R3G_TEST_BODY": (self.body if body is None else body).hex(),
+                                 "DOWNLOAD_TOOL_CUSTOM": tool})
+        output = subprocess.run([PERL, str(self.build / "scripts/download.pl"), str(self.dl), filename,
+                                 self.hash, "", "https://one.invalid", "https://two.invalid"],
+                                env=self.environment, capture_output=True, text=True, timeout=15)
+        requests = [json.loads(line) for line in self.requests.read_text().splitlines()] if self.requests.exists() else []
+        return output, requests
+
+    def test_downloaded_wrong_or_empty_entity_never_reaches_next_mirror(self):
+        for body in (b"", b"wrong nonempty entity"):
+            with self.subTest(body=body):
+                if self.requests.exists():
+                    self.requests.unlink()
+                output, requests = self.run_perl([0, 0], body=body)
+                self.assertEqual(output.returncode, 65, output.stderr)
+                self.assertEqual(len(requests), 1)
+                self.assertIn("Hash of the downloaded file does not match", output.stderr)
+                self.assertFalse((self.dl / "fixture.tar.xz").exists())
+
+    def test_curl_tls_auth_http_and_unknown_failures_stop_before_second_request(self):
+        for code in (22, 35, 51, 60, 67, 77, 2):
+            with self.subTest(code=code):
+                if self.requests.exists():
+                    self.requests.unlink()
+                output, requests = self.run_perl([code, 0])
+                self.assertEqual(output.returncode, 65, output.stderr)
+                self.assertEqual(len(requests), 1)
+
+    def test_timeout_only_can_reach_a_hash_verified_second_mirror(self):
+        output, requests = self.run_perl([28, 0])
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual((self.dl / "fixture.tar.xz").read_bytes(), self.body)
+        self.assertEqual(requests[0][requests[0].index("--retry") + 1], "0")
+
+    def test_wrong_existing_cache_is_preserved_without_any_transfer(self):
+        cache = self.dl / "fixture.tar.xz"
+        cache.write_bytes(b"old incorrect cache")
+        output, requests = self.run_perl([0])
+        self.assertEqual(output.returncode, 65, output.stderr)
+        self.assertEqual(requests, [])
+        self.assertEqual(cache.read_bytes(), b"old incorrect cache")
+
+    def test_wget_certificate_auth_and_http_exit_cannot_fallback(self):
+        for code in (5, 6, 8):
+            with self.subTest(code=code):
+                if self.requests.exists():
+                    self.requests.unlink()
+                output, requests = self.run_perl([code, 0], tool="wget")
+                self.assertEqual(output.returncode, 65, output.stderr)
+                self.assertEqual(len(requests), 1)
+
+    def test_child_term_and_kill_emit_permanent_marker_and_never_reach_another_mirror(self):
+        for signame, code in (("TERM", 143), ("KILL", 137)):
+            with self.subTest(signal=signame):
+                if self.requests.exists():
+                    self.requests.unlink()
+                output, requests = self.run_perl([signame, 0])
+                self.assertEqual(output.returncode, code, output.stderr)
+                self.assertEqual(len(requests), 1)
+                self.assertIn("error: Downloader terminated by signal", output.stderr)
+                self.assertNotIn("next mirror", output.stderr)
+
+    @unittest.skipUnless(GNU_MAKE and BASH, "Real GNU make and Bash required for actual Perl child signal folding.")
+    def test_perl_child_signal_folded_by_parallel_make_is_not_retryable(self):
+        self.environment.update({"R3G_TEST_CODES": json.dumps(["TERM", 0]), "R3G_TEST_BODY": self.body.hex()})
+        makefile = self.root / "signal-folding.mk"
+        makefile.write_text(f'''SHELL:={BASH}
+.PHONY: all transfer other
+all: transfer other
+transfer:
+	"{PERL}" "{self.build / 'scripts/download.pl'}" "{self.dl}" fixture.tar.xz {self.hash} "" https://one.invalid https://two.invalid
+other:
+	@printf 'curl: (28) Operation timed out\\n' >&2; exit 1
+''', encoding="utf-8")
+        output = subprocess.run([GNU_MAKE, "--no-print-directory", "-j2", "-f", str(makefile)],
+                                env=self.environment, capture_output=True, text=True, timeout=15)
+        self.assertEqual(output.returncode, 2, output.stderr)
+        self.assertIn("Operation timed out", output.stderr)
+        self.assertIn("Error 143", output.stderr)
+        marker = next(line for line in output.stderr.splitlines() if line.startswith("error: Downloader terminated"))
+        RuleTextAndASTTests.assert_no_outer_retry(self, marker)
+        self.assertEqual(len(self.requests.read_text().splitlines()), 1)
+
+
+@unittest.skipUnless(GNU_MAKE and BASH and os.name == "posix", "Actual GNU make and Bash on POSIX required; no emulated make parser.")
+class GenuineMakeTests(FixtureCase):
+    def setUp(self):
+        super().setUp()
+        self.install("lede")
+        self.install("packages")
+        self.makefile = self.root / "probe.mk"
+        self.dl = self.root / "dl"
+        self.dl.mkdir()
+        self.tmp = self.root / "tmp"
+        self.tmp.mkdir()
+        self.mkhash = self.root / "mkhash.py"
+        self.mkhash.write_text("import hashlib,sys\nfrom pathlib import Path\nprint(hashlib.new(sys.argv[1],Path(sys.argv[2]).read_bytes()).hexdigest())\n", encoding="utf-8")
+
+    def prelude(self):
+        return f'''SHELL:={BASH}
+DL_DIR:={self.dl}
+TMP_DIR:={self.tmp}
+MKHASH:="{sys.executable}" "{self.mkhash}"
+SCRIPT_DIR:={self.root / "safe-scripts"}
+TAR:=tar
+ext = $(lastword $(subst ., ,$(1)))
+locked = $(1)
+include {self.build / "include/download.mk"}
+'''
+
+    def make(self, source, *, target="download", dry=True, cwd=None, success=True, env=None):
+        self.makefile.write_text(source, encoding="utf-8")
+        result = subprocess.run([GNU_MAKE, "--no-print-directory", "--no-builtin-rules", "-f", str(self.makefile),
+                                 *(["-n"] if dry else []), target], cwd=cwd or self.root,
+                                 env=env, capture_output=True, text=True, timeout=45)
+        if success:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def probe(self, *, url="https://github.com/jvoisin/fortify-headers.git", version="e3fee64643279c144efd3d6856ed4e818c0d5ca2",
+              subdir="fortify-headers-1.1", file="fortify-headers-1.1.tar.xz",
+              hash="f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad"):
+        return self.prelude() + f'''define Download/probe
+URL:={url}
+PROTO:=git
+VERSION:={version}
+SUBDIR:={subdir}
+FILE:={file}
+MIRROR_HASH:={hash}
+MIRROR:=0
+endef
+$(eval $(call Download,probe))
+'''
+
+    def test_exact_source_identities_select_rawgit_before_any_archive_request(self):
+        self.assertNotIn("dl_github_archive.py", self.make(self.probe()).stdout)
+        self.assertNotIn("dl_github_archive.py", self.make(self.probe(
+            url="https://github.com/libbpf/libbpf", version="v1.7.0", subdir="libbpf-1.7.0",
+            file="libbpf-1.7.0.tar.xz", hash="c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5")).stdout)
+        for changed in ({"url": "https://github.com/another/fortify-headers.git"}, {"version": "other"},
+                        {"subdir": "other"}, {"file": "other.tar.xz"}, {"hash": "0" * 64}):
+            with self.subTest(changed=changed):
+                self.assertIn("dl_github_archive.py", self.make(self.probe(**changed)).stdout)
+
+    def test_broadcom_registration_y_m_off_and_firmware_requirement(self):
+        for b43 in ("", "n", "0", "y", "m"):
+            for brcmsmac in ("", "y", "m"):
+                for firmware in ("", "n", "y"):
+                    with self.subTest(b43=b43, brcmsmac=brcmsmac, firmware=firmware):
+                        text = self.prelude() + f'''CONFIG_PACKAGE_kmod-b43:={b43}
+CONFIG_PACKAGE_kmod-brcmsmac:={brcmsmac}
+CONFIG_BRCMSMAC_USE_FW_FROM_WL:={firmware}
+download:
+include {self.build / "package/kernel/mac80211/broadcom.mk"}
+'''
+                        output = self.make(text).stdout
+                        self.assertEqual("broadcom-wl-4.150.10.5.tar.bz2" in output, b43 in ("y", "m"))
+                        self.assertEqual("broadcom-wl-5.100.138.tar.bz2" in output, brcmsmac in ("y", "m") and firmware == "y")
+
+    def test_github_permanent_exit_is_not_swallowed_by_successful_rawgit(self):
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        helper = scripts / "dl_github_archive.py"
+        for code in (1, 65, 75, 76, 130, 143):
+            helper.write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+            helper.chmod(0o755)
+            text = self.probe(url="https://github.com/example/local") + '''define DownloadMethod/rawgit
+	printf 'SAFE-LOCAL-FALLBACK\\n'
+endef
+'''
+            # Override before registration, so the normal multi-eval route is used.
+            marker = text.index("define Download/probe")
+            override = text[text.index("define DownloadMethod/rawgit"):]
+            text = text[:marker] + override + text[marker:text.index("define DownloadMethod/rawgit")]
+            output = self.make(text, dry=False, success=code in (75, 76))
+            self.assertEqual("SAFE-LOCAL-FALLBACK" in output.stdout, code in (75, 76))
+
+    def test_default_mirror_only_allows_explicit_transport_exit_to_enter_rawgit(self):
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        helper = scripts / "download.pl"
+        for code in (1, 65, 75, 130, 143):
+            with self.subTest(code=code):
+                helper.write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+                helper.chmod(0o755)
+                text = self.probe(url="https://example.invalid/local.git").replace("MIRROR:=0", "MIRROR:=1")
+                marker = text.index("define Download/probe")
+                override = "define DownloadMethod/rawgit\n\tprintf 'SAFE-LOCAL-FALLBACK\\n'\nendef\n"
+                output = self.make(text[:marker] + override + text[marker:], dry=False, success=code == 75)
+                self.assertEqual("SAFE-LOCAL-FALLBACK" in output.stdout, code == 75)
+
+    def test_real_make_both_fallbacks_have_cancellable_backoff_and_permanent_failures_do_not_sleep(self):
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        safe_bin = self.root / "safe-bin"
+        safe_bin.mkdir()
+        events = self.root / "fallback-events"
+        sleeper = safe_bin / "sleep"
+        sleeper.write_text(f'''#!{sys.executable}
+import os,signal,sys,time
+with open(os.environ['R3G_FALLBACK_EVENTS'],'a') as stream: stream.write('sleep '+sys.argv[1]+'\\n')
+if os.environ['R3G_FALLBACK_SIGNAL']:
+    os.kill(os.getppid(),getattr(signal,'SIG'+os.environ['R3G_FALLBACK_SIGNAL']))
+time.sleep(float(sys.argv[1]))
+''', encoding="utf-8")
+        sleeper.chmod(0o755)
+        for method in ("github", "mirror"):
+            for code, signame in ((65, ""), (75, ""), (75, "INT"), (75, "TERM")):
+                with self.subTest(method=method, code=code, signal=signame):
+                    if events.exists():
+                        events.unlink()
+                    for filename in ("download.pl", "dl_github_archive.py"):
+                        helper = scripts / filename
+                        helper.write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+                        helper.chmod(0o755)
+                    source = self.probe(url="https://github.com/local/fixture" if method == "github" else "https://local.invalid/source.git")
+                    if method == "mirror":
+                        source = source.replace("MIRROR:=0", "MIRROR:=1")
+                    insertion = source.index("define Download/probe")
+                    override = "define DownloadMethod/rawgit\n\tprintf 'request\\n' >> \"$$$$R3G_FALLBACK_EVENTS\"\nendef\n"
+                    environment = {**os.environ, "PATH": str(safe_bin) + os.pathsep + os.environ.get("PATH", ""),
+                                   "R3G_FALLBACK_EVENTS": str(events), "R3G_FALLBACK_SIGNAL": signame}
+                    output = self.make(source[:insertion] + override + source[insertion:], dry=False,
+                                       success=code == 75 and not signame, env=environment)
+                    self.assertEqual(events.read_text().splitlines() if events.exists() else [],
+                                     [] if code == 65 else ["sleep 2"] + ([] if signame else ["request"]))
+                    if code == 65 or signame:
+                        self.assertIn("error:", output.stderr)
+
+    def test_rawgit_submodule_checkout_is_refused_without_clone_attempt_or_published_archive(self):
+        repo = self.root / "super"
+        repo.mkdir()
+        self.git(repo, "init", "--quiet", "--template=")
+        self.git(repo, "update-index", "--add", "--cacheinfo", "160000," + "a" * 40 + ",child")
+        self.git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--quiet", "--no-gpg-sign", "-m", "local gitlink without gitmodules")
+        version = self.git(repo, "rev-parse", "HEAD").stdout.decode().strip()
+        source = self.probe(url=str(repo), version=version, subdir="local-super", file="super.tar.xz", hash="0" * 64)
+        source = source.replace("PROTO:=git", "PROTO:=r3g_verified_rawgit")
+        output = self.make(source, dry=False, success=False)
+        self.assertIn("error: Git submodules", output.stderr)
+        self.assertNotIn("Retry scheduled", output.stderr)
+        self.assertNotIn("Packing checkout...", output.stdout)
+        self.assertFalse((self.dl / "super.tar.xz").exists())
+
+    def test_smartdns_ui_is_truly_conditional_and_never_overwrites_the_main_source(self):
+        top = self.root / "top"
+        include = top / "include"
+        include.mkdir(parents=True)
+        (top / "rules.mk").write_text("version_abbrev = $(shell printf '%.8s' '$(1)')\n", encoding="utf-8")
+        (include / "package.mk").write_text("", encoding="utf-8")
+        rust = self.build / "feeds/packages/lang/rust"
+        rust.mkdir(parents=True)
+        (rust / "rust-package.mk").write_text("", encoding="utf-8")
+        recipe = self.build / "feeds/packages/net/smartdns/Makefile"
+        for selected in ("", "0", "n", "y", "m"):
+            with self.subTest(selected=selected):
+                source = self.prelude() + f'''TOPDIR:={top}
+INCLUDE_DIR:={include}
+CONFIG_PACKAGE_smartdns-ui:={selected}
+PKG_BUILD_DIR:={self.root / 'smartdns-build'}
+download:
+include {recipe}
+define Download/main
+FILE:=$(PKG_SOURCE)
+URL:=$(PKG_SOURCE_URL)
+HASH:=$(PKG_HASH)
+endef
+$(eval $(call Download,main))
+prepare:
+	$(Build/Prepare)
+compile:
+	$(Build/Compile)
+'''
+                output = self.make(source, cwd=recipe.parent).stdout
+                prep = self.make(source, target="prepare", cwd=recipe.parent).stdout
+                compile_output = self.make(source, target="compile", cwd=recipe.parent).stdout
+                self.assertIn("smartdns-47.1.tar.gz", output)
+                self.assertIn("0a143ee81ccb7a31b7b7b0c29d6a6ee41a54331da75477719925592af124ec97", output)
+                self.assertEqual("smartdns-webui" in output, selected in ("y", "m"))
+                self.assertEqual("smartdns-webui" in prep, selected in ("y", "m"))
+                self.assertEqual("npm install" in compile_output, selected in ("y", "m"))
+                if selected in ("y", "m"):
+                    self.assertIn('--version="a673732fd541bbd33e3677e6315cf8a9ce3bf248"', output)
+                    self.assertIn("smartdns-webui-2025.10.25~a673732f.tar.zst", prep)
+
+    def test_wireguard_first_request_preference_requires_the_complete_exact_tuple(self):
+        def source(file, hash, url):
+            return self.prelude() + f'''define Download/wireguard
+FILE:={file}
+HASH:={hash}
+URL:={url}
+endef
+$(eval $(call Download,wireguard))
+'''
+        file = "wireguard-tools-1.0.20250521.tar.xz"
+        hash = "b6f2628b85b1b23cc06517ec9c74f82d52c4cdbd020f3dd2f00c972a1782950e"
+        url = "https://git.zx2c4.com/wireguard-tools/snapshot/"
+        original = self.make(source(file, hash, url)).stdout
+        self.assertIn("https://sources.cdn.openwrt.org", original)
+        self.assertNotIn(url, original)
+        self.assertIn(hash, original)
+        for changed in (("other.tar.xz", hash, url), (file, "0" * 64, url), (file, hash, "https://example.invalid/")):
+            with self.subTest(changed=changed):
+                output = self.make(source(*changed)).stdout
+                self.assertNotIn("https://sources.cdn.openwrt.org", output)
+
+    def test_wrong_cache_stops_before_retrieval_and_is_not_deleted(self):
+        cache = self.dl / "fortify-headers-1.1.tar.xz"
+        cache.write_bytes(b"existing corrupt cache")
+        output = self.make(self.probe(), success=False)
+        self.assertIn("Hash", output.stderr)
+        self.assertEqual(cache.read_bytes(), b"existing corrupt cache")
+        self.assertNotIn("git clone", output.stdout)
+
+    def test_existing_md5_sha256_cache_use_original_algorithm_and_missing_mkhash_is_not_success(self):
+        body = b"trusted existing local archive\n"
+        for algorithm in ("md5", "sha256"):
+            for available in (True, False):
+                with self.subTest(algorithm=algorithm, available=available):
+                    cache = self.dl / "cache.tar.xz"
+                    cache.write_bytes(body)
+                    source = self.prelude() + f'''define Download/cache
+FILE:=cache.tar.xz
+URL:=https://never-request.invalid
+HASH:={hashlib.new(algorithm, body).hexdigest()}
+endef
+$(eval $(call Download,cache))
+'''
+                    if not available:
+                        source = source.replace('MKHASH:="' + sys.executable + '" "' + str(self.mkhash) + '"',
+                                                'MKHASH:=r3g-missing-mkhash-no-substitute')
+                    output = self.make(source, success=available)
+                    self.assertNotIn("download.pl", output.stdout)
+                    self.assertEqual(cache.read_bytes(), body)
+
+    @unittest.skipUnless(GNU_TAR and XZ, "Actual GNU tar and xz required for the local verified rawgit archive fixture.")
+    def test_rawgit_local_archive_hash_and_tar_compressor_failure_paths(self):
+        repo = self.root / "local-source"
+        repo.mkdir()
+        (repo / "payload.txt").write_bytes(b"trusted local fixture payload\n")
+        self.git(repo, "init", "--quiet", "--template=")
+        self.git(repo, "add", "payload.txt")
+        self.git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--quiet", "--no-gpg-sign", "-m", "trusted local fixture")
+        version = self.git(repo, "rev-parse", "HEAD").stdout.decode().strip()
+        timestamp = self.git(repo, "log", "-1", "--format=@%ct").stdout.decode().strip()
+        reference = self.root / "reference/local-fixture"
+        reference.mkdir(parents=True)
+        shutil.copyfile(repo / "payload.txt", reference / "payload.txt")
+        tar = subprocess.run([GNU_TAR, "--numeric-owner", "--owner=0", "--group=0", "--mode=a-s", "--sort=name",
+                              "--mtime=" + timestamp, "-c", "local-fixture"], cwd=reference.parent,
+                             capture_output=True, check=True, timeout=10).stdout
+        packed = subprocess.run([XZ, "-zc", "-7e"], input=tar, capture_output=True, check=True, timeout=10).stdout
+        expected = hashlib.sha256(packed).hexdigest()
+        failure = self.root / "fail-stage.py"
+        failure.write_text("import sys\nsys.stdout.buffer.write(b'partial stage')\nraise SystemExit(2)\n", encoding="utf-8")
+        for index, kind in enumerate(("valid", "wrong-hash", "tar-error", "compressor-error", "unknown-hash")):
+            with self.subTest(kind=kind):
+                file = f"local-{index}.tar.xz"
+                text = self.probe(url=str(repo), version=version, subdir="local-fixture", file=file,
+                                  hash=expected if kind not in ("wrong-hash", "unknown-hash") else ("0" * 64 if kind == "wrong-hash" else "x"))
+                text = text.replace("PROTO:=git", "PROTO:=r3g_verified_rawgit")
+                text = text.replace("TAR:=tar", f"TAR:={GNU_TAR}")
+                insertion = text.index("define Download/probe")
+                if kind == "tar-error":
+                    text = text[:insertion] + f'TAR:="{sys.executable}" "{failure}"\n' + text[insertion:]
+                elif kind == "compressor-error":
+                    text = text[:insertion] + f'dl_pack/xz="{sys.executable}" "{failure}" > $(1)\n' + text[insertion:]
+                output = self.make(text, dry=False, success=kind == "valid")
+                if kind == "valid":
+                    self.assertEqual((self.dl / file).read_bytes(), packed)
+                else:
+                    self.assertFalse((self.dl / file).exists(), output.stdout + output.stderr)
+                    self.assertTrue("Hash" in output.stderr or "error: Cannot build or publish" in output.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
