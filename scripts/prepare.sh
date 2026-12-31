@@ -51,6 +51,9 @@ PROJECT_INPUTS=(
     scripts/verify-config.py
     scripts/verify-artifacts.py
     scripts/network-retry.py
+    scripts/download-fixes.py
+    patches/lede/910-r3g-download.patch
+    patches/packages/910-r3g-smartdns-download.patch
     .github/workflows/build.yml
 )
 LOCK="$PROJECT_ROOT/config/sources.lock.json"
@@ -92,10 +95,18 @@ checkout_locked() {
        $(git -C "$dir" remote get-url origin) == "$url" ]] || {
         echo "Existing Git directory/origin does not match: $dir" >&2; return 1;
     }
-    # A prepared LEDE checkout has two managed Makefile edits. Verify their
+    # Reject sparse/hidden index state before checkout or upstream build writes.
+    # Never clear these flags: the existing checkout may contain valuable work.
+    python3 - "$PROJECT_ROOT/scripts/verify-artifacts.py" "$dir" <<'PY' || return 1
+import pathlib, runpy, sys
+runpy.run_path(sys.argv[1])['check_git_visibility'](pathlib.Path(sys.argv[2]))
+PY
+    # Prepared checkouts have exact managed edits. Verify their
     # exact bytes and the complete tracked diff below, before writing anything.
     if ! git -C "$dir" diff --cached --quiet ||
-       { ! git -C "$dir" diff --quiet && [[ $dir != "$BUILD_DIR" || ! -f $dir/.r3g-build/prepared.json ]]; }; then
+       { ! git -C "$dir" diff --quiet &&
+         { [[ ! -f $BUILD_DIR/.r3g-build/prepared.json ]] ||
+           [[ $dir != "$BUILD_DIR" && $dir != "$BUILD_DIR/feeds/packages" ]]; }; }; then
         echo "Tracked changes in $dir. Preserve them; use a new build directory." >&2; return 1;
     fi
     if head=$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null); then
@@ -189,7 +200,8 @@ for path in (build / 'feeds').glob('*'):
 if any((build / 'target/linux/feeds').glob('*')):
     raise SystemExit('External target feeds are not permitted.')
 allowed = ('package/r3g-ui/', 'package/r3g-mwan3/', '.r3g-build/', 'files/')
-connlimit = artifacts['connlimit_provenance'](build, project, installed=bool(previous))
+connlimit = artifacts['connlimit_provenance'](build, project, installed=bool(previous),
+                                            with_download_fixes=bool(previous))
 if previous and previous.get('connlimit') != connlimit:
     raise SystemExit('Prepared ct count patch record changed; use a new build directory.')
 allowed_exact = {'feeds.conf'}
@@ -224,7 +236,9 @@ policy = artifacts['POLICY']
 state = build / '.r3g-build/prepared.json'
 if state.is_file():
     previous = json.loads(state.read_text())
-    if previous.get('miniupnpd') != artifacts['miniupnpd_provenance'](build, project):
+    if previous.get('download_fixes') != artifacts['download_fixes_provenance'](build, project):
+        raise SystemExit('Prepared download fixes changed; use a new build directory.')
+    if previous.get('miniupnpd') != artifacts['miniupnpd_provenance'](build, project, with_download_fixes=True):
         raise SystemExit('Prepared miniupnpd source or patch record changed; use a new build directory.')
     artifacts['check_miniupnpd_feed_links'](build)
     if previous.get('vpn') != artifacts['vpn_provenance'](build, policy.load_lock(project / 'config/sources.lock.json')):
@@ -235,14 +249,18 @@ if state.is_file():
 else:
     patches = artifacts['firewall4_patches'](build, project, installed=False)
     miniupnpd = artifacts['miniupnpd_patch'](build, project, installed=False)
+    artifacts['download_fixes_provenance'](build, project, installed=False)
     artifacts['apply_connlimit_patch'](build, project)
+    for scope in ('lede', 'packages'):
+        artifacts['DOWNLOAD_FIXES'].apply(build, project, scope)
     for key, destination in patches.items():
         with destination.open('xb') as output:
             output.write((project / artifacts['FW4_PATCHES'][key]).read_bytes())
     with miniupnpd.open('xb') as output:
         output.write((project / artifacts['MINIUPNPD_PATCH']).read_bytes())
-    artifacts['miniupnpd_patch'](build, project)
+    artifacts['miniupnpd_patch'](build, project, with_download_fixes=True)
 artifacts['firewall4_patches'](build, project)
+artifacts['connlimit_provenance'](build, project, with_download_fixes=True)
 PY
 python3 - "$PROJECT_ROOT" "$BUILD_DIR" <<'PY'
 import pathlib, runpy, shutil, sys
@@ -346,8 +364,9 @@ record = {
     'ui_files': inventory(build / 'package/r3g-ui'), 'overlay_files': inventory(build / 'files'),
     'mwan3': mwan3,
     **artifacts['firewall4_provenance'](build, project),
-    'connlimit': artifacts['connlimit_provenance'](build, project),
-    'miniupnpd': artifacts['miniupnpd_provenance'](build, project),
+    'download_fixes': artifacts['download_fixes_provenance'](build, project),
+    'connlimit': artifacts['connlimit_provenance'](build, project, with_download_fixes=True),
+    'miniupnpd': artifacts['miniupnpd_provenance'](build, project, with_download_fixes=True),
     'vpn': artifacts['vpn_provenance'](build, lock),
     'odhcpd': {
         **odhcpd,
