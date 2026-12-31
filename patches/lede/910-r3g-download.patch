@@ -28,7 +28,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 +# Select the original checkout format before requests, not after a bad hash.
  define dl_method_git
 -$(if $(filter https://github.com/% git://github.com/%,$(1)),github_archive,git)
-+$(if $(and $(filter https://github.com/libbpf/libbpf,$(1)),$(filter v1.7.0,$(VERSION)),$(filter libbpf-1.7.0,$(SUBDIR)),$(filter libbpf-1.7.0.tar.xz,$(FILE)),$(filter c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5,$(MIRROR_HASH))),r3g_verified_rawgit,$(if $(filter https://github.com/% git://github.com/%,$(1)),github_archive,git))
++$(if $(or $(r3g_mt76_direct_github),$(and $(filter https://github.com/libbpf/libbpf,$(1)),$(filter v1.7.0,$(VERSION)),$(filter libbpf-1.7.0,$(SUBDIR)),$(filter libbpf-1.7.0.tar.xz,$(FILE)),$(filter c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5,$(MIRROR_HASH)))),r3g_verified_rawgit,$(if $(filter https://github.com/% git://github.com/%,$(1)),github_archive,git))
  endef
  
  # Try to guess the download method from the URL
@@ -84,11 +84,11 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 +trap - INT TERM;
 +endef
 +
-+# Avoid the absent CDN object only for this complete pinned mt76 identity.
-+r3g_mt76_direct_github = $(and $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(filter https://github.com/openwrt/mt76,$(URL)),$(filter be5ce7910521492d4a2e4ce7ee3843680a46c047,$(VERSION)),$(filter mt76-2026-09-01-be5ce791,$(SUBDIR)),$(filter mt76-2026-09-01-be5ce791.tar.xz,$(FILE)),$(filter dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259,$(MIRROR_HASH)))
++# Preselect a native checkout, not CDN/API requests, for this exact pinned mt76.
++r3g_mt76_direct_github = $(if $(strip $(URL_FILE)),,$(and $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(filter https://github.com/openwrt/mt76,$(URL)),$(filter be5ce7910521492d4a2e4ce7ee3843680a46c047,$(VERSION)),$(filter mt76-2026-09-01-be5ce791,$(SUBDIR)),$(filter mt76-2026-09-01-be5ce791.tar.xz,$(FILE)),$(filter dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259,$(MIRROR_HASH))))
 +
 +# These exact pinned identities use official clones, never GitHub fast archives.
-+r3g_openwrt_rawgit_url = $(if $(strip $(URL_FILE)),,$(if $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(or $(if $(and $(filter https://git.openwrt.org/project/libnl-tiny.git,$(URL)),$(filter 40493a655d8caa2ccf5206dde1e733abe2920432,$(VERSION)),$(filter libnl-tiny-2025-12-02-40493a65,$(SUBDIR)),$(filter libnl-tiny-2025-12-02-40493a65.tar.xz,$(FILE)),$(filter bc237573e0d0ddf32af19445df1734774d330610167b041e034db642a6c84ff1,$(MIRROR_HASH))),https://github.com/openwrt/libnl-tiny.git),$(if $(and $(filter https://git.openwrt.org/project/libubox.git,$(URL)),$(filter e7608b69283d919d031d13cc8e21692503f5dbea,$(VERSION)),$(filter libubox-2026-07-21-e7608b69,$(SUBDIR)),$(filter libubox-2026-07-21-e7608b69.tar.xz,$(FILE)),$(filter a9863bb68b0dc011bfdbd70b7c294a40d4cc693677ecb90feca04215e44c76b1,$(MIRROR_HASH))),https://github.com/openwrt/libubox.git))))
++r3g_openwrt_rawgit_url = $(if $(strip $(URL_FILE)),,$(if $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(or $(if $(and $(filter https://git.openwrt.org/project/libnl-tiny.git,$(URL)),$(filter 40493a655d8caa2ccf5206dde1e733abe2920432,$(VERSION)),$(filter libnl-tiny-2025-12-02-40493a65,$(SUBDIR)),$(filter libnl-tiny-2025-12-02-40493a65.tar.xz,$(FILE)),$(filter bc237573e0d0ddf32af19445df1734774d330610167b041e034db642a6c84ff1,$(MIRROR_HASH))),https://github.com/openwrt/libnl-tiny.git),$(if $(and $(filter https://git.openwrt.org/project/libubox.git,$(URL)),$(filter e7608b69283d919d031d13cc8e21692503f5dbea,$(VERSION)),$(filter libubox-2026-07-21-e7608b69,$(SUBDIR)),$(filter libubox-2026-07-21-e7608b69.tar.xz,$(FILE)),$(filter a9863bb68b0dc011bfdbd70b7c294a40d4cc693677ecb90feca04215e44c76b1,$(MIRROR_HASH))),https://github.com/openwrt/libubox.git),$(if $(and $(filter https://git.openwrt.org/project/firmware-utils.git,$(URL)),$(filter a1d9589f1ea1b96529ac10fef5d164ff3aa03dc7,$(VERSION)),$(filter firmware-utils-2026-09-30-a1d9589f,$(SUBDIR)),$(filter firmware-utils-2026-09-30-a1d9589f.tar.xz,$(FILE)),$(filter 4505add3953407dea2be34b541b2b4734fecf25174ca6242dba9e75726dc9fe1,$(MIRROR_HASH))),https://github.com/openwrt/firmware-utils.git))))
 +
  define wrap_mirror
 -$(if $(if $(MIRROR),$(filter-out x,$(MIRROR_HASH))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( $(3) ),$(3)) \
