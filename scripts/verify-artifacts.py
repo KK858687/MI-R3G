@@ -1068,7 +1068,7 @@ def self_test():
             else:
                 shutil.copyfile(ROOT / name, dest)
         for directory in (project / "package/r3g-ui", build / "package/r3g-ui"):
-            directory.mkdir(parents=True)
+            directory.mkdir(parents=True, exist_ok=True)
             (directory / "Makefile").write_text("# synthetic test package\n")
             for relative in (*VPN_PROJECT_FILES, "lib/preinit/99_20_r3g_ntp", "etc/uci-defaults/94-r3g-ntp"):
                 path = directory / "files" / relative
