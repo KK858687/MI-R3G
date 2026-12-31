@@ -865,6 +865,96 @@ print(hashlib.new(sys.argv[1], sys.stdin.buffer.read()).hexdigest())
         requests = [json.loads(line) for line in self.requests.read_text().splitlines()] if self.requests.exists() else []
         return output, requests
 
+    def test_gnulib_curl_budget_requires_exact_filename_hash_and_complete_url(self):
+        text = (self.build / "scripts/download.pl").read_text(encoding="utf-8")
+        function = "sub download_cmd {" + text.split("sub download_cmd {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        # Run the exact Perl argv builder only, never the downloader/top-level
+        # loop or any generated curl/wget command. Raw inputs remain unnormalized.
+        program = ("use strict; use warnings; use Text::ParseWords;\n"
+                   "my @mirrors; my $check_certificate = 1;\n"
+                   "my $download_tool = shift @ARGV; my $file_hash = shift @ARGV;\n" +
+                   function + "print join(chr(0), download_cmd(@ARGV));\n")
+        file = "gnulib-2026.07.04~b22f5a30.tar.zst"
+        hash = "d1423a784794e3e08bd03b397544821ece257aa748566386bd97219d1edf98d5"
+        urls = ("https://sources.cdn.openwrt.org/" + file, "https://sources.openwrt.org/" + file)
+        def command(tool, filename, expected, url):
+            output = subprocess.run([PERL, "-e", program, tool, expected, url, filename],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(output.returncode, 0, output.stderr)
+            return output.stdout.split("\0")
+        def curl(filename, expected, url, seconds):
+            self.assertEqual(command("curl", filename, expected, url),
+                             ["curl", "-q", "-f", "--connect-timeout", "20", "--max-time", str(seconds),
+                              "--retry", "0", "--location", url])
+        for url in urls:
+            with self.subTest(exact=url):
+                curl(file, hash, url, 600)
+                self.assertEqual(command("wget", file, hash, url),
+                                 ["wget", "--no-config", "--tries=1", "--timeout=20", "--output-document=-", url])
+            for filename in ("other.tar.zst", file.replace(".zst", ".xz"), file + " another", " " + file, file + " "):
+                with self.subTest(filename=filename, url=url):
+                    curl(filename, hash, url, 120)
+            for expected in ("0" * 64, hash.upper(), hash + " another", " " + hash, hash + " "):
+                with self.subTest(hash=expected, url=url):
+                    curl(file, expected, url, 120)
+            for changed in (url + "?download=1", url + "#fragment", url + "/", " " + url, url + " ",
+                            url + " https://example.invalid/another", url.replace("https://", "http://"),
+                            url.replace(".org/", ".org.evil.invalid/"), url.replace(".org/", ".org:443/"),
+                            url.replace(".org/", ".org/sources/"), url.replace(".org/", ".org//"),
+                            url.replace(file, "another.tar.zst"), url.replace("~", "%7E"),
+                            "https://mirror2.openwrt.org/sources/" + file):
+                with self.subTest(changed_url=changed):
+                    curl(file, hash, changed, 120)
+
+    def test_gnulib_budget_keeps_first_permanent_or_hash_failure_terminal(self):
+        file = "gnulib-2026.07.04~b22f5a30.tar.zst"
+        hash = "d1423a784794e3e08bd03b397544821ece257aa748566386bd97219d1edf98d5"
+        for index, mirror in enumerate(("https://sources.cdn.openwrt.org", "https://sources.openwrt.org")):
+            for code in (22, 60, 0):
+                with self.subTest(mirror=mirror, code=code):
+                    if self.requests.exists():
+                        self.requests.unlink()
+                    target = self.root / f"gnulib-{index}-{code}"
+                    target.mkdir()
+                    environment = {**self.environment, "DOWNLOAD_TOOL_CUSTOM": "curl",
+                                   "R3G_TEST_CODES": json.dumps([code, 0]), "R3G_TEST_BODY": self.body.hex()}
+                    output = subprocess.run([PERL, str(self.build / "scripts/download.pl"), str(target), file,
+                                             hash, "", mirror, "https://never-request.invalid"],
+                                            env=environment, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(output.returncode, 65, output.stderr)
+                    calls = [json.loads(line) for line in self.requests.read_text().splitlines()]
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(calls[0][1:], ["-q", "-f", "--connect-timeout", "20", "--max-time", "600",
+                                                  "--retry", "0", "--location", mirror + "/" + file])
+                    self.assertFalse((target / file).exists())
+                    self.assertNotIn("next mirror", output.stderr)
+                    if code == 0:
+                        self.assertIn("Hash of the downloaded file does not match", output.stderr)
+                        self.assertEqual((target / (file + ".dl")).read_bytes(), self.body)
+                    else:
+                        self.assertIn("TLS/authentication/HTTP or unclassified download failure", output.stderr)
+
+    def test_gnulib_timeout_keeps_existing_backoff_and_second_entity_hash_gate(self):
+        file = "gnulib-2026.07.04~b22f5a30.tar.zst"
+        hash = "d1423a784794e3e08bd03b397544821ece257aa748566386bd97219d1edf98d5"
+        environment = {**self.environment, "DOWNLOAD_TOOL_CUSTOM": "curl",
+                       "R3G_TEST_CODES": json.dumps([28, 0, 0]), "R3G_TEST_BODY": self.body.hex()}
+        output = subprocess.run([PERL, str(self.build / "scripts/download.pl"), str(self.dl), file, hash, "",
+                                 "https://sources.cdn.openwrt.org", "https://sources.openwrt.org",
+                                 "https://never-request.invalid"],
+                                env=environment, capture_output=True, text=True, timeout=15)
+        self.assertEqual(output.returncode, 65, output.stderr)
+        self.assertIn("Transient network download failure (tool curl exit 28); next mirror after 2s.", output.stderr)
+        self.assertIn("Hash of the downloaded file does not match", output.stderr)
+        calls = [json.loads(line) for line in self.requests.read_text().splitlines()]
+        self.assertEqual(len(calls), 2)
+        for call, mirror in zip(calls, ("https://sources.cdn.openwrt.org", "https://sources.openwrt.org")):
+            self.assertEqual(call[1:], ["-q", "-f", "--connect-timeout", "20", "--max-time", "600",
+                                       "--retry", "0", "--location", mirror + "/" + file])
+        self.assertFalse((self.dl / file).exists())
+        self.assertEqual((self.dl / (file + ".dl")).read_bytes(), self.body)
+
+
     def test_downloaded_wrong_or_empty_entity_never_reaches_next_mirror(self):
         for body in (b"", b"wrong nonempty entity"):
             with self.subTest(body=body):
@@ -1200,6 +1290,48 @@ $(eval $(call Download,erofs))
                 commands = self.make(source(*changed)).stdout
                 self.assertNotIn(codeload, commands)
 
+    def yafut_rawgit_identity(self):
+        return {"url": "https://github.com/kempniu/yafut.git",
+                "version": "2b45baaf1cced47af8f22dd3acbf1df2f04c7510",
+                "subdir": "yafut-2024-05-13-2b45baaf",
+                "file": "yafut-2024-05-13-2b45baaf.tar.xz",
+                "hash": "9cc6b4c485ce16d44b67ebf79e8bee1e07aecde112da739cf33e8714ac3842e7"}
+
+    def test_yafut_only_complete_pinned_identity_preselects_verified_native_rawgit(self):
+        identity = self.yafut_rawgit_identity()
+        def source(values, url_file=""):
+            probe = self.probe(**values).replace("MIRROR:=\n", "MIRROR:=1\n")
+            return probe.replace("PROTO:=git\n", "PROTO:=git\nURL_FILE:=" + url_file + "\n")
+        commands = self.make(source(identity)).stdout
+        self.assertNotIn("download.pl", commands)
+        self.assertNotIn("dl_github_archive.py", commands)
+        self.assertIn("--no-recurse-submodules " + identity["url"] + " " + identity["subdir"] + " &&", commands)
+        self.assertIn("checkout --no-recurse-submodules " + identity["version"], commands)
+        self.assertIn("xz -zc -7e > " + str(self.tmp / "dl" / identity["file"]), commands)
+        self.assertIn('= "' + identity["hash"] + '" ]', commands)
+        self.assertLess(commands.index("does not match"),
+                        commands.index("mv " + str(self.tmp / "dl" / identity["file"])))
+        state = source(identity) + """identity:
+	@printf '%s\\n' '$(URL)' '$(call dl_method,$(URL),$(PROTO))' '$(r3g_yafut_direct_github)' '$(r3g_openwrt_rawgit_url)' '$(r3g_mt76_direct_github)'
+"""
+        output = self.make(state, target="identity", dry=False)
+        self.assertEqual(output.stdout.splitlines(), [identity["url"], "r3g_verified_rawgit", identity["hash"], "", ""])
+        for field in identity:
+            substituted = {"url": "https://github.com/other/yafut.git", "file": "other.tar.xz"}.get(field, "changed")
+            extended = identity[field] + (" other.tar.xz" if field == "file" else " another")
+            for value in (substituted, extended):
+                with self.subTest(field=field, value=value):
+                    changed = {**identity, field: value}
+                    commands = self.make(source(changed)).stdout
+                    self.assertIn("download.pl", commands)
+                    self.assertLess(commands.index("download.pl"), commands.index("dl_github_archive.py"))
+        with self.subTest(url_file="not-empty"):
+            commands = self.make(source(identity, "another-url-file")).stdout
+            self.assertIn("download.pl", commands)
+            self.assertIn("dl_github_archive.py", commands)
+            self.assertLess(commands.index("download.pl"), commands.index("dl_github_archive.py"))
+
+
     def test_mt76_only_complete_pinned_identity_preselects_verified_native_rawgit(self):
         identity = {"url": "https://github.com/openwrt/mt76",
                     "version": "be5ce7910521492d4a2e4ce7ee3843680a46c047",
@@ -1372,6 +1504,12 @@ $(eval $(call Download,fakeroot))
               "file": "firmware-utils-2026-09-30-a1d9589f.tar.xz",
               "hash": "4505add3953407dea2be34b541b2b4734fecf25174ca6242dba9e75726dc9fe1"},
              "https://github.com/openwrt/firmware-utils.git"),
+            ({"url": "https://git.openwrt.org/project/udebug.git",
+              "version": "75843a1bfcc99019fdb9bda8cafd28dc821c2be0",
+              "subdir": "udebug-2026-07-08-75843a1b",
+              "file": "udebug-2026-07-08-75843a1b.tar.xz",
+              "hash": "62c6a16af9bcae87b1da402ed18d066cb90b0cf3bc0e682c0f1178100a0f11d1"},
+             "https://github.com/openwrt/udebug.git"),
         )
 
     def openwrt_rawgit_probe(self, identity, url_file=""):
@@ -1483,7 +1621,8 @@ raise SystemExit(int(os.environ['R3G_RAWGIT_CODE']))
                                "subdir": "mt76-2026-09-01-be5ce791",
                                "file": "mt76-2026-09-01-be5ce791.tar.xz",
                                "hash": "dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259"},
-                              "https://github.com/openwrt/mt76"))
+                              "https://github.com/openwrt/mt76"),
+                             (self.yafut_rawgit_identity(), "https://github.com/kempniu/yafut.git"))
         for identity, clone_url in native_identities:
             for code in (65, 128, 143):
                 with self.subTest(file=identity["file"], code=code):
@@ -1502,7 +1641,8 @@ raise SystemExit(int(os.environ['R3G_RAWGIT_CODE']))
                     self.assertFalse((self.dl / identity["file"]).exists())
 
     def test_openwrt_exact_identity_preserves_bad_cache_without_any_clone_or_mirror(self):
-        for identity, clone_url in self.openwrt_rawgit_identities():
+        for identity, clone_url in (*self.openwrt_rawgit_identities(),
+                                    (self.yafut_rawgit_identity(), "https://github.com/kempniu/yafut.git")):
             with self.subTest(file=identity["file"]):
                 cache = self.dl / identity["file"]
                 cache.write_bytes(b"existing corrupt pinned archive")
