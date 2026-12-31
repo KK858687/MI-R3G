@@ -454,6 +454,7 @@
         <div class="panel tabs dns-tabs" role="tablist" aria-label="DNS 配置类别">
           <button id="dns-tab-settings" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="dns-panel-settings" data-dns-tab="settings">DNS 设置</button>
           <button id="dns-tab-lists" class="tab" type="button" role="tab" aria-selected="false" aria-controls="dns-panel-lists" data-dns-tab="lists" tabindex="-1">DNS黑白名单</button>
+          <button id="dns-tab-logs" class="tab" type="button" role="tab" aria-selected="false" aria-controls="dns-panel-logs" data-dns-tab="logs" tabindex="-1">日志</button>
         </div>
         <form id="dns-form" data-config="dns">
           <section id="dns-panel-settings" role="tabpanel" aria-labelledby="dns-tab-settings" data-dns-panel="settings">
@@ -461,23 +462,24 @@
             <div class="panel-heading"><h2>DNS 服务</h2><span class="panel-kicker">DNS ACCELERATION</span></div>
             <div class="inset-note" role="status"><p><strong>查询出口：</strong><span id="dns-routing">尚未读取线路策略。</span></p><p id="dns-routing-help"></p></div>
             <div id="dns-routing-warning" class="notice notice-warning" role="status" hidden></div>
-            <div class="form-row"><label for="dns-enabled">DNS 加速</label><div class="field-control"><label class="check-line"><input id="dns-enabled" type="checkbox">启用自定义上游 DNS</label></div><p class="field-help">关闭后，内置 DNS 使用网络接口提供的上游。更改后请点击“保存 DNS 设置”。</p></div>
-            <div id="dns-primary-row" class="form-row"><label id="dns-primary-label" for="dns-primary">首选DNS</label><div class="field-control"><input id="dns-primary" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5"></div><p id="dns-primary-help" class="field-help">UDP / 多上游 / 代理模式填写 IPv4 或 IPv6；DoH 模式填写 HTTPS 地址。</p></div>
-            <div id="dns-secondary-row" class="form-row"><label id="dns-secondary-label" for="dns-secondary">备用DNS</label><div class="field-control"><input id="dns-secondary" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-secondary-help" class="field-help">可留空；必须与首选DNS不同。</p></div>
-            <div id="dns-upstream-3-row" class="form-row" hidden><label id="dns-upstream-3-label" for="dns-upstream-3">上游DNS3</label><div class="field-control"><input id="dns-upstream-3" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-upstream-3-help" class="field-help">仅多上游 / DoH 模式；留空不提交。</p></div>
-            <div id="dns-upstream-4-row" class="form-row" hidden><label id="dns-upstream-4-label" for="dns-upstream-4">上游DNS4</label><div class="field-control"><input id="dns-upstream-4" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="可留空"></div><p id="dns-upstream-4-help" class="field-help">仅多上游 / DoH 模式；留空不提交。</p></div>
+            <div class="form-row" hidden><label for="dns-enabled">DNS 加速</label><div class="field-control"><label class="check-line"><input id="dns-enabled" type="checkbox" disabled>系统管理，不可修改</label></div><p class="field-help">SmartDNS 固定后台53；此处不提供恢复dnsmasq DNS的开关。</p></div>
+            <div id="dns-primary-row" class="form-row"><label id="dns-primary-label" for="dns-primary">上游DNS1</label><div class="field-control dns-upstream-control"><input id="dns-primary" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="未配置时沿用系统自动DNS" aria-describedby="dns-primary-help"><select id="dns-primary-outlet" aria-label="上游1协议和分组" aria-describedby="dns-outlets-help dns-primary-outlet-status" disabled><option value="udp">UDP</option><option value="https">DoH / HTTPS</option></select><span id="dns-primary-outlet-status" class="dns-outlet-status" role="status">尚未读取上游配置。</span></div><p id="dns-primary-help" class="field-help">UDP填写单播IPv4/IPv6；DoH填写HTTPS URL。未改行的其它参数保留。</p></div>
+            <div id="dns-secondary-row" class="form-row"><label id="dns-secondary-label" for="dns-secondary">上游DNS2</label><div class="field-control dns-upstream-control"><input id="dns-secondary" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="可留空" aria-describedby="dns-secondary-help"><select id="dns-secondary-outlet" aria-label="上游2协议和分组" aria-describedby="dns-outlets-help dns-secondary-outlet-status" disabled><option value="udp">UDP</option><option value="https">DoH / HTTPS</option></select><span id="dns-secondary-outlet-status" class="dns-outlet-status" role="status">尚未读取上游配置。</span></div><p id="dns-secondary-help" class="field-help">未配置的空行不提交；清空可编辑的已保存行表示删除该行。</p></div>
+            <div id="dns-upstream-3-row" class="form-row"><label id="dns-upstream-3-label" for="dns-upstream-3">上游DNS3</label><div class="field-control dns-upstream-control"><input id="dns-upstream-3" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="可留空" aria-describedby="dns-upstream-3-help"><select id="dns-upstream-3-outlet" aria-label="上游3协议和分组" aria-describedby="dns-outlets-help dns-upstream-3-outlet-status" disabled><option value="udp">UDP</option><option value="https">DoH / HTTPS</option></select><span id="dns-upstream-3-outlet-status" class="dns-outlet-status" role="status">尚未读取上游配置。</span></div><p id="dns-upstream-3-help" class="field-help">可留空；不支持编辑的原有协议会只读保留。</p></div>
+            <div id="dns-upstream-4-row" class="form-row"><label id="dns-upstream-4-label" for="dns-upstream-4">上游DNS4</label><div class="field-control dns-upstream-control"><input id="dns-upstream-4" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="可留空" aria-describedby="dns-upstream-4-help"><select id="dns-upstream-4-outlet" aria-label="上游4协议和分组" aria-describedby="dns-outlets-help dns-upstream-4-outlet-status" disabled><option value="udp">UDP</option><option value="https">DoH / HTTPS</option></select><span id="dns-upstream-4-outlet-status" class="dns-outlet-status" role="status">尚未读取上游配置。</span></div><p id="dns-upstream-4-help" class="field-help">可留空；第5行起仅在保存说明中展示，未提交行不删除。</p></div>
+            <div id="dns-outlets-help" class="inset-note">协议和已有分组不是WAN出口选择；统一DNS沿用原多WAN策略，不启用专用WAN2解析器。</div>
             <div class="form-row"><label for="dns-block-aaaa">AAAA 过滤</label><div class="field-control"><label class="check-line"><input id="dns-block-aaaa" type="checkbox" aria-describedby="dns-block-aaaa-help">过滤 IPv6 地址结果</label></div><p id="dns-block-aaaa-help" class="field-help">开启后，DNS 查询不再返回 IPv6 地址，IPv6 网络仍可使用。</p></div>
             <div class="form-row"><label for="dns-dualstack">IPv4/IPv6 双栈优选</label><div class="field-control"><label class="check-line"><input id="dns-dualstack" type="checkbox" aria-describedby="dns-dualstack-help">比较 IPv4 和 IPv6 地址的连通速度</label></div><p id="dns-dualstack-help" class="field-help">仅适用于 SmartDNS。开启 AAAA 过滤后暂停优选，保留原设置。</p></div>
-            <div class="form-row"><label for="dns-intercept">局域网强制 DNS</label><div class="field-control"><label class="check-line"><input id="dns-intercept" type="checkbox" aria-describedby="dns-intercept-help">按当前 SmartDNS 模式统一解析</label></div><p id="dns-intercept-help" class="field-help">仅在 SmartDNS 模式下，接管从局域网经路由器发往其他 DNS 服务器的普通查询（TCP/UDP 53）。改作 WAN2 的端口、同网段直连、其他端口和 DoH、DoT 不受影响。关闭后，设备可使用自行指定的 DNS。</p></div>
-            <div class="form-row"><label for="dns-mode">解析模式</label><div class="field-control"><select id="dns-mode"><option value="udp">内置 DNS（dnsmasq / UDP）</option><option value="multi">SmartDNS · 多上游</option><option value="doh">SmartDNS · HTTPS 加密查询（DoH）</option><option value="proxy">SmartDNS · 经代理查询</option></select></div><p class="field-help">选择路由器向上游 DNS 发出查询的方式。</p></div>
+            <div class="form-row"><label for="dns-intercept">局域网强制 DNS</label><div class="field-control"><label class="check-line"><input id="dns-intercept" type="checkbox" aria-describedby="dns-intercept-help">主LAN普通DNS交给SmartDNS</label></div><p id="dns-intercept-help" class="field-help">仅真实主LAN设备的TCP/UDP53，排除路由器本地/广播/组播；不覆盖LAN2、WAN、DoH/DoT或其它端口。不改变服务监听端口。</p></div>
+            <div class="form-row" hidden><label for="dns-mode">解析模式</label><div class="field-control"><select id="dns-mode" disabled><option value="">系统管理</option></select></div><p class="field-help">上游的实际保存类型在下方显示；这里不切换DNS提供者。</p></div>
             <div id="dns-mode-help" class="inset-note">尚未读取解析模式。</div>
-            <div id="dns-force-proxy-row" class="form-row"><label for="dns-force-proxy">上游经代理查询</label><div class="field-control"><label class="check-line"><input id="dns-force-proxy" type="checkbox">让 SmartDNS 通过已有代理连接上游</label></div><p class="field-help">需预先配置 SmartDNS 上游代理。DoH 模式可选，代理模式必须开启。</p></div>
+            <div id="dns-force-proxy-row" class="form-row"><label for="dns-force-proxy">上游经代理查询</label><div class="field-control"><label class="check-line"><input id="dns-force-proxy" type="checkbox">已配置活动上游使用原生代理</label></div><p class="field-help">需预先配置真实SmartDNS代理；不代理自动WAN DNS。横杠表示活动上游的代理设置混合，未切换时保留。</p></div>
             <div id="dns-serve-expired-row" class="form-row"><label for="dns-serve-expired">过期缓存</label><div class="field-control"><label class="check-line"><input id="dns-serve-expired" type="checkbox">允许返回过期缓存并后台刷新</label></div><p class="field-help">默认关闭。开启后，SmartDNS 可能先返回旧地址，再在后台更新。</p></div>
             <div class="form-row"><label for="dns-cache-size">缓存大小</label><div class="field-control"><input id="dns-cache-size" type="number" value="1500" min="0" max="65535" step="1"></div><p class="field-help">默认缓存 1500 条，最多 65535 条。填 0 关闭缓存。</p></div>
           </article>
           <article class="panel">
             <div class="panel-heading"><h2>DNS 覆盖</h2><button id="dns-add-override" class="button button-small" type="button">＋ 添加覆盖</button></div>
-            <div class="notice notice-info dns-override-notice">将指定域名解析到自定义 IPv4 或 IPv6 地址。例如，让 home.example.com 指向内网服务器。</div>
+            <div class="notice notice-info dns-override-notice">保存后将覆盖写为SmartDNS受管address规则并载入；DHCP中的关联记录保留供备份/回读。它可优先于黑名单；配置回读不代表已通过真实解析验证。</div>
             <div class="table-scroll" tabindex="0" role="region" aria-label="DNS 覆盖表格滚动区域"><table class="data-table dns-override-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-domain">域名</th><th scope="col" class="col-address">解析地址</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="dns-overrides-body"><tr><td colspan="5" class="table-empty">尚未读取 DNS 覆盖</td></tr></tbody></table></div>
           </article>
           <article class="panel">
@@ -485,7 +487,7 @@
             <div class="table-scroll" tabindex="0" role="region" aria-label="DNS 域名转发表格滚动区域"><table class="data-table dns-rule-table"><thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-domain">域名</th><th scope="col" class="col-mode">查询方式</th><th scope="col" class="col-target-group">上游组</th><th scope="col" class="action-column col-actions">操作</th></tr></thead><tbody id="dns-rules-body"></tbody></table></div>
             <div id="dns-rules-mode-note" class="panel-foot">指定由哪组上游 DNS 解析该域名。查询方式须与上方的代理设置一致。</div>
             </article>
-            <div class="save-bar"><p data-demo-text="本地演示：DNS 设置只保存在本页内存。">新增规则先点“加入列表”，再保存 DNS 设置。确认删除已保存的规则会立即提交。黑白名单单独保存。</p><button id="dns-save-settings" class="button button-primary" type="submit" disabled>保存 DNS 设置</button></div>
+            <div class="save-bar"><p data-demo-text="本地演示：设置保存在本页内存，不是设备运行结果。">只保存已修改的上游、代理、缓存、过滤、覆盖、转发和主LAN强制DNS；未提交参数保留。黑白名单单独保存，不覆盖其它草稿。</p><button id="dns-save-settings" class="button button-primary" type="submit" disabled>保存 DNS 设置</button></div>
           </section>
           <section id="dns-panel-lists" role="tabpanel" aria-labelledby="dns-tab-lists" data-dns-panel="lists" hidden>
             <div class="notice notice-info"><p id="dns-lists-mode-note">黑白名单只对经 SmartDNS 解析的查询生效。</p><p>黑名单拦截所列域名及其子域名，白名单优先。DNS 覆盖或设备直连其他 DNS 服务器时，查询可能绕过 SmartDNS。</p></div>
@@ -523,6 +525,15 @@
             <div class="save-bar"><p data-demo-text="本地演示：手填域名只保存在本页内存。">同时保存黑名单和白名单的手填域名，不修改订阅。</p><button id="dns-save-domains" class="button button-primary" type="button" disabled>保存手填域名</button></div>
           </section>
         </form>
+        <section id="dns-panel-logs" role="tabpanel" aria-labelledby="dns-tab-logs" data-dns-panel="logs" hidden>
+          <article class="panel">
+            <div class="panel-heading logs-heading"><h2>SmartDNS 运行日志</h2><button id="dns-logs-refresh" class="button button-small" type="button">刷新</button></div>
+            <div class="inset-note"><p>从最近150行系统日志中筛选SmartDNS运行日志；日志可能已被环形缓冲覆盖。</p><p>仅显示程序标记为 smartdns 或现有名单处理程序 r3g-dns-filter 的记录，不是完整历史或查询审计日志。没有匹配记录不能判断服务是否正常或正在运行。</p></div>
+            <p id="dns-logs-status" class="inset-note" role="status">尚未读取；进入此标签时读取一次，也可手动刷新。</p>
+            <pre id="dns-log-lines" class="log-lines" tabindex="0" aria-label="SmartDNS 运行日志内容">尚未读取 SmartDNS 运行日志。</pre>
+            <div class="panel-foot">不自动轮询，不启用域名查询记录，也不清空系统日志。分享前请隐去域名、IP、MAC 和设备名称等敏感信息。</div>
+          </article>
+        </section>
       </section>
 
       <section id="view-ddns" class="view" aria-label="动态 DNS" hidden>
