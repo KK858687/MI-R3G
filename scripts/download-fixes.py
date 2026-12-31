@@ -24,13 +24,13 @@ PATCHES = {
     "packages": "patches/packages/910-r3g-smartdns-download.patch",
 }
 PATCH_SHA256 = {
-    "lede": "813be5c5a2fa8f4b17919f7d46ed74cbb2a9181dc991c4ad7e2bf334e13cc67d",
+    "lede": "cb315c6f58382e1c70b7000f76df2a078d3600b1d08a677df1d8ed7d6ccef2d7",
     "packages": "0d2d341aaf4208ef626d50b566d0576988d1257e7bba0b521fe869cc390b7022",
 }
 LEDE_FILES = {
     "include/download.mk": {
         "before_sha256": "df003dbf1ab6972af67ee9c7e9c7d1a38500317df392a1913c3286064a1b1e0d",
-        "after_sha256": "10e829f8a8961745217e558909ef69efc0e9d9f36223d928c5f29842597cec5a",
+        "after_sha256": "f77bf2737fd79bf2c057cbab5e11e152caf6b5e97ab5990a8e35e34a58860759",
     },
     "scripts/dl_github_archive.py": {
         "before_sha256": "1c36e9668de221d92810d64d41c6ff8797f7795862b628433d31d92639765cb0",
