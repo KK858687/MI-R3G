@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import struct
@@ -28,6 +29,10 @@ sys.dont_write_bytecode = True
 SPEC = importlib.util.spec_from_file_location("r3g_verify_config", Path(__file__).with_name("verify-config.py"))
 POLICY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(POLICY)
+DOWNLOAD_SPEC = importlib.util.spec_from_file_location(
+    "r3g_download_fixes", Path(__file__).with_name("download-fixes.py"))
+DOWNLOAD_FIXES = importlib.util.module_from_spec(DOWNLOAD_SPEC)
+DOWNLOAD_SPEC.loader.exec_module(DOWNLOAD_FIXES)
 PROFILE = POLICY.PROFILE
 LIMIT = 4 * 1024 * 1024
 ODHCPD_RECIPE_FIELDS = (
@@ -51,6 +56,8 @@ INPUT_NAMES = {
     "config/r3g.config", "config/sources.lock.json", "scripts/prepare.sh",
     "scripts/build.sh", "scripts/verify-config.py", "scripts/verify-artifacts.py",
     "scripts/network-retry.py", ".github/workflows/build.yml",
+    "scripts/download-fixes.py", "patches/lede/910-r3g-download.patch",
+    "patches/packages/910-r3g-smartdns-download.patch",
 }
 
 
@@ -93,21 +100,60 @@ def check_mwan3_archive(build):
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True,
-                                   stderr=subprocess.PIPE, timeout=30).strip()
+    output = subprocess.check_output(["git", "--no-optional-locks", "-C", str(root), *args], text=True,
+                                     encoding="utf-8",
+                                     stderr=subprocess.PIPE, timeout=30)
+    # Leading spaces are meaningful in porcelain's index/worktree status pair.
+    return output.rstrip("\n") if "--porcelain=v1" in args else output.strip()
 
 
-def connlimit_provenance(build, project, *, installed=True):
-    """Only the two exact unstaged Makefile edits may differ from the pinned HEAD."""
+def check_git_visibility(root):
+    """Reject hidden worktree/index state without clearing the user's flags."""
+    configuration = {}
+    for entry in filter(None, git(root, "config", "--null", "--list").split("\0")):
+        name, _, value = entry.partition("\n")
+        configuration[name.lower()] = value.lower()
+    disabled = {"false", "no", "off", "0"}
+    for name in ("core.sparsecheckout", "core.sparsecheckoutcone", "index.sparse",
+                 "core.ignorestat", "core.fsmonitor"):
+        require(name not in configuration or configuration[name] in disabled,
+                f"unsupported Git visibility setting {name}; preserve this checkout and use a new directory")
+    if os.name != "nt":
+        try:
+            filemode = git(root, "config", "--type=bool", "--default=true", "--get", "core.filemode")
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError("cannot normalize Git executable-bit tracking; use a new build directory") from error
+        require(filemode == "true",
+                 "Git executable-bit tracking is disabled; use a new build directory")
+    # -v exposes assume-unchanged; -f exposes fsmonitor-valid. Both also expose
+    # skip-worktree/sparse entries. Only ordinary cached entries are accepted.
+    for flag in ("-v", "-f"):
+        entries = git(root, "ls-files", flag, "-z").split("\0")
+        require(all(entry.startswith("H ") for entry in entries if entry),
+                "hidden Git index flags or nonordinary entries; preserve this checkout and use a new directory")
+
+
+def download_fixes_provenance(build, project, *, installed=True):
+    return {scope: DOWNLOAD_FIXES.provenance(build, project, scope, installed=installed)
+            for scope in ("lede", "packages")}
+
+
+def connlimit_provenance(build, project, *, installed=True, with_download_fixes=False):
+    """Allow only exact reviewed unstaged edits, never arbitrary dirty files."""
+    check_git_visibility(build)
     record = POLICY.load_lock(project / "config/sources.lock.json")["connlimit"]
     patch = regular(project / record["patch"], 65536)
     require(patch.resolve() == patch and POLICY.sha256(patch) == record["patch_sha256"],
             "ct count patch changed or symlinked")
     changed = git(build, "diff", "--name-only", "-z").removesuffix("\0")
     expected = set(record["files"]) if installed else set()
+    if with_download_fixes:
+        DOWNLOAD_FIXES.provenance(build, project, "lede", installed=installed)
+        if installed:
+            expected.update(DOWNLOAD_FIXES.LEDE_FILES)
     require(not git(build, "diff", "--cached", "--name-only") and not git(build, "diff", "--summary") and
             (set(changed.split("\0")) if changed else set()) == expected,
-            "unexpected tracked LEDE changes outside the ct count patch")
+            "unexpected tracked LEDE changes outside the reviewed patches")
     for name, hashes in record["files"].items():
         path = regular(build / name)
         require(path.resolve() == path and POLICY.sha256(path) == hashes["after_sha256" if installed else "before_sha256"],
@@ -159,8 +205,9 @@ def firewall4_provenance(build, project):
             for key, target in firewall4_patches(build, project).items()}
 
 
-def miniupnpd_patch(build, project, *, installed=True):
-    """Check the clean pinned feed with exactly one managed untracked patch."""
+def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False):
+    """Check the exact pinned feed plus explicitly verified project changes."""
+    check_git_visibility(build / "feeds/packages")
     POLICY.verify_miniupnpd_source(build)
     source = project / MINIUPNPD_PATCH
     for directory in (source.parent.parent, source.parent, build / MINIUPNPD_PATCH_DIR):
@@ -175,9 +222,15 @@ def miniupnpd_patch(build, project, *, installed=True):
     require(tracked == MINIUPNPD_PINNED_PATCHES and all(name < source.name for name in tracked),
             "unexpected pinned miniupnpd patch order")
     expected_status = {"?? " + target.relative_to(feed).as_posix()} if installed else set()
+    if with_download_fixes:
+        DOWNLOAD_FIXES.provenance(build, project, "packages", installed=installed)
+        if installed:
+            expected_status.update(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)
     actual_status = git(feed, "-c", "core.quotePath=false", "status", "--porcelain=v1",
                         "--untracked-files=all", "--ignored=matching")
-    require(set(actual_status.splitlines()) == expected_status,
+    require(not git(feed, "diff", "--cached", "--name-only") and
+            not git(feed, "diff", "--summary") and
+            set(actual_status.splitlines()) == expected_status,
             "packages feed contains changes outside the managed miniupnpd patch, or the patch is missing")
     expected = tracked | ({source.name} if installed else set())
     require({p.name for p in directory.iterdir()} == expected,
@@ -237,8 +290,8 @@ def vpn_provenance(build, lock):
     return lock["vpn"]
 
 
-def miniupnpd_provenance(build, project):
-    target = miniupnpd_patch(build, project)
+def miniupnpd_provenance(build, project, *, with_download_fixes=False):
+    target = miniupnpd_patch(build, project, with_download_fixes=with_download_fixes)
     return {
         **POLICY.verify_miniupnpd_source(build),
         "patch": {"path": target.relative_to(build).as_posix(), "sha256": POLICY.sha256(target)},
@@ -287,7 +340,9 @@ def check_provenance(build, project, lock):
             "actual LEDE commit does not match lock/preparation")
     require(state["lede"]["url"] == lock["lede"]["url"] == git(build, "remote", "get-url", "origin"),
             "LEDE origin does not match lock")
-    require(state.get("connlimit") == connlimit_provenance(build, project) == lock["connlimit"],
+    require(state.get("download_fixes") == download_fixes_provenance(build, project),
+            "download fixes preparation record mismatch")
+    require(state.get("connlimit") == connlimit_provenance(build, project, with_download_fixes=True) == lock["connlimit"],
             "ct count patch preparation record mismatch")
     require(len(state["feeds"]) == 1, "unexpected recorded feeds")
     feed, expected = state["feeds"][0], lock["feeds"][0]
@@ -295,7 +350,7 @@ def check_provenance(build, project, lock):
     require(feed["name"] == "packages" and feed["commit"] == expected["commit"] == git(feed_dir, "rev-parse", "HEAD"),
             "packages feed commit mismatch")
     require(feed["url"] == expected["url"] == git(feed_dir, "remote", "get-url", "origin"), "feed origin mismatch")
-    require(state.get("miniupnpd") == miniupnpd_provenance(build, project),
+    require(state.get("miniupnpd") == miniupnpd_provenance(build, project, with_download_fixes=True),
             "miniupnpd source and patch preparation record mismatch")
     require(state.get("vpn") == vpn_provenance(build, lock), "VPN source or overlay preparation record mismatch")
     require(state["config_sha256"] == POLICY.sha256(build / ".config"), "configuration changed since preparation")
@@ -896,6 +951,7 @@ def verify_build(build, project, lock_path):
         "lede_commit": provenance["lede"]["commit"], "feeds": provenance["feeds"],
         **{key: provenance[key] for key in FW4_PATCHES},
         "odhcpd": provenance["odhcpd"],
+        "download_fixes": provenance["download_fixes"],
         "miniupnpd": provenance["miniupnpd"],
         "connlimit": provenance["connlimit"], "connlimit_rootfs_modules": modules,
         "vpn": provenance["vpn"], "vpn_rootfs_modules": vpn_modules,
@@ -1083,6 +1139,8 @@ def self_test():
         state = {
             "schema_version": 1,
             "connlimit": lock["connlimit"],
+            "download_fixes": {scope: {"fixture": "synthetic provenance"}
+                               for scope in ("lede", "packages")},
             "vpn": lock["vpn"],
             "mwan3": mwan3_provenance(project),
             **{key: {"path": patch.relative_to(build).as_posix(), "sha256": POLICY.sha256(patch)}
@@ -1231,12 +1289,18 @@ def self_test():
         (target / "version.buildinfo").write_text("r8441-02072f475\n")
         original_git = git
         original_connlimit = connlimit_provenance
+        original_download_fixes = download_fixes_provenance
+        original_download_leaf = DOWNLOAD_FIXES.provenance
         original_vpn = vpn_provenance
         original_mwan_archive = check_mwan3_archive
         original_check_links = check_miniupnpd_feed_links
-        git_status = "?? " + daemon_patch.relative_to(feed).as_posix()
+        git_status = "\n".join(sorted({"?? " + daemon_patch.relative_to(feed).as_posix(),
+                                     *(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)}))
 
         def fixture_git(directory, *args):
+            if args == ("config", "--null", "--list") or args in {
+                    ("ls-files", "-v", "-z"), ("ls-files", "-f", "-z")}:
+                return ""  # Synthetic Git boundary; real visibility tests run separately.
             if directory == build and args == ("ls-tree", "--name-only", "HEAD:" + FW4_PATCH_DIR):
                 return "001-pinned.patch"
             if directory == feed and args[:2] == ("ls-tree", "--name-only"):
@@ -1254,7 +1318,9 @@ def self_test():
             raise AssertionError("unexpected Git operation in fixture")
 
         globals()["git"] = fixture_git
-        globals()["connlimit_provenance"] = lambda directory, project: lock["connlimit"]
+        globals()["connlimit_provenance"] = lambda directory, project, **options: lock["connlimit"]
+        globals()["download_fixes_provenance"] = lambda directory, project: state["download_fixes"]
+        DOWNLOAD_FIXES.provenance = lambda directory, project, scope, **options: state["download_fixes"][scope]
         globals()["vpn_provenance"] = lambda directory, metadata: lock["vpn"]
         globals()["check_mwan3_archive"] = lambda directory: None  # Offline; no upstream tarball in this fixture.
         # The Windows test runner may lack permission to create symlinks. Link
@@ -1269,6 +1335,7 @@ def self_test():
                 assert report[key] == state[key]
             assert report["miniupnpd"] == state["miniupnpd"]
             assert report["connlimit"] == state["connlimit"]
+            assert report["download_fixes"] == state["download_fixes"]
             assert report["connlimit_rootfs_modules"].keys() == POLICY.CONNLIMIT_MODULES.keys()
             assert report["vpn_rootfs_modules"].keys() == POLICY.VPN_KMODS
             assert report["vpn"] == state["vpn"]
@@ -1404,6 +1471,8 @@ def self_test():
         finally:
             globals()["git"] = original_git
             globals()["connlimit_provenance"] = original_connlimit
+            globals()["download_fixes_provenance"] = original_download_fixes
+            DOWNLOAD_FIXES.provenance = original_download_leaf
             globals()["vpn_provenance"] = original_vpn
             globals()["check_mwan3_archive"] = original_mwan_archive
             globals()["check_miniupnpd_feed_links"] = original_check_links
