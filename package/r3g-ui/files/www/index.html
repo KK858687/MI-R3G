@@ -825,9 +825,9 @@
         </form>
         <article id="nat-upnp-panel" class="panel" data-nat-panel="upnp" hidden>
           <div class="panel-heading"><h2>UPNP状态</h2><button id="nat-upnp-cleanup" class="button button-small" type="button" aria-describedby="nat-upnp-cleanup-help" disabled>清理离线</button></div>
-          <dl class="upnp-line-status" aria-label="各线路 UPnP 状态">
-            <div><dt>WAN1（原 WAN）</dt><dd id="nat-upnp-state" class="read-only">尚未读取</dd></div>
-            <div><dt>WAN2</dt><dd id="nat-upnp-wan2-state" class="read-only">不支持 UPnP</dd></div>
+          <dl class="upnp-line-status" aria-label="UPnP 进程与 WAN2 服务上下文">
+            <div><dt>单进程（默认 WAN1）</dt><dd id="nat-upnp-state" class="read-only">尚未读取</dd></div>
+            <div><dt>WAN2</dt><dd id="nat-upnp-wan2-state" class="read-only">服务上下文未核实</dd></div>
           </dl>
           <div id="nat-upnp-status-notice" class="notice notice-info">尚未读取 UPnP 运行状态。</div>
           <p id="nat-upnp-cleanup-help" class="panel-foot" data-demo-text="演示只移除已标为离线的映射。状态未知的映射会保留。样例没有创建时间时显示「未知」。">清理只移除主 LAN 内核邻居记录明确标为 FAILED 的设备映射。近期确认可达的设备保留，其余状态未知，也会保留。设备未提供创建时间时显示「未知」。</p>
@@ -851,7 +851,7 @@
               <div class="upnp-setting">
                 <label class="upnp-setting-title" for="upnp-default-line">映射线路</label>
                 <select id="upnp-default-line" aria-describedby="upnp-line-help" disabled><option value="wan">WAN（wan）</option></select>
-                <p class="field-help" id="upnp-line-help">UPnP 仅使用原 WAN 口。启用多 WAN 后，负载均衡或故障切换都不会将映射转移到 WAN2。</p>
+                <p class="field-help" id="upnp-line-help">默认线路固定 WAN1；WAN2 例外请在“映射策略”设置。WAN2 仅支持静态策略，客户端必须显式选择 WAN2 UPnP 服务；不支持该选择的客户端不会被透明转到 WAN2。</p>
               </div>
               <div class="upnp-setting">
                 <span class="upnp-setting-title" id="upnp-allowed-label">允许内网IP映射</span>
@@ -900,7 +900,7 @@
             </section>
             <section id="upnp-settings-panel-policy" role="tabpanel" aria-labelledby="upnp-settings-tab-policy" tabindex="0" hidden>
             <div class="panel-heading"><h2>UPnP 映射策略</h2><button id="upnp-policy-add" class="button button-small" type="button" disabled>＋ 添加策略</button></div>
-             <p class="upnp-policy-intro field-help">所有策略仅使用原 WAN 口，不支持 WAN2。每条策略可填一个 IPv4 地址、CIDR 或起止范围，也可选择 IP 分组。未添加策略时，允许范围内的主机均可申请映射。</p>
+             <p id="upnp-policy-help" class="upnp-policy-intro field-help">每条策略可填一个 IPv4 地址、CIDR 或起止范围，也可选择 IP 分组。未添加策略时使用 WAN1；仅固件明确支持时可选 WAN2 静态例外，时间分组须为“全天”，且客户端必须选择 WAN2 服务。服务与策略不符会拒绝请求，不会透明替应用猜外部 IP；不支持同一内网 IP 按不同应用透明分线，同一内部 IP／端口／协议不能跨 WAN。WAN1／WAN2 策略地址不可重叠。</p>
              <div class="table-scroll" tabindex="0" role="region" aria-label="UPnP 映射策略表格滚动区域">
                <table class="data-table upnp-policy-table" aria-label="UPnP 映射策略">
                  <thead><tr><th scope="col" class="col-sequence">序号</th><th scope="col" class="col-name">名称</th><th scope="col" class="col-addresses">IP 列表</th><th scope="col" class="col-group">IP 分组</th><th scope="col" class="col-inlet">线路</th><th scope="col" class="col-time-group">时间分组</th><th scope="col" class="col-remark">备注</th><th scope="col" class="action-column col-actions">操作</th></tr></thead>
@@ -912,8 +912,8 @@
                        <input id="upnp-address-single" aria-label="一个 IPv4 地址或 IP 段" type="text" autocomplete="off" spellcheck="false" placeholder="例如 192.168.8.10-192.168.8.30">
                      </td>
                      <td><select id="upnp-policy-group" aria-label="IPv4 分组"><option value="">不使用分组</option></select></td>
-                     <td><select id="upnp-policy-line" aria-label="WAN 线路" disabled><option value="wan">WAN（wan）</option></select></td>
-                     <td><select id="upnp-policy-time-group" aria-label="时间分组"><option value="">全天</option></select></td>
+                     <td><select id="upnp-policy-line" aria-label="WAN 线路" aria-describedby="upnp-policy-help" disabled><option value="wan">WAN1（wan）</option><option value="wan2">WAN2（静态例外）</option></select></td>
+                     <td><select id="upnp-policy-time-group" aria-label="时间分组" aria-describedby="upnp-policy-help"><option value="">全天</option></select></td>
                      <td><input id="upnp-policy-remark" aria-label="备注" type="text" maxlength="64" autocomplete="off"></td>
                      <td><div class="config-row-actions nat-policy-row-actions"><button id="upnp-policy-stage" class="table-action-button" type="button">加入策略</button><button id="upnp-policy-cancel" class="table-action-button" type="button">取消</button></div></td>
                    </tr>
