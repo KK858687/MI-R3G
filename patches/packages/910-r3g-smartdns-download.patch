@@ -1,8 +1,51 @@
-Subject: [PATCH] smartdns: register the optional UI only when selected with a real version
+Subject: [PATCH] smartdns: fixed Piku C core and selected-only optional UI
 
 --- a/net/smartdns/Makefile
 +++ b/net/smartdns/Makefile
-@@ -69,31 +69,40 @@
+@@ -5,13 +5,18 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=smartdns
+-PKG_VERSION:=47.1
+-PKG_RELEASE:=5
++PKG_VERSION:=1.2026.v48.5.23
++PKG_RELEASE:=1
+ 
+-PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+-PKG_SOURCE_URL:=https://codeload.github.com/pymumu/smartdns/tar.gz/Release$(PKG_VERSION)?
++# Retain the original verified archive; the local, fixed core delta below
++# supplies PikuZheng 74ea4c730d5cf2849eed5502efec67bb96c254e3.
++SMARTDNS_BASE_VERSION:=47.1
++R3G_SMARTDNS_DIR:=$(TOPDIR)/package/r3g-ui/smartdns
++PKG_SOURCE:=$(PKG_NAME)-$(SMARTDNS_BASE_VERSION).tar.gz
++PKG_SOURCE_URL:=https://codeload.github.com/pymumu/smartdns/tar.gz/Release$(SMARTDNS_BASE_VERSION)?
+ PKG_HASH:=0a143ee81ccb7a31b7b7b0c29d6a6ee41a54331da75477719925592af124ec97
+-PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-Release$(PKG_VERSION)
++PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-Release$(SMARTDNS_BASE_VERSION)
++PKG_FILE_DEPENDS:=$(R3G_SMARTDNS_DIR)
+ 
+ PKG_MAINTAINER:=Nick Peng <pymumu@gmail.com>
+ PKG_LICENSE:=GPL-3.0-or-later
+@@ -28,7 +33,8 @@
+ include ../../lang/rust/rust-package.mk
+ 
+ MAKE_PATH:=src
+-MAKE_VARS+= VER=$(PKG_VERSION)
++MAKE_VARS+= VER=$(PKG_VERSION)-r3g NO_GIT_VER=1
++MAKE_FLAGS+= WITH_UI=0 WITH_DHCP=0 WITH_ZLIB=0
+ 
+ define Package/smartdns/Default
+   SECTION:=net
+@@ -41,7 +47,7 @@
+ define Package/smartdns
+   $(call Package/smartdns/Default)
+   TITLE+= server
+-  DEPENDS:=+i386:libatomic +libopenssl
++  DEPENDS:=+libatomic +libopenssl
+ endef
+ 
+ define Package/smartdns/description
+@@ -69,31 +75,44 @@
  /etc/smartdns/domain-forwarding.list
  endef
  
@@ -41,6 +84,10 @@ Subject: [PATCH] smartdns: register the optional UI only when selected with a re
 -	mkdir -p $(PKG_BUILD_DIR)/smartdns-webui
 -	zstdcat $(DL_DIR)/$(FILE) | tar -C $(PKG_BUILD_DIR)/smartdns-webui $(TAR_OPTIONS) --strip-components=1
 -endif
++	# Two-dot tree delta includes renames: use git's patch reader, not a
++	# context-only patch invocation that could leave old compilation units.
++	git -c core.autocrlf=false -C $(PKG_BUILD_DIR) apply --no-index --whitespace=nowarn $(R3G_SMARTDNS_DIR)/piku-core.diff
++	git -c core.autocrlf=false -C $(PKG_BUILD_DIR) apply --no-index --whitespace=nowarn $(R3G_SMARTDNS_DIR)/r3g-core.patch
 +	$(Build/Prepare/SmartDNSUI)
  endef
  
@@ -55,7 +102,7 @@ Subject: [PATCH] smartdns: register the optional UI only when selected with a re
  	( \
  		pushd $(PKG_BUILD_DIR) ; \
  		pushd smartdns-webui ; \
-@@ -112,8 +121,8 @@
+@@ -112,15 +131,15 @@
  		popd ; \
  		popd ; \
  	)
@@ -65,3 +112,11 @@ Subject: [PATCH] smartdns: register the optional UI only when selected with a re
  
  define Package/smartdns/install
  	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/config $(1)/etc/init.d
+ 	$(INSTALL_DIR) $(1)/etc/smartdns $(1)/etc/smartdns/domain-set $(1)/etc/smartdns/conf.d/
+ 	$(INSTALL_DIR) $(1)/etc/smartdns/ip-set $(1)/etc/smartdns/download
+ 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/smartdns $(1)/usr/sbin/smartdns
+-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/package/openwrt/files/etc/init.d/smartdns $(1)/etc/init.d/smartdns
++	$(INSTALL_BIN) $(R3G_SMARTDNS_DIR)/smartdns.init $(1)/etc/init.d/smartdns
+ 	$(INSTALL_CONF) $(PKG_BUILD_DIR)/package/openwrt/address.conf $(1)/etc/smartdns/address.conf
+ 	$(INSTALL_CONF) $(PKG_BUILD_DIR)/package/openwrt/blacklist-ip.conf $(1)/etc/smartdns/blacklist-ip.conf
+ 	$(INSTALL_CONF) $(PKG_BUILD_DIR)/package/openwrt/custom.conf $(1)/etc/smartdns/custom.conf

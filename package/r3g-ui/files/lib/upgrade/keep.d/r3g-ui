@@ -5,6 +5,9 @@
 /etc/r3g-ui/connection-limits.json
 /etc/r3g-ui/mac-access.json
 /etc/smartdns/conf.d/r3g-ui.conf
+/etc/smartdns/r3g-filter.conf
+/etc/r3g-dns-resolv.conf
+/etc/resolv.conf
 /etc/r3g-ui/vpn-frp-server.json
 /etc/r3g-ui/vpn-frp-client.json
 /etc/r3g-ui/vpn-pptp-server.json

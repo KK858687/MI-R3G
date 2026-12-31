@@ -65,6 +65,12 @@ define Package/r3g-ui/install
 	$(INSTALL_BIN) ./files/etc/uci-defaults/94-r3g-ntp $(1)/etc/uci-defaults/94-r3g-ntp
 	$(INSTALL_BIN) ./files/etc/uci-defaults/95-r3g-ui $(1)/etc/uci-defaults/95-r3g-ui
 	$(INSTALL_BIN) ./files/etc/uci-defaults/96-r3g-dns $(1)/etc/uci-defaults/96-r3g-dns
+	# procd snapshots S* before S10 runs UCI defaults; 96's enable is too late
+	# for that snapshot. Preinstall rc.common's standard relative S19 links.
+	$(INSTALL_DIR) $(1)/etc/rc.d
+	ln -sf ../init.d/r3g-ui $(1)/etc/rc.d/S18r3g-ui
+	ln -sf ../init.d/dnsmasq $(1)/etc/rc.d/S19dnsmasq
+	ln -sf ../init.d/smartdns $(1)/etc/rc.d/S19smartdns
 	$(INSTALL_BIN) ./files/etc/uci-defaults/97-r3g-ui-cgi-timeout-v1 $(1)/etc/uci-defaults/97-r3g-ui-cgi-timeout-v1
 	$(INSTALL_BIN) ./files/etc/uci-defaults/98-r3g-pppoe-redial $(1)/etc/uci-defaults/98-r3g-pppoe-redial
 	$(INSTALL_BIN) ./files/etc/uci-defaults/99-r3g-vpn $(1)/etc/uci-defaults/99-r3g-vpn

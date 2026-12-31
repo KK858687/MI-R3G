@@ -37,18 +37,11 @@ safe_ifname() {
 }
 
 device() {
-	local net="network.$1" dev parent depth="${2:-0}"
-	[ "$depth" -lt 3 ] && [ "$(get "$net")" = interface ] || return 1
-	if [ "$(get "$net.type")" = bridge ]; then
-		dev="br-$1"
-	else
-		dev=$(get "$net.device") || dev=$(get "$net.ifname") || return 1
-	fi
-	case "$dev" in
-		@*) parent=${dev#@}
-			identifier "$parent" && device "$parent" "$((depth + 1))"
-			return ;;
-	esac
+	local dev=""
+	[ -r /lib/functions/network.sh ] || return 1
+	. /lib/functions/network.sh
+	network_flush_cache
+	network_is_up "$1" && network_get_device dev "$1" || return 1
 	safe_ifname "$dev" && printf '%s\n' "$dev"
 }
 
@@ -66,20 +59,18 @@ committed() {
 }
 
 render() {
-	local network smart firewall dnsmasq='@dnsmasq[0]' resolver zones zone name nets net dev lan lan2= match_lan=0 value bind
+	local network smart firewall dnsmasq='@dnsmasq[0]' resolver zones zone name nets net dev lan match_lan=0 value bind
 	if get 'dhcp.@dnsmasq[1]' >/dev/null; then err 'expected one dnsmasq instance'; return 1; fi
-	[ "$(get "dhcp.$dnsmasq.server")" = '127.0.0.1#6053' ] &&
-	on "$(get "dhcp.$dnsmasq.noresolv")" || { err 'dnsmasq is not configured for SmartDNS'; return 1; }
-	case "$(get "dhcp.$dnsmasq.port")" in ''|53) ;; *) err 'dnsmasq must listen on port 53'; return 1 ;; esac
-	for bind in listen_address interface notinterface; do
-		[ -z "$(get "dhcp.$dnsmasq.$bind")" ] || { err 'custom dnsmasq listen restrictions'; return 1; }
-	done
+	[ "$(get "dhcp.$dnsmasq.port")" = 0 ] &&
+	[ "$(get "dhcp.$dnsmasq.localuse")" = 0 ] &&
+	[ "$(get "dhcp.$dnsmasq.noresolv")" = 1 ] &&
+	[ "$(get "dhcp.$dnsmasq.r3g_fixed53_bootstrap")" = 1 ] || { err 'DHCP-only bootstrap is not complete'; return 1; }
 	off "$(get "dhcp.$dnsmasq.disabled")" || { err 'dnsmasq is disabled'; return 1; }
 
 	smart=$(uci_read -X show smartdns) && committed smartdns || { err 'cannot read committed SmartDNS settings'; return 1; }
 	resolver=$(sections "$smart" smartdns smartdns)
 	identifier "$resolver" && [ "$(get "smartdns.$resolver")" = smartdns ] &&
-	on "$(get "smartdns.$resolver.enabled")" && [ "$(get "smartdns.$resolver.port")" = 6053 ] &&
+	on "$(get "smartdns.$resolver.enabled")" && [ "$(get "smartdns.$resolver.port")" = 53 ] &&
 	off "$(get "smartdns.$resolver.auto_set_dnsmasq")" || { err 'missing managed SmartDNS listener configuration'; return 1; }
 
 	network=$(uci_read -X show network) && committed network || { err 'cannot read committed network settings'; return 1; }
@@ -99,15 +90,16 @@ render() {
 			[ -z "$(get "firewall.$zone.$bind")" ] || { err 'custom firewall zone selectors'; return 1; }
 		done
 		if [ "$name" = lan ]; then
-			case "$(get "firewall.$zone.input")" in ACCEPT|accept) ;; *) err 'LAN firewall must allow input to dnsmasq'; return 1 ;; esac
+			case "$(get "firewall.$zone.input")" in ACCEPT|accept) ;; *) err 'LAN firewall must allow input to SmartDNS'; return 1 ;; esac
 			[ "$match_lan" -eq 0 ] && list_has lan $nets || { err 'ambiguous LAN firewall zone'; return 1; }
 			match_lan=1
 			for net in $nets; do
 				case "$net" in
 					lan) ;;
 					r3g_lan2)
-						[ "$(get network.r3g_lan2.proto)" = static ] && off "$(get network.r3g_lan2.disabled)" &&
-						lan2=$(device r3g_lan2) || { err 'no dedicated LAN2 device'; return 1; } ;;
+						# The fixed service binds primary LAN + lo, not LAN2.
+						# Do not intercept an interface with no corresponding listener.
+						: ;;
 					*) err 'unexpected network in LAN firewall zone'; return 1 ;;
 				esac
 			done
@@ -118,20 +110,17 @@ render() {
 			done
 		fi
 	done
-	[ "$match_lan" -eq 1 ] && [ "$lan" != "$lan2" ] || { err 'no unique managed LAN devices'; return 1; }
+	[ "$match_lan" -eq 1 ] || { err 'no unique managed LAN zone'; return 1; }
 	for net in $(sections "$network" network interface); do
-		case "$net" in lan) continue ;; r3g_lan2) [ -z "$lan2" ] || continue ;; esac
+		case "$net" in lan) continue ;; esac
 		dev=$(device "$net") || continue
-		[ "$dev" != "$lan" ] && [ "$dev" != "$lan2" ] || { err 'managed LAN overlaps another interface'; return 1; }
+		[ "$dev" != "$lan" ] || { err 'managed LAN overlaps another interface'; return 1; }
 	done
 
 	printf 'chain r3g_dns_prerouting {\n\ttype nat hook prerouting priority -101; policy accept;\n' || return 1
-	for dev in "$lan" "$lan2"; do
-		[ -n "$dev" ] || continue
-		printf '\tiifname "%s" meta l4proto { tcp, udp } th dport 53 jump r3g_dns_redirect\n' "$dev" || return 1
-	done
+	printf '\tiifname "%s" meta l4proto { tcp, udp } th dport 53 jump r3g_dns_redirect\n' "$lan" || return 1
 	# A client-selected resolver need not be routable. Preserve local and
-	# group traffic; dnsmasq on :53 forwards to the configured SmartDNS mode.
+	# group traffic; fixed SmartDNS itself owns LAN TCP/UDP :53.
 	printf '}\nchain r3g_dns_redirect {\n' || return 1
 	printf '\tmeta l4proto { tcp, udp } fib daddr . mark . iif type != { local, broadcast, multicast, anycast } counter redirect to :53\n}\n'
 }

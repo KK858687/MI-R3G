@@ -57,11 +57,20 @@
 /* SmartDNS 47.1 parses -set-mark with atoll(). This decimal bit (0x10000000)
  * identifies upstream sockets; mwan3 owns 0x3f00 and selects the actual link. */
 #define DNS_UPSTREAM_MARK "268435456"
+/* Retired project-owned WAN socket identities, read only for migration to the
+ * shared DNS class. No fixed-outlet routing or capability ABI is installed. */
+#define DNS_WAN_MARK "285228800"
+#define DNS_WAN2_MARK "302006016"
 #define DNS_DEFAULT_CACHE 1500
 #define DNS_FILTER_CONF "/etc/smartdns/r3g-filter.conf"
 #define DNS_FILTER_INCLUDE "conf-file " DNS_FILTER_CONF
 #define DNS_FILTER_SCRIPT "/usr/sbin/r3g-dns-filter"
+#define DNS_LISTS_KIND "dns-lists" /* Existing journal kind, not an HTTP action. */
+#define DNS_PAGE_KIND "dns-page"
+#define DNS_FILTER_SNAPSHOT_INDEX 8U
+#define MAX_DNS_FILTER_SNAPSHOT 4194304U /* Existing filter helper's file limit. */
 #define DNS_INTERCEPT_SCRIPT "/usr/sbin/r3g-dns-intercept"
+#define DNS_OUTLET_SCRIPT "/usr/sbin/r3g-dns-outlet" /* Negative init scan only. */
 #define DNS_INTERCEPT_RULES "/var/run/r3g-dns-intercept/rules.nft"
 #define DNS_RELOAD_DUE R3G_RUNTIME "/dns-firewall.pending"
 #define MAX_NTP_SERVERS 4
@@ -75,6 +84,7 @@
 #define MAX_WIFI_APS_PER_RADIO 4
 #define MAX_WIFI_MACS 64
 #define RELOAD_TIMEOUT 4
+#define DNS_OUTLET_TIMEOUT 12 /* Fixed SmartDNS reload only; no outlet process. */
 #define WORKER_GRACE 60 /* Multi-WAN restoration has up to 55 s of bounded commands. */
 #define DDNS_CONFIG_PATH "/etc/config/ddns"
 #define WATCHDOG_POLL_MS 1000
@@ -123,7 +133,8 @@ static const struct {
     { "firewall", "/etc/config/firewall", R3G_ROLLBACK "/firewall" },
     { "smartdns", R3G_SMARTDNS_CONFIG, R3G_ROLLBACK "/smartdns" },
     { "smartdns-rules", R3G_SMARTDNS_RULES, R3G_ROLLBACK "/smartdns-rules" },
-    { "mwan3", "/etc/config/mwan3", R3G_ROLLBACK "/mwan3" }
+    { "mwan3", "/etc/config/mwan3", R3G_ROLLBACK "/mwan3" },
+    { "smartdns-filter", DNS_FILTER_CONF, R3G_ROLLBACK "/smartdns-filter" }
 };
 
 struct snapshot {
@@ -156,6 +167,11 @@ struct changes {
     char lan_ip[INET_ADDRSTRLEN];
     bool dns_rules_set;
     bool dns_filter_apply;
+    bool dns_lists_only;
+    bool dns_page_settings;
+    /* Frozen DNS includes reject these flags; no legacy lifecycle sets them. */
+    bool dns_outlet_guard;
+    bool dns_outlet_suspended;
     char dns_rules[MAX_DNS_RULE_TEXT];
 };
 
@@ -169,6 +185,11 @@ struct arp_entry_value {
     bool enabled;
     struct uci_section *section;
 };
+
+static bool dns_lists_snapshot_copy(size_t index, const char *source, const char *dest);
+static bool dns_lists_init_unhooked(void);
+static bool dns_fixed_architecture(void);
+static bool dns_fixed_snapshot_compatible(const struct snapshot *snap);
 
 struct arp_interface_value {
     char id[32];
@@ -337,6 +358,10 @@ static bool path_exists(const char *path)
 static bool snapshot_included(const char *kind, size_t index)
 {
     if (index >= sizeof(snapshot_files) / sizeof(snapshot_files[0])) return false;
+    if (!strcmp(kind, DNS_LISTS_KIND))
+        return index == 5 || index == DNS_FILTER_SNAPSHOT_INDEX;
+    if (!strcmp(kind, DNS_PAGE_KIND))
+        return index == 3 || index == 5 || index == 6 || index == DNS_FILTER_SNAPSHOT_INDEX;
     if (!strcmp(kind, "multiwan"))
         return index == 0 || index == 3 || index == 4 || index == 7;
     if (!strcmp(kind, "network") || !strcmp(kind, "wifi"))
@@ -356,6 +381,7 @@ static bool snapshot_included(const char *kind, size_t index)
 
 static bool snapshot_required(const char *kind, size_t index)
 {
+    if (!strcmp(kind, DNS_LISTS_KIND) || !strcmp(kind, DNS_PAGE_KIND)) return index == 5;
     if (!strcmp(kind, "network") || !strcmp(kind, "wifi"))
         return index == 0 || index == 2;
     if (!strcmp(kind, "vlan"))
@@ -370,6 +396,14 @@ static bool regular_config(const char *path)
     struct stat st;
     return lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
            st.st_size >= 0 && (uint64_t)st.st_size <= MAX_CONFIG_SIZE;
+}
+
+static bool snapshot_regular_config(size_t index, const char *path)
+{
+    struct stat st;
+    if (index != DNS_FILTER_SNAPSHOT_INDEX) return regular_config(path);
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+           (uint64_t)st.st_size <= MAX_DNS_FILTER_SNAPSHOT;
 }
 
 static bool unlink_known(const char *path)
@@ -2866,6 +2900,7 @@ static bool dns_rules_get(json_object *array, bool proxy, struct api_error *e)
     char text[MAX_DNS_RULE_TEXT];
     const char *prefix = "domain-rules /";
     size_t prefix_len = strlen(prefix), used, count = 0;
+    bool addresses = false;
     if (!path_exists(R3G_SMARTDNS_RULES)) return true;
     if (!safe_fixed_directory("/etc/smartdns/conf.d") ||
         !regular_config(R3G_SMARTDNS_RULES) ||
@@ -2879,6 +2914,30 @@ static bool dns_rules_get(json_object *array, bool proxy, struct api_error *e)
         json_object *item;
         char domain[254], group[64];
         while (end < used && text[end] != '\n') end++;
+        if (end - pos == sizeof("# r3g-ui-overrides-begin") - 1 &&
+            !memcmp(text + pos, "# r3g-ui-overrides-begin", end - pos)) {
+            if (addresses) goto bad;
+            addresses = true; goto next;
+        }
+        if (end - pos == sizeof("# r3g-ui-overrides-end") - 1 &&
+            !memcmp(text + pos, "# r3g-ui-overrides-end", end - pos)) {
+            if (!addresses) goto bad;
+            addresses = false; goto next;
+        }
+        if (addresses) {
+            char address_domain[254], ip[INET6_ADDRSTRLEN];
+            const char *start, *slash;
+            size_t dn, in;
+            if (end - pos < 12 || memcmp(text + pos, "address /", 9)) goto bad;
+            start = text + pos + 9;
+            if (!(slash = memchr(start, '/', (size_t)(text + end - start)))) goto bad;
+            dn = (size_t)(slash - start); in = (size_t)(text + end - slash - 1);
+            if (!dn || dn >= sizeof(address_domain) || !in || in >= sizeof(ip)) goto bad;
+            memcpy(address_domain, start, dn); address_domain[dn] = 0;
+            memcpy(ip, slash + 1, in); ip[in] = 0;
+            if (!dns_rule_domain(address_domain) || !dns_override_address_valid(ip)) goto bad;
+            goto next;
+        }
         if (end == pos || text[pos] == '#' ||
             (end - pos == 16 && !memcmp(text + pos, "serve-expired no", 16)) ||
             (end - pos == 17 && !memcmp(text + pos, "serve-expired yes", 17)) ||
@@ -2914,6 +2973,7 @@ static bool dns_rules_get(json_object *array, bool proxy, struct api_error *e)
 next:
         pos = end < used ? end + 1 : used;
     }
+    if (addresses) goto bad;
     return true;
 bad:
     return fail(e, 409, "unsupported_dns_rules", "Unrecognized managed SmartDNS rules cannot be replaced by this page.");
@@ -10014,6 +10074,16 @@ static bool dns_prepare_multiwan(struct uci_context *ctx, const struct changes *
     if (!multiwan || !network || !dhcp) return true;
     dnsmasq = first_section(dhcp, "dnsmasq");
     if (!dnsmasq) return true;
+    if (!strcmp(option(ctx, dnsmasq, "port", ""), "0")) {
+        struct uci_package *sd = load_optional_package(ctx, "smartdns");
+        struct uci_section *sm = sd ? smartdns_main_section(ctx, sd, e) : NULL;
+        /* Unified DNS: neither per-upstream outlet ABI nor a 6053 forwarder is
+         * a prerequisite for ordinary Multi-WAN DHCP/DNS configuration. */
+        return (sm && !strcmp(option(ctx, sm, "enabled", ""), "1") &&
+                !strcmp(option(ctx, sm, "port", ""), "53") &&
+                !strcmp(option(ctx, sm, "auto_set_dnsmasq", ""), "0")) ||
+               fail(e, 409, "dns_fixed_service_invariant", "Complete fixed SmartDNS53 settings before saving Multi-WAN.");
+    }
     bool managed = uci_lookup_option(ctx, dnsmasq, "r3g_dns_enabled") != NULL;
     if (!managed && !uci_lookup_option(ctx, dnsmasq, "server")) return true;
     if (managed && !option_bool(ctx, dnsmasq, "r3g_dns_enabled", false) &&
@@ -11201,13 +11271,15 @@ static bool prepare_arp(struct uci_context *ctx, json_object *body,
 static bool save_marker(const struct snapshot *snap)
 {
     json_object *o = json_object_new_object(), *files = json_object_new_object();
+    bool lists = !strcmp(snap->kind, DNS_LISTS_KIND) || !strcmp(snap->kind, DNS_PAGE_KIND);
+    size_t file_count = lists ? sizeof(snapshot_files) / sizeof(snapshot_files[0]) : 8;
     bool ok;
     if (!o || !files) {
         if (o) json_object_put(o);
         if (files) json_object_put(files);
         return false;
     }
-    add_int(o, "version", 4);
+    add_int(o, "version", lists ? 5 : 4);
     add_int(o, "created", snap->created);
     add_string(o, "kind", snap->kind);
     add_bool(o, "confirmed", snap->confirmed);
@@ -11215,7 +11287,7 @@ static bool save_marker(const struct snapshot *snap)
          json_object_is_type(json_object_object_get(o, "created"), json_type_int) &&
          json_object_is_type(json_object_object_get(o, "kind"), json_type_string) &&
          json_object_is_type(json_object_object_get(o, "confirmed"), json_type_boolean);
-    for (size_t i = 0; ok && i < sizeof(snapshot_files) / sizeof(snapshot_files[0]); i++) {
+    for (size_t i = 0; ok && i < file_count; i++) {
         add_bool(files, snapshot_files[i].name, snap->present[i]);
         ok = json_object_is_type(json_object_object_get(files, snapshot_files[i].name), json_type_boolean);
     }
@@ -11238,15 +11310,17 @@ static bool load_marker(struct snapshot *snap)
     if (!o) return false;
     if (!json_object_object_get_ex(o, "version", &v) ||
         !json_object_is_type(v, json_type_int) ||
-        ((version = json_object_get_int(v)) != 1 && version != 2 && version != 3 && version != 4) ||
+        ((version = json_object_get_int(v)) != 1 && version != 2 && version != 3 && version != 4 && version != 5) ||
         !json_object_object_get_ex(o, "kind", &v) || !json_object_is_type(v, json_type_string)) goto done;
     kind = json_object_get_string(v);
-    if ((version == 1 && strcmp(kind, "network") && strcmp(kind, "wifi")) ||
+    if ((version == 5 && strcmp(kind, DNS_LISTS_KIND) && strcmp(kind, DNS_PAGE_KIND)) ||
+        (version < 5 && (!strcmp(kind, DNS_LISTS_KIND) || !strcmp(kind, DNS_PAGE_KIND)))) goto done;
+    if (version < 5 && ((version == 1 && strcmp(kind, "network") && strcmp(kind, "wifi")) ||
         (version == 2 && !strcmp(kind, "dns")) ||
         (version >= 2 && strcmp(kind, "network") && strcmp(kind, "wifi") &&
          strcmp(kind, "vlan") && strcmp(kind, "ipv6") && strcmp(kind, "routes") &&
          strcmp(kind, "dhcp") && strcmp(kind, "dns") &&
-         strcmp(kind, "nat") && (version < 4 || strcmp(kind, "multiwan")))) goto done;
+         strcmp(kind, "nat") && (version < 4 || strcmp(kind, "multiwan"))))) goto done;
     snprintf(snap->kind, sizeof(snap->kind), "%s", kind);
     if (!json_object_object_get_ex(o, "created", &v) || !json_object_is_type(v, json_type_int) ||
         (snap->created = json_object_get_int64(v)) < 0) goto done;
@@ -11255,7 +11329,7 @@ static bool load_marker(struct snapshot *snap)
         if (!json_object_is_type(v, json_type_boolean)) goto done;
         snap->confirmed = json_object_get_boolean(v);
     }
-    file_count = version == 1 ? 3 : version == 2 ? 5 : version == 3 ? 7 :
+    file_count = version == 1 ? 3 : version == 2 ? 5 : version == 3 ? 7 : version == 4 ? 8 :
                  sizeof(snapshot_files) / sizeof(snapshot_files[0]);
     if (!json_object_object_get_ex(o, "files", &files) || !json_object_is_type(files, json_type_object) ||
         json_object_object_length(files) != (int)file_count) goto done;
@@ -11263,7 +11337,8 @@ static bool load_marker(struct snapshot *snap)
         if (!json_object_object_get_ex(files, snapshot_files[i].name, &v) ||
             !json_object_is_type(v, json_type_boolean)) goto done;
         snap->present[i] = json_object_get_boolean(v);
-        if (!snap->confirmed && snap->present[i] && !regular_config(snapshot_files[i].saved)) goto done;
+        if (version == 5 && snap->present[i] && !snapshot_included(kind, i)) goto done;
+        if (!snap->confirmed && snap->present[i] && !snapshot_regular_config(i, snapshot_files[i].saved)) goto done;
     }
     for (size_t i = file_count; i < sizeof(snapshot_files) / sizeof(snapshot_files[0]); i++)
         snap->present[i] = false;
@@ -11350,7 +11425,8 @@ static bool load_pending(struct pending *p)
         (strcmp(p->kind, "network") && strcmp(p->kind, "wifi") &&
          strcmp(p->kind, "vlan") && strcmp(p->kind, "ipv6") &&
          strcmp(p->kind, "routes") && strcmp(p->kind, "dhcp") &&
-         strcmp(p->kind, "dns") && strcmp(p->kind, "nat") && strcmp(p->kind, "multiwan")) ||
+         strcmp(p->kind, "dns") && strcmp(p->kind, "nat") && strcmp(p->kind, "multiwan") &&
+         strcmp(p->kind, DNS_LISTS_KIND) && strcmp(p->kind, DNS_PAGE_KIND)) ||
         !metadata_string(o, "phase", p->phase, sizeof(p->phase)) ||
         !metadata_string(o, "lan_ip", p->lan_ip, sizeof(p->lan_ip)) ||
         !metadata_string(o, "error", p->error, sizeof(p->error)) ||
@@ -11380,13 +11456,22 @@ static bool restore_snapshot(void)
     struct snapshot snap;
     /* Validate the WHOLE set before changing any of the live files. */
     if (!load_marker(&snap) || snap.confirmed) return false;
+    if (!dns_fixed_snapshot_compatible(&snap)) return false;
     for (size_t i = 0; i < sizeof(snapshot_files) / sizeof(snapshot_files[0]); i++) {
         if (!snapshot_included(snap.kind, i)) continue;
+        /* Older v5 dns-page markers predate DHCP writes. A false flag means
+         * that file was not part of that transaction, never delete real DHCP. */
+        if (!strcmp(snap.kind, DNS_PAGE_KIND) && i == 3 && !snap.present[i]) continue;
         if (snap.present[i]) {
-            if (!copy_private(snapshot_files[i].saved, snapshot_files[i].live)) return false;
+            if (!(!strcmp(snap.kind, DNS_LISTS_KIND) || !strcmp(snap.kind, DNS_PAGE_KIND)
+                  ? dns_lists_snapshot_copy(i, snapshot_files[i].saved, snapshot_files[i].live)
+                  : copy_private(snapshot_files[i].saved, snapshot_files[i].live))) return false;
         } else if (!unlink_known(snapshot_files[i].live)) return false;
     }
     if (!sync_directory("/etc/config")) return false;
+    if (!strcmp(snap.kind, DNS_LISTS_KIND) || !strcmp(snap.kind, DNS_PAGE_KIND))
+        return sync_directory("/etc/smartdns") &&
+               (!path_exists("/etc/smartdns/conf.d") || sync_directory("/etc/smartdns/conf.d"));
     return !strcmp(snap.kind, "dns") && path_exists("/etc/smartdns/conf.d")
         ? sync_directory("/etc/smartdns/conf.d") : true;
 }
@@ -11401,6 +11486,14 @@ static bool finish_snapshot(void)
         if (!unlink_known(snapshot_files[i].saved)) return false;
     if (!sync_directory(R3G_ROLLBACK) || !unlink_known(APPLY_FILE)) return false;
     return sync_directory(R3G_RUNTIME);
+}
+
+/* The remote baseline has no private outlet barrier to release. Keep its real
+ * durable journal cleanup, including every error, for the frozen DNS includes. */
+static bool finish_snapshot_dns(const char *kind)
+{
+    (void)kind;
+    return finish_snapshot();
 }
 
 static bool finish_restored(struct pending *p)
@@ -11456,6 +11549,19 @@ static bool reload_pending(const char *kind)
     const char *const ntp[] = { "/etc/init.d/sysntpd", "reload", NULL };
     const char *const system[] = { "/etc/init.d/system", "reload", NULL };
     bool ok, intercept_reload;
+    /* Fixed DNS list/page reloads never invoke the retired outlet helper. */
+    if (!strcmp(kind, DNS_LISTS_KIND))
+        return dns_lists_init_unhooked() &&
+               run_command(smartdns, NULL, 0, DNS_OUTLET_TIMEOUT) == 0;
+    if (!strcmp(kind, DNS_PAGE_KIND) || (!strcmp(kind, "dns") && dns_fixed_architecture())) {
+        bool rendered = prepare_dns_interception(&intercept_reload);
+        bool reloaded = dns_lists_init_unhooked() && run_command(smartdns, NULL, 0, DNS_OUTLET_TIMEOUT) == 0;
+        if (intercept_reload || path_exists(DNS_RELOAD_DUE)) {
+            if (run_command(firewall, NULL, 0, RELOAD_TIMEOUT) != 0) reloaded = false;
+            else if (rendered && reloaded && !unlink_known(DNS_RELOAD_DUE)) reloaded = false;
+        }
+        return rendered && reloaded;
+    }
     if (!strcmp(kind, "multiwan")) return reload_multiwan();
     if (!strcmp(kind, "ddns"))
         return run_command(ddns, NULL, 0, RELOAD_TIMEOUT) == 0;
@@ -11542,6 +11648,15 @@ static bool clear_detached_redial(struct uci_context *ctx, const struct changes 
 
 static bool commit_changes(struct uci_context *ctx, struct changes *ch, struct api_error *e)
 {
+    if (ch->dns_lists_only &&
+        (!ch->count || ch->count > 2 ||
+         (strcmp(ch->packages[0]->e.name, "smartdns") && strcmp(ch->packages[0]->e.name, "dhcp")) ||
+         (ch->count == 2 && (!ch->dns_page_settings ||
+          (strcmp(ch->packages[1]->e.name, "smartdns") && strcmp(ch->packages[1]->e.name, "dhcp")) ||
+          !strcmp(ch->packages[0]->e.name, ch->packages[1]->e.name))) ||
+         (ch->dns_rules_set && !ch->dns_page_settings) || !ch->dns_filter_apply ||
+         ch->dns_outlet_guard || ch->dns_outlet_suspended))
+        return fail(e, 500, "dns_lists_internal", "The bounded DNS lists transaction is inconsistent.");
     if (!clear_detached_redial(ctx, ch, e)) return false;
     if (ch->dns_rules_set && !safe_fixed_directory("/etc/smartdns/conf.d"))
         return fail(e, 409, "unsupported_dns_rules",
@@ -11645,6 +11760,8 @@ static bool wan2_redial_available(struct uci_context *ctx, struct uci_package *n
     return pkg && mw_read(ctx, network, pkg, &m, &ignored) && m.enabled;
 }
 
+#include "dns_fixed_lists.inc"
+
 json_object *config_get(const char *action, struct api_error *e)
 {
     struct uci_context *ctx;
@@ -11668,8 +11785,8 @@ json_object *config_get(const char *action, struct api_error *e)
         else if (action && !strcmp(action, "ipv6")) o = get_ipv6(ctx, e);
         else if (action && !strcmp(action, "routes")) o = get_routes(ctx, e);
         else if (action && !strcmp(action, "dns")) {
-            o = get_dns(ctx, e);
-            if (o) dns_routing_snapshot(ctx, o);
+            /* List readback must not depend on the retired 6053/900 probes. */
+            o = dns_page_get(ctx, e);
         }
         else if (action && !strcmp(action, "nat")) o = get_nat(ctx, e);
         else if (action && !strcmp(action, "nat.policies")) o = get_nat_policies(ctx, e);
@@ -11737,6 +11854,14 @@ json_object *config_set(const char *action, json_object *body,
     ctx = uci_alloc_context();
     if (!ctx) {
         fail(e, 500, "out_of_memory", "Cannot allocate configuration context.");
+        goto done;
+    }
+    if (!strcmp(action, "dns")) {
+        out = set_dns_lists(ctx, body, e);
+        goto done;
+    }
+    if (!strcmp(action, "setdns") || !strcmp(action, "dns_accel")) {
+        fail(e, 409, "dns_fixed_service_read_only", "DNS service architecture is system-managed.");
         goto done;
     }
     if (!strcmp(action, "multiwan")) {
@@ -12251,6 +12376,8 @@ int apply_watchdog(void)
     if (marker && (strcmp(p.kind, snap.kind) || (!p.recovery && p.created != snap.created))) {
         /* Runtime metadata is never authority to activate a different durable
          * transaction. Rebuild recovery metadata from the validated marker. */
+        /* R04-01: retain this remote caller's direct retirement; a cancelled
+         * DNS outlet hold must not block recovery of a valid durable marker. */
         if (!unlink_known(APPLY_FILE) || !sync_directory(R3G_RUNTIME)) {
             global_unlock(lock);
             return 1;
@@ -12310,6 +12437,7 @@ int apply_watchdog(void)
 int apply_boot_restore(void)
 {
     bool marker, intercept_reload, ok = false;
+    bool lists_snapshot = false;
     struct pending p;
     struct snapshot snap;
     int lock = global_lock();
@@ -12319,17 +12447,21 @@ int apply_boot_restore(void)
     if (marker) {
         /* Called at START=18, BEFORE network's START=20. Runtime activation
          * state, deadlines and sessions are irrelevant after a power loss. */
-        if (!load_marker(&snap) || (!snap.confirmed && !restore_snapshot())) goto done;
+        if (!load_marker(&snap)) goto done;
+        lists_snapshot = !strcmp(snap.kind, DNS_LISTS_KIND) || !strcmp(snap.kind, DNS_PAGE_KIND);
+        if (!snap.confirmed && !restore_snapshot()) goto done;
         ok = finish_snapshot();
     } else {
         /* A retired marker or an interrupted pre-marker snapshot needs only
          * narrowly scoped cleanup. Do not discard an unexplained runtime txn. */
-        if (path_exists(APPLY_FILE) && (!load_pending(&p) ||
-            (strcmp(p.phase, "confirming") && strcmp(p.phase, "cleaning")))) goto done;
+        if (path_exists(APPLY_FILE)) {
+            if (!load_pending(&p) || (strcmp(p.phase, "confirming") && strcmp(p.phase, "cleaning"))) goto done;
+            lists_snapshot = !strcmp(p.kind, DNS_LISTS_KIND) || !strcmp(p.kind, DNS_PAGE_KIND);
+        }
         ok = finish_snapshot();
     }
 done:
-    if (ok && !prepare_dns_interception(&intercept_reload))
+    if (ok && !lists_snapshot && !prepare_dns_interception(&intercept_reload))
         syslog(LOG_ERR, "r3g-ui: LAN DNS interception could not be prepared at boot");
     global_unlock(lock);
     if (!ok) syslog(LOG_ERR, "r3g-ui: boot recovery failed; rollback files and marker retained");

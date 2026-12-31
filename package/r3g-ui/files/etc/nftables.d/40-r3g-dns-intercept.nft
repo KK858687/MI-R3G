@@ -1,3 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # fw4 loads this inside table inet fw4. No wildcard match means no rules.
+# The generated fragment is restricted to the real primary LAN device and :53.
 include "/var/run/r3g-dns-intercept/rules.nf[t]"

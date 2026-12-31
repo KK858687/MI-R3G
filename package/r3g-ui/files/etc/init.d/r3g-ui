@@ -20,8 +20,59 @@ wait_for_recovery() {
 	done
 }
 
+# Repair only our completed fixed53 resolver contract after recovery, before
+# S19 DNS/DHCP and S20 netifd. No service start, UCI write or WAN DNS edit here.
+fixed53_local_resolver() (
+	umask 077
+	local marker domain target tmp='' file=/etc/r3g-dns-resolv.conf
+	marker="$(uci -q get 'dhcp.@dnsmasq[0].r3g_fixed53_bootstrap' || :)"
+	[ "$marker" = 1 ] || return 0
+	if uci -q get 'dhcp.@dnsmasq[1]' >/dev/null ||
+		uci -q get 'smartdns.@smartdns[1]' >/dev/null; then
+		return 1
+	fi
+	[ "$(uci -q get 'dhcp.@dnsmasq[0].port')" = 0 ] &&
+		[ "$(uci -q get 'smartdns.@smartdns[0].enabled')" = 1 ] &&
+		[ "$(uci -q get 'smartdns.@smartdns[0].port')" = 53 ] &&
+		[ "$(uci -q get 'smartdns.@smartdns[0].auto_set_dnsmasq')" = 0 ] || return 1
+	[ -L /etc/resolv.conf ] && [ ! -L "$file" ] || return 1
+	target="$(readlink /etc/resolv.conf)"
+	case "$target" in
+		"$file") ;;
+		/tmp/resolv.conf)
+			[ -L /tmp/resolv.conf ] &&
+				[ "$(readlink /tmp/resolv.conf)" = /tmp/resolv.conf.d/resolv.conf.auto ] || return 1
+			;;
+		*) return 1 ;;
+	esac
+	domain="$(uci -q get 'dhcp.@dnsmasq[0].domain' || :)"
+	case "$domain" in *[!A-Za-z0-9.-]*) return 1 ;; esac
+	tmp=$(mktemp /etc/.r3g-dns-resolv.XXXXXX) || return 1
+	trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+	trap 'exit 1' HUP INT TERM
+	{
+		printf '%s\n' '# R3G fixed53 local resolver; never use as SmartDNS upstream.' &&
+		{ [ -z "$domain" ] || printf 'search %s\n' "$domain"; } &&
+		printf '%s\n' 'nameserver 127.0.0.1' &&
+		{ [ ! -e /proc/sys/net/ipv6 ] || printf '%s\n' 'nameserver ::1'; }
+	} > "$tmp" || return 1
+	if [ -e "$file" ]; then
+		# Never replace foreign search/options/nameservers, even under our name.
+		[ -f "$file" ] && cmp -s "$tmp" "$file" || return 1
+	else
+		chmod 644 "$tmp" && mv -f "$tmp" "$file" || return 1
+		tmp=''
+	fi
+	[ "$target" = "$file" ] || ln -sf "$file" /etc/resolv.conf || return 1
+	[ "$(readlink /etc/resolv.conf)" = "$file" ]
+)
+
 boot() {
 	if /usr/sbin/r3g-api --recover; then
+		fixed53_local_resolver || {
+			logger -t r3g-ui 'Fixed53 local resolver repair refused; foreign state retained'
+			return 1
+		}
 		start "$@"
 		return $?
 	fi
@@ -31,6 +82,10 @@ boot() {
 	# watchdog here because it can reload network while recovery is incomplete.
 	logger -t r3g-ui 'CRITICAL: pending configuration recovery failed; network startup is blocked by the boot barrier'
 	wait_for_recovery
+	fixed53_local_resolver || {
+		logger -t r3g-ui 'Fixed53 local resolver repair refused after recovery; foreign state retained'
+		return 1
+	}
 	start "$@"
 }
 
