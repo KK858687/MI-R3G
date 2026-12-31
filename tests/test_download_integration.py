@@ -267,7 +267,8 @@ class DownloadTreeTests(unittest.TestCase):
         for scope in ("lede", "packages"):
             self.a.DOWNLOAD_FIXES.apply(self.build, ROOT, scope)
         self.daemon_patch = patches / Path(self.a.MINIUPNPD_PATCH).name
-        shutil.copyfile(ROOT / self.a.MINIUPNPD_PATCH, self.daemon_patch)
+        for name in self.a.MINIUPNPD_PATCHES:
+            shutil.copyfile(ROOT / name, patches / Path(name).name)
 
     def verify_root(self):
         return self.a.connlimit_provenance(self.build, ROOT, with_download_fixes=True)
