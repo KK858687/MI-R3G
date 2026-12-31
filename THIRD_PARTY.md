@@ -55,7 +55,7 @@ R3G Lite 的原创 C CGI、原生 HTML/CSS/JS、集成脚本和文档采用 **GN
 | libustream-openssl | uhttpd TLS 适配，不直接链接至本项目 CGI | ISC；源提交 `99f1c0db5a729f615bc5114b3b52fd8ac8083f34` |
 | OpenSSL / openssl-util | TLS 后端与独立证书指纹工具，不直接链接至本项目 CGI | 锁定树为 3.5.9，Apache-2.0；保留上游许可证及适用声明 |
 | ubus、libubox、procd、BusyBox 等 | 状态采集、服务监管与基础命令 | 按实际选包逐项核对；libubox 包标 ISC，procd/BusyBox 含 GPLv2 组件，不能从依赖关系推断所有文件相同 |
-| SmartDNS | 独立 DNS 服务，不链接至 CGI；不安装 smartdns-ui | 固定 packages feed 包为 47.1-5，声明 `GPL-3.0-or-later`；保留对应源包 `LICENSE` |
+| SmartDNS | 独立 DNS 服务，不链接至 CGI；不安装 smartdns-ui / DHCP 插件 | 保留固定 feed 的 Release47.1 原归档及 hash，通过本地固定差异采用 PikuZheng `74ea4c730d5cf2849eed5502efec67bb96c254e3` C 核心；`GPL-3.0-or-later`，保留源包 `LICENSE` 和原版权；构建版本 `1.2026.v48.5.23-r3g`，实际包版本以固件 manifest 为准 |
 | ddns-scripts、services、Cloudflare / DNSPod 扩展 | 独立 DDNS shell 服务和服务定义；不复制进 CGI | 固定 packages feed 包为 2.8.2-58，包声明 `GPL-2.0`；仍须核对脚本/数据文件的具体声明 |
 | curl / libcurl | DDNS、SmartDNS 订阅的独立 HTTPS 客户端及其库，不链接至 CGI | 固定 packages feed 包为 8.15.0-1，包声明 MIT；保留上游 `COPYING`，不能把包构建脚本的 GPLv2 注释误当作 curl 上游许可 |
 
@@ -64,6 +64,7 @@ R3G Lite 的原创 C CGI、原生 HTML/CSS/JS、集成脚本和文档采用 **GN
 - 锁定树包定义：[JSON-C](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/libs/libjson-c/Makefile)、[UCI](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/system/uci/Makefile)、[uhttpd](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/uhttpd/Makefile)、[musl](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/toolchain/musl/common.mk)、[OpenSSL](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/libs/openssl/Makefile)。
 - 上游许可核对：[JSON-C COPYING](https://github.com/json-c/json-c/blob/json-c-0.18-20240915/COPYING)、[UCI 库文件](https://github.com/openwrt/uci/blob/66127cd76c5d0bd46d5a90302cc6110f53a4e2f8/uci.h)、[UCI CLI 文件](https://github.com/openwrt/uci/blob/66127cd76c5d0bd46d5a90302cc6110f53a4e2f8/cli.c)、[musl COPYRIGHT](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT?h=v1.2.5)。
 - 固定 packages feed `96f770111db45309b676bfb672a780ec95ef7091` 的包声明：[SmartDNS](https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/smartdns/Makefile)、[ddns-scripts](https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/Makefile)、[curl](https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/curl/Makefile)。这些是源包元数据证据，不是固件 manifest 或完整许可证验收。
+- SmartDNS 的固定 C 差异、少量本地修改和改编 init 见 [`package/r3g-ui/smartdns/`](package/r3g-ui/smartdns/README.md)；这些派生文件仍按 SmartDNS 的 GPL-3.0-or-later，不因放在管理包输入目录而改为 GPL-2.0-only，也不链接进 CGI。未复制 Piku 的 WebUI、插件或工作流。
 - 离线校验夹具 [`tests/fixtures/odhcpd-pinned.Makefile`](tests/fixtures/odhcpd-pinned.Makefile) 是上述锁定 LEDE 提交的 [odhcpd 包定义](https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/odhcpd/Makefile) 原样副本，保留 OpenWrt.org 版权与 GPLv2 声明。仅供测试精确配方哈希，不执行此 Makefile；该夹具不是 odhcpd 源码、目标库或固件构建结果。
 
 第三方代码不因动态链接而失去许可证义务；独立进程与镜像聚合也不自动成为本项目的原创代码。尤其不能将 Apache-2.0 的 OpenSSL 代码直接并入或直接链接至没有相应例外的 GPL-2.0-only CGI；当前架构由独立 uhttpd 使用 TLS，CGI 直接链接项限于 libuci、JSON-C 和平台 crypt/libc。
