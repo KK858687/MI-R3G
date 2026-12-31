@@ -62,6 +62,8 @@ TRANSIENT = re.compile(
     r"tls connection was non-properly terminated|recv failure|send failure",
     re.I,
 )
+# A failed recursive target can be masked by a successful top-level make exit.
+MAKE_FAILURE = re.compile(r"^make(?:\[[0-9]+\])?: \*\*\*")
 
 
 class Cancelled(Exception):
@@ -178,6 +180,14 @@ def run_retry(command, mode, attempts=0, timeout=300, log=None,
             if rc < 0 or rc in {130, 137, 143}:
                 return 128 - rc if rc < 0 else rc
             if rc == 0:
+                if mode == "download":
+                    with log.open(encoding="utf-8", errors="replace") as stream:
+                        make_failure = next((line.strip() for line in stream if MAKE_FAILURE.match(line)), None)
+                    if make_failure is not None:
+                        print(f"GNU make failure was reported during {mode} attempt {attempt} "
+                              f"({outcome}); NOT retrying or accepting apparent success.\n"
+                              f"Make diagnostic: {make_failure}", file=sys.stderr)
+                        return 1
                 return 0
             with log.open(encoding="utf-8", errors="replace") as stream:
                 transient = retryable(stream, mode, timed_out)
@@ -218,7 +228,9 @@ def main():
                    "--depth=1", "--no-tags", "origin", args.commit]
         timeout = 300
     else:
-        command = ["make", "-C", str(args.directory), "-j" + str(args.jobs), "download", "V=s"]
+        # Do not let unexecuted recipe text masquerade as a hash diagnostic.
+        # -s suppresses make's echo, not commands' stdout/stderr; keep V=s.
+        command = ["make", "-s", "-C", str(args.directory), "-j" + str(args.jobs), "download", "V=s"]
         timeout = 1200
 
     def cancel(signum, _frame):
