@@ -45,8 +45,8 @@ LEDE_FILES = {
         "after_sha256": "be160260dab31fea71f2bd24c2184af91329fe5a6caa30082646184632b67b8d",
     },
     "package/network/services/dnsmasq/files/dnsmasq.init": {
-        "before_sha256": "abdbf7c422d28a39fa3adf8ad6939dea9151f0b564b7bb746a2473850cb49354",
-        "after_sha256": "81ab481017a5b811c5cf9592408d5e1c82261ddd35d95e9240ecf39467134ea3",
+        "before_sha256": "0a5b5719fa7a176b0754aadeac30e4e7859d4f6082ac5362ebaa6a35cb06cf6c",
+        "after_sha256": "c7cfa647aa3192dd11858c1235b6a45d296e651ab2f1321803c5fa13c27bccb6",
     },
 }
 FEED_FILES = {
