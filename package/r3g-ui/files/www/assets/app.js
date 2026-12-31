@@ -1555,17 +1555,17 @@
           enabled: true, excluded_ports: [], allowed_start: UPNP_DEFAULT_START, allowed_end: UPNP_DEFAULT_END, default_line: 'wan', line_detection: false,
           scheduled_restart: false, restart_day: '1234560', restart_time: '00:00', policies: [] } },
         'upnp.status': { available: true, reason: '', running: true, can_delete: true, can_cleanup: true, mappings: [
-          { protocol: 'UDP', external_port: 3074, remote_address: '', internal_address: '192.168.8.32', internal_port: 3074,
+          { line: 'wan', protocol: 'UDP', external_port: 3074, remote_address: '', internal_address: '192.168.8.32', internal_port: 3074,
             created: Math.floor(Date.now() / 1000) - 900, description: '游戏主机', offline: false },
-          { protocol: 'TCP', external_port: 43389, remote_address: '', internal_address: '192.168.8.45', internal_port: 3389,
+          { line: 'wan', protocol: 'TCP', external_port: 43389, remote_address: '', internal_address: '192.168.8.45', internal_port: 3389,
             created: null, description: '远程桌面', offline: true },
-          { protocol: 'TCP', external_port: 44220, remote_address: '', internal_address: '192.168.8.60', internal_port: 22000,
+          { line: 'wan', protocol: 'TCP', external_port: 44220, remote_address: '', internal_address: '192.168.8.60', internal_port: 22000,
             created: null, description: '文件同步', offline: null },
-          { protocol: 'UDP', external_port: 51820, remote_address: '', internal_address: '192.168.8.123', internal_port: 51820,
+          { line: 'wan', protocol: 'UDP', external_port: 51820, remote_address: '', internal_address: '192.168.8.123', internal_port: 51820,
             created: Math.floor(Date.now() / 1000) - 4800, description: '家庭影音设备发现与局域网媒体投送服务', offline: false },
-          { protocol: 'TCP', external_port: 54443, remote_address: '', internal_address: '192.168.8.207', internal_port: 8443,
+          { line: 'wan', protocol: 'TCP', external_port: 54443, remote_address: '', internal_address: '192.168.8.207', internal_port: 8443,
             created: null, description: 'Home NAS · 照片备份与远程文件浏览（HTTPS）', offline: null },
-          { protocol: 'UDP', external_port: 19000, remote_address: '', internal_address: '192.168.8.9', internal_port: 9000,
+          { line: 'wan', protocol: 'UDP', external_port: 19000, remote_address: '', internal_address: '192.168.8.9', internal_port: 9000,
             created: Math.floor(Date.now() / 1000) - 150, description: '语音', offline: false }
         ] },
         'mac.groups': { groups: [] },
@@ -10068,7 +10068,7 @@
       });
     }
   }
-  const UPNP_MAPPING_KEY = ['protocol', 'external_port', 'internal_address', 'internal_port', 'remote_address'];
+  const UPNP_MAPPING_KEY = ['line', 'protocol', 'external_port', 'internal_address', 'internal_port', 'remote_address'];
   const UPNP_CLEANUP_RULE = '清理只移除主 LAN 内核邻居记录明确标为 FAILED 的设备映射。近期确认可达的设备保留，其余状态未知，也会保留。';
   const upnpStatusActive = () => state.view === 'nat' && state.natSubview === 'upnp';
   const upnpMappingKey = mapping => JSON.stringify(UPNP_MAPPING_KEY.map(field => field === 'protocol'
@@ -10082,6 +10082,7 @@
         data.mappings.length > 128 || ((!data.available || data.running !== true) && (data.running === true || data.mappings.length ||
           data.can_delete === true || data.can_cleanup === true))) return false;
     return data.mappings.every(row => hasExactFields(row, [...UPNP_MAPPING_KEY, 'created', 'description', 'offline']) &&
+      ['wan', 'wan2'].includes(row.line) &&
       typeof row.protocol === 'string' && /^(tcp|udp)$/i.test(row.protocol) && port(row.external_port) &&
       natPolicyUnicast(row.internal_address) && port(row.internal_port) && booleanOrUnknown(row.offline) &&
       (row.remote_address === '' || natPolicyUnicast(row.remote_address)) &&
@@ -10113,9 +10114,13 @@
     const running = !status ? (message ? '状态未知' : '尚未读取') : !status.available ? '不可用' :
       status.running === true ? '运行中' : status.running === false ? '未运行' : '运行状态未知';
     text('nat-upnp-state', DEMO && status ? '本地演示 · ' + running : running);
+    const wan2Rows = status?.mappings.filter(mapping => mapping.line === 'wan2').length || 0;
+    text('nat-upnp-wan2-state', !status ? '服务上下文未核实' : !status.available ? '不可用' : DEMO
+      ? '本地演示 · 不代表 WAN2 服务状态' : wan2Rows
+        ? '已读到 ' + wan2Rows + ' 条 WAN2 映射；服务在线未核实' : '未读到 WAN2 映射；服务是否发布未核实');
     text('nat-upnp-status-notice', message || (!status ? '正在读取 UPnP 运行状态…' : DEMO
       ? '演示映射只保存在页面内存。清理会移除已标为离线的样例；未知状态的映射会保留。'
-      : status.reason || (!status.available ? '当前固件未提供 UPnP。' : status.running === true ? '每 5 秒读取一次。WAN1 的映射不会随故障切换转移到 WAN2。' :
+      : status.reason || (!status.available ? '当前固件未提供 UPnP。' : status.running === true ? '每 5 秒读取一次映射。线路字段不证明服务在线、外网可达或已完成故障切换。' :
         status.running === false ? 'UPnP 服务当前未在运行。' : '未能确认 UPnP 运行状态。')));
     const focusedKey = document.activeElement?.getAttribute?.('data-upnp-delete');
     body.replaceChildren();
@@ -10125,13 +10130,14 @@
     for (const mapping of mappings) {
       const row = element('tr');
       const protocol = mapping.protocol.toUpperCase();
+      const line = mapping.line === 'wan2' ? 'WAN2' : 'WAN1';
       const external = cell(mapping.external_port, 'mono');
       if (mapping.remote_address) external.append(element('br'), element('span', '', '来源：' + mapping.remote_address));
       row.append(cell(protocol), external, cell(mapping.internal_address, 'mono'),
         cell(mapping.internal_port, 'mono'), cell(mapping.created === null ? '未知' : formatLocalTime(mapping.created), 'mono'),
-        cell(mapping.description || '—'), cell('WAN1'));
+        cell(mapping.description || '—'), cell(line));
       const button = inlineAction('删除', 'table-delete-toggle', () => changeUpnpStatus('delete', mapping));
-      button.setAttribute('aria-label', '删除 ' + protocol + ' ' + mapping.external_port + ' 端口映射（来源：' + (mapping.remote_address || '任意') + '；线路：WAN1）');
+      button.setAttribute('aria-label', '删除 ' + protocol + ' ' + mapping.external_port + ' 端口映射（来源：' + (mapping.remote_address || '任意') + '；线路：' + line + '）');
       button.setAttribute('data-upnp-delete', upnpMappingKey(mapping));
       const td = element('td'); td.append(button); row.append(td); body.append(row);
     }
@@ -10169,7 +10175,7 @@
     const target = mapping && mapping.protocol.toUpperCase() + ' ' + mapping.external_port + ' → ' + mapping.internal_address + ':' + mapping.internal_port;
     const confirmed = await askConfirm({ title: mapping ? '确认删除端口映射？' : '确认清理离线映射？',
       description: mapping ? '移除这条 UPnP 端口映射可能中断应用连接。' : modeText(UPNP_CLEANUP_RULE, '演示只移除已标为离线的映射；状态未知的映射会保留。'),
-      summary: target ? [target, '来源地址：' + (mapping.remote_address || '任意')] : [],
+      summary: target ? [target, '线路：' + (mapping.line === 'wan2' ? 'WAN2' : 'WAN1'), '来源地址：' + (mapping.remote_address || '任意')] : [],
       warning: modeText('确认后立即提交。', '仅更改页面内存中的演示数据。'),
       confirm: mapping ? '确认删除' : '清理离线', danger: true });
     if (!confirmed || epoch !== state.epoch || viewEpoch !== state.viewEpoch || !upnpStatusCan(action)) return;
@@ -10268,14 +10274,20 @@
       policy.addresses.every(value => Boolean(upnpAddress(value)) && upnpAddress(value) === value) &&
       new Set(policy.addresses).size === policy.addresses.length &&
       (policy.group === '' || natPolicyName(policy.group)) && Boolean(policy.group || policy.addresses.length) &&
-      policy.line === 'wan' && upnpRemark(policy.remark)) && new Set(data.policies.map(policy => policy.name)).size === data.policies.length;
+      ['wan', 'wan2'].includes(policy.line) && (policy.line !== 'wan2' || !policy.time_group) &&
+      upnpRemark(policy.remark)) && new Set(data.policies.map(policy => policy.name)).size === data.policies.length;
   }
   function validUpnpConfig(data) {
-    return hasExactFields(data, ['available', 'reason', 'interfaces', 'settings']) &&
-      typeof data.available === 'boolean' && typeof data.reason === 'string' &&
-      Array.isArray(data.interfaces) && (data.available
-        ? data.interfaces.length === 1 && data.interfaces[0] === 'wan' && validUpnpSettings(data.settings, true)
-        : data.interfaces.length === 0 && data.settings === null && Boolean(data.reason));
+    const fields = ['available', 'reason', 'interfaces', 'settings'];
+    const scoped = hasExactFields(data, [...fields, 'wan2_scope']);
+    if ((!scoped && !hasExactFields(data, fields)) || typeof data.available !== 'boolean' ||
+        typeof data.reason !== 'string' || !Array.isArray(data.interfaces) ||
+        (scoped && (typeof data.wan2_scope !== 'string' || !data.wan2_scope.trim() || data.wan2_scope.length > 512))) return false;
+    if (!data.available) return data.interfaces.length === 0 && data.settings === null && Boolean(data.reason);
+    // Only the exact new contract advertises WAN2; legacy metadata stays WAN1-only.
+    const lines = scoped ? ['wan', 'wan2'] : ['wan'];
+    return data.interfaces.length === lines.length && lines.every((line, index) => data.interfaces[index] === line) &&
+      validUpnpSettings(data.settings, true) && data.settings.policies.every(policy => lines.includes(policy.line));
   }
   function upnpPolicyGroupsValid(policies, groups) {
     return policies.every(policy => !policy.group || groups.some(group => group.name === policy.group && group.addresses.length > 0));
@@ -10311,7 +10323,9 @@
       return;
     }
     upnpControl('default-line').disabled = true;
-    upnpControl('policy-line').disabled = true;
+    const lineControl = upnpControl('policy-line'), lines = state.config['upnp-settings']?.interfaces || [];
+    for (const choice of lineControl.options) choice.disabled = !lines.includes(choice.value);
+    lineControl.disabled = blocked || !lines.includes('wan2');
     upnpControl('settings-fields').disabled = blocked;
     const restartDisabled = blocked || !upnpControl('scheduled-restart').checked;
     upnpControl('restart-time').disabled = restartDisabled;
@@ -10360,7 +10374,7 @@
       if (state.upnpPolicyEditor?.policy === policy) { body.append(editor); return; }
       const row = element('tr');
       row.append(cell(policy.name), cell(policy.addresses.join('、') || '—', 'mono'), cell(policy.group || '—'),
-        cell('WAN（wan）'), cell(policy.time_group || '全天'), cell(policy.remark || '—'));
+        cell(policy.line === 'wan2' ? 'WAN2（静态例外）' : 'WAN1（wan）'), cell(policy.time_group || '全天'), cell(policy.remark || '—'));
       const actions = element('div', 'config-row-actions nat-policy-row-actions');
       for (const [label, style, run] of [['编辑', 'table-edit-toggle', () => openUpnpPolicy(policy)],
           ['删除', 'table-delete-toggle', () => removeUpnpPolicy(policy)]]) {
@@ -10409,7 +10423,10 @@
       const input = upnpControl('address-single'), raw = input.value.trim(), address = upnpAddress(raw);
       fail(!raw || address, '每条策略只能填写一个 IPv4 地址、CIDR 或起止范围。', input);
       fail(group || address, '请填写一个 IP 或 IP 段，或选择 IP 分组。', input);
-      fail(line === 'wan', 'UPnP 映射策略仅支持原 WAN 口。', control('line'));
+      fail(['wan', 'wan2'].includes(line) && state.config['upnp-settings'].interfaces.includes(line),
+        '请选择固件明确支持的 WAN 线路。', control('line'));
+      fail(line !== 'wan2' || !control('time-group').value,
+        'WAN2 仅支持静态策略，请将时间分组改为“全天”；当前草稿已保留。', control('time-group'));
       fail(upnpRemark(remark), '备注最多 64 字，不能包含控制字符。', control('remark'));
       const index = editor.policy ? state.upnpPolicies.indexOf(editor.policy) : state.upnpPolicies.length;
       const next = { name, addresses: address ? [address] : [], group, line, remark };
@@ -10466,6 +10483,12 @@
       setUpnpSettingsTab('policy');
       fail(false, '旧映射策略包含多个 IP，请先拆分为多条策略或使用 IP 分组。');
     }
+    if (next.policies.some(policy => policy.line === 'wan2' && policy.time_group)) {
+      setUpnpSettingsTab('policy');
+      fail(false, 'WAN2 仅支持静态策略，请把对应时间分组改为“全天”；策略草稿未删除。');
+    }
+    fail(next.policies.every(policy => state.config['upnp-settings'].interfaces.includes(policy.line)),
+      '映射策略包含固件未声明支持的线路，未发送配置。');
     fail(validUpnpSettings(next), 'UPnP 设置或映射策略有误，未发送配置。');
     return clone(next);
   }
