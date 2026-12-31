@@ -489,18 +489,81 @@ class NetworkRetryTests(unittest.TestCase):
         self.assertFalse(self.retry.retryable([], "download", timed_out=True))
         self.assertFalse(self.retry.retryable(["Hash mismatch"], "fetch", timed_out=True))
 
-    def exercise(self, sequence, attempts=0, sleeper=None):
+    def download_attempt_log(self):
+        return (ROOT / "tests/fixtures/ci-download-52866267218.txt").read_text(encoding="utf-8")
+
+    def test_user_download_integrity_failure_is_not_retryable_even_at_deadline(self):
+        lines = self.download_attempt_log().splitlines()
+        self.assertEqual(sum("Wrong hash" in line for line in lines), 2)
+        self.assertEqual(sum("Hash of the downloaded file does not match" in line for line in lines), 1)
+        self.assertFalse(self.retry.retryable(lines, "download", timed_out=True))
+        self.assertFalse(self.retry.retryable(lines, "download", timed_out=False))
+        self.assertFalse(self.retry.retryable(lines, "fetch", timed_out=True))
+
+    def test_download_fixture_is_in_the_source_package_inventory(self):
+        package = load_script("package-source")
+        self.assertIn(ROOT / "tests/fixtures/ci-download-52866267218.txt", package.source_paths(ROOT))
+
+    def test_download_deadline_still_requires_positive_transport_evidence(self):
+        for lines in ([], ["curl: (22) The requested URL returned error: 404"],
+                      ["make: *** [include/toplevel.mk:203: download] Terminated"],
+                      ["make: *** [include/toplevel.mk:203: download] Terminated", "unclassified failure"]):
+            with self.subTest(lines=lines):
+                self.assertFalse(self.retry.retryable(lines, "download", timed_out=True))
+
+    def test_prior_mirror_miss_never_hides_permanent_or_completed_target_failure(self):
+        # A synthetic mirror miss has no provable recovery attribution. Keep
+        # fail-closed without depending on the unrelated checksum in the CI log.
+        original = ["curl: (22) The requested URL returned error: 404", "Connection timed out"]
+        for error in ("Hash of the downloaded file does not match",
+                      "src/prerequisite.c:5:1: error: unknown type name 'foo'",
+                      "fatal: Authentication failed", "HTTP/1.1 403 Forbidden",
+                      "SSL certificate problem: certificate has expired",
+                      "fatal: unable to access url: The requested URL returned error: 404",
+                      "No space left on device", "cannot open build input",
+                      "make[3]: *** [Makefile:42: download] Error 2",
+                      "make: *** [include/toplevel.mk:203: download] Error 1",
+                      "curl: (22) The requested URL returned error: 404; src/a.c: error: failed"):
+            for lines in ([error, *original], [*original, error]):
+                with self.subTest(error=error, first=lines[0] == error):
+                    self.assertFalse(self.retry.retryable(lines, "download", timed_out=True))
+
+    def test_user_download_timeout_preserves_exit_and_reports_checksum_without_retry(self):
+        calls, delays = [], []
+        sequence = [(124, True, self.download_attempt_log()), (0, False, "must not run")]
+
+        def runner(command, log, timeout):
+            rc, timed_out, text = sequence[len(calls)]
+            calls.append((tuple(command), timeout))
+            log.write_text(text, encoding="utf-8")
+            return rc, timed_out
+
+        command = ["make", "-C", "fixture", "-j2", "download", "V=s"]
+        diagnostic = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(diagnostic):
+            rc = self.retry.run_retry(command, "download", timeout=1200, runner=runner, sleeper=delays.append)
+        self.assertEqual(rc, 124)
+        self.assertEqual(calls, [(tuple(command), 1200)])
+        self.assertEqual(delays, [])
+        self.assertIn("Source checksum failure", diagnostic.getvalue())
+        self.assertIn("fortify-headers-1.1.tar.xz: Wrong hash", diagnostic.getvalue())
+        self.assertIn("exit 124", diagnostic.getvalue())
+        self.assertIn("timed_out=true", diagnostic.getvalue())
+        self.assertIn("deadline_seconds=1200", diagnostic.getvalue())
+        self.assertIn("NOT retrying", diagnostic.getvalue())
+
+    def exercise(self, sequence, attempts=0, sleeper=None, timed_out=False, diagnostic=None, timeout=300):
         invocations, delays = [], []
 
         def runner(command, log, timeout):
             rc, text = sequence[len(invocations)]
             invocations.append(tuple(command))
             log.write_text(text, encoding="utf-8")
-            return rc, False
+            return rc, timed_out
 
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(diagnostic or io.StringIO()):
             rc = self.retry.run_retry(["read-only-fixture"], "download", attempts=attempts,
-                                      runner=runner, sleeper=sleeper or delays.append)
+                                      timeout=timeout, runner=runner, sleeper=sleeper or delays.append)
         return rc, invocations, delays
 
     def test_unlimited_default_outlasts_old_six_attempt_cap(self):
@@ -527,6 +590,43 @@ class NetworkRetryTests(unittest.TestCase):
     def test_upstream_zero_exit_cannot_hide_a_checksum_failure(self):
         rc, calls, delays = self.exercise([(0, "Hash of the downloaded file does not match\nlater mirror success")])
         self.assertEqual((rc, len(calls), delays), (1, 1, []))
+
+    def test_each_ci_integrity_event_wins_over_success_and_parallel_timeout(self):
+        errors = [line for line in self.download_attempt_log().splitlines()
+                  if "Wrong hash" in line or "Hash of the downloaded file does not match" in line]
+        self.assertEqual(len(errors), 3)
+        for error in errors:
+            for code, timed_out, expected in ((0, False, 1), (2, False, 2), (124, True, 124)):
+                with self.subTest(error=error, code=code):
+                    diagnostic = io.StringIO()
+                    # No 404 or other permanent error may accidentally make this
+                    # pass. A far-away final timeout also tests whole-log scanning.
+                    text = error + "\n" + "fixture progress\n" * 10000 + "Connection timed out\nlater mirror success"
+                    rc, calls, delays = self.exercise([(code, text), (0, "must not run")],
+                                                      timed_out=timed_out, diagnostic=diagnostic, timeout=1200)
+                    self.assertEqual((rc, len(calls), delays), (expected, 1, []))
+                    self.assertIn("Source checksum failure", diagnostic.getvalue())
+                    self.assertIn(error, diagnostic.getvalue())
+                    self.assertIn(f"exit {code}", diagnostic.getvalue())
+                    self.assertIn(f"timed_out={str(timed_out).lower()}", diagnostic.getvalue())
+                    self.assertIn("deadline_seconds=1200", diagnostic.getvalue())
+
+    def test_werror_and_make_parse_errors_are_not_hidden_by_parallel_timeout(self):
+        for error in ("cc1: all warnings being treated as errors", "Makefile:42: *** missing separator. Stop."):
+            for text in (error + "\nConnection timed out", "Connection timed out\n" + error):
+                with self.subTest(text=text):
+                    self.assertFalse(self.retry.retryable(text.splitlines(), "download", timed_out=True))
+                    rc, calls, delays = self.exercise([(124, text), (0, "must not run")], timed_out=True)
+                    self.assertEqual((rc, len(calls), delays), (124, 1, []))
+
+    def test_unclassified_download_deadline_reports_its_own_attempt_limit(self):
+        diagnostic = io.StringIO()
+        rc, calls, delays = self.exercise([(124, ""), (0, "must not run")], timed_out=True,
+                                          diagnostic=diagnostic, timeout=1200)
+        self.assertEqual((rc, len(calls), delays), (124, 1, []))
+        self.assertIn("exit 124", diagnostic.getvalue())
+        self.assertIn("timed_out=true", diagnostic.getvalue())
+        self.assertIn("deadline_seconds=1200", diagnostic.getvalue())
 
     def test_cancellation_during_backoff_does_not_retry(self):
         def cancel(_delay):
