@@ -24,13 +24,13 @@ PATCHES = {
     "packages": "patches/packages/910-r3g-smartdns-download.patch",
 }
 PATCH_SHA256 = {
-    "lede": "c29caa636f94cbb9b5dbd2b0d6823d7436419911b648e7386c678d2470476bd5",
+    "lede": "813be5c5a2fa8f4b17919f7d46ed74cbb2a9181dc991c4ad7e2bf334e13cc67d",
     "packages": "0d2d341aaf4208ef626d50b566d0576988d1257e7bba0b521fe869cc390b7022",
 }
 LEDE_FILES = {
     "include/download.mk": {
         "before_sha256": "df003dbf1ab6972af67ee9c7e9c7d1a38500317df392a1913c3286064a1b1e0d",
-        "after_sha256": "b0061eeab5888feb8fdc84cdd8fe06c12588e3517d8df19fb5dc65c1ffc69777",
+        "after_sha256": "10e829f8a8961745217e558909ef69efc0e9d9f36223d928c5f29842597cec5a",
     },
     "scripts/dl_github_archive.py": {
         "before_sha256": "1c36e9668de221d92810d64d41c6ff8797f7795862b628433d31d92639765cb0",
@@ -38,7 +38,7 @@ LEDE_FILES = {
     },
     "scripts/download.pl": {
         "before_sha256": "b8b8a8b7002b9c2b8b73c92766ba6ea27ec35c50567952362c7a43fd2bd3b349",
-        "after_sha256": "7d9bfca719bc02756c93009923487c31ad718c1cd6eb224404501f391a45129b",
+        "after_sha256": "473ed924f4c8bd69aae6e69694693aae0e381d03bac30811343fe131f1bd7756",
     },
     "package/kernel/mac80211/broadcom.mk": {
         "before_sha256": "58c68eebdabd547190e97098181b0e3632ce81e8617112ae019cd9772206914a",
