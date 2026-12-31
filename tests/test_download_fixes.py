@@ -309,7 +309,7 @@ class RuleTextAndASTTests(FixtureCase):
         self.assertIn('[ "$$$$r3g_hash" = "$(MIRROR_HASH)" ]', rawgit)
         self.assertIn("Hash of the git checkout archive", rawgit)
         self.assertIn("does not match", rawgit)
-        # Two sequential files replace tar|compressor: either nonzero stops
+        # Non-fw4 keeps two sequential files: either nonzero stops
         # before hashing/publication, without relying on /bin/sh pipefail.
         self.assertIn('> "$(TMP_DIR)/dl/$(FILE).tar" &&', rawgit)
         self.assertIn('< "$(TMP_DIR)/dl/$(FILE).tar" &&', rawgit)
@@ -743,6 +743,9 @@ class ActualBashSyntaxTests(FixtureCase):
         text = self.patched_download()
         raw = text.split("define DownloadMethod/rawgit\n", 1)[1].split("\nendef", 1)[0]
         raw = raw.replace("$(if $(r3g_openwrt_rawgit_url),$(r3g_openwrt_rawgit_url),$(URL))", "$(URL)")
+        # Fixed non-fw4 identity: select its unchanged sequential pack branch.
+        raw = raw.replace(b'\t$(if $(r3g_firewall4_stream),$(call r3g_firewall4_stream_pack), \\\n'.decode(), '')
+        raw = raw.replace(b'\trm "$(TMP_DIR)/dl/$(FILE).tar") && \\\n'.decode(), b'\trm "$(TMP_DIR)/dl/$(FILE).tar" && \\\n'.decode())
         raw = raw.replace('$(call dl_pack,$(TMP_DIR)/dl/$(FILE))', 'false')
         for expression, literal in {"$(MIRROR_HASH)": "a" * 64, "$(FILE)": "local.tar.xz",
                                     "$(TMP_DIR)": str(self.root).replace("\\", "/"), "$(SUBDIR)": "unused",
@@ -793,6 +796,9 @@ class ActualBashSyntaxTests(FixtureCase):
         # not a make parser, does not execute the fragment, and says nothing
         # about the skipped real multi-eval behavior tests below.
         raw = raw.replace("$(if $(r3g_openwrt_rawgit_url),$(r3g_openwrt_rawgit_url),$(URL))", "$(URL)")
+        # Fixed non-fw4 identity: select its unchanged sequential pack branch.
+        raw = raw.replace(b'\t$(if $(r3g_firewall4_stream),$(call r3g_firewall4_stream_pack), \\\n'.decode(), '')
+        raw = raw.replace(b'\trm "$(TMP_DIR)/dl/$(FILE).tar") && \\\n'.decode(), b'\trm "$(TMP_DIR)/dl/$(FILE).tar" && \\\n'.decode())
         raw = raw.replace('$(call dl_pack,$(TMP_DIR)/dl/$(FILE))', 'xz -zc -7e > /fixture/output.tar.xz')
         for expression, literal in {"$(MIRROR_HASH)": "a" * 64, "$(FILE)": "fixture.tar.xz",
                                     "$(TMP_DIR)": "/fixture/tmp", "$(SUBDIR)": "fixture-source",
@@ -1030,6 +1036,227 @@ other:
         marker = next(line for line in output.stderr.splitlines() if line.startswith("error: Downloader terminated"))
         RuleTextAndASTTests.assert_no_outer_retry(self, marker)
         self.assertEqual(len(self.requests.read_text().splitlines()), 1)
+
+
+    def squashfs_status_fixture(self):
+        # Private entity path and separate stdout status, never a network call.
+        script = f'''#!{sys.executable}
+import json,os,signal,sys
+from pathlib import Path
+if '--version' in sys.argv:
+    print('curl local-status-fixture')
+    raise SystemExit(0)
+requests = Path(os.environ['R3G_TEST_REQUESTS'])
+previous = requests.read_text().splitlines() if requests.exists() else []
+with requests.open('a') as stream:
+    stream.write(json.dumps(sys.argv) + '\\n')
+cases = json.loads(os.environ['R3G_STATUS_CASES'])
+case = cases[min(len(previous), len(cases)-1)]
+if case.get('hold'):
+    print('STATUS-CHILD-WAITING', file=sys.stderr, flush=True)
+    signal.pause()
+if case.get('signal'):
+    os.kill(os.getpid(), getattr(signal, 'SIG' + case['signal']))
+    raise SystemExit(99)
+body = bytes.fromhex(case.get('body', ''))
+if '--output' in sys.argv:
+    destination = Path(sys.argv[sys.argv.index('--output') + 1])
+    if case.get('channel') == 'missing':
+        destination.unlink()
+    elif case.get('channel') == 'symlink':
+        destination.unlink()
+        destination.symlink_to(destination.parent / 'absent')
+    elif case.get('channel') == 'mode':
+        destination.chmod(0o644)
+    else:
+        destination.write_bytes(body)
+    if '--write-out' not in sys.argv or sys.argv[sys.argv.index('--write-out') + 1] != '%{{http_code}}':
+        raise SystemExit(99)
+    sys.stdout.buffer.write(bytes.fromhex(case.get('status', '')))
+else:
+    # Nonqualified identities keep the old body-only stdout/exit contract.
+    if case.get('code', 0) == 0:
+        sys.stdout.buffer.write(body)
+raise SystemExit(case.get('code', 0))
+'''
+        path = self.bin / 'curl'
+        path.write_text(script, encoding='utf-8')
+        path.chmod(0o755)
+
+    def squashfs_status_run(self, cases, *, filename='squashfs4-4.6.1.tar.xz',
+                            expected='fc625af657ca284d69fbc32e3bb572d0afd566cf816b7c1c1b66dda0a0c2760a',
+                            mirror='https://sources.cdn.openwrt.org', environment=None):
+        if self.requests.exists():
+            self.requests.unlink()
+        env = {**self.environment, 'DOWNLOAD_TOOL_CUSTOM': 'curl',
+               'R3G_STATUS_CASES': json.dumps(cases), **(environment or {})}
+        command = [PERL, str(self.build / 'scripts/download.pl'), str(self.dl), filename,
+                   expected, '', mirror, 'https://sources.openwrt.org']
+        output = subprocess.run(command, env=env, capture_output=True, text=True, timeout=15)
+        calls = [json.loads(line) for line in self.requests.read_text().splitlines()] if self.requests.exists() else []
+        return output, calls
+
+    def test_squashfs_only_exact_503_moves_to_existing_next_mirror_then_hash_stops(self):
+        self.squashfs_status_fixture()
+        bad_body = b'not the original squashfs archive\n'
+        output, calls = self.squashfs_status_run([
+            {'code': 22, 'status': b'503'.hex()},
+            {'code': 0, 'body': bad_body.hex()},
+            {'code': 0, 'body': self.body.hex()},
+        ])
+        self.assertEqual(output.returncode, 65, output.stderr)
+        self.assertEqual(len(calls), 2)
+        first = calls[0][1:]
+        self.assertEqual(first[:11], ['-q', '-f', '--connect-timeout', '20', '--max-time', '120',
+                                     '--retry', '0', '--location', '--output', first[10]])
+        self.assertEqual(first[11:], ['--write-out', '%{http_code}',
+                                     'https://sources.cdn.openwrt.org/squashfs4-4.6.1.tar.xz'])
+        self.assertIn('r3g-http503-', first[10])
+        self.assertEqual(calls[1][1:], ['-q', '-f', '--connect-timeout', '20', '--max-time', '120',
+                                       '--retry', '0', '--location',
+                                       'https://sources.openwrt.org/squashfs4-4.6.1.tar.xz'])
+        self.assertIn('Transient HTTP503 for pinned squashfs source; next mirror after 2s.', output.stderr)
+        self.assertIn('Hash of the downloaded file does not match', output.stderr)
+        self.assertEqual((self.dl / 'squashfs4-4.6.1.tar.xz.dl').read_bytes(), bad_body)
+        self.assertFalse((self.dl / 'squashfs4-4.6.1.tar.xz').exists())
+        self.assertEqual(list(self.dl.glob('r3g-http503-*')), [])
+
+    def test_squashfs_status_and_entity_never_share_hash_input(self):
+        self.squashfs_status_fixture()
+        for body in (b'', b'entity only, not HTTP status'):
+            with self.subTest(body=body):
+                output, calls = self.squashfs_status_run([{'code': 0, 'status': b'200'.hex(), 'body': body.hex()}])
+                self.assertEqual(output.returncode, 65, output.stderr)
+                self.assertEqual(len(calls), 1)
+                self.assertIn('Hash of the downloaded file does not match', output.stderr)
+                self.assertEqual((self.dl / 'squashfs4-4.6.1.tar.xz.dl').read_bytes(), body)
+                self.assertEqual(list(self.dl.glob('r3g-http503-*')), [])
+
+    def test_squashfs_http_status_wrong_missing_duplicate_and_local_failures_are_terminal(self):
+        self.squashfs_status_fixture()
+        cases = [{'code': 22, 'status': status.hex()} for status in
+                 (b'', b'503503', b'503\n', b' 503', b'503x', b'000', b'50', b'abc',
+                  b'401', b'403', b'404', b'500', b'502', b'504')]
+        cases += [{'code': code, 'status': b'503'.hex()} for code in (0, 2, 23, 28, 35, 60, 67)]
+        cases += [{'code': 22, 'status': b'200'.hex()}]
+        cases += [{'code': 22, 'status': b'503'.hex(), 'channel': kind}
+                  for kind in ('missing', 'symlink', 'mode')]
+        for case in cases:
+            with self.subTest(case=case):
+                output, calls = self.squashfs_status_run([case, {'code': 0, 'body': self.body.hex()}])
+                self.assertEqual(output.returncode, 65, output.stderr)
+                self.assertEqual(len(calls), 1)
+                self.assertNotIn('next mirror', output.stderr)
+                self.assertFalse((self.dl / 'squashfs4-4.6.1.tar.xz').exists())
+                self.assertEqual(list(self.dl.glob('r3g-http503-*')), [])
+        for signame, expected in (('TERM', 143), ('KILL', 137)):
+            with self.subTest(signal=signame):
+                output, calls = self.squashfs_status_run([{'signal': signame}, {'code': 0, 'body': self.body.hex()}])
+                self.assertEqual(output.returncode, expected, output.stderr)
+                self.assertEqual(len(calls), 1)
+                self.assertNotIn('next mirror', output.stderr)
+                self.assertFalse((self.dl / 'squashfs4-4.6.1.tar.xz').exists())
+                self.assertEqual(list(self.dl.glob('r3g-http503-*')), [])
+
+    def test_squashfs_503_identity_changes_cannot_enable_status_channel_or_retry(self):
+        self.squashfs_status_fixture()
+        file = 'squashfs4-4.6.1.tar.xz'
+        original = 'https://sources.cdn.openwrt.org'
+        changes = [{'filename': value} for value in ('another.tar.xz', file + ' another', ' ' + file, file + ' ')]
+        changes += [{'expected': value} for value in ('0' * 64,
+                    'FC625AF657CA284D69FBC32E3BB572D0AFD566CF816B7C1C1B66DDA0A0C2760A')]
+        changes += [{'mirror': value} for value in ('http://sources.cdn.openwrt.org',
+                    'https://sources.openwrt.org', original + ':443', original + '.evil.invalid',
+                    original + '/sources', original + '/?query=1', ' ' + original)]
+        for change in changes:
+            with self.subTest(change=change):
+                output, calls = self.squashfs_status_run([{'code': 22, 'status': b'503'.hex()},
+                                                         {'code': 0, 'body': self.body.hex()}], **change)
+                self.assertEqual(output.returncode, 65, output.stderr)
+                self.assertEqual(len(calls), 1)
+                self.assertNotIn('--write-out', calls[0])
+                self.assertNotIn('--output', calls[0])
+                self.assertNotIn('next mirror', output.stderr)
+
+    def test_squashfs_hash_command_failure_wins_over_typed_503(self):
+        self.squashfs_status_fixture()
+        failure = self.bin / 'failed-hash'
+        failure.write_text('#!/bin/sh\nexit 7\n', encoding='utf-8')
+        failure.chmod(0o755)
+        output, calls = self.squashfs_status_run([{'code': 22, 'status': b'503'.hex()}],
+                                               environment={'MKHASH': str(failure)})
+        self.assertEqual(output.returncode, 65, output.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('Failed to generate file hash or save', output.stderr)
+        self.assertNotIn('next mirror', output.stderr)
+
+    def test_squashfs_bad_cache_stops_before_status_child(self):
+        self.squashfs_status_fixture()
+        file = self.dl / 'squashfs4-4.6.1.tar.xz'
+        file.write_bytes(b'bad retained cache')
+        output, calls = self.squashfs_status_run([{'code': 22, 'status': b'503'.hex()}])
+        self.assertEqual(output.returncode, 65, output.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(file.read_bytes(), b'bad retained cache')
+
+    def test_squashfs_status_parser_requires_one_complete_status_and_read_success(self):
+        text = (self.build / 'scripts/download.pl').read_text(encoding='utf-8')
+        function = 'sub r3g_read_http_status {' + text.split('sub r3g_read_http_status {', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
+        program = ('use strict; use warnings;\n' + function + r'''
+package BrokenStatus;
+sub TIEHANDLE { bless {}, shift }
+sub READ { return undef }
+package main;
+my $value = shift @ARGV;
+my $stream;
+if ($value eq 'read-error') { tie *BROKEN, 'BrokenStatus'; $stream = \*BROKEN; }
+else { open $stream, '<', \$value or die $!; }
+my $status = r3g_read_http_status($stream);
+print defined($status) ? $status : 'INVALID';
+''')
+        for value, expected in (('503', '503'), ('200', '200'), ('', 'INVALID'), ('503503', 'INVALID'),
+                                ('503\n', 'INVALID'), ('read-error', 'INVALID')):
+            with self.subTest(value=value):
+                output = subprocess.run([PERL, '-e', program, value], capture_output=True, text=True, timeout=10)
+                self.assertEqual(output.returncode, 0, output.stderr)
+                self.assertEqual(output.stdout, expected)
+
+    def test_squashfs_cancel_active_status_child_or_backoff_never_requests_again(self):
+        import selectors
+        self.squashfs_status_fixture()
+        for phase in ('status-child', 'backoff'):
+            for signame in ('INT', 'TERM'):
+                with self.subTest(phase=phase, signame=signame):
+                    if self.requests.exists():
+                        self.requests.unlink()
+                    first = {'hold': True} if phase == 'status-child' else {'code': 22, 'status': b'503'.hex()}
+                    env = {**self.environment, 'DOWNLOAD_TOOL_CUSTOM': 'curl',
+                           'R3G_STATUS_CASES': json.dumps([first, {'code': 0, 'body': self.body.hex()}])}
+                    command = [PERL, str(self.build / 'scripts/download.pl'), str(self.dl), 'squashfs4-4.6.1.tar.xz',
+                               'fc625af657ca284d69fbc32e3bb572d0afd566cf816b7c1c1b66dda0a0c2760a', '',
+                               'https://sources.cdn.openwrt.org', 'https://sources.openwrt.org']
+                    process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    prefix = b''
+                    try:
+                        marker = b'STATUS-CHILD-WAITING' if phase == 'status-child' else b'next mirror after 2s.'
+                        with selectors.DefaultSelector() as selector:
+                            selector.register(process.stderr, selectors.EVENT_READ)
+                            while marker not in prefix:
+                                self.assertTrue(selector.select(timeout=5), prefix)
+                                chunk = os.read(process.stderr.fileno(), 4096)
+                                self.assertTrue(chunk, prefix)
+                                prefix += chunk
+                        process.send_signal(getattr(signal, 'SIG' + signame))
+                        stdout, stderr = process.communicate(timeout=10)
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                            process.communicate(timeout=10)
+                    self.assertEqual(process.returncode, 130 if signame == 'INT' else 143, prefix + stderr)
+                    self.assertIn(b'cancelled; NOT retrying.', prefix + stderr)
+                    self.assertEqual(len(self.requests.read_text().splitlines()), 1)
+                    self.assertFalse((self.dl / 'squashfs4-4.6.1.tar.xz').exists())
+                    self.assertEqual(list(self.dl.glob('r3g-http503-*')), [])
 
 
 @unittest.skipUnless(GNU_MAKE and BASH and os.name == "posix", "Actual GNU make and Bash on POSIX required; no emulated make parser.")
@@ -1695,10 +1922,190 @@ $(eval $(call Download,cache))
                     self.assertNotIn("download.pl", output.stdout)
                     self.assertEqual(cache.read_bytes(), body)
 
+    def firewall4_stream_identity(self):
+        return next(identity for identity, _url in self.openwrt_rawgit_identities()
+                    if identity['url'] == 'https://git.openwrt.org/project/firewall4.git')
+
+    def test_firewall4_stream_selection_requires_exact_identity_and_preserves_other_packers(self):
+        identity = self.firewall4_stream_identity()
+        commands = self.make(self.openwrt_rawgit_probe(identity)).stdout
+        self.assertIn('mkfifo -m 600', commands)
+        self.assertIn('exec 3<>', commands)
+        self.assertIn('wait "$r3g_tar_pid"', commands)
+        self.assertIn('wait "$r3g_xz_pid"', commands)
+        self.assertNotIn('> "' + str(self.tmp / 'dl' / (identity['file'] + '.tar')) + '"', commands)
+        self.assertIn('xz -zc -7e > ' + str(self.tmp / 'dl' / identity['file']), commands)
+        for field in identity:
+            for value in ('changed.tar.xz' if field == 'file' else 'changed', identity[field] + ' another'):
+                with self.subTest(field=field, value=value):
+                    changed = {**identity, field: value}
+                    # Legitimate suffix keeps malformed-FILE parser rejection
+                    # separate, as in the unchanged online05 identity tests.
+                    if field == 'file' and ' ' in value:
+                        changed[field] = identity[field] + ' another.tar.xz'
+                    output = self.make(self.openwrt_rawgit_probe(changed)).stdout
+                    self.assertNotIn('mkfifo -m 600', output)
+        self.assertNotIn('mkfifo -m 600', self.make(self.openwrt_rawgit_probe(identity, 'not-empty')).stdout)
+        for other, _url in self.openwrt_rawgit_identities():
+            if other == identity:
+                continue
+            with self.subTest(other=other['file']):
+                output = self.make(self.openwrt_rawgit_probe(other)).stdout
+                self.assertNotIn('mkfifo -m 600', output)
+                self.assertIn('> "' + str(self.tmp / 'dl' / (other['file'] + '.tar')) + '" &&', output)
+
+    def firewall4_stream_boundary(self):
+        # Command-boundary fixtures only: no real source clone, tar or xz, no
+        # successful original archive/hash is manufactured by these fixtures.
+        safe_bin = self.root / 'safe-fw4-bin'
+        safe_bin.mkdir()
+        events = self.root / 'fw4-events.jsonl'
+        git = safe_bin / 'git'
+        git.write_text(f'''#!{sys.executable}
+import json,os,sys
+from pathlib import Path
+args = sys.argv[1:]
+with open(os.environ['R3G_FW4_EVENTS'], 'a') as stream:
+    stream.write(json.dumps({{'stage':'git','args':args}}) + '\\n')
+if args[:2] == ['-c', 'submodule.recurse=false']:
+    args = args[2:]
+if args[0] == 'clone':
+    path = Path(args[-1])
+    path.mkdir()
+    (path / '.git').mkdir()
+elif args[0] == 'checkout':
+    pass
+elif args == ['ls-files', '--stage']:
+    print('100644 ' + 'a' * 40 + ' 0\\tpayload')
+elif args == ['log', '-1', '--format=@%ct']:
+    print('@1734512400')
+else:
+    raise SystemExit(99)
+''', encoding='utf-8')
+        git.chmod(0o755)
+        stage = safe_bin / 'pack-stage'
+        stage.write_text(f'''#!{sys.executable}
+import json,os,signal,stat,sys
+kind = sys.argv[1]
+case = os.environ['R3G_FW4_CASE']
+with open(os.environ['R3G_FW4_EVENTS'], 'a') as stream:
+    stream.write(json.dumps({{'stage':kind,'args':sys.argv[2:],'pid':os.getpid(),'parent':os.getppid(),
+                            'fifo':stat.S_ISFIFO(os.fstat(1 if kind == 'tar' else 0).st_mode)}}) + '\\n')
+if case == kind + '-hold':
+    print('FW4-STAGE-WAITING', file=sys.stderr, flush=True)
+    signal.pause()
+if case == kind + '-signal':
+    os.kill(os.getpid(), signal.SIGTERM)
+    raise SystemExit(99)
+if case == kind + '-error':
+    raise SystemExit(7)
+if kind == 'tar':
+    sys.stdout.buffer.write(b'isolated non-archive payload')
+else:
+    sys.stdout.buffer.write(sys.stdin.buffer.read())
+''', encoding='utf-8')
+        stage.chmod(0o755)
+        identity = self.firewall4_stream_identity()
+        source = self.openwrt_rawgit_probe(identity)
+        insertion = source.index('define Download/probe')
+        overrides = f'TAR:="{sys.executable}" "{stage}" tar\ndl_pack/xz="{sys.executable}" "{stage}" compressor > $(1)\n'
+        source = source[:insertion] + overrides + source[insertion:]
+        environment = {**os.environ, 'PATH': str(safe_bin) + os.pathsep + os.environ.get('PATH', ''),
+                       'R3G_FW4_EVENTS': str(events)}
+        return source, environment, events, identity
+
+    def test_firewall4_stream_stage_failures_signals_and_bad_hash_never_publish_or_retry(self):
+        source, environment, events, identity = self.firewall4_stream_boundary()
+        for case in ('tar-error', 'compressor-error', 'tar-signal', 'compressor-signal', 'bad-hash'):
+            with self.subTest(case=case):
+                if events.exists():
+                    events.unlink()
+                output = self.make(source, dry=False, success=False,
+                                   env={**environment, 'R3G_FW4_CASE': case})
+                records = [json.loads(line) for line in events.read_text().splitlines()]
+                self.assertEqual(sum(row['stage'] == 'git' and 'clone' in row['args'] for row in records), 1)
+                pack = [row for row in records if row['stage'] != 'git']
+                # A failed producer may cause prompt cancellation before the
+                # consumer fixture executes; that is a valid fail-closed race.
+                stages = {row['stage'] for row in pack}
+                self.assertIn('tar', stages)
+                self.assertTrue(stages <= {'tar', 'compressor'}, records)
+                if not case.startswith('tar-'):
+                    self.assertIn('compressor', stages)
+                self.assertTrue(all(row['fifo'] for row in pack), records)
+                tar = next(row for row in pack if row['stage'] == 'tar')
+                self.assertEqual(tar['args'], ['--numeric-owner', '--owner=0', '--group=0', '--mode=a-s',
+                                              '--sort=name', '--mtime=@1734512400', '-c', identity['subdir']])
+                self.assertFalse((self.dl / identity['file']).exists())
+                self.assertEqual(list((self.tmp / 'dl').glob('.r3g-fw4-stream-*')), [])
+                self.assertNotIn('Retry scheduled', output.stdout + output.stderr)
+                self.assertNotIn('download.pl', output.stdout)
+                self.assertNotIn('dl_github_archive.py', output.stdout)
+                if case == 'bad-hash':
+                    actual = hashlib.sha256(b'isolated non-archive payload').hexdigest()
+                    self.assertIn('does not match ' + identity['hash'] + ' (got ' + actual + ')', output.stderr)
+                else:
+                    self.assertIn('Pinned firewall4 stream pack failed', output.stderr)
+
+        for missing in ('tar', 'compressor'):
+            with self.subTest(missing=missing):
+                if events.exists():
+                    events.unlink()
+                missing_source = source.replace('"' + str(self.root / 'safe-fw4-bin/pack-stage') + '" ' + missing,
+                                                '"' + str(self.root / 'absent-packer') + '" ' + missing)
+                self.assertNotEqual(missing_source, source)
+                output = self.make(missing_source, dry=False, success=False,
+                                   env={**environment, 'R3G_FW4_CASE': 'bad-hash'})
+                self.assertIn('Pinned firewall4 stream pack failed', output.stderr)
+                self.assertFalse((self.dl / identity['file']).exists())
+                self.assertEqual(list((self.tmp / 'dl').glob('.r3g-fw4-stream-*')), [])
+                rows = [json.loads(line) for line in events.read_text().splitlines()]
+                self.assertEqual(sum(row['stage'] == 'git' and 'clone' in row['args'] for row in rows), 1)
+
+    def test_firewall4_stream_cancellation_reaps_both_children_and_private_fifo(self):
+        import selectors
+        source, environment, events, identity = self.firewall4_stream_boundary()
+        for case in ('tar-hold', 'compressor-hold'):
+            for signame in ('INT', 'TERM'):
+                with self.subTest(case=case, signame=signame):
+                    if events.exists():
+                        events.unlink()
+                    self.makefile.write_text(source, encoding='utf-8')
+                    process = subprocess.Popen([GNU_MAKE, '--no-print-directory', '--no-builtin-rules', '-s',
+                                                '-f', str(self.makefile), 'download'], cwd=self.root,
+                                               env={**environment, 'R3G_FW4_CASE': case},
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                    prefix = b''
+                    try:
+                        with selectors.DefaultSelector() as selector:
+                            selector.register(process.stderr, selectors.EVENT_READ)
+                            while b'FW4-STAGE-WAITING' not in prefix:
+                                self.assertTrue(selector.select(timeout=5), prefix)
+                                chunk = os.read(process.stderr.fileno(), 4096)
+                                self.assertTrue(chunk, prefix)
+                                prefix += chunk
+                        rows = [json.loads(line) for line in events.read_text().splitlines()]
+                        holder = next(row for row in rows if row['stage'] + '-hold' == case)
+                        os.kill(holder['parent'], getattr(signal, 'SIG' + signame))
+                        stdout, stderr = process.communicate(timeout=10)
+                    finally:
+                        if process.poll() is None:
+                            os.killpg(process.pid, signal.SIGKILL)
+                            process.communicate(timeout=10)
+                    self.assertNotEqual(process.returncode, 0, prefix + stderr)
+                    self.assertFalse((self.dl / identity['file']).exists())
+                    self.assertEqual(list((self.tmp / 'dl').glob('.r3g-fw4-stream-*')), [])
+                    rows = [json.loads(line) for line in events.read_text().splitlines()]
+                    self.assertEqual(sum(row['stage'] == 'git' and 'clone' in row['args'] for row in rows), 1)
+                    for child in (row for row in rows if row['stage'] != 'git'):
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(child['pid'], 0)
+
+
     def test_yafut_submodule_support_is_private_exact_and_preserves_generic_rawgit(self):
         text = (self.build / "include/download.mk").read_text(encoding="utf-8")
         generic = text.split("define DownloadMethod/rawgit\n", 1)[1].split("\nendef", 1)[0]
-        self.assertEqual(hashlib.sha256(generic.encode()).hexdigest(), "174a4b94df905c919aa0ba8edd4dd49dbf05d748ebcd7e2f6007f1f7767ec02d")
+        self.assertEqual(hashlib.sha256(generic.encode()).hexdigest(), "b408cca780bd51b172a66d593ae0c9ccb6782ddd07478b75939877f3abff3c3f")
         special = text.split("define r3g_yafut_rawgit\n", 1)[1].split("\nendef", 1)[0]
         wrapper = text.split("define DownloadMethod/r3g_verified_rawgit\n", 1)[1].split("\nendef", 1)[0]
         self.assertEqual(wrapper.strip(), "$(if $(r3g_yafut_direct_github),$(call r3g_yafut_rawgit),$(call DownloadMethod/rawgit))")
