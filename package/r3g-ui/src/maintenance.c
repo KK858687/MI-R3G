@@ -1174,7 +1174,8 @@ json_object *maintenance_upload(const struct session *s, struct api_error *e)
      * orphan/unknown file is NOT deleted to make room for a new request. */
     if (present && !m_remove(M_UPLOAD, true)) { m_fail(e, 503, "UPLOAD_STORAGE", "旧暂存文件不安全或无法删除。"); goto done; }
     if (!m_stream(length, &upload_created, e) || !m_hash(r.hash)) {
-        if (!e->status) m_fail(e, 503, "UPLOAD_HASH", "无法获取上传文件的 SHA-256。"); goto done;
+        if (!e->status) m_fail(e, 503, "UPLOAD_HASH", "无法获取上传文件的 SHA-256。");
+        goto done;
     }
     if (!strcmp(kind, "firmware")) {
         /* Probe with -n so images requiring a reset can still be inspected.
