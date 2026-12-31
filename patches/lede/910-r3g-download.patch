@@ -55,20 +55,23 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
    )
  endef
  
-@@ -142,8 +148,11 @@
+@@ -142,8 +148,14 @@
  	echo "ERROR: No download method available"; false
  endef
  
 +# This exact codeload entity matches the pinned erofs archive hash byte-for-byte.
 +r3g_erofs_codeload = $(if $(strip $(URL_FILE)),,$(and $(filter 3,$(words $(FILE) $(HASH) $(URL))),$(filter erofs-utils-1.8.10.tar.gz,$(FILE)),$(filter 05eb4edebe11decce6ecb34e98d2f80c8cd283c2f2967d8ba7efd58418570514,$(HASH)),$(filter https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git/snapshot/,$(URL))))
 +
++# This exact fakeroot CDN entity matches the original Debian source hash.
++r3g_fakeroot_cdn = $(if $(strip $(URL_FILE)),,$(and $(filter 3,$(words $(FILE) $(HASH) $(URL))),$(and $(filter fakeroot_1.36.orig.tar.gz,$(FILE)),$(filter 7fe3cf3daf95ee93b47e568e85f4d341a1f9ae91766b4f9a9cdc29737dea4988,$(HASH)),$(filter @DEBIAN/pool/main/f/fakeroot,$(URL)))))
++
  define DownloadMethod/default
 -	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(URL_FILE)" $(foreach url,$(URL),"$(url)") \
-+	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(if $(r3g_erofs_codeload),v1.8.10,$(URL_FILE))" $(if $(r3g_erofs_codeload),"https://codeload.github.com/erofs/erofs-utils/tar.gz/refs/tags",$(if $(and $(filter wireguard-tools-1.0.20250521.tar.xz,$(FILE)),$(filter b6f2628b85b1b23cc06517ec9c74f82d52c4cdbd020f3dd2f00c972a1782950e,$(HASH)),$(filter https://git.zx2c4.com/wireguard-tools/snapshot/,$(URL))),"https://sources.cdn.openwrt.org",$(foreach url,$(URL),"$(url)"))) \
++	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(if $(r3g_erofs_codeload),v1.8.10,$(URL_FILE))" $(if $(r3g_erofs_codeload),"https://codeload.github.com/erofs/erofs-utils/tar.gz/refs/tags",$(if $(r3g_fakeroot_cdn),"https://sources.cdn.openwrt.org",$(if $(and $(filter wireguard-tools-1.0.20250521.tar.xz,$(FILE)),$(filter b6f2628b85b1b23cc06517ec9c74f82d52c4cdbd020f3dd2f00c972a1782950e,$(HASH)),$(filter https://git.zx2c4.com/wireguard-tools/snapshot/,$(URL))),"https://sources.cdn.openwrt.org",$(foreach url,$(URL),"$(url)")))) \
  	$(if $(filter check,$(1)), \
  		$(call check_hash,$(FILE),$(HASH),$(2)$(call hash_var,$(MD5SUM))) \
  		$(call check_md5,$(MD5SUM),$(2)MD5SUM,$(2)HASH) \
-@@ -153,8 +162,20 @@
+@@ -153,8 +165,23 @@
  # $(1): "check"
  # $(2): "PKG_" if <name> as in Download/<name> is "default", otherwise "Download/<name>:"
  # $(3): shell command sequence to do the download
@@ -84,13 +87,16 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 +# Avoid the absent CDN object only for this complete pinned mt76 identity.
 +r3g_mt76_direct_github = $(and $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(filter https://github.com/openwrt/mt76,$(URL)),$(filter be5ce7910521492d4a2e4ce7ee3843680a46c047,$(VERSION)),$(filter mt76-2026-09-01-be5ce791,$(SUBDIR)),$(filter mt76-2026-09-01-be5ce791.tar.xz,$(FILE)),$(filter dfa29368d2c1183a40f5e6b7bf7f1659bdd33c942239c4a423493cd050286259,$(MIRROR_HASH)))
 +
++# These exact pinned identities use official clones, never GitHub fast archives.
++r3g_openwrt_rawgit_url = $(if $(strip $(URL_FILE)),,$(if $(filter 5,$(words $(URL) $(VERSION) $(SUBDIR) $(FILE) $(MIRROR_HASH))),$(or $(if $(and $(filter https://git.openwrt.org/project/libnl-tiny.git,$(URL)),$(filter 40493a655d8caa2ccf5206dde1e733abe2920432,$(VERSION)),$(filter libnl-tiny-2025-12-02-40493a65,$(SUBDIR)),$(filter libnl-tiny-2025-12-02-40493a65.tar.xz,$(FILE)),$(filter bc237573e0d0ddf32af19445df1734774d330610167b041e034db642a6c84ff1,$(MIRROR_HASH))),https://github.com/openwrt/libnl-tiny.git),$(if $(and $(filter https://git.openwrt.org/project/libubox.git,$(URL)),$(filter e7608b69283d919d031d13cc8e21692503f5dbea,$(VERSION)),$(filter libubox-2026-07-21-e7608b69,$(SUBDIR)),$(filter libubox-2026-07-21-e7608b69.tar.xz,$(FILE)),$(filter a9863bb68b0dc011bfdbd70b7c294a40d4cc693677ecb90feca04215e44c76b1,$(MIRROR_HASH))),https://github.com/openwrt/libubox.git))))
++
  define wrap_mirror
 -$(if $(if $(MIRROR),$(filter-out x,$(MIRROR_HASH))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( $(3) ),$(3)) \
-+$(if $(if $(r3g_mt76_direct_github),,$(if $(MIRROR),$(filter-out x,$(MIRROR_HASH)))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( r3g_rc=$$$$?; [ "$$$$r3g_rc" -eq 75 ] || { echo "error: Permanent mirror download failure (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }; $(call r3g_download_backoff) $(3) ),$(3)) \
++$(if $(if $(or $(r3g_mt76_direct_github),$(r3g_openwrt_rawgit_url)),,$(if $(MIRROR),$(filter-out x,$(MIRROR_HASH)))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || ( r3g_rc=$$$$?; [ "$$$$r3g_rc" -eq 75 ] || { echo "error: Permanent mirror download failure (exit $$$$r3g_rc); NOT retrying." >&2; exit "$$$$r3g_rc"; }; $(call r3g_download_backoff) $(3) ),$(3)) \
  $(if $(filter check,$(1)), \
  	$(call check_hash,$(FILE),$(MIRROR_HASH),$(2)MIRROR_$(call hash_var,$(MIRROR_MD5SUM))) \
  	$(call check_md5,$(MIRROR_MD5SUM),$(2)MIRROR_MD5SUM,$(2)MIRROR_HASH) \
-@@ -198,6 +219,10 @@
+@@ -198,6 +225,10 @@
  	$(call wrap_mirror,$(1),$(2), \
  		$(call DownloadMethod/rawgit) \
  	)
@@ -101,7 +107,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  endef
  
  define DownloadMethod/github_archive
-@@ -209,26 +234,43 @@
+@@ -209,26 +240,43 @@
  			--subdir="$(SUBDIR)" \
  			--source="$(FILE)" \
  			--hash="$(MIRROR_HASH)" \
@@ -125,7 +131,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
 -	git clone $(OPTS) $(URL) $(SUBDIR) && \
 -	(cd $(SUBDIR) && git checkout $(VERSION) && \
 -	git submodule update --init --recursive) && \
-+	git -c submodule.recurse=false clone $(OPTS) --no-recurse-submodules $(URL) $(SUBDIR) && \
++	git -c submodule.recurse=false clone $(OPTS) --no-recurse-submodules $(if $(r3g_openwrt_rawgit_url),$(r3g_openwrt_rawgit_url),$(URL)) $(SUBDIR) && \
 +	(cd $(SUBDIR) && git -c submodule.recurse=false checkout --no-recurse-submodules $(VERSION) && \
 +	r3g_index=`git ls-files --stage` && { \
 +		printf '%s\n' "$$$$r3g_index" | grep -q '^160000 '; r3g_rc=$$$$?; \
@@ -153,7 +159,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  endef
  
  define DownloadMethod/bzr
-@@ -284,6 +326,8 @@
+@@ -284,6 +332,8 @@
  Validate/cvs=VERSION SUBDIR
  Validate/svn=VERSION SUBDIR
  Validate/git=VERSION SUBDIR
@@ -162,7 +168,7 @@ Subject: [PATCH] download: scope sources, verify integrity, and fail closed on p
  Validate/bzr=VERSION SUBDIR
  Validate/hg=VERSION SUBDIR
  Validate/darcs=VERSION SUBDIR
-@@ -320,6 +364,7 @@
+@@ -320,6 +370,7 @@
  define Download
    $(eval $(Download/Defaults))
    $(eval $(Download/$(1)))
