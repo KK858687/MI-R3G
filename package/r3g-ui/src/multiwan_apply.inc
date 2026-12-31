@@ -165,7 +165,14 @@ static json_object *set_multiwan(struct uci_context *ctx, json_object *body, str
         fail(e, 500, "multiwan_backup", "Cannot save the rollback record. No UCI changes submitted.");
         return NULL;
     }
-    if (commit_changes(ctx, &ch, e) && reload_multiwan()) {
+    bool committed = commit_changes(ctx, &ch, e);
+    if (!committed) {
+        /* A commit error may follow any of the four durable package writes.
+         * Keep the existing undo record and original error for recovery; do
+         * not automatically rewrite configuration whose commit is unknown. */
+        return NULL;
+    }
+    if (reload_multiwan()) {
         snap.confirmed = true;
         if (save_marker(&snap) && finish_snapshot()) {
             json_object *out = json_object_new_object();
