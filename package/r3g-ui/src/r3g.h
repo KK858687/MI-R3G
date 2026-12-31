@@ -102,6 +102,7 @@ bool apply_is_pending(void);
 int apply_watchdog(void);
 int apply_boot_restore(void);
 int upnp_tick(void);
+int upnp25_command(const char *operation);
 int schedule_tick(void);
 
 /* status.c: bounded, read-only device telemetry. */

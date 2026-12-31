@@ -75,6 +75,7 @@ define Package/r3g-ui/install
 	$(INSTALL_BIN) ./files/etc/uci-defaults/98-r3g-pppoe-redial $(1)/etc/uci-defaults/98-r3g-pppoe-redial
 	$(INSTALL_BIN) ./files/etc/uci-defaults/99-r3g-vpn $(1)/etc/uci-defaults/99-r3g-vpn
 	$(INSTALL_DATA) ./files/etc/r3g-ui/headers.json $(1)/etc/r3g-ui/headers.json
+	$(INSTALL_DATA) ./files/etc/r3g-ui/miniupnpd25.* $(1)/etc/r3g-ui/
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-cert-info $(1)/usr/sbin/r3g-cert-info
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-dns-filter $(1)/usr/sbin/r3g-dns-filter
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-dns-intercept $(1)/usr/sbin/r3g-dns-intercept

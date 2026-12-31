@@ -1,0 +1,251 @@
+Original UPnP25 chain: restored/ingress and local destination ownership precede
+tuple selection; LAN catch-all balance follows it. No new mark or routing table.
+The reserved chain has no mwan3_ prefix and survives mwan3's dynamic-chain reload.
+
+--- a/files/lib/mwan3/common.sh
++++ b/files/lib/mwan3/common.sh
+@@ -319,6 +319,7 @@
+ 	mwan3_nft_push "add chain inet mwan3 mwan3_rules"
+ 	mwan3_nft_push "add chain inet mwan3 mwan3_connected"
+ 	mwan3_nft_push "add chain inet mwan3 mwan3_custom"
++	mwan3_nft_push "add chain inet mwan3 r3g_upnp25_route"
+ 	mwan3_nft_push "add chain inet mwan3 mwan3_dynamic"
+ 
+ 	mwan3_nft_batch_commit
+--- a/files/lib/mwan3/mwan3.sh
++++ b/files/lib/mwan3/mwan3.sh
+@@ -634,6 +634,8 @@
+ 	mwan3_nft_push "add rule inet mwan3 mwan3_prerouting meta mark & $MMX_MASK == 0 jump mwan3_dynamic"
+ 
+ 	# User rules
++	# Exact UPnP mapping tuples only; all misses retain the original user/LB rules.
++	mwan3_nft_push "add rule inet mwan3 mwan3_prerouting meta nfproto ipv4 meta mark & $MMX_MASK == 0 jump r3g_upnp25_route"
+ 
+ 	mwan3_nft_push "add rule inet mwan3 mwan3_prerouting meta mark & $MMX_MASK == 0 jump mwan3_rules"
+ 
+
+UPnP29 rebuild and same-logical-WAN event admission. No DNS/policy changes.
+
+--- a/files/etc/hotplug.d/iface/25-mwan3
++++ b/files/etc/hotplug.d/iface/25-mwan3
+@@ -14,6 +14,8 @@
+ SCRIPTNAME="mwan3-hotplug"
+ case "$ACTION" in
+ 	ifupdate)
++		# A logical WAN's device may change without an address-list flag.
++		[ "$INTERFACE" = wan ] || [ "$INTERFACE" = wan2 ] ||
+ 		[ "$IFUPDATE_ADDRESSES" = 1 ] || [ "$IFUPDATE_ROUTES" = 1 ] || [ "$MWAN3_RETRY" = 1 ] || exit 0
+ 		;;
+ 	ifup|ifdown|connected|disconnected) ;;
+@@ -138,6 +140,16 @@
+ 		;;
+ esac
+ 
++upnp29_event=0
++if [ "$MWAN3_STARTUP" != init ]; then
++	case "$INTERFACE:$ACTION" in
++		wan:ifup|wan:ifupdate|wan:ifdown|wan2:ifup|wan2:ifupdate|wan2:ifdown)
++			. /usr/share/miniupnpd/firewall4.include || exit 1
++			r3g_upnp29_begin configured || exit 1
++			upnp29_event=1
++			;;
++	esac
++fi
+ rc=0
+ apply_event || rc=1
+ if [ "$link_event" = 1 ]; then
+@@ -152,4 +164,10 @@
+ 	fi
+ fi
+ [ "$rc" = 0 ] || LOG err "Failed to apply $ACTION on $INTERFACE; see routing and nft logs"
++if [ "$upnp29_event" = 1 ]; then
++	[ "${MWAN3_APPLY_FAILED:-0}" = 0 ] || rc=1
++	upnp29_mode=restore
++	[ "$ACTION" != ifdown ] || upnp29_mode=hold
++	r3g_upnp29_end "$rc" "$upnp29_mode" || rc=1
++fi
+ exit "$rc"
+--- a/files/etc/init.d/mwan3
++++ b/files/etc/init.d/mwan3
+@@ -31,7 +31,8 @@
+ 
+ service_started() {
+ 	if [ "$MWAN3_START_OK" = 1 ]; then
+-		return 0
++		# A failed UPnP reopen is visible, but does not tear down valid mwan/DNS.
++		return "${R3G_UPNP29_END_FAILED:-0}"
+ 	fi
+ 	LOG err "mwan3 startup failed; tearing down partial rules"
+ 	stop
+@@ -72,7 +73,7 @@
+ 	[ "$_any_enabled" -eq 1 ]
+ }
+ 
+-start_service() {
++r3g_mwan29_start_body() {
+ 	local enabled hotplug_pids pid
+ 	MWAN3_START_OK=0
+ 	MWAN3_APPLY_FAILED=0
+@@ -151,7 +152,7 @@
+ 	MWAN3_START_OK=1
+ }
+ 
+-stop_service() {
++r3g_mwan29_stop_body() {
+ 	if service_running; then
+ 		mv "$MWAN3_STATUS_DIR/active" "$MWAN3_STATUS_DIR/stopping" || return 1
+ 	fi
+@@ -274,7 +275,7 @@
+ 
+ }
+ 
+-reload_service() {
++r3g_mwan29_reload_body() {
+ 	if ! mwan3_should_start; then
+ 		stop
+ 		return
+@@ -297,7 +298,7 @@
+ 
+ 	if ! $NFT list table inet mwan3 >/dev/null 2>&1; then
+ 		LOG notice "reload escalated to restart as table inet mwan3 not initialised"
+-		stop
++		stop || return 1
+ 		start
+ 		return
+ 	fi
+@@ -376,10 +377,36 @@
+ 	config_foreach _count_running_tracker interface
+ 	if [ "$_running_trackers" -ne "$_expected_trackers" ]; then
+ 		LOG notice "reload: tracker mismatch (need $_expected_trackers, have $_running_trackers) -- restarting"
+-		stop
++		stop || return 1
+ 		start
+ 	fi
+ }
++
++# UPnP-only wrappers. Ordinary mwan policy/DNS renderer bodies remain unchanged.
++r3g_mwan29_call() {
++	local mode="$1" rc=0
++	shift
++	R3G_UPNP29_END_FAILED=0
++	if [ -r /usr/share/miniupnpd/firewall4.include ]; then
++		. /usr/share/miniupnpd/firewall4.include || return 1
++	fi
++	if ! type r3g_upnp29_begin >/dev/null 2>&1; then
++		[ "$(uci -q get upnpd.config.enabled)" != 1 ] || return 1
++		"$@"
++		return $?
++	fi
++	if [ "$mode" = hold ]; then r3g_upnp29_begin restore
++	else r3g_upnp29_begin configured
++	fi || { R3G_UPNP29_END_FAILED=1; return 1; }
++	"$@" || rc=$?
++	[ "${MWAN3_APPLY_FAILED:-0}" = 0 ] || rc=1
++	r3g_upnp29_end "$rc" "$mode" && return 0
++	R3G_UPNP29_END_FAILED=1
++	return 1
++}
++start_service() { MWAN3_START_OK=0; r3g_mwan29_call restore r3g_mwan29_start_body; }
++stop_service() { r3g_mwan29_call hold r3g_mwan29_stop_body; }
++reload_service() { r3g_mwan29_call restore r3g_mwan29_reload_body; }
+ 
+ service_triggers() {
+ 	mwan3_active || return 0
+
+UPnP30 source-time gate ordering and binding-dependent WAN2 down handling.
+
+--- a/files/etc/hotplug.d/iface/25-mwan3
++++ b/files/etc/hotplug.d/iface/25-mwan3
+@@ -8,8 +8,6 @@
+ . /lib/mwan3/mwan3.sh
+ 
+ initscript=/etc/init.d/mwan3
+-. /lib/functions/procd.sh
+-
+ 
+ SCRIPTNAME="mwan3-hotplug"
+ case "$ACTION" in
+@@ -29,6 +27,25 @@
+ 	exit 3
+ fi
+ 
++# procd.sh locks fd1000 while it is sourced. All callers which will need fd8
++# must enter BEFORE that source, and retain the barrier through every exit.
++# Init children already inherit their parent's locked fd8/OFD and fd1000.
++upnp29_event=0
++if [ "$MWAN3_STARTUP" != init ]; then
++	case "$INTERFACE:$ACTION" in
++		wan:ifup|wan:ifupdate|wan:ifdown|wan2:ifup|wan2:ifupdate|wan2:ifdown)
++			. /usr/share/miniupnpd/firewall4.include || exit 1
++			r3g_upnp29_begin configured || exit 1
++			upnp29_event=1
++			upnp29_mode=restore
++			# WAN1 is mandatory. WAN2 dependence is decided by fresh prepare:
++			# selected.count=0 needs no WAN2; a required offline WAN2 refuses.
++			[ "$INTERFACE:$ACTION" != wan:ifdown ] || upnp29_mode=hold
++			trap 'upnp29_rc=$?; r3g_upnp29_end "$upnp29_rc" "$upnp29_mode" || upnp29_rc=1; exit "$upnp29_rc"' EXIT
++			;;
++	esac
++fi
++. /lib/functions/procd.sh
+ [ "$MWAN3_STARTUP" = "init" ] || procd_lock
+ mwan3_active || exit 0
+ 
+@@ -140,16 +157,6 @@
+ 		;;
+ esac
+ 
+-upnp29_event=0
+-if [ "$MWAN3_STARTUP" != init ]; then
+-	case "$INTERFACE:$ACTION" in
+-		wan:ifup|wan:ifupdate|wan:ifdown|wan2:ifup|wan2:ifupdate|wan2:ifdown)
+-			. /usr/share/miniupnpd/firewall4.include || exit 1
+-			r3g_upnp29_begin configured || exit 1
+-			upnp29_event=1
+-			;;
+-	esac
+-fi
+ rc=0
+ apply_event || rc=1
+ if [ "$link_event" = 1 ]; then
+@@ -166,8 +173,6 @@
+ [ "$rc" = 0 ] || LOG err "Failed to apply $ACTION on $INTERFACE; see routing and nft logs"
+ if [ "$upnp29_event" = 1 ]; then
+ 	[ "${MWAN3_APPLY_FAILED:-0}" = 0 ] || rc=1
+-	upnp29_mode=restore
+-	[ "$ACTION" != ifdown ] || upnp29_mode=hold
+-	r3g_upnp29_end "$rc" "$upnp29_mode" || rc=1
+ fi
++# The EXIT trap ends the outer barrier, including early returns above.
+ exit "$rc"
+--- a/files/etc/init.d/mwan3
++++ b/files/etc/init.d/mwan3
+@@ -6,6 +6,28 @@
+ START=20
+ USE_PROCD=1
+ SCRIPTNAME="mwan3-init"
++
++# rc.common sources this file BEFORE procd.sh; its source tail already locks
++# fd1000. Take the existing UPnP barrier here, not first in an action body.
++# Keep the outer depth through all rc.common callbacks/restart/failed-start
++# cleanup. Nested body calls cannot release fd8 while fd1000 is still held.
++case "$action" in
++	boot|start|stop|shutdown|restart|reload|trace)
++		if [ -r /usr/share/miniupnpd/firewall4.include ]; then
++			. /usr/share/miniupnpd/firewall4.include || exit 1
++		fi
++		if type r3g_upnp29_begin >/dev/null 2>&1; then
++			R3G_UPNP30_MODE=restore
++			case "$action" in
++				stop|shutdown) R3G_UPNP30_MODE=hold; r3g_upnp29_begin restore ;;
++				*) r3g_upnp29_begin configured ;;
++			esac || exit 1
++			trap 'R3G_UPNP30_RC=$?; r3g_upnp29_end "$R3G_UPNP30_RC" "$R3G_UPNP30_MODE" || R3G_UPNP30_RC=1; exit "$R3G_UPNP30_RC"' EXIT
++		else
++			[ "$(uci -q get upnpd.config.enabled)" != 1 ] || exit 1
++		fi
++		;;
++esac
+ 
+ boot() {
+ 	mwan3_enabled || return 0

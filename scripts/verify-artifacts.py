@@ -46,13 +46,19 @@ FW4_PATCHES = {
 }
 FW4_PATCH_DIR = "package/network/config/firewall4/patches"
 MINIUPNPD_PATCH = "patches/miniupnpd/900-r3g-control.patch"
+MINIUPNPD_PATCHES = (MINIUPNPD_PATCH, "patches/miniupnpd/925-r3g-mapping-wan.patch")
+UPNP25_OVERLAYS = {
+    "etc/init.d/miniupnpd": "package/r3g-ui/files/etc/r3g-ui/miniupnpd25.init",
+    "etc/hotplug.d/iface/50-miniupnpd": "package/r3g-ui/files/etc/r3g-ui/miniupnpd25.hotplug",
+    "usr/share/miniupnpd/firewall4.include": "package/r3g-ui/files/etc/r3g-ui/miniupnpd25.firewall",
+}
 MINIUPNPD_PATCH_DIR = POLICY.MINIUPNPD_FEED_DIR + "/patches"
 MINIUPNPD_PINNED_PATCHES = {
     "010-silence-refresh-nft-cache-callback-error.patch",
     "020-fix-reenable-port-forwarding-private-ipv4.patch",
 }
 INPUT_NAMES = {
-    *FW4_PATCHES.values(), MINIUPNPD_PATCH, POLICY.CONNLIMIT_PATCH,
+    *FW4_PATCHES.values(), *MINIUPNPD_PATCHES, *UPNP25_OVERLAYS.values(), POLICY.CONNLIMIT_PATCH,
     "config/r3g.config", "config/sources.lock.json", "scripts/prepare.sh",
     "scripts/build.sh", "scripts/verify-config.py", "scripts/verify-artifacts.py",
     "scripts/network-retry.py", ".github/workflows/build.yml",
@@ -213,7 +219,8 @@ def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False
     for directory in (source.parent.parent, source.parent, build / MINIUPNPD_PATCH_DIR):
         require(directory.is_dir() and not directory.is_symlink(),
                 f"missing/symlink miniupnpd patch directory: {directory}")
-    regular(source, 262144)
+    for name in MINIUPNPD_PATCHES:
+        regular(project / name, 262144)
     directory = build / MINIUPNPD_PATCH_DIR
     target = directory / source.name
     feed = build / "feeds/packages"
@@ -221,7 +228,8 @@ def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False
     tracked = set(git(feed, "ls-tree", "--name-only", "HEAD:" + relative).splitlines())
     require(tracked == MINIUPNPD_PINNED_PATCHES and all(name < source.name for name in tracked),
             "unexpected pinned miniupnpd patch order")
-    expected_status = {"?? " + target.relative_to(feed).as_posix()} if installed else set()
+    targets = {Path(name).name: directory / Path(name).name for name in MINIUPNPD_PATCHES}
+    expected_status = {"?? " + p.relative_to(feed).as_posix() for p in targets.values()} if installed else set()
     if with_download_fixes:
         DOWNLOAD_FIXES.provenance(build, project, "packages", installed=installed)
         if installed:
@@ -232,13 +240,15 @@ def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False
             not git(feed, "diff", "--summary") and
             set(actual_status.splitlines()) == expected_status,
             "packages feed contains changes outside the managed miniupnpd patch, or the patch is missing")
-    expected = tracked | ({source.name} if installed else set())
+    expected = tracked | (set(targets) if installed else set())
     require({p.name for p in directory.iterdir()} == expected,
             "missing or unexpected miniupnpd patch files; use a new build directory")
     for name in expected:
         regular(directory / name)
     if installed:
-        require(POLICY.sha256(target) == POLICY.sha256(source), "installed miniupnpd patch changed")
+        for name in MINIUPNPD_PATCHES:
+            require(POLICY.sha256(targets[Path(name).name]) == POLICY.sha256(project / name),
+                    "installed miniupnpd patch changed: " + name)
     return target
 
 
@@ -292,9 +302,16 @@ def vpn_provenance(build, lock):
 
 def miniupnpd_provenance(build, project, *, with_download_fixes=False):
     target = miniupnpd_patch(build, project, with_download_fixes=with_download_fixes)
+    overlays = {}
+    for destination, source in UPNP25_OVERLAYS.items():
+        a, b = regular(build / "files" / destination), regular(project / source)
+        require(a.read_bytes() == b.read_bytes(), "UPnP25 overlay changed: " + destination)
+        overlays[destination] = POLICY.sha256(b)
     return {
         **POLICY.verify_miniupnpd_source(build),
         "patch": {"path": target.relative_to(build).as_posix(), "sha256": POLICY.sha256(target)},
+        "additional_patches": {name: POLICY.sha256(project / name) for name in MINIUPNPD_PATCHES if name != MINIUPNPD_PATCH},
+        "mapping25_overlays": overlays,
     }
 
 
@@ -1046,7 +1063,7 @@ def self_test():
         for name in input_names:
             dest = project / name
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if name == MINIUPNPD_PATCH:
+            if name in MINIUPNPD_PATCHES:
                 dest.write_bytes(b"synthetic miniupnpd patch\n")
             else:
                 shutil.copyfile(ROOT / name, dest)
@@ -1062,8 +1079,16 @@ def self_test():
             updater_source.write_bytes(b"#!/bin/sh\n# fixture DDNS updater\n")
         for directory in (project, build):
             shutil.copytree(ROOT / "package/r3g-mwan3", directory / "package/r3g-mwan3")
+        for source in UPNP25_OVERLAYS.values():
+            path = build / source
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(project / source, path)
         (build / "files").mkdir()
         (build / "files/test-defaults").write_text("# synthetic overlay\n")
+        for destination, source in UPNP25_OVERLAYS.items():
+            path = build / "files" / destination
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(project / source, path)
         seed = POLICY.parse_config(project / "config/r3g.config")
         config = {**seed, **POLICY.REQUIRED_FLAGS,
                   **{"CONFIG_PACKAGE_" + name: "y" for name in
@@ -1132,7 +1157,8 @@ def self_test():
         for name in MINIUPNPD_PINNED_PATCHES:
             (miniupnpd_patch_dir / name).write_bytes(b"synthetic tracked patch\n")
         daemon_patch = miniupnpd_patch_dir / Path(MINIUPNPD_PATCH).name
-        shutil.copyfile(project / MINIUPNPD_PATCH, daemon_patch)
+        for name in MINIUPNPD_PATCHES:
+            shutil.copyfile(project / name, miniupnpd_patch_dir / Path(name).name)
         default_config = miniupnpd_dir / "files/upnpd.config"
         default_config.parent.mkdir()
         default_config.write_bytes(b"config upnpd config\n\toption enabled 0\n")
@@ -1164,6 +1190,9 @@ def self_test():
                 **POLICY.verify_miniupnpd_source(build),
                 "patch": {"path": daemon_patch.relative_to(build).as_posix(),
                           "sha256": POLICY.sha256(daemon_patch)},
+                "additional_patches": {name: POLICY.sha256(project / name) for name in MINIUPNPD_PATCHES if name != MINIUPNPD_PATCH},
+                "mapping25_overlays": {destination: POLICY.sha256(project / source)
+                                       for destination, source in UPNP25_OVERLAYS.items()},
             },
         }
         (state_dir / "prepared.json").write_text(json.dumps(state))
@@ -1294,7 +1323,8 @@ def self_test():
         original_vpn = vpn_provenance
         original_mwan_archive = check_mwan3_archive
         original_check_links = check_miniupnpd_feed_links
-        git_status = "\n".join(sorted({"?? " + daemon_patch.relative_to(feed).as_posix(),
+        git_status = "\n".join(sorted({*("?? " + (miniupnpd_patch_dir / Path(name).name).relative_to(feed).as_posix()
+                                        for name in MINIUPNPD_PATCHES),
                                      *(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)}))
 
         def fixture_git(directory, *args):

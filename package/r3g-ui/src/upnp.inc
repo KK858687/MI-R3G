@@ -48,7 +48,7 @@ static bool upnp_installed(void)
 static int upnp_service(const char *operation)
 {
     const char *const argv[] = { UPNP_INIT, operation, NULL };
-    return run_command(argv, NULL, 0, 5);
+    return run_command(argv, NULL, 0, !strcmp(operation, "running") ? 3 : 15);
 }
 
 static json_object *get_upnp_capability(void)
@@ -163,6 +163,7 @@ static bool upnp_ipv4_range(const char *s, struct upnp_range *range)
 }
 
 struct upnp_mapping {
+    char line[5];
     char protocol[4], remote[INET_ADDRSTRLEN], internal[INET_ADDRSTRLEN];
     unsigned external_port, internal_port;
     long long created;
@@ -299,29 +300,37 @@ static bool upnp_number(const char *s, uint64_t limit, uint64_t *out)
 
 static bool upnp_parse_mapping(char *response, struct upnp_mapping *out)
 {
-    char *fields[8], *cursor = response;
+    char *fields[9], *cursor = response;
+    size_t shift = !strncmp(response, "MAPPING2 ", 9) ? 1 : 0;
     uint64_t eport, iport, created;
-    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++)
+    for (size_t i = 0; i < 8 + shift; i++)
         if (!(fields[i] = strsep(&cursor, " ")) || !*fields[i]) return false;
-    if (cursor || strcmp(fields[0], "MAPPING") || strlen(fields[1]) >= sizeof(out->protocol) ||
-        strlen(fields[3]) >= sizeof(out->remote) || strlen(fields[4]) >= sizeof(out->internal) ||
-        !upnp_number(fields[2], 65535, &eport) || !upnp_number(fields[5], 65535, &iport) ||
-        !upnp_number(fields[6], INT64_MAX, &created)) return false;
-    snprintf(out->protocol, sizeof(out->protocol), "%s", fields[1]);
-    snprintf(out->remote, sizeof(out->remote), "%s", strcmp(fields[3], "-") ? fields[3] : "");
-    snprintf(out->internal, sizeof(out->internal), "%s", fields[4]);
+    const char *line = shift ? fields[1] : "wan";
+    if (cursor || strcmp(fields[0], shift ? "MAPPING2" : "MAPPING") ||
+        (strcmp(line, "wan") && strcmp(line, "wan2")) || strlen(fields[1 + shift]) >= sizeof(out->protocol) ||
+        strlen(fields[3 + shift]) >= sizeof(out->remote) || strlen(fields[4 + shift]) >= sizeof(out->internal) ||
+        !upnp_number(fields[2 + shift], 65535, &eport) || !upnp_number(fields[5 + shift], 65535, &iport) ||
+        !upnp_number(fields[6 + shift], INT64_MAX, &created)) return false;
+    snprintf(out->line, sizeof(out->line), "%s", line);
+    snprintf(out->protocol, sizeof(out->protocol), "%s", fields[1 + shift]);
+    snprintf(out->remote, sizeof(out->remote), "%s", strcmp(fields[3 + shift], "-") ? fields[3 + shift] : "");
+    snprintf(out->internal, sizeof(out->internal), "%s", fields[4 + shift]);
     out->external_port = (unsigned)eport;
     out->internal_port = (unsigned)iport;
     out->created = (long long)created;
-    return upnp_mapping_fields(out) && upnp_decode_description(fields[7], out->description, sizeof(out->description));
+    return upnp_mapping_fields(out) && upnp_decode_description(fields[7 + shift], out->description, sizeof(out->description));
 }
 
 static bool upnp_list(struct upnp_socket *sock, struct upnp_mapping *mappings, size_t *count, bool *capped)
 {
     long long deadline = monotime_ms() + 1200;
+    char version[32];
+    if (!upnp_request(sock, "PING\n", version, sizeof(version), deadline)) return false;
+    bool legacy = !strcmp(version, "UPNP25");
+    if (!legacy && strcmp(version, "UPNP28")) return false;
     for (size_t i = 0; i <= UPNP_MAX_MAPPINGS; i++) {
         char request[24], response[768];
-        snprintf(request, sizeof(request), "LIST %zu\n", i);
+        snprintf(request, sizeof(request), "%s %zu\n", legacy ? "LIST" : "LIST2", i);
         if (!upnp_request(sock, request, response, sizeof(response), deadline)) return false;
         if (!strcmp(response, "END")) { *count = i; *capped = false; return true; }
         if (i == UPNP_MAX_MAPPINGS) {
@@ -427,6 +436,7 @@ static json_object *get_upnp_status(struct api_error *e)
             struct upnp_mapping *m = &mappings[i];
             json_object *row = json_object_new_object();
             add_string(row, "protocol", m->protocol);
+            add_string(row, "line", m->line);
             add_int(row, "external_port", m->external_port);
             add_string(row, "remote_address", m->remote);
             add_string(row, "internal_address", m->internal);
@@ -451,8 +461,11 @@ static json_object *get_upnp_status(struct api_error *e)
 static int upnp_remove_mapping(struct upnp_socket *sock, const struct upnp_mapping *m, long long deadline)
 {
     char request[96], response[16];
-    snprintf(request, sizeof(request), "DEL %s %u %s %s %u\n", m->protocol, m->external_port,
-             *m->remote ? m->remote : "-", m->internal, m->internal_port);
+    if (!strcmp(m->line, "wan2"))
+        snprintf(request, sizeof(request), "DEL2 wan2 %s %u %s %s %u\n", m->protocol, m->external_port,
+                 *m->remote ? m->remote : "-", m->internal, m->internal_port);
+    else snprintf(request, sizeof(request), "DEL %s %u %s %s %u\n", m->protocol, m->external_port,
+                  *m->remote ? m->remote : "-", m->internal, m->internal_port);
     if (!upnp_request(sock, request, response, sizeof(response), deadline)) return -1;
     if (!strcmp(response, "OK")) return 1;
     if (!strcmp(response, "STALE")) return 0;
@@ -461,7 +474,7 @@ static int upnp_remove_mapping(struct upnp_socket *sock, const struct upnp_mappi
 
 static json_object *change_upnp_mapping(const char *action, json_object *body, struct api_error *e)
 {
-    static const char *const delete_keys[] = {"protocol", "external_port", "remote_address", "internal_address", "internal_port", NULL};
+    static const char *const delete_keys[] = {"line", "protocol", "external_port", "remote_address", "internal_address", "internal_port", NULL};
     static const char *const cleanup_keys[] = {NULL};
     bool cleanup = !strcmp(action, "upnp.cleanup"), capped;
     size_t count = 0, removed = 0;
@@ -471,6 +484,11 @@ static json_object *change_upnp_mapping(const char *action, json_object *body, s
     int states[UPNP_MAX_MAPPINGS];
     if (!object_keys(body, cleanup ? cleanup_keys : delete_keys, e)) return NULL;
     if (!cleanup) {
+        const char *line;
+        if (!string_field(body, "line", "", &line, e) || (*line && strcmp(line, "wan") && strcmp(line, "wan2"))) {
+            invalid(e, "Invalid UPnP service identity."); return NULL;
+        }
+        snprintf(single.line, sizeof(single.line), "%s", line);
         const char *protocol, *remote, *internal;
         int64_t external_port, internal_port;
         if (!string_field(body, "protocol", "", &protocol, e) || !string_field(body, "remote_address", "", &remote, e) ||
@@ -500,6 +518,24 @@ static json_object *change_upnp_mapping(const char *action, json_object *body, s
             goto done;
         }
     } else {
+        /* Legacy UI bodies lack a service field. Resolve the complete supplied
+         * tuple only when exactly one service owns it; never guess a WAN. */
+        if (!*single.line) {
+            struct upnp_mapping *rows = calloc(UPNP_MAX_MAPPINGS, sizeof(*rows));
+            size_t n = 0, matches = 0;
+            bool more;
+            if (!rows || !upnp_list(&sock, rows, &n, &more) || more) {
+                free(rows); fail(e, 409, "upnp_status_unavailable", "Cannot resolve the legacy mapping's WAN service."); goto done;
+            }
+            for (size_t i = 0; i < n; ++i)
+                if (!strcmp(rows[i].protocol, single.protocol) && rows[i].external_port == single.external_port &&
+                    !strcmp(rows[i].remote, single.remote) && !strcmp(rows[i].internal, single.internal) &&
+                    rows[i].internal_port == single.internal_port) {
+                    ++matches; snprintf(single.line, sizeof(single.line), "%s", rows[i].line);
+                }
+            free(rows);
+            if (matches != 1) { fail(e, 409, "upnp_mapping_ambiguous", "Refresh and select an explicit WAN service; no mapping was deleted."); goto done; }
+        }
         mappings = &single;
         count = 1;
         states[0] = 1;
@@ -608,11 +644,13 @@ static bool upnp_validate(json_object *body, bool stored, struct api_error *e)
             !string_field(policy, "remark", NULL, &remark, e) ||
             !string_field(policy, "time_group", "", &schedule, e)) return false;
         if (!nat_policy_name(name) || nat_policy_name_index(policies, name) != (int)i ||
-            !line || strcmp(line, "wan") || !group || (*group && !nat_policy_name(group)) ||
+            !line || (strcmp(line, "wan") && strcmp(line, "wan2")) || !group || (*group && !nat_policy_name(group)) ||
             (*schedule && !nat_policy_name(schedule)) ||
             !upnp_remark(remark) || !nat_policy_array(addresses, stored ? MAX_NAT_POLICY_ADDRESSES : 1) ||
             (!*group && !json_object_array_length(addresses)))
             return invalid(e, "Invalid UPnP policy name, interface, group, addresses, or comment.");
+        if (!strcmp(line, "wan2") && *schedule)
+            return invalid(e, "Scheduled WAN2 selection is not implemented; use a static WAN2 mapping policy and its WAN2 UPnP service.");
         for (size_t j = 0; j < json_object_array_length(addresses); j++) {
             const char *value;
             if (!string_value(json_object_array_get_idx(addresses, j), &value, e)) return false;
@@ -703,6 +741,8 @@ static json_object *get_upnp(struct uci_context *ctx, struct api_error *e)
     out = json_object_new_object();
     lines = json_object_new_array();
     if (installed) json_object_array_add(lines, json_object_new_string("wan"));
+    if (installed) json_object_array_add(lines, json_object_new_string("wan2"));
+    add_string(out, "wan2_scope", "Static mapping policies only; clients must select the WAN2 service. Mismatched service requests are refused, never transparently moved.");
     add_bool(out, "available", installed);
     add_string(out, "reason", installed ? "" : "此固件未安装 miniupnpd-nftables。");
     json_object_object_add(out, "interfaces", lines);
@@ -915,6 +955,32 @@ static bool upnp_build_acl(FILE *out, bool native, json_object *body,
     return upnp_write_acl(out, native, false, "0-65535", "0.0.0.0", 0);
 }
 
+/* Selection is separate from the existing ACL union. It selects only a newly
+ * admitted mapping's application tuple, never all traffic from a policy host. */
+static bool upnp_wan28_hosts(struct upnp_hosts *wan2, json_object *settings, json_object *groups,
+                            const struct upnp_range *bounds, size_t count, struct api_error *e)
+{
+    json_object *policies = jget(settings, "policies");
+    struct upnp_hosts wan1 = { .count = 0 };
+    uint32_t one = 0, two = 0;
+    wan2->count = 0;
+    for (size_t i = 0; i < json_object_array_length(policies); ++i) {
+        json_object *p = json_object_array_get_idx(policies, i);
+        if (!strcmp(jstr(p, "line"), "wan2")) {
+            if (*jstr(p, "time_group")) return invalid(e, "Scheduled WAN2 service selection is not implemented.");
+            two |= UINT32_C(1) << i;
+        } else one |= UINT32_C(1) << i;
+    }
+    if (!two) return true;
+    if (!upnp_collect_hosts(wan2, policies, groups, bounds, count, two) ||
+        !upnp_collect_hosts(&wan1, policies, groups, bounds, count, one)) return false;
+    if (!wan2->count || wan2->count > 128) return invalid(e, "The WAN2 policy must match 1..128 bounded LAN ranges.");
+    for (size_t i = 0; i < wan2->count; ++i) for (size_t j = 0; j < wan1.count; ++j)
+        if (wan2->ranges[i].first <= wan1.ranges[j].last && wan1.ranges[j].first <= wan2->ranges[i].last)
+            return invalid(e, "Overlapping WAN1/WAN2 mapping policies are ambiguous and are not supported.");
+    return true;
+}
+
 static bool upnp_build_config(FILE *out, json_object *body, json_object *groups,
                               const struct upnp_range *bounds, size_t bound_count,
                               const char *lan_ip, const char *lan_mask, uint32_t timed, struct api_error *e)
@@ -925,6 +991,8 @@ static bool upnp_build_config(FILE *out, json_object *body, json_object *groups,
     const char *settings = json_object_to_json_string_ext(body, JSON_C_TO_STRING_PLAIN);
     if (!settings || strlen(settings) > R3G_MAX_BODY) return invalid(e, "UPnP settings exceed the storage limit.");
     if (enabled) {
+        struct upnp_hosts selected;
+        if (!upnp_wan28_hosts(&selected, body, groups, bounds, bound_count, e)) return false;
         if (!upnp_collect_hosts(&hosts, policies, groups, bounds, bound_count, UINT32_MAX)) return false;
         if (!hosts.count) return invalid(e, "The policies do not match the configured LAN address range.");
         if (timed) {
@@ -963,16 +1031,12 @@ static bool upnp_build_config(FILE *out, json_object *body, json_object *groups,
     return upnp_build_acl(out, false, body, &hosts, e);
 }
 
-/* A dead daemon cannot expire its snapshot. Its nft rules outlive it and
- * the pinned init script has no respawn. Acknowledge cleanup only after the
- * three dedicated chains have been flushed in one nft transaction. A later
- * startup will check any remaining lease file against the base ACL. */
+/* 25: no service-running boolean or elapsed cooldown proves cleanup. Require
+ * the lifetime guard, no dirty marker and exact empty dedicated chains. */
 static bool upnp_clear_orphans(void)
 {
-    static const char *const flush[] = {"/usr/sbin/nft",
-        "flush chain inet fw4 upnp_forward; flush chain inet fw4 upnp_prerouting; "
-        "flush chain inet fw4 upnp_postrouting", NULL};
-    return run_command(flush, NULL, 0, 3) == 0 && unlink_known(UPNP_GRANTS);
+    /* 25 never flushes chains merely because the service reports stopped. */
+    return upnp25_command("--upnp25-stopped") == 0 && unlink_known(UPNP_GRANTS);
 }
 
 static bool vpn_check_upnp_settings(json_object *settings, struct api_error *e);
@@ -1306,3 +1370,5 @@ done:
     global_unlock(lock);
     return 0;
 }
+
+#include "upnp25_lifecycle.inc"

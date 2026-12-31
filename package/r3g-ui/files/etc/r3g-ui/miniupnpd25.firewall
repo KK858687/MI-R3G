@@ -1,0 +1,78 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Sourced by the real fw4/mwan callers BEFORE their destructive operation.
+# Executing this legacy late include only defines functions; it is not a barrier.
+# One bounded admission latch in the lock inode, not a journal or replay store.
+R3G_UPNP29_GATE=/var/run/r3g-upnp29.rebuild.lock
+
+r3g_upnp29_begin() {
+	if [ "${R3G_UPNP29_DEPTH:-0}" -gt 0 ]; then
+		[ "$1" != event ] || return 1
+		# A fw4 script include can synchronously invoke a mwan rebuild. Only
+		# the inherited locked OFD, not an environment flag alone, nests it.
+		[ "$(readlink /proc/self/fd/8)" = "$(readlink -f "$R3G_UPNP29_GATE")" ] && flock -x -n 8 || return 1
+		[ "$1" != configured ] || R3G_UPNP29_RESUME=1
+		R3G_UPNP29_DEPTH=$((R3G_UPNP29_DEPTH + 1))
+		return 0
+	fi
+	local old_umask
+	old_umask=$(umask)
+	umask 077
+	[ ! -L "$R3G_UPNP29_GATE" ] && { [ ! -e "$R3G_UPNP29_GATE" ] || [ -f "$R3G_UPNP29_GATE" ]; } || { umask "$old_umask"; return 1; }
+	exec 8>>"$R3G_UPNP29_GATE" || { umask "$old_umask"; return 1; }
+	umask "$old_umask"
+	flock -x -w 20 8 || { exec 8>&-; return 1; }
+	# A late50 handler is not a successful rebuild and may not clear a
+	# failure which appeared while it waited for this lock.
+	if [ "$1" = event ] && [ -s "$R3G_UPNP29_GATE" ]; then exec 8>&-; return 1; fi
+	R3G_UPNP29_RESUME=0
+	R3G_UPNP29_FAILED=0
+	# Standard procd status, not PING: a changed L3 can already make PING false.
+	if [ "$1" = configured ] || [ "$1" = event ] || /etc/init.d/miniupnpd status 8>&- 1000>&- >/dev/null 2>&1; then
+		R3G_UPNP29_RESUME=1
+	fi
+	printf 'blocked\n' >"$R3G_UPNP29_GATE" || { exec 8>&-; return 1; }
+	# rc.common stop -> procd delete -> service_stopped -> lifetime OFD guard.
+	# Never pass the fw4/mwan procd lock into the different UPnP service.
+	if ! /etc/init.d/miniupnpd stop 8>&- 1000>&-; then
+		logger -t r3g-upnp29 'stop/wait failed; rebuild refused, admission remains blocked'
+		exec 8>&-
+		return 1
+	fi
+	export R3G_UPNP29_DEPTH=1
+}
+
+r3g_upnp29_end() {
+	local rc="$1" mode="$2"
+	[ "${R3G_UPNP29_DEPTH:-0}" -gt 0 ] || return 1
+	[ "$rc" = 0 ] || R3G_UPNP29_FAILED=1
+	R3G_UPNP29_DEPTH=$((R3G_UPNP29_DEPTH - 1))
+	[ "$R3G_UPNP29_DEPTH" = 0 ] || return "$rc"
+	if [ "$R3G_UPNP29_FAILED" != 0 ]; then
+		logger -t r3g-upnp29 'rebuild failed; UPnP stopped and admission blocked (dirty is never cleared here)'
+		exec 8>&-
+		return 1
+	fi
+	if [ "$mode" = hold ]; then
+		printf 'hold\n' >"$R3G_UPNP29_GATE" || { exec 8>&-; return 1; }
+		exec 8>&-
+		return 0
+	fi
+	: >"$R3G_UPNP29_GATE" || { exec 8>&-; return 1; }
+	if [ "$R3G_UPNP29_RESUME" = 1 ] && [ "$(uci -q get upnpd.config.enabled)" = 1 ] &&
+	   /etc/init.d/miniupnpd enabled 8>&- 1000>&-; then
+		# Shared lock permits the normal supervisor to prepare, but no next
+		# exclusive rebuild until start/readiness has finished. Check the latch
+		# again after lock conversion; another writer may have intervened.
+		if ! flock -s -w 20 8 || [ -s "$R3G_UPNP29_GATE" ]; then exec 8>&-; return 1; fi
+		if ! /etc/init.d/miniupnpd start 8>&- 1000>&-; then
+			printf 'blocked\n' >"$R3G_UPNP29_GATE"
+			/etc/init.d/miniupnpd stop 8>&- 1000>&-
+			logger -t r3g-upnp29 'fresh same-WAN prepare/start failed; stopped, no replay or failover'
+			exec 8>&-
+			return 1
+		fi
+	fi
+	exec 8>&-
+	return 0
+}

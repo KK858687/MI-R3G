@@ -46,6 +46,10 @@ PROJECT_INPUTS=(
     patches/firewall4/901-r3g-dhcp.patch
     patches/lede/900-r3g-connlimit.patch
     patches/miniupnpd/900-r3g-control.patch
+    patches/miniupnpd/925-r3g-mapping-wan.patch
+    package/r3g-ui/files/etc/r3g-ui/miniupnpd25.init
+    package/r3g-ui/files/etc/r3g-ui/miniupnpd25.hotplug
+    package/r3g-ui/files/etc/r3g-ui/miniupnpd25.firewall
     scripts/prepare.sh
     scripts/build.sh
     scripts/verify-config.py
@@ -256,8 +260,10 @@ else:
     for key, destination in patches.items():
         with destination.open('xb') as output:
             output.write((project / artifacts['FW4_PATCHES'][key]).read_bytes())
-    with miniupnpd.open('xb') as output:
-        output.write((project / artifacts['MINIUPNPD_PATCH']).read_bytes())
+    for name in artifacts['MINIUPNPD_PATCHES']:
+        destination = miniupnpd.parent / pathlib.Path(name).name
+        with destination.open('xb') as output:
+            output.write((project / name).read_bytes())
     artifacts['miniupnpd_patch'](build, project, with_download_fixes=True)
 artifacts['firewall4_patches'](build, project)
 artifacts['connlimit_provenance'](build, project, with_download_fixes=True)
@@ -283,6 +289,15 @@ for name in artifacts['POLICY'].VPN_STOCK_INIT:
     script = init_dir / name
     if script.is_symlink(): raise SystemExit(f'Refusing symlink VPN overlay: {name}')
     script.write_bytes(artifacts['vpn_init_blocker'](name))
+    script.chmod(0o755)
+for destination, source in artifacts['UPNP25_OVERLAYS'].items():
+    script = build / 'files' / destination
+    script.parent.mkdir(parents=True, exist_ok=True)
+    data = (project / source).read_bytes()
+    if script.is_symlink() or (script.exists() and script.read_bytes() != data):
+        raise SystemExit(f'Refusing changed UPnP25 overlay: {destination}')
+    if not script.exists():
+        with script.open('xb') as output: output.write(data)
     script.chmod(0o755)
 overlay = build / 'files/etc/uci-defaults/99-r3g-build-offload'
 overlay.parent.mkdir(parents=True, exist_ok=True)

@@ -298,7 +298,8 @@
  VERBOSE=
  
  [ -e /dev/stdin ] && STDIN=/dev/stdin || STDIN=/proc/self/fd/0
-@@ -18,7 +19,11 @@
+@@ -17,8 +18,12 @@
+ }
  
  start() {
 +	local rules failed
@@ -330,7 +331,7 @@
 +		fi
 +		rm -f "$rules" || failed=1
 +
-+		# main.uc only warns on individual script include failures.
++		# main.uc propagates individual script include failures (UPnP29).
 +		# An includes or marker publication error can leave the old marker
 +		# while the new rules are already active.
 +		if [ "$failed" = 0 ] && ACTION=includes utpl -S "$MAIN"; then
@@ -361,6 +362,71 @@
  		else
  			return 1
  		fi
+@@ -64,8 +87,8 @@
+ 
+ 		local dummy family table
+ 		nft list tables | while read dummy family table; do
+-			nft delete table "$family" "$table"
+-		done
++			nft delete table "$family" "$table" || exit 1
++		done || return 1
+ 
+ 		rm -f $STATE
+ 	} 1000>$LOCK
+@@ -79,6 +102,30 @@
+ lookup() {
+ 	ACTION=$1 OBJECT=$2 DEVICE=$3 \
+ 		flock -x $LOCK utpl -S $MAIN
++}
++
++upnp29_run() {
++	local mode="$1" rc=0
++	shift
++	if [ -r /usr/share/miniupnpd/firewall4.include ]; then
++		. /usr/share/miniupnpd/firewall4.include || return 1
++	fi
++	if ! type r3g_upnp29_begin >/dev/null 2>&1; then
++		[ "$(uci -q get upnpd.config.enabled)" != 1 ] || return 1
++		"$@"
++		return $?
++	fi
++	if [ "$mode" = hold ]; then r3g_upnp29_begin restore
++	else r3g_upnp29_begin configured
++	fi || return 1
++	"$@" || rc=$?
++	r3g_upnp29_end "$rc" "$mode"
++}
++
++restart_rules() {
++	QUIET=1 print | nft ${VERBOSE} -c -f $STDIN || return 1
++	stop || { [ ! -f "$STATE" ] || return 1; }
++	start
+ }
+ 
+ while [ -n "$1" ]; do
+@@ -99,18 +146,16 @@
+ 
+ case "$1" in
+ 	start|reload)
+-		start "$1"
++		upnp29_run restore start "$1"
+ 	;;
+ 	stop)
+-		stop || die "The fw4 firewall does not appear to be loaded, try fw4 flush to delete all rules."
++		upnp29_run hold stop || die "Firewall stop/UPnP barrier failed; admission remains stopped."
+ 	;;
+ 	flush)
+-		flush
++		upnp29_run hold flush
+ 	;;
+ 	restart)
+-		QUIET=1 print | nft ${VERBOSE} -c -f $STDIN || die "The rendered ruleset contains errors, not doing firewall restart."
+-		stop || rm -f $STATE
+-		start
++		upnp29_run restore restart_rules
+ 	;;
+ 	check)
+ 		if [ -n "$QUIET" ]; then
 --- a/root/etc/hotplug.d/iface/20-firewall
 +++ b/root/etc/hotplug.d/iface/20-firewall
 @@ -6,12 +6,48 @@
@@ -877,3 +943,164 @@
 +		push(guard.prefixes, assigned.cidr);
 +}
 +-%}
+--- a/root/usr/share/firewall4/main.uc
++++ b/root/usr/share/firewall4/main.uc
+@@ -117,7 +117,8 @@
+ 
+ function run_includes() {
+ 	let state = read_state(),
+-	    paths = [];
++	    paths = [],
++	    failed = false;
+ 
+ 	for (let inc in state.includes) {
+ 		if (inc.type != 'script')
+@@ -129,9 +130,13 @@
+ 			`exec 1000>&-; config() { echo "You cannot use UCI in firewall includes!" >&2; exit 1; }; . '${path}'`
+ 		], 30000);
+ 
+-		if (rc != 0)
++		if (rc != 0) {
+ 			warn(`Include '${inc.path}' failed with exit code ${rc}\n`);
++			failed = true;
++		}
+ 	}
++	// A warning alone must not reopen UPnP after a failed rebuild include.
++	if (failed) exit(1);
+ }
+ 
+ 
+
+UPnP30 original private chains; incrementally after900, not a whole-template replacement.
+
+--- /dev/null
++++ b/root/usr/share/firewall4/templates/r3g-upnp30.uc
+@@ -0,0 +1,36 @@
++{% /* Original R3G IPv4 UPnP hook fragment, GPL-2.0-only. Not copied from a feed.
++      ct bit0x4000 is outside mwan0x3f00, DNS0x10000000 and static-NAT high bits.
++      Only NAT success keeps it; it never selects a route or grants filter accept. */ %}
++{% if (mode == 'table'): %}
++	chain r3g_upnp30_map {
++	}
++	chain r3g_upnp30_filter {
++	}
++	chain r3g_upnp30_post {
++	}
++	chain r3g_upnp30_dnat1 {
++		jump r3g_upnp30_dnat
++	}
++	chain r3g_upnp30_dnat2 {
++		jump r3g_upnp30_dnat
++	}
++	chain r3g_upnp30_dnat {
++		ct mark set ct mark | 0x00004000
++		jump r3g_upnp30_map
++		# A matching DNAT ends NAT traversal. A miss returns and removes only our bit.
++		ct mark set ct mark & 0xffffbfff
++	}
++{% endif %}
++{% if (mode == 'primary'): %}
++{%  if (w2): %}
++		iifname != {{ w2.devices }} meta nfproto ipv4 ct state new fib daddr . iif type local jump r3g_upnp30_dnat1
++{%  else: %}
++		meta nfproto ipv4 ct state new fib daddr . iif type local jump r3g_upnp30_dnat1
++{%  endif %}
++{% endif %}
++{% if (mode == 'forward'): %}
++		# After original MAC/NAT/VPN guards. A tag alone is never an accept.
++		meta nfproto ipv4 ct status dnat ct mark & 0x00004000 != 0 jump r3g_upnp30_filter
++		# No exact filter (lost/removed pair) cannot fall through to generic DNAT accept.
++		meta nfproto ipv4 ct status dnat ct mark & 0x00004000 != 0 ct direction original ct state new drop
++{% endif %}
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -4,6 +4,8 @@
+ 	let r3g_enabled = fs.access(r3g_template);
+ 	let r3g_mac = "/usr/share/firewall4/templates/r3g-mac-access.uc";
+ 	let r3g_cl = "/usr/share/firewall4/templates/r3g-connection-limit.uc";
++	let r3g_upnp30 = fs.access('/usr/sbin/miniupnpd') && fs.access('/usr/share/miniupnpd/firewall4.include');
++	fw4.r3g_upnp30 = r3g_upnp30;
+ 	include('wan-inlets.uc', { fw4 });
+ 	let w2 = fw4.r3g_wan2;
+ 	include('lan-ipv6.uc', { fw4 });
+@@ -132,12 +134,15 @@
+ 
+ 	include "/etc/nftables.d/*.nft"
+ {% fw4.includes('table-prepend') %}
++{% if (r3g_upnp30): %}
++{%  include('r3g-upnp30.uc', { fw4, mode: 'table' }) %}
++{% endif %}
+ {% if (r3g_enabled): %}
+ {%  include(r3g_template, { fw4, mode: 'table' }) %}
+ {% endif %}
+ {% if (w2): %}
+-	# Keep the normal prepend order on other paths. Never invoke UPnP
+-	# or another shared WAN NAT include on the secondary interface.
++	# Keep the normal prepend order on other paths. The legacy shared NAT
++	# includes still skip WAN2; its private UPnP hook is in w2.dnat below.
+ 	chain r3g_dstnat_pre {
+ 		iifname {{ w2.devices }} return
+ {%  fw4.includes('chain-prepend', 'dstnat') %}
+@@ -182,6 +187,10 @@
+ 		ct mark & 0xa0000000 == 0xa0000000 ct status dnat return
+ {%  endif %}
+ 		ct mark & 0x40000000 != 0 ct status dnat return
++{%  if (r3g_upnp30): %}
++		# Only a successful private UPnP DNAT retains this non-routing bit.
++		ct mark & 0x00004000 != 0 ct status dnat return
++{%  endif %}
+ 		ct status dnat drop
+ 		ct direction reply ct state { established, related } return
+ 		drop
+@@ -270,7 +279,11 @@
+ 		oifname {{ w2.ipv6_blocked }} meta nfproto ipv6 drop
+ 		ct mark & 0x40000000 != 0 jump r3g_wan2_mapping
+ 		iifname {{ w2.devices }} meta nfproto ipv4 jump r3g_wan2_forward
++{%  if (r3g_upnp30): %}
++		oifname {{ w2.devices }} meta nfproto ipv4 ct direction reply ct status dnat ct mark & 0xc0000000 == 0 ct mark & 0x00004000 == 0 drop
++{%  else: %}
+ 		oifname {{ w2.devices }} meta nfproto ipv4 ct direction reply ct status dnat ct mark & 0xc0000000 == 0 drop
++{%  endif %}
+ {% endif %}
+ {% for (let expr in fw4.r3g_vpn?.transit): %}
+ 		{{ expr }}
+@@ -281,6 +294,9 @@
+ 
+ {% if (length(flowtable_devices) > 0): %}
+ 		ct mark & 0x80000000 == 0 meta l4proto { tcp, udp } flow offload @ft;
++{% endif %}
++{% if (r3g_upnp30): %}
++{%  include('r3g-upnp30.uc', { fw4, mode: 'forward' }) %}
+ {% endif %}
+ {% fw4.includes('chain-prepend', 'forward') %}
+ 		ct state vmap { established : accept, related : accept{% if (fw4.default_option("drop_invalid")): %}, invalid : drop{% endif %} } comment "!fw4: Handle forwarded flows"
+@@ -466,6 +482,9 @@
+ {% else %}
+ {%  fw4.includes('chain-prepend', 'dstnat') %}
+ {% endif %}
++{% if (r3g_upnp30): %}
++{%  include('r3g-upnp30.uc', { fw4, w2, mode: 'primary' }) %}
++{% endif %}
+ {% if (r3g_enabled): %}
+ {%  include(r3g_template, { fw4, mode: 'dstnat' }) %}
+ {% endif %}
+--- a/root/usr/share/firewall4/templates/wan-inlets.uc
++++ b/root/usr/share/firewall4/templates/wan-inlets.uc
+@@ -178,10 +178,15 @@
+ 	else dmz = r;
+ }
+ // Explicit WAN2 redirects always precede the catch-all, independent of UCI ordering.
+-if (!invalid_dmz && dmz?.enabled && length(dmz.protos) == 2) {
++let dmz_ok = !invalid_dmz && dmz?.enabled && length(dmz.protos) == 2;
++if (dmz_ok) {
+ 	// Keep unicast DHCP renewals on the existing router input path.
+ 	if (cfg.proto === 'dhcp')
+ 		push(w.dnat, `${incoming} ip daddr ${w.address} udp sport 67 udp dport 68 accept`);
+-	emit(dmz);
+ }
++// Static redirects above, actual private UPnP DNAT here, then DMZ fallback.
++// This is reached only after the original usable WAN2/LAN/zone checks.
++if (fw4.r3g_upnp30)
++	push(w.dnat, `${incoming} ip daddr ${w.address} ct state new jump r3g_upnp30_dnat2`);
++if (dmz_ok) emit(dmz);
+ -%}
