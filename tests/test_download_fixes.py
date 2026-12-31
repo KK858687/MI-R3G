@@ -730,6 +730,7 @@ class ActualBashSyntaxTests(FixtureCase):
                  "commit", "--quiet", "--no-gpg-sign", "-m", "trusted local gitlink")
         clone = next(line.strip().removesuffix(" && \\") for line in text.splitlines()
                      if line.strip().startswith("git -c submodule.recurse=false clone "))
+        clone = clone.replace("$(if $(r3g_openwrt_rawgit_url),$(r3g_openwrt_rawgit_url),$(URL))", "$(URL)")
         clone = clone.replace("$(OPTS)", "--recurse-submodules").replace("$(URL)", '"' + str(source).replace("\\", "/") + '"')
         clone = clone.replace("$(SUBDIR)", '"' + str(self.root / "clone").replace("\\", "/") + '"')
         self.assertNotIn("$(", clone)
@@ -741,6 +742,7 @@ class ActualBashSyntaxTests(FixtureCase):
     def test_real_bash_rawgit_local_preflight_failure_is_permanent_and_preserves_status(self):
         text = self.patched_download()
         raw = text.split("define DownloadMethod/rawgit\n", 1)[1].split("\nendef", 1)[0]
+        raw = raw.replace("$(if $(r3g_openwrt_rawgit_url),$(r3g_openwrt_rawgit_url),$(URL))", "$(URL)")
         raw = raw.replace('$(call dl_pack,$(TMP_DIR)/dl/$(FILE))', 'false')
         for expression, literal in {"$(MIRROR_HASH)": "a" * 64, "$(FILE)": "local.tar.xz",
                                     "$(TMP_DIR)": str(self.root).replace("\\", "/"), "$(SUBDIR)": "unused",
@@ -790,6 +792,7 @@ class ActualBashSyntaxTests(FixtureCase):
         # Fixed literal stand-ins let Bash inspect shell grammar only. This is
         # not a make parser, does not execute the fragment, and says nothing
         # about the skipped real multi-eval behavior tests below.
+        raw = raw.replace("$(if $(r3g_openwrt_rawgit_url),$(r3g_openwrt_rawgit_url),$(URL))", "$(URL)")
         raw = raw.replace('$(call dl_pack,$(TMP_DIR)/dl/$(FILE))', 'xz -zc -7e > /fixture/output.tar.xz')
         for expression, literal in {"$(MIRROR_HASH)": "a" * 64, "$(FILE)": "fixture.tar.xz",
                                     "$(TMP_DIR)": "/fixture/tmp", "$(SUBDIR)": "fixture-source",
@@ -1294,6 +1297,154 @@ $(eval $(call Download,erofs))
                 self.assertNotIn("Packing checkout...", output.stdout)
                 if code == 65:
                     self.assertIn("Permanent mirror download failure (exit 65); NOT retrying.", output.stderr)
+
+    def test_fakeroot_only_exact_identity_preselects_verified_cdn_with_original_hash(self):
+        def source(file, hash, url, url_file=""):
+            return self.prelude() + f"""define Download/fakeroot
+FILE:={file}
+HASH:={hash}
+URL:={url}
+URL_FILE:={url_file}
+endef
+$(eval $(call Download,fakeroot))
+"""
+        file = "fakeroot_1.36.orig.tar.gz"
+        hash = "7fe3cf3daf95ee93b47e568e85f4d341a1f9ae91766b4f9a9cdc29737dea4988"
+        url = "@DEBIAN/pool/main/f/fakeroot"
+        cdn = "https://sources.cdn.openwrt.org"
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        helper = scripts / "download.pl"
+        for code in (0, 65):
+            with self.subTest(code=code):
+                helper.write_text(f"#!{sys.executable}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\nraise SystemExit({code})\n", encoding="utf-8")
+                helper.chmod(0o755)
+                output = self.make(source(file, hash, url), dry=False, success=code == 0)
+                self.assertEqual(len(output.stdout.splitlines()), 1)
+                arguments = json.loads(output.stdout)
+                self.assertEqual(arguments, [str(self.dl), file, hash, "", cdn])
+                self.assertEqual(arguments[-1] + "/" + arguments[1],
+                                 "https://sources.cdn.openwrt.org/fakeroot_1.36.orig.tar.gz")
+                self.assertNotIn(url, output.stdout)
+                self.assertNotIn("Packing checkout...", output.stdout)
+        for changed in (("other.orig.tar.gz", hash, url), (file, "0" * 64, url),
+                        (file, hash, "@DEBIAN/pool/main/f/another"),
+                        (file + " other.tar.gz", hash, url),
+                        (file, hash + " " + hash, url),
+                        (file, hash, url + " https://example.invalid/"),
+                        (file, hash, url, "another-url-file")):
+            with self.subTest(changed=changed):
+                commands = self.make(source(*changed)).stdout
+                self.assertNotIn(cdn, commands)
+
+    def openwrt_rawgit_identities(self):
+        return (
+            ({"url": "https://git.openwrt.org/project/libnl-tiny.git",
+              "version": "40493a655d8caa2ccf5206dde1e733abe2920432",
+              "subdir": "libnl-tiny-2025-12-02-40493a65",
+              "file": "libnl-tiny-2025-12-02-40493a65.tar.xz",
+              "hash": "bc237573e0d0ddf32af19445df1734774d330610167b041e034db642a6c84ff1"},
+             "https://github.com/openwrt/libnl-tiny.git"),
+            ({"url": "https://git.openwrt.org/project/libubox.git",
+              "version": "e7608b69283d919d031d13cc8e21692503f5dbea",
+              "subdir": "libubox-2026-07-21-e7608b69",
+              "file": "libubox-2026-07-21-e7608b69.tar.xz",
+              "hash": "a9863bb68b0dc011bfdbd70b7c294a40d4cc693677ecb90feca04215e44c76b1"},
+             "https://github.com/openwrt/libubox.git"),
+        )
+
+    def openwrt_rawgit_probe(self, identity, url_file=""):
+        source = self.probe(**identity).replace("MIRROR:=\n", "MIRROR:=1\n")
+        return source.replace("PROTO:=git\n", "PROTO:=git\nURL_FILE:=" + url_file + "\n")
+
+    def test_openwrt_only_complete_pinned_identities_preselect_official_native_git_clones(self):
+        for identity, clone_url in self.openwrt_rawgit_identities():
+            with self.subTest(file=identity["file"]):
+                source = self.openwrt_rawgit_probe(identity)
+                commands = self.make(source).stdout
+                self.assertNotIn("download.pl", commands)
+                self.assertNotIn("dl_github_archive.py", commands)
+                self.assertNotIn(identity["url"], commands)
+                self.assertIn("--no-recurse-submodules " + clone_url + " " + identity["subdir"] + " &&", commands)
+                self.assertIn("checkout --no-recurse-submodules " + identity["version"], commands)
+                self.assertIn("xz -zc -7e > " + str(self.tmp / "dl" / identity["file"]), commands)
+                self.assertIn('= "' + identity["hash"] + '" ]', commands)
+                self.assertLess(commands.index("does not match"),
+                                commands.index("mv " + str(self.tmp / "dl" / identity["file"])))
+                # Selection changes only the clone argument, not the recipe URL
+                # or the native git method chosen from that unchanged URL.
+                state = source + """identity:
+	@printf '%s\\n' '$(URL)' '$(call dl_method,$(URL),$(PROTO))' '$(r3g_openwrt_rawgit_url)'
+"""
+                output = self.make(state, target="identity", dry=False)
+                self.assertEqual(output.stdout.splitlines(), [identity["url"], "git", clone_url])
+            for field in identity:
+                substituted = {"url": "https://git.openwrt.org/project/another.git",
+                               "version": "0" * 40, "subdir": "another-source",
+                               "file": "another-source.tar.xz", "hash": "0" * 64}[field]
+                extended = identity[field] + (" https://example.invalid/another.git" if field == "url" else " another")
+                for value in (substituted, extended):
+                    with self.subTest(file=identity["file"], field=field, value=value):
+                        changed = {**identity, field: value}
+                        commands = self.make(self.openwrt_rawgit_probe(changed)).stdout
+                        self.assertIn("download.pl", commands)
+                        self.assertNotIn(clone_url, commands)
+                        self.assertNotIn("dl_github_archive.py", commands)
+                        self.assertIn("--no-recurse-submodules " + changed["url"] + " " + changed["subdir"], commands)
+                        self.assertLess(commands.index("download.pl"), commands.index("Checking out files from the git repository..."))
+            with self.subTest(file=identity["file"], url_file="not-empty"):
+                commands = self.make(self.openwrt_rawgit_probe(identity, "another-url-file")).stdout
+                self.assertIn("download.pl", commands)
+                self.assertNotIn(clone_url, commands)
+                self.assertNotIn("dl_github_archive.py", commands)
+
+    def test_openwrt_exact_native_git_clone_errors_cannot_retry_or_enter_archive_helpers(self):
+        scripts = self.root / "safe-scripts"
+        scripts.mkdir()
+        for name in ("download.pl", "dl_github_archive.py"):
+            helper = scripts / name
+            helper.write_text("#!/bin/sh\nprintf 'UNEXPECTED-HELPER\\n' >&2\nexit 0\n", encoding="utf-8")
+            helper.chmod(0o755)
+        safe_bin = self.root / "safe-bin"
+        safe_bin.mkdir()
+        git = safe_bin / "git"
+        git.write_text(f'''#!{sys.executable}
+import json,os,sys
+with open(os.environ['R3G_RAWGIT_REQUESTS'],'a') as stream:
+    stream.write(json.dumps(sys.argv[1:])+'\\n')
+raise SystemExit(int(os.environ['R3G_RAWGIT_CODE']))
+''', encoding="utf-8")
+        git.chmod(0o755)
+        requests = self.root / "rawgit-requests.jsonl"
+        for identity, clone_url in self.openwrt_rawgit_identities():
+            for code in (65, 128, 143):
+                with self.subTest(file=identity["file"], code=code):
+                    if requests.exists():
+                        requests.unlink()
+                    environment = {**os.environ, "PATH": str(safe_bin) + os.pathsep + os.environ.get("PATH", ""),
+                                   "R3G_RAWGIT_REQUESTS": str(requests), "R3G_RAWGIT_CODE": str(code)}
+                    output = self.make(self.openwrt_rawgit_probe(identity), dry=False, success=False, env=environment)
+                    calls = [json.loads(line) for line in requests.read_text().splitlines()]
+                    self.assertEqual(calls, [["-c", "submodule.recurse=false", "clone", "--no-recurse-submodules",
+                                              clone_url, identity["subdir"]]])
+                    self.assertNotIn("UNEXPECTED-HELPER", output.stdout + output.stderr)
+                    self.assertNotIn("Packing checkout...", output.stdout)
+                    self.assertIn("Cannot build or publish verified git checkout archive " + identity["file"] +
+                                  " (exit " + str(code) + "); NOT retrying.", output.stderr)
+                    self.assertFalse((self.dl / identity["file"]).exists())
+
+    def test_openwrt_exact_identity_preserves_bad_cache_without_any_clone_or_mirror(self):
+        for identity, clone_url in self.openwrt_rawgit_identities():
+            with self.subTest(file=identity["file"]):
+                cache = self.dl / identity["file"]
+                cache.write_bytes(b"existing corrupt pinned archive")
+                output = self.make(self.openwrt_rawgit_probe(identity), success=False)
+                self.assertIn("Hash of cached file " + identity["file"] + " does not match " + identity["hash"], output.stderr)
+                self.assertEqual(cache.read_bytes(), b"existing corrupt pinned archive")
+                self.assertNotIn("git -c submodule.recurse=false clone", output.stdout)
+                self.assertNotIn("download.pl", output.stdout)
+                self.assertNotIn(clone_url, output.stdout)
+
 
     def test_wrong_cache_stops_before_retrieval_and_is_not_deleted(self):
         cache = self.dl / "libbpf-1.7.0.tar.xz"
