@@ -14,7 +14,7 @@
 | WAN 上网 | 开，自动获取 | WAN 用 DHCP 获取 IPv4；有 IPv6 内核接口时生成 DHCPv6 客户端 `wan6`。是否拿到地址和前缀取决于上游。[接口协议][proto]、[配置生成][generate] |
 | LAN DHCPv4 | 开 | dnsmasq 发放，起始偏移 100、最多 150 个、租期 12 小时；WAN 不发放。见 [dhcp.conf][dhcp]。 |
 | LAN IPv6 | 有条件开启 | 静态 LAN 且内核提供 IPv6 时，odhcpd 开启 RA、SLAAC 和 DHCPv6 服务；静态前缀委派未提供。[odhcpd.defaults][odhcpd]、[版本锁定][lock] |
-| 基础 DNS | 开 | dnsmasq 使用系统上游；首启将原始缓存 8192 调到 1500 条。AAAA 过滤关闭。[dhcp.conf][dhcp]、[96-r3g-dns][dns] |
+| 基础 DNS | 开 | 首启成功后，SmartDNS 固定监听 LAN/本机 53，dnsmasq 仅负责 DHCP。未配置显式上游时沿用 WAN 自动 DNS，不内置新公共 DNS；保存值与运行成功须区分。[固定核心与服务][smart]、[96-r3g-dns][dns] |
 | 防火墙和上网转发 | 开 | fw4 基础配置允许 LAN 到 WAN 转发并对 WAN 做 IPv4 地址伪装；WAN 入站和转发默认拒绝，具体放行规则另计。[fw4 基础规则][fw4]、[95-r3g-ui][ui] |
 | HTTPS 管理 | 有条件开启 | 仅绑定有效的静态 LAN IPv4 的 443 端口；无合适地址则关闭管理监听。HTTP 管理关闭。[95-r3g-ui][ui] |
 | SSH 管理 | 开 | Dropbear 原始配置启用 TCP 22 和密码认证；实际可达范围还受防火墙约束。[dropbear.config][ssh] |
@@ -24,7 +24,7 @@
 | 2.4 GHz / 5 GHz Wi-Fi | 关 | 首启脚本将已有无线设备设为 `disabled=1`。首次管理用有线 LAN。[95-r3g-ui][ui] |
 | PPPoE 与定时重拨 | 关 | 每分钟检查任务已登记；需另选 PPPoE、启用相应线路计划并满足运行条件才会重拨。[任务登记][cron]、[重拨脚本][redial] |
 | WAN2 与多 WAN | 关 | 无默认第二外线。`r3g-mwan3` 的 `globals.enabled=0`，也没有启用的线路。全局开关和至少一条线路都开启后才启动策略路由。[板级端口][board]、[mwan3 配置][mwan]、[启动条件][mwanboot] |
-| SmartDNS、DoH、DNS 强制接管和订阅过滤 | 关 | 首启登记本地时间 04:00 刷新任务；需启用 SmartDNS 和订阅才有相应下载。强制接管另有开关。[SmartDNS 默认值][smart]、[管理端检查][cgi]、[计划任务][dns]、[刷新脚本][filter] |
+| DoH、DNS 强制接管和订阅过滤 | 按已保存配置 | SmartDNS 服务固定后台开启，但不自动新建 DoH 上游或订阅。强制接管另有开关；本地时间 04:00 仅刷新已启用的名单，更新失败保留旧有效规则。[固定核心与服务][smart]、[管理端检查][cgi]、[计划任务][dns]、[刷新脚本][filter] |
 | 动态域名 DDNS | 关 | 默认示例未设 `enabled`，更新脚本按 0 处理。需自行配置服务商和账号。[示例配置][ddns]、[更新脚本][update] |
 | UPnP 自动映射 | 关 | `miniupnpd-nftables` 的 `enabled=0`。即使存在启动链接或空规则链，也不能据此认定在映射端口。[upnpd.config][upnp] |
 | 手动端口映射、DMZ、连接数限制 | 无预设规则 | 需另行配置。连接数限制没有规则文件时按空规则处理。[fw4 基础规则][fw4]、[管理端检查][cgi]、[限制模板][limits] |
@@ -54,7 +54,7 @@
 [dhcp]: https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/dnsmasq/files/dhcp.conf
 [odhcpd]: https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/odhcpd/files/odhcpd.defaults
 [fw4]: https://github.com/openwrt/firewall4/blob/18fc0ead19faf06b8ce7ec5be84957278e942dfa/root/etc/config/firewall
-[smart]: https://github.com/pymumu/smartdns/blob/Release47.1/package/openwrt/files/etc/config/smartdns
+[smart]: ../package/r3g-ui/smartdns/README.md
 [upnp]: https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/miniupnpd-nftables/files/upnpd.config
 [ddns]: https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/etc/config/ddns
 [update]: https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh
@@ -102,10 +102,10 @@
 | `jshn` | 网络与配置接口 | 多 WAN 等 Shell 脚本：构造和解析 JSON 消息。 |
 | `libblobmsg-json` | 网络与配置接口 | jshn 等工具：在 JSON 和系统消息格式之间转换。 |
 | `flock` | 网络与配置接口 | 多 WAN 和服务脚本：用文件锁防止并发修改同一状态。 |
-| `dnsmasq` | 地址分配与域名 | 主 LAN：分配 IPv4 地址、管理租约、缓存和转发 DNS 查询。 |
+| `dnsmasq` | 地址分配与域名 | 主 LAN：分配 IPv4 地址、管理租约；固定 port=0，不提供 DNS。 |
 | `odhcpd-ipv6only` | 地址分配与域名 | 局域网 IPv6：发送路由通告并提供 DHCPv6 服务。 |
 | `odhcp6c` | 地址分配与域名 | WAN6 客户端：向上游申请 IPv6 地址、前缀和网络参数。 |
-| `smartdns` | 地址分配与域名 | 可选 DNS 加速：接收 dnsmasq 转发，处理多上游、DoH 和域名过滤。 |
+| `smartdns` | 地址分配与域名 | 固定后台 DNS：Piku C 核心直接监听 LAN/本机 53，处理上游、缓存和域名过滤。 |
 | `ddns-scripts` | 地址分配与域名 | 动态域名：检测出口地址变化并调用服务商更新记录。 |
 | `ddns-scripts-services` | 地址分配与域名 | 动态域名：提供服务商定义；仅有 HTTP 定义的服务仍受 HTTPS 策略限制。 |
 | `ddns-scripts-cloudflare` | 地址分配与域名 | 动态域名：通过 Cloudflare 接口更新 IPv4 或 IPv6 记录。 |
