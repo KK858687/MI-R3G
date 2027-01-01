@@ -9,9 +9,11 @@ code. Upstream make download may build host prerequisites; their errors stop.
 
 import argparse
 import contextlib
+import hashlib
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,26 @@ INTEGRITY = re.compile(
     r"|wrong hash \(probably caused by \.gitattributes\), "
     r"expecting (?:[0-9a-f]{32}|[0-9a-f]{64}), got (?:[0-9a-f]{32}|[0-9a-f]{64})(?=\s*$)",
     re.I,
+)
+# Recovery is deliberately bounded to the two reviewed recipes in the pinned
+# LEDE tree. Never infer a lock from a log, URL, mutable mirror, or computed hash.
+# Unknown/unnamed diagnostics still fail closed until their mapping is reviewed.
+RECOVERY_RECIPES = {
+    # recipe, original source SHA256, complete original recipe SHA256 at
+    # LEDE 02072f4752abbdcea6276c79f284fc016b529fc6. These are not replacement pins.
+    "fortify-headers-1.1.tar.xz": (
+        "toolchain/fortify-headers/Makefile",
+        "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
+        "f4570532953b687d21d53fd0a68cc542e9b0e578b47f30350c19f2f3aa0894cc"),
+    "libbpf-1.7.0.tar.xz": (
+        "package/libs/libbpf/Makefile",
+        "c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5",
+        "6fa89f08242cb5bc1662647265606a954a2e5453d1211be3183e33c3eb7aedf9"),
+}
+RECOVERABLE_HASH = re.compile(
+    r"^\s*(?P<file>[A-Za-z0-9][A-Za-z0-9._+-]*): "
+    r"Wrong hash \(probably caused by \.gitattributes\), "
+    r"expecting (?P<expected>[0-9a-f]{64}), got [0-9a-f]{64}\s*$", re.I,
 )
 PERMANENT = re.compile(
     INTEGRITY.pattern + r"|"
@@ -150,6 +172,126 @@ def run_attempt(command, log, timeout):
     return rc, timed_out
 
 
+def regular_file(root, relative):
+    """No links, special files or path traversal in a recovery input."""
+    path = root
+    parts = Path(relative).parts
+    if not parts or Path(relative).is_absolute() or any(p in {".", ".."} for p in parts):
+        raise ValueError("unsafe recovery path")
+    for index, part in enumerate(parts):
+        path = path / part
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode) or not (stat.S_ISREG(mode) if index == len(parts) - 1 else stat.S_ISDIR(mode)):
+            raise ValueError("recovery input is not a regular file: " + str(path))
+    return path
+
+
+@contextlib.contextmanager
+def recovery_file(root, relative):
+    """Pin Linux directory descriptors while reading; never follow symlinks.
+
+    build.sh already holds the build-directory lock. This additionally rejects
+    replacement during verification; it is not a lock against future writers.
+    """
+    path = regular_file(root, relative)
+
+    def identity(info):
+        return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns
+
+    with contextlib.ExitStack() as stack:
+        directories = []
+        if os.name == "posix":
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            parent = os.open(root, flags)
+            stack.callback(os.close, parent)
+            root_identity = identity(os.fstat(parent))
+            for part in Path(relative).parts[:-1]:
+                child = os.open(part, flags, dir_fd=parent)
+                stack.callback(os.close, child)
+                directories.append((parent, part, identity(os.fstat(child))))
+                parent = child
+            basename = Path(relative).name
+            fd = os.open(basename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        else:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        stream = stack.enter_context(os.fdopen(fd, "rb"))
+        before = identity(os.fstat(stream.fileno()))
+        if not stat.S_ISREG(before[2]):
+            raise ValueError("recovery input is not a regular file: " + relative)
+        yield stream
+        if identity(os.fstat(stream.fileno())) != before:
+            raise ValueError("recovery input changed during verification: " + relative)
+        if os.name == "posix":
+            if identity(root.lstat()) != root_identity:
+                raise ValueError("build directory changed during verification")
+            for directory, part, initial in directories:
+                if identity(os.stat(part, dir_fd=directory, follow_symlinks=False)) != initial:
+                    raise ValueError("recovery directory changed during verification: " + relative)
+            current = os.stat(basename, dir_fd=parent, follow_symlinks=False)
+        else:
+            current = regular_file(root, relative).lstat()
+        if identity(current) != before:
+            raise ValueError("recovery path changed during verification: " + relative)
+
+
+def verify_recovered_archives(command, diagnostics, log):
+    """Rehash final dl files against unchanged, literal pinned recipe SHA256s.
+
+    This is not a general Makefile evaluator: only the reviewed simple recipes
+    above are supported. Other diagnostics, overrides or ambiguous inputs stop.
+    No make, network, file rewriting, hash fixup or retry is performed here.
+    """
+    if (len(command) != 6 or command[:2] != ["make", "-C"] or
+            command[3] not in {"-j1", "-j2", "-j3", "-j4"} or
+            command[4:] != ["download", "V=s"]):
+        raise ValueError("no fixed download context for final SHA256 verification")
+    root = Path(command[2]).absolute()
+    if root.is_symlink() or not root.is_dir() or root.resolve() != root:
+        raise ValueError("unsafe build directory for final SHA256 verification")
+    pending = {}
+    for diagnostic in diagnostics:
+        match = RECOVERABLE_HASH.fullmatch(diagnostic)
+        if match is None or match["file"] not in RECOVERY_RECIPES:
+            raise ValueError("unmapped checksum diagnostic; final SHA256 cannot be established")
+        filename, expected = match["file"], match["expected"].lower()
+        if filename in pending and pending[filename] != expected:
+            raise ValueError("conflicting expected SHA256 for " + filename)
+        pending[filename] = expected
+    verified = []
+    for filename, expected in pending.items():
+        recipe, locked_source, locked_recipe = RECOVERY_RECIPES[filename]
+        if expected != locked_source:
+            raise ValueError("diagnostic SHA256 differs from original source lock: " + filename)
+        with recovery_file(root, recipe) as stream:
+            if hashlib.sha256(stream.read()).hexdigest() != locked_recipe:
+                raise ValueError("pinned recipe bytes changed: " + recipe)
+        # V=s supplies the resolved DL_DIR/FILE/HASH tuple even under parallel
+        # downloads. Require its exact correspondence; never execute log text or
+        # attribute an unnamed diagnostic to the nearest command in the log.
+        invocation = re.compile(r"(?<![A-Za-z0-9_./+-])" + re.escape(str(root / "scripts/download.pl")) +
+                                r' "([^"\r\n]*)" "' + re.escape(filename) + r'" "([^"\r\n]*)"')
+        found = False
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                for match in invocation.finditer(line):
+                    if match.groups() != (str(root / "dl"), locked_source):
+                        raise ValueError("ambiguous download directory/SHA256: " + filename)
+                    found = True
+        if not found:
+            raise ValueError("missing resolved download invocation: " + filename)
+        digest = hashlib.sha256()
+        with recovery_file(root, "dl/" + filename) as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != expected:
+            raise ValueError("final archive SHA256 mismatch: " + filename + "; expected " + expected + ", got " + digest.hexdigest())
+        verified.append((filename, expected))
+    if not verified:
+        raise ValueError("no final archive SHA256 verification performed")
+    for filename, expected in verified:
+        print("Final source SHA256 verified: " + filename + " " + expected, file=sys.stderr)
+
+
 def run_retry(command, mode, attempts=0, timeout=300, log=None,
               runner=run_attempt, sleeper=time.sleep):
     if attempts < 0 or timeout <= 0 or mode not in {"fetch", "download"}:
@@ -168,18 +310,24 @@ def run_retry(command, mode, attempts=0, timeout=300, log=None,
             if rc < 0 or rc in {130, 137, 143}:
                 return 128 - rc if rc < 0 else rc
             if rc == 0:
-                # Upstream's mirror loop can itself recover and exit zero after
-                # reporting a bad checksum. Do not let that hide integrity faults.
-                integrity_failure = False
+                # A historical mirror failure is recoverable ONLY after the
+                # final archive is independently rehashed against its recipe.
+                diagnostics = []
                 with log.open(encoding="utf-8", errors="replace") as stream:
                     for line_number, line in enumerate(stream, 1):
                         if INTEGRITY.search(line):
-                            integrity_failure = True
                             diagnostic = line.rstrip("\r\n")
+                            diagnostics.append(diagnostic)
                             print(f"Source checksum diagnostic at log line {line_number}: {diagnostic}", file=sys.stderr)
-                if integrity_failure:
-                    print("Source checksum failure was reported; refusing apparent download success.", file=sys.stderr)
-                    return 1
+                if diagnostics:
+                    try:
+                        if mode != "download":
+                            raise ValueError("checksum recovery is only available for download")
+                        verify_recovered_archives(command, diagnostics, log)
+                    except (OSError, UnicodeError, ValueError) as exc:
+                        print("Final source SHA256 verification failed: " + str(exc), file=sys.stderr)
+                        print("Source checksum failure was reported; refusing apparent download success.", file=sys.stderr)
+                        return 1
                 return 0
             with log.open(encoding="utf-8", errors="replace") as stream:
                 transient = retryable(stream, mode, timed_out)
