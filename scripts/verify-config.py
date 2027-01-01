@@ -233,9 +233,10 @@ REQUIRED_RUNTIME_DEPENDENCIES = {
     **VPN_DEPS,
     **MWAN_RUNTIME_DEPS,
 }
-# These remain runtime prerequisites and explicit seed selections, but selecting
-# them from r3g-ui closes a Kconfig cycle through the pinned PPP plugins.
-UI_ORDINARY_DEPENDENCIES = frozenset({"ppp", "pptpd"})
+# These remain runtime prerequisites and explicit seed selections. Selecting
+# ppp/pptpd closes the reduced PPP cycle; selecting miniupnpd-nftables closes
+# Build206's remaining cycle through imported kmod-ppp and the NSS/iptables graph.
+UI_ORDINARY_DEPENDENCIES = frozenset({"ppp", "pptpd", "miniupnpd-nftables"})
 # Pinned include/package.mk prepends this exact self marker before dumping the
 # recipe's Provides. This is scanner metadata, not installed OPKG status syntax.
 GENERATED_PROVIDES = {
