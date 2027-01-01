@@ -273,7 +273,7 @@ class BuildPolicyTests(unittest.TestCase):
         packages["kmod-nft-connlimit"]["Kernel-Config"] = "CONFIG_NFT_CONNLIMIT"
         for name, dependencies in policy.REQUIRED_RUNTIME_DEPENDENCIES.items():
             packages[name]["Depends"] = " ".join(
-                dep if name == "r3g-ui" and dep in {"ppp", "pptpd", "miniupnpd-nftables"} else "+" + dep
+                dep if name == "r3g-ui" and dep in {"ppp", "pptpd", "miniupnpd-nftables", "strongswan"} else "+" + dep
                 for dep in sorted(dependencies))
         packages[daemon].update({"Version": "2.3.11-1", "Build-Variant": "nftables",
                                 "Provides": "@miniupnpd-nftables-any miniupnpd"})
@@ -281,13 +281,13 @@ class BuildPolicyTests(unittest.TestCase):
         self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
         return config, packages
 
-    def test_ui_recipe_preserves_all_selects_except_reviewed_ppp_and_upnp_prerequisites(self):
+    def test_ui_recipe_preserves_all_selects_except_four_reviewed_ordinary_prerequisites(self):
         source = (ROOT / "package/r3g-ui/Makefile").read_text(encoding="utf-8")
         stanzas = re.findall(r"^define Package/r3g-ui\n(.*?)^endef$", source, re.M | re.S)
         self.assertEqual(len(stanzas), 1)
         declarations = re.findall(r"^[ \t]*DEPENDS:=(.*)$", stanzas[0].replace("\\\n", " "), re.M)
         self.assertEqual(len(declarations), 1)
-        ordinary = {"ppp", "pptpd", "miniupnpd-nftables"}
+        ordinary = {"ppp", "pptpd", "miniupnpd-nftables", "strongswan"}
         self.assertEqual(set(self.policy.UI_ORDINARY_DEPENDENCIES), ordinary)
         expected = sorted(name if name in ordinary else "+" + name
                           for name in self.policy.REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"])
@@ -300,7 +300,7 @@ class BuildPolicyTests(unittest.TestCase):
         seed = self.policy.parse_config(ROOT / "config/r3g.config")
         good = {**self.policy.REQUIRED_FLAGS,
                 **dict.fromkeys(("CONFIG_PACKAGE_" + name for name in self.policy.REQUIRED_CONFIG_PACKAGES), "y")}
-        for name in ("ppp", "pptpd", "miniupnpd-nftables"):
+        for name in ("ppp", "pptpd", "miniupnpd-nftables", "strongswan"):
             key = "CONFIG_PACKAGE_" + name
             for value in (None, "m", "n"):
                 with self.subTest(package=name, value=value):

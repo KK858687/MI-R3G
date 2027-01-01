@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Offline reduced-graph regressions for legacy PPP and Build206 NSS/UPnP cycles.
+"""Offline reduced-graph regressions for PPP and Build206/212 NSS return paths.
 
 The reduced graphs cover legacy pinned PPP/PPTPD constraints and the nine edges
-reported by Build206, not the complete LEDE package graph. They deliberately
+reported by Build206 and Build212, not the complete LEDE package graph. They deliberately
 do not evaluate .config values: disabled symbols still participate in Kconfig
 recursion checks. These tests do not run the pinned Perl generator or a firmware build.
 
@@ -23,10 +23,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 POLICY = runpy.run_path(str(ROOT / "scripts/verify-config.py"))
 UI_DEPS = sorted(POLICY["REQUIRED_RUNTIME_DEPENDENCIES"]["r3g-ui"])
-REVIEWED_ORDINARY = {"ppp", "pptpd", "miniupnpd-nftables"}
+REVIEWED_ORDINARY = {"ppp", "pptpd", "miniupnpd-nftables", "strongswan"}
 UI_TOKENS = sorted(name if name in REVIEWED_ORDINARY else "+" + name for name in UI_DEPS)
+MAIN20B0934_TOKENS = sorted("+strongswan" if token == "strongswan" else token for token in UI_TOKENS)
 MAIN18291B4_TOKENS = sorted("+miniupnpd-nftables" if name == "miniupnpd-nftables" else name
-                           for name in UI_TOKENS)
+                           for name in MAIN20B0934_TOKENS)
 
 # Legacy PPP diagnostic: r3g-ui depends on ppp, while ppp is selected by r3g-ui.
 # The pinned PPP plugins constrain ppp||ppp-multilink. Selecting them imports
@@ -95,6 +96,33 @@ config PACKAGE_kmod-qca-nss-ecm
     tristate "QCA NSS ECM"
     select PACKAGE_kmod-qca-nss-drv
     depends on PACKAGE_iptables
+
+"""
+
+
+# Source: Build212/run53102195708 at main20b09347e8f5259f66d086d1235f517295def7af,
+# complete raw log, tmp/.config-package.in lines 82644,82587,91595,90507,2179,
+# 29969,28397,28303,30089. This is only the nine observed structural references,
+# not all updown/strongswan dependencies or the full generated expressions.
+# The combined fixture retains Build206's branch and the imported kmod-ppp edge.
+BUILD212_CYCLE_EDGES = (
+    ("iptables", "ip6tables"),
+    ("ip6tables", "strongswan-mod-updown"),
+    ("strongswan-mod-updown", "strongswan"),
+    ("strongswan", "r3g-ui"),
+    ("r3g-ui", "kmod-ppp"),
+    ("kmod-ppp", "kmod-qca-nss-drv-l2tpv2"),
+    ("kmod-qca-nss-drv-l2tpv2", "kmod-qca-nss-drv"),
+    ("kmod-qca-nss-drv", "kmod-qca-nss-ecm"),
+    ("kmod-qca-nss-ecm", "iptables"),
+)
+BUILD212_STRONGSWAN_KCONFIG = """config PACKAGE_strongswan
+    tristate "strongswan"
+
+config PACKAGE_strongswan-mod-updown
+    tristate "strongswan-mod-updown"
+    depends on PACKAGE_strongswan
+    select PACKAGE_ip6tables
 
 """
 
@@ -182,6 +210,7 @@ def fixed_ui_kconfig():
 
 
 def complete_fixture(ui):
+    """Complete reduced fixture syntax, NOT real missing package prerequisites."""
     text = PINNED_CYCLE_KCONFIG + ui
     defined = set(re.findall(r"^config (PACKAGE_[A-Za-z0-9_+.-]+)$", text, re.M))
     referenced = set(re.findall(r"PACKAGE_[A-Za-z0-9_+.-]+", text))
@@ -194,6 +223,11 @@ def latest206_fixture(tokens):
     return complete_fixture(ui_kconfig(tokens, ("kmod-ppp",)) + BUILD206_NSS_UPNP_KCONFIG)
 
 
+def latest212_fixture(tokens):
+    return complete_fixture(ui_kconfig(tokens, ("kmod-ppp",)) +
+                            BUILD206_NSS_UPNP_KCONFIG + BUILD212_STRONGSWAN_KCONFIG)
+
+
 class KconfigCycleTests(unittest.TestCase):
     def write_recipe(self, root, declaration):
         path = Path(root) / "package/r3g-ui/Makefile"
@@ -201,7 +235,7 @@ class KconfigCycleTests(unittest.TestCase):
         path.write_text("define Package/r3g-ui\n  " + declaration + "\nendef\n", encoding="utf-8")
         return path
 
-    def test_repository_uses_exact_reviewed_ppp_and_upnp_ordinary_prerequisites(self):
+    def test_repository_uses_exact_four_reviewed_ordinary_prerequisites(self):
         self.assertEqual(recipe_tokens(ROOT), UI_TOKENS)
         self.assertEqual(set(POLICY["UI_ORDINARY_DEPENDENCIES"]), REVIEWED_ORDINARY)
 
@@ -326,7 +360,7 @@ class KconfigCycleTests(unittest.TestCase):
         self.assertTrue(set(old) <= set(fixed))
         self.assertEqual(cycle_path(fixed), [])
         self.assertEqual(fixed["PACKAGE_r3g-ui"], {"PACKAGE_ppp", "PACKAGE_pptpd", "PACKAGE_ppp-multilink",
-                                                "PACKAGE_miniupnpd-nftables"})
+                                                "PACKAGE_miniupnpd-nftables", "PACKAGE_strongswan"})
         for token in UI_TOKENS:
             if token.startswith("+"):
                 self.assertIn("PACKAGE_r3g-ui", fixed["PACKAGE_" + token[1:]])
@@ -341,7 +375,8 @@ class KconfigCycleTests(unittest.TestCase):
 
     def test_candidate_breaks_known_build206_cycle_without_dropping_symbols_or_other_selects(self):
         old = package_graph(latest206_fixture(MAIN18291B4_TOKENS))
-        fixed = package_graph(latest206_fixture(recipe_tokens(ROOT)))
+        # Preserve the round2 one-edge proof at its exact three-ordinary state.
+        fixed = package_graph(latest206_fixture(MAIN20B0934_TOKENS))
         self.assertTrue(cycle_path(old))
         self.assertEqual(cycle_path(fixed), [])
         self.assertEqual(set(old), set(fixed))
@@ -367,12 +402,61 @@ class KconfigCycleTests(unittest.TestCase):
 
     def test_flipping_only_upnp_back_to_select_restores_known_build206_cycle_and_fails_recipe_contract(self):
         tokens = ["+miniupnpd-nftables" if t == "miniupnpd-nftables" else t for t in UI_TOKENS]
-        self.assertEqual(sorted(tokens), MAIN18291B4_TOKENS)
+        self.assertEqual(set(tokens) ^ set(UI_TOKENS), {"miniupnpd-nftables", "+miniupnpd-nftables"})
         self.assertTrue(cycle_path(package_graph(latest206_fixture(tokens))))
+        # It must also fail in the combined model with strongswan still ordinary.
+        self.assertEqual(set(cycle_path(package_graph(latest212_fixture(tokens)))),
+                         {"PACKAGE_" + source for source, _ in BUILD206_CYCLE_EDGES})
         with tempfile.TemporaryDirectory() as temporary:
             self.write_recipe(temporary, "DEPENDS:=" + " ".join(tokens))
             with self.assertRaisesRegex(ValueError, "mixed UI dependency contract"):
                 recipe_tokens(temporary)
+
+    def test_main20b0934_passes_build206_model_but_build212_nine_edges_still_cycle(self):
+        self.assertEqual(cycle_path(package_graph(latest206_fixture(MAIN20B0934_TOKENS))), [])
+        graph = package_graph(latest212_fixture(MAIN20B0934_TOKENS))
+        for source, dependency in BUILD212_CYCLE_EDGES:
+            with self.subTest(source=source, dependency=dependency):
+                self.assertIn("PACKAGE_" + dependency, graph["PACKAGE_" + source])
+        self.assertEqual(set(cycle_path(graph)), {"PACKAGE_" + source for source, _ in BUILD212_CYCLE_EDGES})
+
+    def test_four_ordinary_break_known_build212_cycle_without_dropping_symbols_or_other_selects(self):
+        old = package_graph(latest212_fixture(MAIN20B0934_TOKENS))
+        fixed = package_graph(latest212_fixture(recipe_tokens(ROOT)))
+        self.assertTrue(cycle_path(old))
+        self.assertEqual(cycle_path(fixed), [])  # Only this combined reduced graph.
+        self.assertEqual(set(old), set(fixed))
+        self.assertIn("PACKAGE_kmod-ppp", fixed["PACKAGE_r3g-ui"])
+        self.assertIn("PACKAGE_miniupnpd-nftables", fixed["PACKAGE_r3g-ui"])
+        for symbol in old:
+            before, after = set(old[symbol]), set(fixed[symbol])
+            if symbol == "PACKAGE_strongswan":
+                before.remove("PACKAGE_r3g-ui")
+            if symbol == "PACKAGE_r3g-ui":
+                after.remove("PACKAGE_strongswan")
+            self.assertEqual(before, after, symbol)
+        self.assertEqual(len(UI_TOKENS), 47)
+        self.assertEqual(len([token for token in UI_TOKENS if token.startswith("+")]), 43)
+        self.assertEqual({t.lstrip("+") for t in MAIN20B0934_TOKENS},
+                         {t.lstrip("+") for t in UI_TOKENS})
+
+    def test_flipping_only_strongswan_back_to_select_restores_build212_cycle_and_fails_recipe_contract(self):
+        tokens = ["+strongswan" if t == "strongswan" else t for t in UI_TOKENS]
+        self.assertEqual(sorted(tokens), MAIN20B0934_TOKENS)
+        self.assertEqual(set(cycle_path(package_graph(latest212_fixture(tokens)))),
+                         {"PACKAGE_" + source for source, _ in BUILD212_CYCLE_EDGES})
+        with tempfile.TemporaryDirectory() as temporary:
+            self.write_recipe(temporary, "DEPENDS:=" + " ".join(tokens))
+            with self.assertRaisesRegex(ValueError, "mixed UI dependency contract"):
+                recipe_tokens(temporary)
+
+    def test_build212_recursion_is_structural_even_with_all_defaults_disabled(self):
+        for value in ("n", "m", "y"):
+            for tokens, cyclic in ((MAIN20B0934_TOKENS, True), (UI_TOKENS, False)):
+                with self.subTest(default=value, cyclic=cyclic):
+                    text = re.sub(r'(?m)^(    tristate "[^"]+")$', r'\1\n    default ' + value,
+                                  latest212_fixture(tokens))
+                    self.assertEqual(bool(cycle_path(package_graph(text))), cyclic)
 
     def test_prepare_keeps_both_fatal_cycle_gates(self):
         source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
@@ -381,7 +465,7 @@ class KconfigCycleTests(unittest.TestCase):
         self.assertIn("END { if (cycle) exit 1 }", source)
 
     @unittest.skipUnless(os.environ.get("R3G_KCONFIG_CONF"), "set R3G_KCONFIG_CONF for the pinned native Kconfig parser")
-    def test_legacy_and_build206_reduced_fixtures_with_supplied_native_kconfig(self):
+    def test_legacy_and_build206_212_reduced_fixtures_with_supplied_native_kconfig(self):
         executable = str(Path(os.environ["R3G_KCONFIG_CONF"]).resolve(strict=True))
         with tempfile.TemporaryDirectory() as temporary:
             cases = (
@@ -391,7 +475,13 @@ class KconfigCycleTests(unittest.TestCase):
                 ("legacy-candidate", complete_fixture(fixed_ui_kconfig()), False, True),
                 ("build206-main18291b4-all-n", latest206_fixture(MAIN18291B4_TOKENS), True, False),
                 ("build206-main18291b4-seeded", latest206_fixture(MAIN18291B4_TOKENS), True, True),
+                ("build206-round2-three-ordinary", latest206_fixture(MAIN20B0934_TOKENS), False, True),
                 ("build206-candidate", latest206_fixture(recipe_tokens(ROOT)), False, True),
+                ("build212-main20b0934-all-n", latest212_fixture(MAIN20B0934_TOKENS), True, False),
+                ("build212-main20b0934-seeded", latest212_fixture(MAIN20B0934_TOKENS), True, True),
+                ("build212-four-ordinary", latest212_fixture(recipe_tokens(ROOT)), False, True),
+                ("build212-upnp-only-reverted", latest212_fixture([
+                    "+miniupnpd-nftables" if t == "miniupnpd-nftables" else t for t in UI_TOKENS]), True, True),
             )
             for label, text, cyclic, selected in cases:
                 root = Path(temporary) / label
