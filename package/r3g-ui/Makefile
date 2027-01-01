@@ -22,7 +22,7 @@ define Package/r3g-ui
            +jsonfilter +resolveip +ip-full +coreutils-stat +r3g-mwan3 +frpc +frps pptpd +xl2tpd \
            ppp +ppp-mod-pptp +ppp-mod-pppol2tp +wireguard-tools +kmod-wireguard \
            +kmod-nft-xfrm +kmod-crypto-gcm +kmod-crypto-seqiv \
-           +strongswan +strongswan-charon +strongswan-swanctl +strongswan-mod-openssl \
+           strongswan +strongswan-charon +strongswan-swanctl +strongswan-mod-openssl \
            +strongswan-mod-vici +strongswan-mod-kdf +strongswan-mod-random \
            +strongswan-mod-kernel-netlink +strongswan-mod-socket-default
 endef
