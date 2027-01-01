@@ -1938,6 +1938,10 @@
     if (method === 'POST' && action === 'dns') {
       if (Object.keys(payload).length && Object.keys(payload).every(key => DNS_SETTINGS_WRITE_FIELDS.includes(key))) {
         const next = { ...clone(store.dns), ...clone(payload) };
+        if (Array.isArray(payload.overrides)) next.overrides = payload.overrides.map(row =>
+          row && typeof row === 'object' && !Array.isArray(row) ? { ...row,
+            name: row.name === undefined ? store.dns.overrides.find(saved => typeof row.domain === 'string' &&
+              saved.domain.toLowerCase() === row.domain.toLowerCase())?.name || '' : row.name } : row);
         next.upstreams = clone(store.dns.upstreams);
         if (payload.upstreams) for (const change of payload.upstreams) {
           const index = next.upstreams.findIndex(row => row.id === change.id);
