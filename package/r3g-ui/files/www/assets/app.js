@@ -162,6 +162,7 @@
   class ValidationError extends Error { constructor(message) { super(message); this.name = 'ValidationError'; } }
 
   async function api(action, options = {}) {
+    if (action === 'vpn.wireguard') throw new ApiError('UNSUPPORTED', WIREGUARD_DISABLED, 501);
     const method = options.method || 'GET';
     const writeTimeout = method === 'POST' && (action === 'dns' ? 90000 : action === 'dns.refresh' ? 130000 :
       ['nat.policies', 'ip.groups', 'time.groups', 'upnp', 'connection.limits', 'mac.access', 'mac.groups', 'ipv6.groups',
@@ -4462,6 +4463,7 @@
     'vpn-frp': 'vpn.frp', 'vpn-pptp': 'vpn.pptp', 'vpn-l2tp': 'vpn.l2tp',
     'vpn-ikev2': 'vpn.ikev2', 'vpn-wireguard': 'vpn.wireguard', 'vpn-ipsec': 'vpn.ipsec'
   };
+  const WIREGUARD_DISABLED = '本构建暂未提供 WireGuard，无法读取、保存或启用配置。';
   const VPN_IPSEC_ALTERNATE = { 'vpn-ikev2': 'vpn-ipsec', 'vpn-ipsec': 'vpn-ikev2' };
   const VPN_ROLES = { server: '服务端', client: '客户端' };
   const vpnOther = role => role === 'server' ? 'client' : 'server';
@@ -4637,6 +4639,10 @@
   function syncVpnControls() {
     const vpn = state.vpn;
     const { view, role, data } = vpn;
+    if (view === 'vpn-wireguard') {
+      all('input,select,button', $('view-' + view)).forEach(control => { control.disabled = true; });
+      return;
+    }
     const busy = state.writing || state.dialogOpen;
     const root = $('view-' + view);
     for (const tab of all('[data-vpn-tab]', root)) tab.disabled = busy;
@@ -4653,6 +4659,14 @@
   function renderVpn() {
     const vpn = state.vpn;
     const { view, role, data } = vpn;
+    if (view === 'vpn-wireguard') {
+      clearSecrets($('view-' + view));
+      for (const name of Object.keys(VPN_ROLES)) $(view + '-' + name).replaceChildren();
+      state.dirty.delete(view);
+      vpn.dirty = false;
+      syncVpnControls();
+      return;
+    }
     vpn.dirty = false;
     state.dirty.delete(view);
     const prefix = view + '-' + role;
@@ -4820,6 +4834,11 @@
     return actual && Object.entries(expected).every(([key, value]) => key === 'running' || actual[key] === value);
   }
   async function loadVpn(view, role = 'server') {
+    if (view === 'vpn-wireguard') {
+      state.vpn = { view, role, data: null };
+      renderVpn();
+      return;
+    }
     if (state.view !== view || !state.session?.authenticated || state.writing || state.dialogOpen || state.viewLoading) return;
     const controller = new AbortController();
     const vpn = { view, role, data: null };
@@ -4846,6 +4865,7 @@
     }
   }
   async function saveVpn(vpn, form, body) {
+    if (vpn.view === 'vpn-wireguard') { flash(WIREGUARD_DISABLED, 'warning'); return false; }
     const { view, role, data } = vpn;
     const profile = data[role];
     const current = () => state.vpn === vpn && vpn.role === role && $(view + '-' + role).querySelector('form') === form &&
