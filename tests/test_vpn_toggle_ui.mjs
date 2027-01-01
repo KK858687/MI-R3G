@@ -97,7 +97,7 @@ function harness({ demo = true } = {}) {
     fetch() { assert.fail('This test must never access a real network.'); } });
   vm.runInContext(source.replace(boot, `
     syncWriteAccess = () => { if (state.vpn) syncVpnControls(); };
-    globalThis.ui = { state, demoData, demoVpn, vpnFields, vpnIssue, validVpn,
+    globalThis.ui = { state, demoData, demoVpn, vpnFields, vpnIssue, validVpn, wireguardApi: api,
       renderVpn, loadVpn, saveVpn, closeVpn, syncVpnControls, vpnHasDraft, syncVpnDraft,
       setApi: callback => { api = callback; }, setConfirm: callback => { askConfirm = callback; } };`), context, { timeout: 2000 });
   const ui = context.ui;
@@ -142,7 +142,74 @@ function harness({ demo = true } = {}) {
   };
 }
 
+function wireguardSavedData(outlet = 'auto') {
+  const profile = role => {
+    const { secret: omitted, ...fields } = fixture('wireguard', role);
+    return { ...fields, ...(role === 'client' ? { outlet } : {}), enabled: false, has_secret: true, running: false };
+  };
+  return { available: true, reason: '', server: profile('server'), client: profile('client') };
+}
+
+function assertWireguardControls(h) {
+  const root = h.$('view-vpn-wireguard');
+  assert.equal(root.querySelector('form'), null);
+  assert.equal(root.querySelector('.vpn-toggle'), null);
+  assert.equal(root.querySelector('.vpn-primary'), null);
+  assert.equal(root.querySelector('input,select'), null);
+  for (const role of roles) {
+    assert.equal(h.$('vpn-wireguard-tab-' + role).disabled, true);
+    assert.equal(h.$('vpn-wireguard-' + role).children.length, 0);
+  }
+  assert.equal(root.textContent.includes(privateKey), false);
+  assert.equal(h.message().includes(privateKey), false);
+}
+
+async function assertWireguardRefusal(h, role, data) {
+  const before = JSON.stringify(h.store);
+  const vpn = h.ui.state.vpn;
+  const stateBefore = JSON.stringify(vpn);
+  const dirtyBefore = [...h.ui.state.dirty];
+  const savedBefore = JSON.stringify(data);
+  await assert.rejects(h.ui.wireguardApi('vpn.wireguard'), { code: 'UNSUPPORTED', status: 501 });
+  for (const enabled of [false, true]) {
+    for (const body of [{ role, enabled, ...fixture('wireguard', role) }, { role, enabled }]) {
+      await assert.rejects(h.ui.wireguardApi('vpn.wireguard', { method: 'POST', body }),
+        { code: 'UNSUPPORTED', status: 501 });
+      assert.equal(await h.ui.saveVpn({ view: 'vpn-wireguard', role, data }, null, body), false);
+      assert.match(h.message(), /本构建暂未提供 WireGuard/);
+    }
+  }
+  assert.equal(h.ui.state.vpn, vpn);
+  assert.equal(JSON.stringify(vpn), stateBefore, 'Forced WG saves must not change page state.');
+  assert.deepEqual([...h.ui.state.dirty], dirtyBefore);
+  assert.equal(JSON.stringify(data), savedBefore, 'Forced WG saves must not alter the supplied saved profile.');
+  assert.equal(JSON.stringify(h.store), before, 'Rejected WG operations must not change saved memory.');
+  assert.equal(JSON.stringify(h.store).includes(privateKey), false);
+  assert.equal(h.calls.length, 0, 'No load, save or readback may reach the model API.');
+  assert.equal(h.posts().length, 0);
+  assert.equal(h.confirms.length, 0);
+  assert.equal(h.ui.state.writing, false);
+  assertWireguardControls(h);
+}
+
 for (const protocol of protocols) for (const role of roles) {
+  if (protocol === 'wireguard') {
+    test(`wireguard/${role}: disabled UI refuses exact 501 API reads and writes without controls or mutation`, async () => {
+      for (const demo of [false, true]) {
+        const h = harness({ demo });
+        const before = JSON.stringify(h.store);
+        h.ui.state.view = 'vpn-wireguard';
+        await h.ui.loadVpn('vpn-wireguard', role);
+        assert.equal(h.ui.state.vpn.role, role);
+        assert.equal(h.ui.state.vpn.data, null);
+        assert.equal(h.ui.state.vpn.dirty, false);
+        assert.equal(h.ui.state.dirty.has('vpn-wireguard'), false);
+        assert.equal(JSON.stringify(h.store), before, 'WG loading must not read or create a demo profile.');
+        assertWireguardControls(h);
+        await assertWireguardRefusal(h, role, wireguardSavedData());
+      }
+    });
+  } else {
   test(`${protocol}/${role}: first-row switch is draft-only; one Save submits enabled and all configuration`, async () => {
     const h = harness({ demo: false }); await h.open(protocol, role);
     assert.equal(h.toggle().tagName, 'input'); assert.equal(h.toggle().type, 'checkbox');
@@ -184,6 +251,7 @@ for (const protocol of protocols) for (const role of roles) {
     assert(h.calls.every(call => call.writing), 'Write and readback stay locked.');
     assert.equal(h.ui.state.writing, false);
   });
+  }
 }
 
 test('Saving an unchecked valid profile stores it without enabling; empty/invalid disabled profiles still fail validation', async () => {
@@ -233,7 +301,7 @@ test('Missing-profile two-field compatibility API remains available but is never
   assert.equal(h.posts().length, 0);
 });
 
-test('Role/IPsec mutual exclusion and WAN2 recovery remain intact without immediate UI writes', async () => {
+test('Role/IPsec mutual exclusion remains intact without immediate UI writes', async () => {
   const h = harness();
   h.raw('frp', 'POST', { role: 'server', enabled: true, ...fixture('frp', 'server') });
   await h.open('frp', 'client'); assert.equal(h.toggle().disabled, true);
@@ -242,16 +310,33 @@ test('Role/IPsec mutual exclusion and WAN2 recovery remain intact without immedi
     h.raw(protocol, 'POST', { role, enabled: false, ...fixture(protocol, role) });
   h.raw('ikev2', 'POST', { role: 'server', enabled: true });
   for (const role of roles) assert.throws(() => h.raw('ipsec', 'POST', { role, enabled: true, ...fixture('ipsec', role) }), { code: 'vpn_protocol_conflict' });
-  h.store.multiwan.enabled = true;
-  h.raw('wireguard', 'POST', { role: 'client', enabled: false, ...fixture('wireguard', 'client'), outlet: 'wan2' });
-  h.store.multiwan.enabled = false;
-  await h.open('wireguard', 'client');
-  await h.form().querySelector('.vpn-primary').emit('click');
-  assert.equal(h.posts().length, 0); assert.equal(h.field('outlet').value, 'wan');
-  assert.equal(h.toggle().checked, false);
-  await h.submit();
-  assert.equal(h.posts().length, 1); assert.equal(h.posts()[0].body.enabled, false);
-  assert.equal(h.posts()[0].body.outlet, 'wan');
+});
+
+test('WG disabled stale WAN2 profiles cannot restore controls, migrate memory or submit writes', async () => {
+  for (const demo of [false, true]) {
+    const h = harness({ demo });
+    h.store.multiwan.enabled = true;
+    h.store['vpn.wireguard'] = wireguardSavedData('wan2');
+    h.store.multiwan.enabled = false;
+    const before = JSON.stringify(h.store);
+    h.ui.state.view = 'vpn-wireguard';
+    await h.ui.loadVpn('vpn-wireguard', 'client');
+    assert.equal(h.ui.state.vpn.data, null);
+    assertWireguardControls(h);
+    for (const role of roles) {
+      const stale = { view: 'vpn-wireguard', role, data: h.store['vpn.wireguard'], dirty: true };
+      h.ui.state.vpn = stale;
+      h.ui.state.dirty.add('vpn-wireguard');
+      h.ui.renderVpn();
+      h.ui.syncVpnControls();
+      assert.equal(stale.dirty, false);
+      assert.equal(h.ui.state.dirty.has('vpn-wireguard'), false);
+      assertWireguardControls(h);
+      await assertWireguardRefusal(h, role, stale.data);
+    }
+    assert.equal(h.store['vpn.wireguard'].client.outlet, 'wan2', 'Disabled WG must not silently migrate a stale outlet.');
+    assert.equal(JSON.stringify(h.store), before);
+  }
 });
 
 test('Legacy false WAN access remains readable; explicit full Save migrates it without forcing enabled', async () => {

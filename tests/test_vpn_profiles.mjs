@@ -67,6 +67,32 @@ const malformed = {
 };
 const literal = value => JSON.stringify(JSON.stringify(value));
 
+// Keep the original WG lifecycle/validation/tool material visible, but it is
+// unreachable in this disabled build. Only its WG API operations become refusal
+// probes; independent NAT/UPnP and reverse non-WG requests are partitioned below.
+function wgUnavailableMaterial(material) {
+  const variable = material.match(/const char \*wireguard = ("(?:[^"\\]|\\.)*");/);
+  const requests = [...material.matchAll(/\bsubmit\(("(?:[^"\\]|\\.)*"|wireguard), \d+, "[^"\n]*"\);|\b(begin_protocol|inspect|inspect_inlet)\(/g)];
+  assert(requests.length, 'WG material must retain explicit API probes');
+  const probes = requests.flatMap(match => match[1]
+    ? [`wg_unavailable_cases(${match[1] === 'wireguard' ? variable[1] : match[1]});`]
+    : Array(match[2] === 'begin_protocol' ? 2 : 1).fill('wg_unavailable_cases(NULL);'));
+  return `\n#if 0 /* Superseded WG-only material, not executed coverage. */\n${material}\n#endif\n    begin_disabled_wg();\n    ${probes.join('\n    ')}`;
+}
+
+function wgUnavailableRequest(body, code = '', status = code ? 409 : 0) {
+  return `/* Superseded WG request: submit(${literal(body)}, ${status}, "${code}"); */\n    wg_unavailable(${literal(body)});`;
+}
+
+function wgLegacySeed(body) {
+  // Explicit memory-only replacement for a formerly successful WG save. Never
+  // route through a permissive resolver or call the disabled production API.
+  if (Object.keys(body).length === 2) return `wg_seed_legacy_state(${body.enabled});`;
+  const { role, ...profile } = body;
+  assert.equal(role, 'server');
+  return `strcpy(saved[0], ${literal({ ...profile, allow_wan: true })}); /* Legacy WG fixture seed. */`;
+}
+
 test('VPN demo: WAN2 is optional, limited to eligible servers and retained when stopped', () => {
   const source = load('../files/www/assets/app.js');
   const startup = /\n  createCharts\(\);\n  bindEvents\(\);\n  void bootstrap\(\);(?=\n\}\)\(\);)/;
@@ -124,7 +150,7 @@ function scenarios() {
       { secret: 's'.repeat(97) }, { secret: `${secret}$` }, { secret: undefined }, { running: true }, { has_secret: true },
       { allow_wan: i ? false : 'false' }, ...(i ? [{ host: undefined }] : [{ host }]), ...malformed[proto][i],
     ].map(change => `submit(${literal({ ...profile, ...change })}, 400, "invalid_config");`));
-    return `begin_protocol("${proto}");
+    const material = `begin_protocol("${proto}");
     ${invalid.join('\n    ')}
     submit(${literal({ ...s, allow_wan: true })}, 0, "");
     inspect(0, true, true, true);
@@ -152,6 +178,7 @@ function scenarios() {
     submit(${literal({ role: 'server', enabled: false })}, 0, "");
     inspect(0, false, true, false);
     missing_helper = 0;`;
+    return proto === 'wireguard' ? wgUnavailableMaterial(material) : material;
   }).join('\n    ');
 }
 
@@ -183,7 +210,7 @@ function inletScenarios() {
     if (['ikev2', 'ipsec'].includes(proto)) return `${common}
     submit(${literal(secondary)}, 400, "invalid_config");
     submit(${literal({ ...s, inlet: 'wan' })}, 400, "invalid_config");`;
-    return `${common}
+    const material = `${common}
     ${[null, false, 1, [], '', 'WAN2', 'lan', 'wan3'].map(inlet => `submit(${literal({ ...s, inlet })}, 400, "invalid_config");`).join('\n    ')}
     wan2_marker = NULL;
     inspect_inlet(false, "");
@@ -213,6 +240,7 @@ function inletScenarios() {
     inspect(0, false, true, true); assert(vpn_uses_wan2());
     strcpy(saved[0], "{bad"); assert(vpn_uses_wan2());
     wan2_marker = wan2_disabled = NULL;`;
+    return proto === 'wireguard' ? wgUnavailableMaterial(material) : material;
   }).join('\n');
 }
 
@@ -243,16 +271,23 @@ function portScenarios() {
     ['wireguard', 'ipsec', { port: 4500 }, 1]]) {
     const first = { ...pairs[a][0], ...change, inlet: 'wan2', allow_wan: true };
     const other = pairs[b][role];
+    const forward = cases.length;
     start(a); store(b, other);
     submit(first, 'vpn_port_conflict');
     submit({ ...first, enabled: false });
     store(b, { ...other, enabled: false }); submit(first);
+    if (a === 'wireguard') cases.splice(forward, cases.length - forward,
+      wgUnavailableMaterial(cases.slice(forward).join('\n    ')));
+    // Preserve the reverse non-WG API requests and saved WG fixture verbatim.
     start(b); store(a, first);
     submit(other, 'vpn_port_conflict');
     submit({ role: other.role, enabled: false });
   }
   start('frp'); store('l2tp', pairs.l2tp[0]); submit({ ...pairs.frp[0], port: 1701 });
+  const tcpCoexistence = cases.length;
   start('wireguard'); store('pptp', pairs.pptp[0]); submit({ ...pairs.wireguard[0], port: 1723 });
+  cases.splice(tcpCoexistence, cases.length - tcpCoexistence,
+    wgUnavailableMaterial(cases.slice(tcpCoexistence).join('\n    ')));
   start('frp');
   const exposed = { ...pairs.frp[0], allow_wan: true, inlet: 'wan' };
   cases.push(`mapping = (struct uci_section){.el.name="old", .type="redirect", .kind="nat", .protocol="tcp", .ports="bad"};
@@ -262,15 +297,22 @@ function portScenarios() {
   cases.push('mapping.inlet = NULL; mapping.protocol = "udp";'); submit(exposed);
   cases.push('mapping.protocol = "tcp"; mapping.enabled = "0";'); submit(exposed);
   cases.push('firewall_config.sections = NULL;');
+  const enabledSubmit = submit;
   for (const [name, transport, ports] of [['frp', 'tcp', [7000, 6000]], ['pptp', 'tcp', [1723]],
     ['l2tp', 'udp', [1701]], ['wireguard', 'udp', [51820]], ['ikev2', 'udp', [500, 4500]], ['ipsec', 'udp', [500, 4500]]]) {
     for (const port of ports) {
+      const submit = (body, code = '', status = code ? 409 : 0) => {
+        if (name !== 'wireguard') return enabledSubmit(body, code, status);
+        cases.push(wgUnavailableRequest(body, code, status));
+        if (!status) cases.push(wgLegacySeed(body));
+      };
       const secondary = !['ikev2', 'ipsec'].includes(name);
       const listener = { ...pairs[name][0], allow_wan: true, ...(secondary ? { inlet: 'wan2' } : {}) };
       const mapped = { ...rule, protocol: 'tcpudp', src_port: `${port - 1}-${port}`, inlet: secondary ? 'wan2' : 'wan' };
       const other = secondary ? 'wan' : 'wan2';
       const different = transport === 'tcp' ? 'udp' : 'tcp';
-      start(name);
+      if (name === 'wireguard') cases.push('begin_disabled_wg(); wg_unavailable(NULL);');
+      else start(name);
       cases.push(`mapping = (struct uci_section){.el.name="old", .type="redirect", .kind="nat-rule", .protocol="tcp udp", .ports="${mapped.src_port}", .inlet=${secondary ? '"wan2"' : 'NULL'}, .dest="192.168.1.2"}; firewall_config.sections = &mapping.el;`);
       submit(listener, 'vpn_nat_port_conflict');
       submit({ ...listener, allow_wan: false }, 'vpn_nat_port_conflict');
@@ -424,14 +466,16 @@ function ingressScenarios() {
   native('dest', '0.0.0.0/0'); native('protocol', 'allow'); vpn(exposed, dynamicConflict);
   native('protocol', 'deny'); vpn(exposed);
   saveUpnp(true); vpn(secondary); upnp(settings(true));
-  add('begin_protocol("wireguard");');
+  add('begin_disabled_wg(); wg_unavailable(NULL);');
   const wire = { ...pairs.wireguard[0], port: 5000 };
-  vpn({ ...wire, enabled: false });
+  add(wgUnavailableRequest({ ...wire, enabled: false }));
+  add(wgLegacySeed({ ...wire, enabled: false }));
   add(`strcpy(saved[0], ${literal({ ...wire, role: undefined, allow_wan: false })});`);
   upnp(settings(true)); // A legacy unexposed UDP 5000 listener does not own the TCP service socket.
-  vpn({ ...wire, allow_wan: false }, dynamicConflict); // Full saves normalize exposure before checking.
-  vpn({ ...wire, allow_wan: true }, dynamicConflict);
-  saveUpnp(true, ['5000']); vpn({ ...wire, allow_wan: true });
+  add(wgUnavailableRequest({ ...wire, allow_wan: false }, dynamicConflict)); // Superseded normalization/conflict path.
+  add(wgUnavailableRequest({ ...wire, allow_wan: true }, dynamicConflict));
+  saveUpnp(true, ['5000']); add(wgUnavailableRequest({ ...wire, allow_wan: true }));
+  add(wgLegacySeed({ ...wire, allow_wan: true }));
   add('begin_protocol("ikev2");');
   const ikeServer = { ...pairs.ikev2[0], allow_wan: true };
   saveUpnp(true, ['4500']); vpn(ikeServer, dynamicConflict);
@@ -527,6 +571,8 @@ static const char *proto;
 static int checks, reloads, writes, reject_check, fail_reload, fail_write, fail_restore, fail_stage;
 static int missing_helper, bad_file, status_error, expected_role, submissions;
 static int missing_wg, wg_error, own_public_key, wg_calls;
+static bool wg_refusal_active;
+#define WG_NO_EFFECT() assert(!wg_refusal_active)
 static const char *wan2_marker, *wan2_disabled;
 static struct uci_context { int fixture; } context;
 struct uci_element { const char *name; struct uci_element *next; };
@@ -540,9 +586,10 @@ static struct uci_section {
 #define uci_foreach_element_safe(head, tmp, el) for ((el) = *(head); (el) && ((tmp) = (el)->next, true); (el) = (tmp))
 static int firewall_error, nat_writes, nat_checks, policy_writes, policy_checks, upnp_writes, upnp_checks, upnp_operations;
 static const char *policy_text, *upnp_text;
-static struct uci_context *uci_alloc_context(void) { return &context; }
-static void uci_free_context(struct uci_context *ctx) { assert(ctx == &context); }
+static struct uci_context *uci_alloc_context(void) { WG_NO_EFFECT(); return &context; }
+static void uci_free_context(struct uci_context *ctx) { WG_NO_EFFECT(); assert(ctx == &context); }
 static struct uci_package *load_package(struct uci_context *ctx, const char *name, struct api_error *err) {
+    WG_NO_EFFECT();
     assert(ctx == &context && err);
     if (!strcmp(name, "network")) return &network_config;
     assert(!strcmp(name, "firewall"));
@@ -550,6 +597,7 @@ static struct uci_package *load_package(struct uci_context *ctx, const char *nam
     return &firewall_config;
 }
 static struct uci_section *named_section(struct uci_context *ctx, struct uci_package *pkg, const char *name, const char *type) {
+    WG_NO_EFFECT();
     if (pkg == &firewall_config) {
         struct uci_element *el;
         assert(!strcmp(type, "redirect"));
@@ -560,9 +608,11 @@ static struct uci_section *named_section(struct uci_context *ctx, struct uci_pac
     return wan2_marker ? &wan2_section : NULL;
 }
 static struct uci_package *uci_lookup_package(struct uci_context *ctx, const char *name) {
+    WG_NO_EFFECT();
     assert(ctx == &context && !strcmp(name, "upnpd")); return &upnp_config;
 }
 static const char *option(struct uci_context *ctx, struct uci_section *section, const char *name, const char *fallback) {
+    WG_NO_EFFECT();
     if (!section) return fallback;
     if (!strcmp(section->type ? section->type : "", "perm_rule")) {
         if (!strcmp(name, "action")) return section->protocol;
@@ -585,6 +635,7 @@ static const char *option(struct uci_context *ctx, struct uci_section *section, 
 #define UCI_TYPE_STRING 1
 struct uci_option { int type; union { const char *string; struct uci_element *list; } v; };
 static struct uci_option *uci_lookup_option(struct uci_context *ctx, struct uci_section *section, const char *name) {
+    WG_NO_EFFECT();
     static struct uci_option entry = { UCI_TYPE_STRING, { NULL } };
     if (section != &wan2_section) {
         if (!strcmp(name, "proto")) entry.v.string = section->protocol;
@@ -599,16 +650,19 @@ static struct uci_option *uci_lookup_option(struct uci_context *ctx, struct uci_
 ${load('config.c').match(/^struct nat_rule_spec \{[\s\S]*?^\};/m)[0]}
 ${definitions('config.c', 'nat_bool_option nat_optional_string nat_managed_rule nat_managed_dmz nat_inlet_valid nat_port_range nat_protocol_token nat_protocol_option nat_protocol_overlaps nat_mapping_conflict nat_read_rule_spec')}
 static const char *wan2_port(struct uci_context *ctx, struct uci_package *pkg) {
+    WG_NO_EFFECT();
     assert(ctx == &context && pkg == &network_config); return wan2_marker ? "lan1" : "";
 }
 static bool lan_address(struct uci_context *ctx, struct uci_package *pkg, const char **ip, const char **mask,
                         struct api_error *e) {
+    WG_NO_EFFECT();
     assert(ctx == &context && pkg == &network_config && e);
     *ip = "192.168.1.1"; *mask = "255.255.255.0"; return true;
 }
 static bool time_group_ref_valid(json_object *rule, struct api_error *e) { assert(rule && e); return true; }
 ${definitions('config.c', 'nat_policy_array nat_policy_name nat_policy_interface nat_policy_name_index nat_policy_cidr nat_policy_group_range nat_policy_normalize_addresses nat_policy_compare_intervals nat_policy_destination_scoped nat_policy_match nat_policy_validate_groups nat_policy_validate add_policy_member')}
 static json_object *read_nat_policies(struct api_error *e) {
+    WG_NO_EFFECT();
     json_object *doc = json_tokener_parse(policy_text ? policy_text : "{\"groups\":[],\"rules\":[]}");
     if (doc && nat_policy_validate(doc, NULL, e)) return doc;
     json_object_put(doc); fail(e, 500, "nat_policy_invalid_file", "fixture"); return NULL;
@@ -616,8 +670,9 @@ static json_object *read_nat_policies(struct api_error *e) {
 ${load('upnp.inc').match(/^#define UPNP_(?:HTTP_PORT|FIRST_DYNAMIC_PORT|MAX_RANGES|CONFIG|LEASE|GRANTS|CONFIG_CAPACITY) .+$/gm).join('\n')}
 ${load('upnp.inc').match(/^struct upnp_range .+$/m)[0]}
 ${definitions('upnp.inc', 'upnp_port_range upnp_ranges_cover upnp_ports_excluded upnp_port_excluded upnp_native_ports_excluded')}
-static bool upnp_installed(void) { return upnp_text != NULL; }
+static bool upnp_installed(void) { WG_NO_EFFECT(); return upnp_text != NULL; }
 static json_object *upnp_read_settings(struct uci_context *ctx, struct api_error *e) {
+    WG_NO_EFFECT();
     assert(ctx == &context && e && upnp_text); return json_tokener_parse(upnp_text);
 }
 static int index_of(const char *path) {
@@ -629,11 +684,12 @@ static int index_of(const char *path) {
            !strcmp(path, "/etc/r3g-ui/vpn-pptp-server.json") || !strcmp(path, "/etc/r3g-ui/vpn-l2tp-server.json"));
     return -1;
 }
-static bool safe_fixed_directory(const char *path) { return !strcmp(path, "/etc/r3g-ui"); }
+static bool safe_fixed_directory(const char *path) { WG_NO_EFFECT(); return !strcmp(path, "/etc/r3g-ui"); }
 static bool private_directory(const char *path, const char *parent) { return safe_fixed_directory(path) && !strcmp(parent, "/etc"); }
 static bool sync_directory(const char *path) { return safe_fixed_directory(path); }
-static bool runtime_directory(void) { return true; }
+static bool runtime_directory(void) { WG_NO_EFFECT(); return true; }
 static bool ntp_fixed_executable(const char *path) {
+    WG_NO_EFFECT();
     if (!strcmp(path, "/etc/init.d/r3g-vpn")) return true;
     if (!strcmp(path, "/usr/bin/wg") || !strcmp(path, "/usr/bin/jsonfilter")) {
         assert(!strcmp(proto, "wireguard")); return !missing_wg;
@@ -642,11 +698,13 @@ static bool ntp_fixed_executable(const char *path) {
 }
 struct fixture_stat { unsigned st_uid, st_nlink, st_mode; };
 static int fixture_lstat(const char *path, struct fixture_stat *st) {
+    WG_NO_EFFECT();
     int index = index_of(path);
     if (index < 0 || !*saved[index]) { errno = ENOENT; return -1; }
     *st = (struct fixture_stat){0, 1, bad_file ? 0644 : 0600}; return 0;
 }
 static bool unlink_known(const char *path) {
+    WG_NO_EFFECT();
     if (!strcmp(path, R3G_RUNTIME "/vpn.candidate.json")) *candidate_text = 0;
     else *saved[index_of(path)] = 0;
     return true;
@@ -660,6 +718,7 @@ static bool unlink_known(const char *path) {
 ${load('config.c').match(/^#define MAX_NAT_RULES .+$/m)[0]}
 struct changes { struct uci_package *packages[1]; size_t count; char lan_ip[16]; };
 static json_object *get_nat(struct uci_context *ctx, struct api_error *e) {
+    WG_NO_EFFECT();
     assert(ctx == &context && e);
     json_object *doc = json_tokener_parse("{\"wan2_available\":true,\"dmz\":{\"enabled\":false,\"host\":\"\"},\"dmz_wan2\":{\"enabled\":false,\"host\":\"\"}}");
     bool enabled;
@@ -671,12 +730,12 @@ static json_object *get_nat(struct uci_context *ctx, struct api_error *e) {
     }
     return doc;
 }
-#define nat_new_section(...) (++nat_writes, &fresh)
-#define nat_set_redirect(...) (++nat_writes, true)
-#define delete_section(...) (++nat_writes, true)
-#define set_option(...) (++nat_writes, true)
-#define delete_option(...) (++nat_writes, true)
-#define nat_apply_dmz(...) (++nat_writes, true)
+#define nat_new_section(...) (WG_NO_EFFECT(), ++nat_writes, &fresh)
+#define nat_set_redirect(...) (WG_NO_EFFECT(), ++nat_writes, true)
+#define delete_section(...) (WG_NO_EFFECT(), ++nat_writes, true)
+#define set_option(...) (WG_NO_EFFECT(), ++nat_writes, true)
+#define delete_option(...) (WG_NO_EFFECT(), ++nat_writes, true)
+#define nat_apply_dmz(...) (WG_NO_EFFECT(), ++nat_writes, true)
 static bool upnp_check_nat_rules(const struct nat_rule_spec *specs, size_t count, struct api_error *e);
 ${definitions('config.c', 'prepare_nat')}
 #undef delete_option
@@ -687,6 +746,7 @@ static bool cl_keep_refs(const char *k, json_object *g, bool *r, struct api_erro
     assert(!strcmp(k, "ipv4") && g && !r && e); return true;
 }
 static json_object *apply_nat_policies(json_object *policy, bool firewall, struct api_error *e) {
+    WG_NO_EFFECT();
     assert(policy && firewall && e); policy_writes++; return json_tokener_parse("{\"applied\":true}");
 }
 ${definitions('config.c', 'set_nat_policies')}
@@ -710,10 +770,12 @@ static bool upnp_lan_bounds(const char *first, const char *last, const char *ip,
     assert(*first && *last && *ip && *mask && bounds && count && e); *count = 1; return true;
 }
 static FILE *fixture_memstream(char **data, size_t *len) {
+    WG_NO_EFFECT();
     *len = 1; *data = malloc(2); assert(*data); strcpy(*data, "x"); return stdout;
 }
 static bool upnp_build_config(FILE *f, json_object *body, json_object *groups, struct upnp_range bounds[2],
                               size_t count, const char *ip, const char *mask, uint32_t timed, struct api_error *e) {
+    WG_NO_EFFECT();
     assert(f == stdout && body && bounds && !timed && e);
     assert(groups || !jbool(body, "enabled", false));
     assert(count == (size_t)jbool(body, "enabled", false) && (count ? ip && mask : !ip && !mask));
@@ -722,6 +784,7 @@ static bool upnp_build_config(FILE *f, json_object *body, json_object *groups, s
 static const char *upnp_last_op = "";
 static bool upnp_running;
 static int upnp_service(const char *op) {
+    WG_NO_EFFECT();
     if (!strcmp(op, "running")) return upnp_running ? 0 : 1;
     upnp_operations++;
     upnp_last_op = op;
@@ -729,10 +792,10 @@ static int upnp_service(const char *op) {
     if (!strcmp(op, "stop")) upnp_running = false;
     return 0;
 }
-static bool path_exists(const char *path) { assert(!strcmp(path, UPNP_GRANTS)); return false; }
+static bool path_exists(const char *path) { WG_NO_EFFECT(); assert(!strcmp(path, UPNP_GRANTS)); return false; }
 static unsigned orphan_flushes;
-static bool upnp_clear_orphans(void) { assert(!upnp_running); orphan_flushes++; return true; }
-static int fixture_unlink(const char *path) { assert(!strcmp(path, UPNP_LEASE)); return 0; }
+static bool upnp_clear_orphans(void) { WG_NO_EFFECT(); assert(!upnp_running); orphan_flushes++; return true; }
+static int fixture_unlink(const char *path) { WG_NO_EFFECT(); assert(!strcmp(path, UPNP_LEASE)); return 0; }
 #define open_memstream fixture_memstream
 #define fclose(f) ((f) == stdout ? 0 : 1)
 #define unlink fixture_unlink
@@ -778,9 +841,11 @@ static void mappings(const char *text, int status, const char *code) {
     json_object_put(body);
 }
 bool read_text(const char *path, char *out, size_t size) {
+    WG_NO_EFFECT();
     const char *text = saved[index_of(path)]; assert(strlen(text) < size); strcpy(out, text); return true;
 }
 bool write_atomic(const char *path, const char *data, size_t size, unsigned mode) {
+    WG_NO_EFFECT();
     assert(mode == 0600 && size == strlen(data) && size <= R3G_MAX_BODY);
     if (!strcmp(path, UPNP_CONFIG)) { upnp_writes++; return true; }
     if (!strcmp(path, R3G_RUNTIME "/vpn.candidate.json")) {
@@ -792,12 +857,14 @@ bool write_atomic(const char *path, const char *data, size_t size, unsigned mode
     return !(writes == 1 && fail_write);
 }
 json_object *ubus_call(const char *object, const char *method) {
+    WG_NO_EFFECT();
     assert(!strcmp(method, "status"));
     if (!strcmp(object, "network.interface.r3g_lan2")) return NULL;
     assert(!strcmp(object, "network.interface.lan"));
     return json_tokener_parse(${literal({ up: true, 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }] })});
 }
 int run_command(const char *const argv[], char *out, size_t capacity, unsigned timeout) {
+    WG_NO_EFFECT();
     assert(timeout > 0);
     for (int i = 0; argv[i]; i++) assert(!strstr(argv[i], "${secret}") && !strstr(argv[i], "${wg.secret}"));
     if (!strcmp(argv[0], "/bin/ubus")) {
@@ -911,6 +978,58 @@ static void submit(const char *text, int status, const char *code) {
     }
     json_object_put(out); json_object_put(body);
 }
+
+// WG refusal is not a generic submit/inspect exception. Snapshot every profile
+// byte and candidate byte, and fail immediately on any external boundary call.
+static void wg_unavailable(const char *text) {
+    struct api_error err = {0};
+    char old_saved[sizeof(saved)], old_candidate[sizeof(candidate_text)];
+    memcpy(old_saved, saved, sizeof(saved)); memcpy(old_candidate, candidate_text, sizeof(candidate_text));
+    int old_checks = checks, old_writes = writes, old_reloads = reloads, old_wg_calls = wg_calls;
+    int old_nat = nat_writes, old_policy = policy_writes, old_upnp = upnp_writes, old_operations = upnp_operations;
+    json_object *body = text ? parse_json_request(text, strlen(text)) : NULL;
+    assert(!text || body);
+    wg_refusal_active = true;
+    json_object *out = text ? set_vpn("vpn.wireguard", body, &err) : get_vpn("vpn.wireguard", &err);
+    wg_refusal_active = false;
+    assert(!out && err.status == 501 && !strcmp(err.code, "UNSUPPORTED"));
+    assert(!strcmp(err.message, "WireGuard is temporarily unavailable in this build."));
+    assert(!memcmp(old_saved, saved, sizeof(saved)) && !memcmp(old_candidate, candidate_text, sizeof(candidate_text)));
+    assert(checks == old_checks && writes == old_writes && reloads == old_reloads && wg_calls == old_wg_calls);
+    assert(nat_writes == old_nat && policy_writes == old_policy && upnp_writes == old_upnp && upnp_operations == old_operations);
+    json_object_put(body);
+}
+static void begin_disabled_wg(void) {
+    proto = "wireguard"; memset(saved, 0, sizeof(saved)); memset(paths, 0, sizeof(paths));
+    strcpy(test_action, "vpn.wireguard"); strcpy(helper, "/usr/libexec/r3g-vpn/wireguard");
+    strcpy(paths[0], "/etc/r3g-ui/vpn-wireguard-server.json");
+    strcpy(paths[1], "/etc/r3g-ui/vpn-wireguard-client.json");
+    snprintf(service_json, sizeof(service_json), "{\"r3g-vpn\":{\"instances\":{\"wireguard-server\":{\"running\":true},\"wireguard-client\":{\"running\":false}}}}");
+}
+static void wg_seed_legacy_state(bool enabled) {
+    json_object *profile = parse_json_request(saved[0], strlen(saved[0]));
+    assert(profile); add_bool(profile, "enabled", enabled);
+    snprintf(saved[0], sizeof(saved[0]), "%s", json_object_to_json_string_ext(profile, JSON_C_TO_STRING_PLAIN));
+    json_object_put(profile);
+}
+static void wg_unavailable_cases(const char *text) {
+    char old_saved[sizeof(saved)], old_candidate[sizeof(candidate_text)];
+    memcpy(old_saved, saved, sizeof(saved)); memcpy(old_candidate, candidate_text, sizeof(candidate_text));
+    for (unsigned state = 0; state < 3; state++) {
+        memset(saved, 0, sizeof(saved)); memset(candidate_text, 0, sizeof(candidate_text));
+        if (state == 1) {
+            strcpy(saved[0], ${literal({ ...pairs.wireguard[0], role: undefined })});
+            strcpy(saved[1], ${literal({ ...pairs.wireguard[1], role: undefined })});
+        }
+        if (state == 2) {
+            strcpy(saved[0], "{bad"); strcpy(saved[1], "{bad");
+            strcpy(saved[2], "unrelated-profile-must-not-be-read");
+            strcpy(candidate_text, "existing-candidate-must-not-be-touched");
+        }
+        wg_unavailable(text);
+    }
+    memcpy(saved, old_saved, sizeof(saved)); memcpy(candidate_text, old_candidate, sizeof(candidate_text));
+}
 int main(void) {
     ${scenarios()}
     ${charonScenarios()}
@@ -920,7 +1039,7 @@ int main(void) {
     ${ingressScenarios()}
     ${staticUpnpScenarios()}
     wan2_marker = NULL;
-    begin_protocol("wireguard");
+    ${wgUnavailableMaterial(String.raw`begin_protocol("wireguard");
     const char *wireguard = ${literal(pairs.wireguard[0])};
     wg_error = 1; submit(wireguard, 409, "vpn_check_failed"); assert(wg_calls == 1); wg_error = 0;
     own_public_key = 1; submit(wireguard, 409, "vpn_check_failed"); assert(wg_calls == 1); own_public_key = 0;
@@ -929,7 +1048,7 @@ int main(void) {
     submit(${literal({ role: 'server', enabled: false })}, 0, "");
     submit(wireguard, 409, "vpn_unavailable"); assert(!wg_calls); missing_wg = 0;
     fail_reload = 1; submit(wireguard, 500, "vpn_reload_rolled_back"); assert(reloads == 2); fail_reload = 0;
-    inspect(0, false, true, true);
+    inspect(0, false, true, true);`)}
     begin_protocol("frp");
     status_error = 1; inspect(0, false, false, true); status_error = 0;
     struct api_error err = {0};
