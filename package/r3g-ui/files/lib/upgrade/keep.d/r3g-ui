@@ -21,3 +21,5 @@
 /etc/r3g-ui/vpn-ipsec-server.json
 /etc/r3g-ui/vpn-ipsec-client.json
 /etc/r3g-ui/vpn-accounts.json
+/etc/r3g-ui/reboot-schedule/config.json
+/etc/r3g-ui/reboot-schedule/state.json
