@@ -1,5 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
+# Temporary build trial: refuse even saved profiles before any setup or access.
+# The original helper remains below for a separately reviewed restoration.
+printf '%s\n' 'UNSUPPORTED: WireGuard is temporarily unavailable in this build.' >&2
+exit 95
 # Single IPv4 peer. The firewall owns WAN admission and forwarding policy.
 set +x
 set -efu
