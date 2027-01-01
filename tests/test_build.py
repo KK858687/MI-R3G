@@ -768,7 +768,7 @@ class NetworkRetryTests(unittest.TestCase):
         sha = "0" * 40
         for attempt_args in ([], ["--attempts", "0"]):
             for arguments, mode, timeout in ((["fetch", "fixture", sha], "fetch", 300),
-                                             (["download", "fixture", "2"], "download", 1200)):
+                                             (["download", "fixture", "2"], "download", 2400)):
                 with self.subTest(attempt_args=attempt_args, mode=mode), \
                         mock.patch.dict(self.retry.os.environ, {"CI": "true"}), \
                         mock.patch.object(self.retry.signal, "signal"), \
