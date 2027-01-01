@@ -17,11 +17,11 @@ COLLECTOR = re.search(
     r'"\$VERIFIED" "\$STARTED" <<\'PY\'\n(.*?)\nPY\n', SCRIPT, re.S,
 ).group(1)
 NAMED_METADATA = {
-    'tmp/.packageinfo': ('packageinfo', 32),
-    'tmp/.config-package.in': ('config-package.in', 32),
-    'tmp/.config-target.in': ('config-target.in', 4),
+    'tmp/.packageinfo': ('packageinfo', 24),
+    'tmp/.config-package.in': ('config-package.in', 24),
+    'tmp/.config-target.in': ('config-target.in', 32),
     'tmp/.config-feeds.in': ('config-feeds.in', 1),
-    'tmp/.targetinfo': ('targetinfo', 16),
+    'tmp/.targetinfo': ('targetinfo', 4),
     'Config.in': ('Config.in', 1),
     'config/Config-build.in': ('Config-build.in', 1),
     'config/Config-devel.in': ('Config-devel.in', 1),
@@ -87,6 +87,88 @@ class BuildDiagnosticsTests(unittest.TestCase):
 
     def result(self):
         return json.loads((self.out / 'build-result.json').read_text(encoding='utf-8'))
+
+    def assert_budget_case(self, relative, length, copied):
+        # Sparse fixture creation is allowed; both collector and assertions hash
+        # the real bytes read, including holes and nonzero first/last markers.
+        path = self.build / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('xb') as handle:
+            handle.write(b'synthetic-metadata-boundary\n')
+            handle.truncate(length)
+            handle.seek(length - 1)
+            handle.write(b'!')
+        with path.open('rb') as handle:
+            original_hash = hashlib.file_digest(handle, 'sha256').hexdigest()
+        completed = self.collect()
+        self.assertEqual(completed.returncode, 0 if copied else 1, completed.stderr)
+        records = self.records()
+        self.assertEqual(set(records), set(NAMED_METADATA))
+        self.assertEqual(len(records), 16)
+        self.assertEqual(sum(item['max_bytes'] for item in records.values()), 96 * 1024**2)
+        item = records[relative]
+        name, mib = NAMED_METADATA[relative]
+        self.assertEqual(item['max_bytes'], mib * 1024**2)
+        self.assertEqual(item['destination_relative_path'], 'graph-metadata/' + name)
+        self.assertEqual(item['length'], length)
+        destination = self.out / item['destination_relative_path']
+        if copied:
+            self.assertEqual(item['status'], 'copied')
+            self.assertEqual(item['sha256'], original_hash)
+            self.assertEqual(destination.stat().st_size, length)
+            with destination.open('rb') as handle:
+                self.assertEqual(hashlib.file_digest(handle, 'sha256').hexdigest(), original_hash)
+            self.assertEqual(self.manifest()['collection_errors'], [])
+        else:
+            self.assertEqual(item['status'], 'omitted')
+            self.assertEqual(item['reason'], 'size_limit')
+            self.assertIsNone(item['sha256'])
+            self.assertFalse(destination.exists())
+            self.assertEqual(len(self.manifest()['collection_errors']), 1)
+            self.assertEqual(self.manifest()['collection_errors'][0]['source_relative_path'], relative)
+        self.assertEqual(path.stat().st_size, length)
+        with path.open('rb') as handle:
+            self.assertEqual(hashlib.file_digest(handle, 'sha256').hexdigest(), original_hash)
+        self.assertFalse(self.manifest()['named_capture_complete'])
+        self.assertFalse(self.manifest()['full_graph_verified'])
+        self.assertEqual(self.result()['exit_code'], 79)
+        self.assertFalse(self.result()['artifacts_verified'])
+
+    def test_fixed_sixteen_name_ninety_six_mib_budget(self):
+        self.assertEqual(len(NAMED_METADATA), 16)
+        self.assertEqual(sum(mib for _, mib in NAMED_METADATA.values()), 96)
+        revised = {'tmp/.packageinfo': 24, 'tmp/.config-package.in': 24,
+                   'tmp/.config-target.in': 32, 'tmp/.targetinfo': 4}
+        self.assertEqual({name: mib for name, (_, mib) in NAMED_METADATA.items() if name in revised}, revised)
+        self.assertEqual(sum(mib == 1 for _, mib in NAMED_METADATA.values()), 12)
+
+    def test_packageinfo_exact_twenty_four_mib_copied(self):
+        self.assert_budget_case('tmp/.packageinfo', 24 * 1024**2, copied=True)
+
+    def test_packageinfo_twenty_four_mib_plus_one_omitted(self):
+        self.assert_budget_case('tmp/.packageinfo', 24 * 1024**2 + 1, copied=False)
+
+    def test_config_package_exact_twenty_four_mib_copied(self):
+        self.assert_budget_case('tmp/.config-package.in', 24 * 1024**2, copied=True)
+
+    def test_config_package_twenty_four_mib_plus_one_omitted(self):
+        self.assert_budget_case('tmp/.config-package.in', 24 * 1024**2 + 1, copied=False)
+
+    def test_config_target_exact_thirty_two_mib_copied(self):
+        self.assert_budget_case('tmp/.config-target.in', 32 * 1024**2, copied=True)
+
+    def test_config_target_thirty_two_mib_plus_one_omitted(self):
+        self.assert_budget_case('tmp/.config-target.in', 32 * 1024**2 + 1, copied=False)
+
+    def test_targetinfo_exact_four_mib_copied(self):
+        self.assert_budget_case('tmp/.targetinfo', 4 * 1024**2, copied=True)
+
+    def test_targetinfo_four_mib_plus_one_omitted(self):
+        self.assert_budget_case('tmp/.targetinfo', 4 * 1024**2 + 1, copied=False)
+
+    def test_config_target_build218_measured_size_copied_synthetic_only(self):
+        # Reproduce the observed size, not the missing upstream file's contents.
+        self.assert_budget_case('tmp/.config-target.in', 28156980, copied=True)
 
     def test_exact_fixed_allowlist_bytes_hashes_and_no_full_graph_claim(self):
         originals = {}

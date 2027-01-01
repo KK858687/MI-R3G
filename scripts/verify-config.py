@@ -237,8 +237,16 @@ REQUIRED_RUNTIME_DEPENDENCIES = {
 # ppp/pptpd closes the reduced PPP cycle; selecting miniupnpd-nftables closes
 # Build206's remaining cycle through imported kmod-ppp and the NSS/iptables graph.
 # Selecting strongswan closes Build212's alternate return through updown.
+# Build218's supplied generated metadata adds ten reviewed return roots through
+# NSS/KTLS/OpenSSL (including DDNS siblings and conditional swanctl). Keep the
+# exact set ordinary, all 47 seed requests and runtime dependencies mandatory.
 # These reviewed directions do not establish complete native graph acceptance.
-UI_ORDINARY_DEPENDENCIES = frozenset({"ppp", "pptpd", "miniupnpd-nftables", "strongswan"})
+UI_ORDINARY_DEPENDENCIES = frozenset({
+    "ppp", "pptpd", "miniupnpd-nftables", "strongswan",
+    "curl", "ddns-scripts", "ddns-scripts-cloudflare", "ddns-scripts-dnspod",
+    "firewall4", "libustream-openssl", "openssl-util", "smartdns",
+    "strongswan-mod-openssl", "strongswan-swanctl",
+})
 # Pinned include/package.mk prepends this exact self marker before dumping the
 # recipe's Provides. This is scanner metadata, not installed OPKG status syntax.
 GENERATED_PROVIDES = {

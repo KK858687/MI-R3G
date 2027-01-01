@@ -1371,9 +1371,13 @@ test('UI runtime dependency metadata preserves all 47 prerequisites, reviewed di
     'strongswan-charon', 'strongswan-swanctl', 'strongswan-mod-openssl', 'strongswan-mod-vici',
     'strongswan-mod-kdf', 'strongswan-mod-random', 'strongswan-mod-kernel-netlink', 'strongswan-mod-socket-default'];
   assert.equal(expected.length, 47);
-  const declared = expected.map(name => ['ppp', 'pptpd', 'miniupnpd-nftables', 'strongswan'].includes(name) ? name : '+' + name);
+  const declared = expected.map(name => [
+    'ppp', 'pptpd', 'miniupnpd-nftables', 'strongswan',
+    'curl', 'ddns-scripts', 'ddns-scripts-cloudflare', 'ddns-scripts-dnspod', 'firewall4',
+    'libustream-openssl', 'openssl-util', 'smartdns', 'strongswan-mod-openssl', 'strongswan-swanctl',
+  ].includes(name) ? name : '+' + name);
   assert.deepEqual(dependencies?.slice().sort(), declared.slice().sort(),
-    'Keep all 47 runtime dependencies; only reviewed ppp/pptpd/miniupnpd-nftables/strongswan prerequisites omit Kconfig select (+).');
+    'Keep all 47 runtime dependencies; only the 14 exactly reviewed prerequisites omit Kconfig select (+); all remain explicitly seeded.');
   const seed = fs.readFileSync(path.join(ROOT, 'config/r3g.config'), 'utf8');
   for (const dependency of expected) assert(seed.split(/\r?\n/).includes(`CONFIG_PACKAGE_${dependency}=y`),
     `Ordinary runtime dependency ${dependency} must remain explicitly enabled in the seed.`);

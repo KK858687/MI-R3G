@@ -27,6 +27,54 @@ def patched_lines():
                      if line.startswith((' ', '+')) and not line.startswith('+++ '))
 
 
+RELOAD_PATCHES = {'120-propagate-apply-errors.patch': 1,
+                  '160-upnp-mapping-tuples.patch': 2}
+RELOAD_ANCHORS = (
+    'LOG notice "reload escalated to restart as table inet mwan3 not initialised"',
+    'LOG notice "reload: tracker mismatch (need $_expected_trackers, have $_running_trackers) -- restarting"',
+)
+
+
+def reload_file_sections(test, text, expected):
+    """Text only: preserve distinct file sections and hunk boundaries."""
+    old, new = '--- a/files/etc/init.d/mwan3', '+++ b/files/etc/init.d/mwan3'
+    lines = text.splitlines()
+    test.assertEqual(lines.count(old), expected)
+    test.assertEqual(lines.count(new), expected)
+    sections = []
+    for start, line in enumerate(lines):
+        if line != old:
+            continue
+        test.assertEqual(lines[start + 1], new)
+        end = next((i for i in range(start + 2, len(lines)) if lines[i].startswith('--- ')), len(lines))
+        body = []
+        for content in lines[start + 2:end]:
+            if content.startswith('@@ '):
+                body.append('# distinct patch hunk')
+            elif content.startswith((' ', '+')):
+                body.append(content[1:])
+        sections.append('\n'.join(body) + '\n')
+    return sections
+
+
+def assert_reload_patch_contract(test, patches):
+    """Check exact named packaging text, not applied code or routing behavior."""
+    test.assertEqual(set(patches), set(RELOAD_PATCHES))
+    for name, expected in RELOAD_PATCHES.items():
+        sections = reload_file_sections(test, patches[name], expected)
+        for anchor in RELOAD_ANCHORS:
+            test.assertEqual(sum(section.count(anchor) for section in sections), 1, name + ': ' + anchor)
+        reload_sections = [section for section in sections if all(anchor in section for anchor in RELOAD_ANCHORS)]
+        test.assertEqual(len(reload_sections), 1, name)
+        source = reload_sections[0]
+        test.assertEqual(source.count('\n\t\tstop || return 1\n\t\tstart\n'), 2, name)
+        for anchor in RELOAD_ANCHORS:
+            test.assertEqual(source.count('\t\t' + anchor + '\n\t\tstop || return 1\n\t\tstart\n'), 1, name)
+        if name == '120-propagate-apply-errors.patch':
+            test.assertEqual(source.count('config_foreach mwan3_rebuild_iface_rules interface\n'
+                                          '\t[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1\n'), 1)
+
+
 class Mwan3Package(unittest.TestCase):
     def test_download(self):
         for assignment in (
@@ -86,10 +134,37 @@ class Mwan3Package(unittest.TestCase):
                           + prefix + 'ct direction reply ' + selector + 'meta mark & $MMX_MASK != 0 return"', source)
 
     def test_reload_guards(self):
-        source = patched_lines()
-        self.assertEqual(source.count('\n\t\tstop || return 1\n\t\tstart\n'), 2)
-        self.assertIn('config_foreach mwan3_rebuild_iface_rules interface\n'
-                      '\t[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1', source)
+        patches = {name: (PACKAGE / 'patches' / name).read_text(encoding='utf-8') for name in RELOAD_PATCHES}
+        assert_reload_patch_contract(self, patches)
+
+    def test_reload_guards_reject_missing_duplicate_and_weakened_text(self):
+        patches = {name: (PACKAGE / 'patches' / name).read_text(encoding='utf-8') for name in RELOAD_PATCHES}
+        for name, original in patches.items():
+            header = '--- a/files/etc/init.d/mwan3\n+++ b/files/etc/init.d/mwan3\n'
+            positions = [match.start() for match in re.finditer(re.escape(header), original)]
+            mutations = [original + header + '@@ -1,1 +1,1 @@\n context\n']
+            for position in positions:
+                end = original.find('\n--- ', position + len(header))
+                end = len(original) if end < 0 else end + 1
+                mutations.append(original[:position] + original[end:])
+            for anchor in RELOAD_ANCHORS:
+                mutations.extend((original.replace(anchor, 'BROKEN_ANCHOR'),
+                                  original.replace(anchor, anchor + '\n ' + anchor)))
+            for match in re.finditer(re.escape('+\t\tstop || return 1\n \t\tstart\n'), original):
+                for weakened in ('+\t\tstop\n \t\tstart\n',
+                                 '+\t\tstop || return 0\n \t\tstart\n',
+                                 '+\t\tstop || return 1\n'):
+                    mutations.append(original[:match.start()] + weakened + original[match.end():])
+            self.assertEqual(len(re.findall(re.escape('+\t\tstop || return 1\n \t\tstart\n'), original)), 2)
+            if name == '120-propagate-apply-errors.patch':
+                guard = (' \tconfig_foreach mwan3_rebuild_iface_rules interface\n'
+                         '+\t[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1')
+                self.assertEqual(original.count(guard), 1)
+                mutations.append(original.replace(guard, guard.replace('return 1', 'return 0')))
+            for index, changed in enumerate(mutations):
+                with self.subTest(patch=name, mutation=index):
+                    with self.assertRaises(AssertionError):
+                        assert_reload_patch_contract(self, {**patches, name: changed})
 
     @unittest.skipUnless(shutil.which('sh'), 'POSIX shell required for isolated guard test')
     def test_isolated_guards(self):

@@ -209,13 +209,15 @@ for directory, label in [('logs', 'openwrt-logs'), ('.r3g-build/logs', 'prepare-
 
 # Fixed LEDE graph/generator inputs only: no source glob, Config source chasing,
 # package/feed trees, rootfs, keys or raw bin images. Sum of limits = 96 MiB.
+# Build #218 measured config-target at 28,156,980 bytes; reallocate the same
+# fixed 96 MiB budget (24/24/32/4 MiB plus twelve 1 MiB entries).
 # Even all named files copied is NOT proof that all Kconfig sources were captured.
 metadata = [
-    ('tmp/.packageinfo', 'packageinfo', 32),
-    ('tmp/.config-package.in', 'config-package.in', 32),
-    ('tmp/.config-target.in', 'config-target.in', 4),
+    ('tmp/.packageinfo', 'packageinfo', 24),
+    ('tmp/.config-package.in', 'config-package.in', 24),
+    ('tmp/.config-target.in', 'config-target.in', 32),
     ('tmp/.config-feeds.in', 'config-feeds.in', 1),
-    ('tmp/.targetinfo', 'targetinfo', 16),
+    ('tmp/.targetinfo', 'targetinfo', 4),
     ('Config.in', 'Config.in', 1),
     ('config/Config-build.in', 'Config-build.in', 1),
     ('config/Config-devel.in', 'Config-devel.in', 1),
