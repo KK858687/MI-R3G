@@ -60,9 +60,16 @@ static const struct m_file m_files[] = {
     {"/etc/r3g-ui/vpn-ipsec-client.json", NULL, false},
     {"/etc/r3g-ui/vpn-wireguard-server.json", NULL, false},
     {"/etc/r3g-ui/vpn-wireguard-client.json", NULL, false},
-    {"/etc/r3g-ui/vpn-accounts.json", NULL, false}
+    {"/etc/r3g-ui/vpn-accounts.json", NULL, false},
+    {R3G_REBOOT_SCHEDULE_CONFIG, NULL, false},
+    {R3G_REBOOT_SCHEDULE_STATE, NULL, false}
 };
 #define M_COUNT (sizeof(m_files) / sizeof(m_files[0]))
+#define M_REBOOT_CONFIG (M_COUNT - 2)
+#define M_REBOOT_STATE (M_COUNT - 1)
+#define M_REBOOT_MAX 4096U
+#define M_REBOOT_MIN_SLOT 1703980800LL
+#define M_REBOOT_MAX_EPOCH 4102531199LL
 
 struct m_record {
     char session[65], token[65], hash[65], kind[9], state[17], code[49];
@@ -320,6 +327,142 @@ static bool m_equal_string(json_object *o, const char *key, const char *value)
            !strcmp(json_object_get_string(v), value);
 }
 
+/* Backup validation is pure: never call the schedule API while holding the
+ * maintenance lock. Keep this schema aligned with reboot_schedule.c; tests
+ * compare both production parsers, including every supported calendar day. */
+static bool m_reboot_path(const char *path)
+{ return !strcmp(path, R3G_REBOOT_SCHEDULE_CONFIG) || !strcmp(path, R3G_REBOOT_SCHEDULE_STATE); }
+
+static bool m_reboot_number(json_object *o, const char *key, int64_t min, int64_t max)
+{
+    json_object *v = jget(o, key);
+    return v && json_object_is_type(v, json_type_int) && json_object_get_int64(v) >= min &&
+           json_object_get_uint64(v) <= (uint64_t)max;
+}
+
+static bool m_reboot_string(json_object *o, const char *key)
+{
+    json_object *v = jget(o, key);
+    return v && json_object_is_type(v, json_type_string) &&
+           strlen(json_object_get_string(v)) == (size_t)json_object_get_string_len(v);
+}
+
+static int m_reboot_digits(const char *s, size_t length)
+{
+    int value = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (s[i] < '0' || s[i] > '9') return -1;
+        value = value * 10 + s[i] - '0';
+    }
+    return value;
+}
+
+static bool m_reboot_date(const char *s)
+{
+    static const int days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    if (strlen(s) != 10 || s[4] != '-' || s[7] != '-') return false;
+    int year = m_reboot_digits(s, 4), month = m_reboot_digits(s + 5, 2), day = m_reboot_digits(s + 8, 2);
+    return year >= 2024 && year <= 2099 && month >= 1 && month <= 12 && day >= 1 &&
+           day <= days[month - 1] + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+}
+
+static bool m_reboot_time(const char *s)
+{
+    if (strlen(s) != 5 || s[2] != ':') return false;
+    int hour = m_reboot_digits(s, 2), minute = m_reboot_digits(s + 3, 2);
+    return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+
+static bool m_reboot_config(json_object *o, unsigned *weekdays)
+{
+    const char *const keys[] = {"enabled", "mode", "time", "date", "weekdays"};
+    json_object *days = jget(o, "weekdays");
+    unsigned seen = 0;
+    if (!m_keys(o, keys, 5) || !json_object_is_type(jget(o, "enabled"), json_type_boolean) ||
+        !m_reboot_string(o, "mode") || !m_reboot_string(o, "time") || !m_reboot_string(o, "date") ||
+        !m_reboot_time(jstr(o, "time")) || !days || !json_object_is_type(days, json_type_array) ||
+        json_object_array_length(days) > 7) return false;
+    const char *mode = jstr(o, "mode"), *date = jstr(o, "date");
+    if (strcmp(mode, "once") && strcmp(mode, "weekly") && strcmp(mode, "daily")) return false;
+    if (!strcmp(mode, "once") ? !m_reboot_date(date) : *date != '\0') return false;
+    for (size_t i = 0; i < json_object_array_length(days); i++) {
+        json_object *v = json_object_array_get_idx(days, i);
+        if (!v || !json_object_is_type(v, json_type_int) || json_object_get_int64(v) < 0 || json_object_get_uint64(v) > 6) return false;
+        unsigned bit = 1U << (unsigned)json_object_get_int(v);
+        if (seen & bit) return false;
+        seen |= bit;
+    }
+    if (!strcmp(mode, "weekly") ? !seen : seen != 0) return false;
+    if (weekdays) *weekdays = seen;
+    return true;
+}
+
+static bool m_reboot_pair(const char *config_text, const char *state_text, json_object **record)
+{
+    const char *const keys[] = {"version", "generation", "config", "saved_at", "consumed_at", "consumed_civil"};
+    json_object *config = NULL, *state = NULL, *binding;
+    unsigned config_days, binding_days;
+    bool ok = false;
+    if (record) *record = NULL;
+    if (!config_text && !state_text) return true;
+    if (!config_text || !state_text || strlen(config_text) > M_REBOOT_MAX || strlen(state_text) > M_REBOOT_MAX) return false;
+    config = m_parse(config_text, strlen(config_text)); state = m_parse(state_text, strlen(state_text));
+    binding = jget(state, "config");
+    if (!m_reboot_config(config, &config_days) || !m_keys(state, keys, 6) ||
+        !m_reboot_number(state, "version", 1, 1) || !m_reboot_number(state, "generation", 1, INT64_MAX - 1) ||
+        !m_reboot_number(state, "saved_at", 0, M_REBOOT_MAX_EPOCH) ||
+        !m_reboot_number(state, "consumed_at", 0, M_REBOOT_MAX_EPOCH) || !m_reboot_string(state, "consumed_civil") ||
+        !m_reboot_config(binding, &binding_days) || config_days != binding_days ||
+        json_object_get_boolean(jget(config, "enabled")) != json_object_get_boolean(jget(binding, "enabled")) ||
+        strcmp(jstr(config, "mode"), jstr(binding, "mode")) || strcmp(jstr(config, "time"), jstr(binding, "time")) ||
+        strcmp(jstr(config, "date"), jstr(binding, "date"))) goto done;
+    const char *civil = jstr(state, "consumed_civil");
+    int64_t consumed = json_object_get_int64(jget(state, "consumed_at"));
+    if (!consumed ? *civil != '\0' : (consumed < M_REBOOT_MIN_SLOT || strlen(civil) != 16 || civil[10] != 'T')) goto done;
+    if (consumed) {
+        char date[11]; memcpy(date, civil, 10); date[10] = 0;
+        if (!m_reboot_date(date) || !m_reboot_time(civil + 11)) goto done;
+    }
+    ok = true;
+    if (record) { *record = state; state = NULL; }
+done:
+    json_object_put(config); json_object_put(state); return ok;
+}
+
+/* A missing OPTIONAL application directory is absence, not a reason to create
+ * it during a backup. Creation is used ONLY after explicit restore commit.
+ * Existing unsafe directories are never chmod'ed or repaired. */
+static int m_reboot_parent(bool create, bool *absent)
+{
+    const char *const parts[] = {"etc", "r3g-ui", "reboot-schedule"};
+    struct stat st, named;
+    int fd = -1, child = -1, error = EACCES;
+    *absent = false;
+    if (geteuid() != 0) goto fail;
+    fd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0 || fstat(fd, &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022)) goto fail;
+    for (unsigned i = 0; i < 3; i++) {
+        child = openat(fd, parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (child < 0 && errno == ENOENT && i > 0) {
+            if (!create) { *absent = true; error = ENOENT; goto fail; }
+            if (mkdirat(fd, parts[i], 0700) < 0 || fsync(fd) < 0) goto fail;
+            child = openat(fd, parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (child < 0 || fsync(child) < 0) goto fail;
+        }
+        if (child < 0 || fstat(child, &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != 0 ||
+            (i ? (st.st_mode & 07777) != 0700 : (st.st_mode & 0022) != 0) ||
+            fstatat(fd, parts[i], &named, AT_SYMLINK_NOFOLLOW) < 0 ||
+            st.st_dev != named.st_dev || st.st_ino != named.st_ino) goto fail;
+        if (close(fd) < 0) { fd = -1; goto fail; }
+        fd = child; child = -1;
+    }
+    return fd;
+fail:
+    if (child >= 0 && close(child) < 0) { *absent = false; error = EACCES; }
+    if (fd >= 0 && close(fd) < 0) { *absent = false; error = EACCES; }
+    errno = error; return -1;
+}
+
 static bool m_directory(int fd)
 {
     struct stat st;
@@ -377,15 +520,21 @@ static bool m_same(const struct stat *a, const struct stat *b)
 static int m_open(const char *path, size_t maximum, bool secret, struct stat *st)
 {
     char leaf[128];
-    int parent = m_parent(path, leaf), fd;
-    if (parent < 0) { errno = EACCES; return -1; }
+    bool schedule = m_reboot_path(path), absent;
+    int parent, fd;
+    if (schedule) {
+        parent = m_reboot_parent(false, &absent);
+        strcpy(leaf, !strcmp(path, R3G_REBOOT_SCHEDULE_CONFIG) ? "config.json" : "state.json");
+    } else parent = m_parent(path, leaf);
+    if (parent < 0) { if (!schedule) errno = EACCES; return -1; }
     fd = openat(parent, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     int error = errno;
     close(parent); errno = error;
     if (fd < 0) return -1;
     if (fstat(fd, st) || !S_ISREG(st->st_mode) || st->st_nlink != 1 ||
         (st->st_uid != 0 && st->st_uid != geteuid()) || (st->st_mode & 0022) ||
-        st->st_size < 0 || (uint64_t)st->st_size > maximum || (secret && !m_private(st))) {
+        st->st_size < 0 || (uint64_t)st->st_size > maximum || ((secret || schedule) && !m_private(st)) ||
+        (schedule && (st->st_uid != 0 || st->st_size < 1 || (uint64_t)st->st_size > M_REBOOT_MAX))) {
         close(fd); errno = EACCES; return -1;
     }
     return fd;
@@ -410,6 +559,13 @@ static char *m_read(const char *path, size_t maximum, bool secret, bool *absent)
     ssize_t n;
     do { n = read(fd, &extra, 1); } while (n < 0 && errno == EINTR);
     if (n != 0 || fstat(fd, &after) || !m_same(&st, &after) || !m_text(data, used)) goto fail;
+    if (m_reboot_path(path)) {
+        struct stat named;
+        int check = m_open(path, maximum, true, &named);
+        bool unchanged = check >= 0 && m_same(&st, &named);
+        if (check >= 0 && close(check) < 0) unchanged = false;
+        if (!unchanged) goto fail;
+    }
     data[used] = 0;
     if (close(fd)) { fd = -1; goto fail; }
     return data;
@@ -634,9 +790,14 @@ static bool m_backup_valid(json_object *root, struct api_error *e)
         !m_keys(backup, keys, 3) || !m_equal_string(backup, "format", M_FORMAT) ||
         !m_equal_string(backup, "board", M_BOARD) || !(files = jget(backup, "files")) ||
         !json_object_is_type(files, json_type_object) ||
-        (size_t)json_object_object_length(files) != M_COUNT)
+        ((size_t)json_object_object_length(files) != M_COUNT &&
+         (size_t)json_object_object_length(files) != M_COUNT - 2))
         return m_fail(e, 400, "BACKUP_FORMAT", "仅接受本界面导出的完整 R3G v1 JSON 备份。");
+    bool legacy = (size_t)json_object_object_length(files) == M_COUNT - 2;
+    if (legacy && (has_key(files, R3G_REBOOT_SCHEDULE_CONFIG) || has_key(files, R3G_REBOOT_SCHEDULE_STATE)))
+        return m_fail(e, 400, "BACKUP_FILES", "旧备份必须完整保留原白名单，不接受单份重启计划文件。");
     for (size_t i = 0; i < M_COUNT; i++) {
+        if (legacy && i >= M_REBOOT_CONFIG) continue;
         json_object *v;
         if (!json_object_object_get_ex(files, m_files[i].path, &v) || (!v && m_files[i].required))
             return m_fail(e, 400, "BACKUP_FILES", "备份缺少固定白名单文件或必需配置。");
@@ -650,6 +811,9 @@ static bool m_backup_valid(json_object *root, struct api_error *e)
             return m_fail(e, 400, "BACKUP_CONFIG", "备份含有过大、重复 JSON 字段或语法无效的配置。");
         total += length;
     }
+    if (!m_reboot_pair(legacy ? NULL : json_object_get_string(jget(files, R3G_REBOOT_SCHEDULE_CONFIG)),
+                       legacy ? NULL : json_object_get_string(jget(files, R3G_REBOOT_SCHEDULE_STATE)), NULL))
+        return m_fail(e, 400, "BACKUP_REBOOT_SCHEDULE", "重启计划必须包含成对且语义一致的配置和持久消费账本。");
     return true;
 }
 
@@ -1049,6 +1213,7 @@ json_object *maintenance_backup(const struct session *s, struct api_error *e)
             m_fail(e, 500, "MEMORY", "内存不足。"); goto done;
         }
     }
+    if (!m_backup_valid(root, e)) goto done;
     const char *encoded = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN);
     if (!encoded || strlen(encoded) > M_BACKUP_MAX) m_fail(e, 413, "BACKUP_LIMIT", "编码后的备份超过 2 MiB，未生成无法恢复的备份。");
 done:
@@ -1281,6 +1446,60 @@ static void m_old_free(struct m_old old[M_COUNT])
     }
 }
 
+/* An old-format backup has no schedule fields: preserve the current pair.
+ * An explicit null pair must not erase an existing at-most-once ledger.
+ * Restoring an older valid pair merges BOTH high-water marks and saved_at;
+ * importing settings never authorizes replaying an already consumed minute. */
+static bool m_reboot_restore_plan(json_object *files, const struct m_old old[M_COUNT],
+                                  json_object **record, struct api_error *e)
+{
+    json_object *current = NULL, *target = NULL;
+    bool ok = false;
+    *record = NULL;
+    if (!m_reboot_pair(old[M_REBOOT_CONFIG].text, old[M_REBOOT_STATE].text, &current))
+        return m_fail(e, 409, "RESTORE_REBOOT_STORE", "当前重启计划损坏或不完整；不会通过恢复自动重建或清除消费账本。");
+    if (!has_key(files, R3G_REBOOT_SCHEDULE_CONFIG)) { ok = true; goto done; }
+    if (!m_reboot_pair(json_object_get_string(jget(files, R3G_REBOOT_SCHEDULE_CONFIG)),
+                       json_object_get_string(jget(files, R3G_REBOOT_SCHEDULE_STATE)), &target)) goto done;
+    if (!target) {
+        if (current) m_fail(e, 409, "RESTORE_REBOOT_LEDGER", "备份中的空计划不能删除当前消费账本；旧格式备份会原样保留当前计划。");
+        else ok = true;
+        goto done;
+    }
+    int64_t generation = json_object_get_int64(jget(target, "generation"));
+    if (current) {
+        const char *const numbers[] = {"generation", "saved_at", "consumed_at"};
+        for (size_t i = 0; i < 3; i++) {
+            int64_t before = json_object_get_int64(jget(current, numbers[i]));
+            if (before > json_object_get_int64(jget(target, numbers[i]))) add_int(target, numbers[i], before);
+        }
+        if (strcmp(jstr(current, "consumed_civil"), jstr(target, "consumed_civil")) > 0)
+            add_string(target, "consumed_civil", jstr(current, "consumed_civil"));
+        generation = json_object_get_int64(jget(target, "generation"));
+    }
+    if (generation >= INT64_MAX - 1) {
+        m_fail(e, 409, "RESTORE_REBOOT_GENERATION", "重启计划代次已耗尽；不会重置消费账本。"); goto done;
+    }
+    add_int(target, "generation", generation + 1);
+    if (json_object_get_int64(jget(target, "generation")) != generation + 1) {
+        m_fail(e, 500, "MEMORY", "无法准备重启计划代次，未开始恢复。"); goto done;
+    }
+    *record = target; target = NULL; ok = true;
+done:
+    json_object_put(current); json_object_put(target); return ok;
+}
+
+/* A restore which touched the schedule can NEVER turn failure into permission
+ * to run a timer. Keep a durable pending/executing record, not a failed record
+ * that ordinary writers could bypass. Manual LOCAL inspection is required. */
+static bool m_restore_failed_record(struct m_record *r, const char *code)
+{
+    if (strcmp(r->code, "REBOOT_SCHEDULE_RESTORE") && strcmp(r->code, "REBOOT_SCHEDULE_BLOCKED"))
+        return m_failed(r, code);
+    strcpy(r->state, "executing"); strcpy(r->code, "REBOOT_SCHEDULE_BLOCKED");
+    return m_save(r);
+}
+
 /* The caller holds global_lock. Snapshots live only in this process's memory;
  * reboot/power loss during this sequence is deliberately NOT called atomic. */
 static bool m_restore(json_object *root, struct m_record *r, struct api_error *e)
@@ -1288,6 +1507,9 @@ static bool m_restore(json_object *root, struct m_record *r, struct api_error *e
     struct m_old old[M_COUNT];
     size_t total = 0;
     bool ok = false;
+    bool guarded = false, final_state_attempted = false;
+    json_object *record = NULL, *guard = NULL;
+    const char *state_text = NULL, *guard_text = NULL;
     json_object *files = jget(jget(root, "backup"), "files");
     memset(old, 0, sizeof(old));
     if (!m_backup_valid(root, e) || !m_restore_lans(root, e)) return false;
@@ -1302,7 +1524,26 @@ static bool m_restore(json_object *root, struct m_record *r, struct api_error *e
             total += length;
         }
     }
-    for (size_t i = 0; i < M_COUNT; i++) {
+    if (!m_reboot_restore_plan(files, old, &record, e)) goto done;
+    if (record) {
+        bool absent;
+        int directory = m_reboot_parent(true, &absent);
+        if (directory < 0) { m_fail(e, 503, "RESTORE_REBOOT_DIRECTORY", "重启计划私有目录无法安全建立，未开始恢复。"); goto done; }
+        if (close(directory) < 0) { m_fail(e, 503, "RESTORE_REBOOT_DIRECTORY", "重启计划目录无法确认，未开始恢复。"); goto done; }
+        state_text = json_object_to_json_string_ext(record, JSON_C_TO_STRING_PLAIN);
+        guard = state_text ? m_parse(state_text, strlen(state_text)) : NULL;
+        if (!guard) { m_fail(e, 500, "MEMORY", "无法准备重启计划消费保护。"); goto done; }
+        add_bool(guard, "restore_blocked", true); /* Extra key => backend rejects. Ledger retained. */
+        if (!has_key(guard, "restore_blocked") || !jbool(guard, "restore_blocked", false)) {
+            m_fail(e, 500, "MEMORY", "无法准备重启计划消费保护，未开始恢复。"); goto done;
+        }
+        guard_text = json_object_to_json_string_ext(guard, JSON_C_TO_STRING_PLAIN);
+        guarded = true;
+        if (!guard_text || !write_atomic(R3G_REBOOT_SCHEDULE_STATE, guard_text, strlen(guard_text), 0600)) {
+            m_fail(e, 503, "RESTORE_REBOOT_GUARD", "消费保护写入未确认，维护保持阻断。"); goto rollback;
+        }
+    }
+    for (size_t i = 0; i < M_REBOOT_CONFIG; i++) {
         json_object *value = jget(files, m_files[i].path);
         const char *text = value ? json_object_get_string(value) : NULL;
         if ((!text && old[i].absent) || (text && old[i].text && !strcmp(text, old[i].text))) continue;
@@ -1313,6 +1554,12 @@ static bool m_restore(json_object *root, struct m_record *r, struct api_error *e
             m_fail(e, 503, "RESTORE_WRITE", "恢复写入失败，将尝试回滚所有已尝试的文件。"); goto rollback;
         }
     }
+    if (record) {
+        const char *config_text = json_object_get_string(jget(files, R3G_REBOOT_SCHEDULE_CONFIG));
+        if (!write_atomic(R3G_REBOOT_SCHEDULE_CONFIG, config_text, strlen(config_text), 0600)) {
+            m_fail(e, 503, "RESTORE_REBOOT_CONFIG", "重启计划配置写入未确认，维护保持阻断。"); goto rollback;
+        }
+    }
     strcpy(r->state, "reboot_queued");
     /* Reboot gets its own full three-second delay after successful restore.
      * The record must still satisfy the original upload's bounded lifetime. */
@@ -1321,18 +1568,34 @@ static bool m_restore(json_object *root, struct m_record *r, struct api_error *e
         m_fail(e, 503, "RESTORE_DEADLINE", "恢复超出维护时限，将回滚而不重启。"); goto rollback;
     }
     r->queued_at = now;
+    if (record) strcpy(r->code, "REBOOT_SCHEDULE_RESTORE");
     if (!m_save(r)) { m_fail(e, 503, "RESTORE_QUEUE", "无法排队恢复后的重启，将尝试回滚。"); goto rollback; }
+    if (record) {
+        /* Pending queue is durable BEFORE a valid pair can appear. A crash,
+         * uncertain write or lost process-local reboot arm keeps it blocked. */
+        final_state_attempted = true;
+        if (!write_atomic(R3G_REBOOT_SCHEDULE_STATE, state_text, strlen(state_text), 0600)) {
+            m_fail(e, 503, "RESTORE_REBOOT_STATE", "消费账本写入未确认，维护保持阻断。"); goto rollback;
+        }
+    }
     strcpy(m_reboot_armed, r->token);
     ok = true; goto done;
 rollback:;
     bool reverted = true;
-    for (size_t i = M_COUNT; i > 0; i--) if (old[i - 1].attempted) {
+    if (final_state_attempted && !write_atomic(R3G_REBOOT_SCHEDULE_STATE, guard_text, strlen(guard_text), 0600)) reverted = false;
+    for (size_t i = M_REBOOT_CONFIG; i > 0; i--) if (old[i - 1].attempted) {
         size_t j = i - 1;
         if (old[j].absent ? !m_remove(m_files[j].path, false) :
             !write_atomic(m_files[j].path, old[j].text, strlen(old[j].text), 0600)) reverted = false;
     }
     if (!reverted) m_fail(e, 503, "RESTORE_ROLLBACK_FAILED", "恢复及回滚未完整成功；未自动重启，请通过本机管理检查配置。");
+    if (guarded) {
+        strcpy(r->state, "executing"); strcpy(r->code, "REBOOT_SCHEDULE_BLOCKED");
+        m_save(r); /* No retry; prior durable executing/reboot_queued also blocks. */
+        m_fail(e, 503, "RESTORE_REBOOT_FAILCLOSED", "恢复未完整确认；消费保护及维护阻断保留，未重启。必须通过本机管理检查，不能自动重建计划。");
+    }
 done:
+    json_object_put(guard); json_object_put(record);
     m_old_free(old); return ok;
 }
 
@@ -1365,10 +1628,10 @@ int maintenance_watchdog(void)
      * retries or command execution by another tick/restarted watchdog. */
     strcpy(r.state, "executing");
     if (!m_save(&r)) { result = 1; goto done; }
-    if (now <= 0 || now < r.queued_at) { m_failed(&r, "CLOCK_INVALID"); result = 1; goto done; }
-    if (!m_stable(&error) || !m_board()) { m_failed(&r, "SYSTEM_CHANGED"); result = 1; goto done; }
+    if (now <= 0 || now < r.queued_at) { m_restore_failed_record(&r, "CLOCK_INVALID"); result = 1; goto done; }
+    if (!m_stable(&error) || !m_board()) { m_restore_failed_record(&r, "SYSTEM_CHANGED"); result = 1; goto done; }
     if (reboot && !secure_equal(m_reboot_armed, r.token)) {
-        m_failed(&r, "RESTORED_REBOOT_UNCERTAIN"); result = 1; goto done;
+        m_restore_failed_record(&r, "RESTORED_REBOOT_UNCERTAIN"); result = 1; goto done;
     }
     if (!reboot && (m_expired(&r, now) || !m_verify(&r, &error) || m_expired(&r, monotime()))) {
         m_failed(&r, "REVALIDATION_FAILED"); result = 1; goto done;
@@ -1376,7 +1639,8 @@ int maintenance_watchdog(void)
     if (!strcmp(r.kind, "backup") && !reboot) {
         json_object *backup = m_backup_read(&error);
         if (!backup || !m_restore(backup, &r, &error)) {
-            m_failed(&r, !strcmp(error.code, "RESTORE_ROLLBACK_FAILED") ? "RESTORE_ROLLBACK_FAILED" : "RESTORE_FAILED");
+            if (strcmp(error.code, "RESTORE_REBOOT_FAILCLOSED"))
+                m_failed(&r, !strcmp(error.code, "RESTORE_ROLLBACK_FAILED") ? "RESTORE_ROLLBACK_FAILED" : "RESTORE_FAILED");
             result = 1;
         }
         if (backup) json_object_put(backup);
@@ -1384,7 +1648,7 @@ int maintenance_watchdog(void)
     }
     if (reboot) {
         const char *args[] = {"/sbin/reboot", NULL};
-        if (run_command(args, NULL, 0, 10)) { m_failed(&r, "RESTORED_REBOOT_FAILED"); result = 1; }
+        if (run_command(args, NULL, 0, 10)) { m_restore_failed_record(&r, "RESTORED_REBOOT_FAILED"); result = 1; }
     } else {
         const char *keep[] = {"/sbin/sysupgrade", M_UPLOAD, NULL};
         const char *reset[] = {"/sbin/sysupgrade", "-n", M_UPLOAD, NULL};

@@ -23,6 +23,12 @@
   box-shadow:inset 0 1px 2px #26344205;transition:border-color .15s
 }
 #dns-panel-settings .field-control>input[type=url]:focus{border-color:var(--focus-color)}
+.dns-upstream-control{display:flex;flex-wrap:wrap;align-items:start;gap:6px 8px}
+.dns-upstream-control>input{flex:1 1 160px;min-width:0;width:auto}
+.dns-upstream-control>select{flex:0 1 92px;min-width:82px;width:auto}
+.dns-outlet-status{flex:1 1 100%;min-width:0;overflow-wrap:anywhere;font-size:10px;line-height:1.7;color:var(--muted)}
+#dns-panel-settings .dns-upstream-control>input[type=url]{width:auto}
+@media(max-width:420px){.dns-upstream-control>input,.dns-upstream-control>select{flex-basis:100%;width:100%;min-width:0}}
 .dns-list-panel .field-control{max-width:none}
 .dns-list-panel textarea{display:block;width:100%;min-width:0;min-height:72px;resize:vertical;border:1px solid #ccd2d8;border-radius:3px;padding:7px 10px;background:#fff;color:var(--ink);line-height:1.5}
 .dns-list-panel textarea:focus-visible{outline:2px solid var(--focus-color);outline-offset:2px}
@@ -183,16 +189,11 @@
 
 /* ARP bindings use the same centered, full-width data-table treatment as other status tables. */
 .arp-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
-.line-switch{position:relative;display:inline-flex;align-items:center;min-height:32px;cursor:pointer}
-.line-switch>input[type=checkbox]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
-.line-switch>span{width:44px;height:24px;border:1px solid #7a858f;border-radius:14px;background:#7a858f;pointer-events:none}
-.line-switch>span::before{content:"";display:block;width:16px;height:16px;margin:3px;border-radius:50%;background:#fff}
-.line-switch>input:checked+span{border-color:#357fcd;background:#357fcd}
-.line-switch>input:checked+span::before{transform:translateX(20px)}
-.line-switch>input:focus-visible+span{outline:2px solid #27598b;outline-offset:3px}
-.line-switch>input:disabled{cursor:default}
-.line-switch>input:disabled+span{opacity:.45}
-@media(forced-colors:active){.line-switch>input[type=checkbox]{position:static;width:20px;height:20px;opacity:1}.line-switch>span{display:none}}
+/* The role=switch input below owns the small track and thumb. Keep the legacy
+ * decorative span out of layout so disabled switches never render two tracks. */
+.line-switch{display:inline-flex;align-items:center;min-height:30px;cursor:pointer}
+.line-switch>input[type=checkbox]{margin:0}
+.line-switch>span[aria-hidden=true]{display:none}
 .arp-table{min-width:1040px;table-layout:fixed}
 .arp-table th,.arp-table td{vertical-align:middle;text-align:center!important;padding-inline:8px}
 .arp-row-actions{display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;min-width:0;max-width:100%}
@@ -502,6 +503,7 @@
 /* Blue interaction states; leave destructive and invalid states distinct. */
 a,.text-button,.metric-wan>strong,.tab:hover{color:var(--accent)}
 .button-primary{background:var(--banner-color);border-color:var(--accent);color:#10263f}
+.save-bar .button-primary{color:#fff}
 .button-primary:hover:not(:disabled){background:color-mix(in srgb,var(--banner-color) 90%,#fff);border-color:var(--accent-dark)}
 .tab.is-active,#dhcp-server-tabs .tab[aria-selected=true]{border-bottom-color:var(--banner-color);color:var(--accent-dark)}
 input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
@@ -617,11 +619,13 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,.data-table b
 #view-network .network-tabs>.tab{flex:0 0 auto;white-space:nowrap}
 #view-network .network-tabs>.tab:focus-visible{outline-offset:-3px}
 #view-network .network-multiwan-notice{margin:12px 16px}
+#view-network label[for=multiwan-enabled],#view-wifi .wifi-combined-toggle-row>label{color:#263442;font-size:14px;font-weight:700}
 #view-network .save-bar{flex-wrap:wrap;justify-content:flex-end}
 #view-network .save-bar>p{flex:1 1 14rem}
 #view-network.is-unavailable>.panel{display:block}
 @media(max-width:700px){
   #view-network .network-multiwan-notice{margin:10px 13px}
+  #view-network label[for=multiwan-enabled],#view-wifi .wifi-combined-toggle-row>label{font-size:13px}
   #view-network .network-tabs>.tab{min-width:0;padding-inline:11px}
 }
 
@@ -673,7 +677,7 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,.data-table b
 .upnp-setting+.upnp-setting{border-top:1px solid var(--line)}
 .upnp-setting-title{display:block;color:#65717d;font-size:12px}
 .upnp-setting .check-line{justify-self:start;min-height:32px}
-#upnp-settings-form .check-line input{width:16px;height:16px;flex:0 0 16px}
+#upnp-settings-form .check-line input:not([role=switch]){width:16px;height:16px;flex:0 0 16px}
 #upnp-settings-form :is(input:not([type=checkbox]),select,textarea){display:block;width:100%;min-width:0;max-width:none;min-height:38px;padding:7px 10px;font:inherit;color:var(--ink)}
 #upnp-settings-form #upnp-restart-time{height:38px;border:1px solid #ccd2d8;border-radius:3px;background:#fff;box-shadow:inset 0 1px 2px #26344205;line-height:normal}
 #upnp-settings-form #upnp-restart-time[aria-invalid=true]{border-color:#b84c52}
@@ -738,14 +742,16 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,.data-table b
 .security-rules .security-row-editor label:not(.check-line){display:grid;gap:4px;min-width:0;color:#65717d;font-size:12px}
 .security-rules .security-row-editor :is(input:not([type=checkbox]),textarea,select){
   display:block;width:100%;min-width:0;max-width:100%;min-height:34px;padding:5px 6px;
-  font:inherit;font-size:var(--table-font-size);border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:var(--ink)
+  font:inherit;font-size:var(--table-font-size);border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:var(--ink);text-align:center
 }
+.security-rules .security-row-editor select{text-align-last:center}
 .security-rules .security-row-editor textarea{resize:none;line-height:1.5}
 .security-rules .security-row-editor textarea:disabled{cursor:not-allowed;opacity:.58}
 .security-rules .security-row-editor :is(input,textarea,select):focus-visible,
 #connection-limits-body input[inputmode=numeric]:focus-visible{outline:2px solid var(--focus-color);outline-offset:-2px}
 .security-rules .security-row-editor :is(input,textarea,select)[aria-invalid=true]{border-color:#b84c52;background:#fff9f9}
-.security-rules .security-row-editor .config-row-actions{flex-wrap:wrap;gap:4px;margin-top:6px}
+.security-rules .security-row-editor .config-row-actions{flex-wrap:nowrap;gap:4px;min-height:34px;margin-top:0}
+.security-rules .security-row-editor .config-row-actions>.check-line{flex:none;margin:0}
 @media(max-width:700px){
   .security-rules .nat-policy-editor-grid{grid-template-columns:minmax(0,1fr)}
   .security-rules .nat-policy-editor :is(input:not([type=checkbox]),textarea,select),#connection-limits-body input[inputmode=numeric]{font-size:16px}
@@ -867,6 +873,93 @@ input[type=datetime-local],.field-control>input[type=file]{
 .data-table td :is(input:not([type=checkbox]):not([type=radio]),select,textarea){width:100%;min-width:0;max-width:100%}
 .data-table :is(.config-row-actions,.arp-row-actions,.nat-row-actions,.ddns-row-actions,.dns-subscription-actions){min-width:0;max-width:100%;flex-wrap:wrap}
 .security-rules .security-row-editor textarea{resize:none}
+
+/* Reboot maintenance: compact actions, visible readback, separate draft controls. */
+#view-reboot .panel{margin-bottom:16px}
+#view-reboot .button{max-width:100%;white-space:normal}
+#view-reboot .reboot-content{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,320px);align-items:center;gap:12px 24px;max-width:none;margin:0;padding:18px 20px;text-align:left}
+#view-reboot .reboot-summary{display:flex;align-items:flex-start;gap:12px;min-width:0}
+#view-reboot .reboot-symbol{display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;margin:0;border-radius:4px;font-size:26px;line-height:1}
+#view-reboot .reboot-copy{min-width:0}
+#view-reboot .reboot-title{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+#view-reboot .reboot-title h2{margin:0;font-size:14px;font-weight:600}
+#view-reboot .reboot-copy p{margin:6px 0 0;font-size:12px;line-height:1.7;overflow-wrap:anywhere}
+#view-reboot #reboot-form{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px 14px;min-width:0}
+#view-reboot #reboot-form .check-line{flex-basis:100%;align-items:flex-start;justify-content:flex-start;margin:0;color:#526171;font-size:12px}
+#view-reboot #reboot-ack{margin-top:2px}
+#view-reboot #reboot-submit{min-width:100px;margin-inline-start:auto}
+#view-reboot #reboot-result{grid-column:1/-1;margin:0}
+#view-reboot #reconnect-button{grid-column:1/-1;justify-self:end;margin:0}
+#view-reboot .reboot-schedule-panel{margin-bottom:0}
+#view-reboot .reboot-schedule-panel .panel-heading{flex-wrap:wrap;padding:11px 20px}
+#view-reboot .reboot-schedule-overview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px;padding:16px 20px;color:#526171;font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+#view-reboot .reboot-schedule-reference strong{color:var(--ink);font-size:12px;font-weight:600}
+#view-reboot .reboot-schedule-reference p{margin:5px 0 0;line-height:1.65}
+#view-reboot #reboot-schedule-clock{color:#65717d}
+#view-reboot .reboot-schedule-readback{min-width:0;padding-inline-start:24px;border-inline-start:1px solid var(--line)}
+#view-reboot .reboot-schedule-readback h3{margin:0 0 5px;color:var(--ink);font-size:12px;font-weight:600}
+#view-reboot #reboot-schedule-state{color:#374655}
+#view-reboot #reboot-schedule-saved{margin-top:6px;color:#65717d}
+#view-reboot .reboot-schedule-next{grid-column:1/-1;padding-top:10px;border-top:1px solid #edf0f2;color:#65717d}
+#view-reboot .reboot-schedule-editor{border-top:1px solid var(--line)}
+#view-reboot .reboot-schedule-panel .form-row{grid-template-columns:128px minmax(0,260px) minmax(0,1fr);gap:6px 16px;min-height:0;padding:12px 20px}
+#view-reboot .reboot-schedule-panel .form-row>label,#view-reboot .reboot-schedule-panel .row-label{color:#526171;font-size:12px}
+#view-reboot .reboot-schedule-panel .field-control{max-width:320px}
+#view-reboot .reboot-schedule-panel .field-help{grid-column:auto;min-width:0;margin:5px 0 0;color:#65717d;font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+.reboot-schedule-panel input:is([type=time],[type=date]){width:100%;min-width:0;max-width:100%;min-height:35px;padding:7px 10px;border:1px solid #ccd2d8;border-radius:3px;background:#fff;color:var(--ink);font-variant-numeric:tabular-nums}
+#view-reboot .reboot-schedule-panel fieldset{min-width:0;margin:0;padding:7px 10px;border:1px solid var(--line);border-radius:3px}
+#view-reboot #reboot-schedule-status{margin:0;padding:10px 20px;border-width:1px 0 0 3px;font-size:12px;line-height:1.65}
+#view-reboot #reboot-schedule-status.notice-info{border-color:var(--line);border-left-color:#9da8b4;background:#f8fafb;color:#526171}
+#reboot-schedule-save-bar{flex-wrap:wrap}#reboot-schedule-save-bar p{min-width:0}#reboot-schedule-save{margin-inline-start:auto}
+#view-reboot #reboot-schedule-save-bar{gap:10px 16px;margin:0 0 20px;padding:12px 0}
+#view-reboot #reboot-schedule-save-bar p{flex:1 1 360px;color:#596571;font-size:12px;line-height:1.65}
+#view-reboot #reboot-schedule-save-bar.has-changes p{color:#8d3b3e;font-weight:500}
+#view-reboot #reboot-schedule-save{min-width:100px}
+
+/* Demo examples only fill the scheduled-reboot draft; keep native hidden authoritative. */
+.reboot-schedule-demo-examples{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:15px 21px;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.reboot-schedule-demo-examples[hidden]{display:none}
+.reboot-schedule-demo-examples .button{min-width:0;max-width:100%;white-space:normal}
+.reboot-schedule-demo-examples small{flex-basis:100%;color:var(--muted)}
+#view-reboot .reboot-schedule-demo-examples{display:block;margin:0;padding:0 20px;border-top:1px solid var(--line)}
+#view-reboot .reboot-schedule-demo-tools summary{padding:10px 0;color:#526171;font-size:12px;line-height:1.65;cursor:pointer}
+#view-reboot .reboot-schedule-demo-tools summary::marker{color:var(--accent-dark)}
+#view-reboot .reboot-schedule-demo-tools summary:focus-visible{outline:2px solid var(--focus-color);outline-offset:3px}
+#view-reboot .reboot-schedule-demo-tools summary span{margin-inline-start:6px;color:#65717d;font-size:11px}
+#view-reboot .reboot-schedule-demo-tools small{display:block;margin:0 0 9px;color:#65717d;font-size:12px;line-height:1.65}
+#view-reboot .reboot-schedule-demo-buttons{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-bottom:12px;min-width:0;max-width:100%}
+@media(max-width:1150px){
+  #view-reboot .reboot-schedule-panel .form-row{grid-template-columns:128px minmax(0,1fr)}
+  #view-reboot .reboot-schedule-panel .field-help{grid-column:2}
+}
+@media(max-width:900px){
+  #view-reboot .reboot-content{grid-template-columns:minmax(0,1fr);gap:14px}
+  #view-reboot #reboot-form .check-line{flex:1 1 240px}
+}
+@media(max-width:700px){
+  #view-reboot .reboot-content{padding:16px}
+  #view-reboot .reboot-schedule-panel .panel-heading{padding:11px 16px}
+  #view-reboot .reboot-schedule-overview{grid-template-columns:minmax(0,1fr);gap:12px;padding:16px}
+  #view-reboot .reboot-schedule-readback{padding-inline-start:0;padding-top:12px;border-inline-start:0;border-top:1px solid #edf0f2}
+  #view-reboot .reboot-schedule-panel .form-row{grid-template-columns:112px minmax(0,1fr);gap:5px 12px;padding:12px 16px}
+  #view-reboot .reboot-schedule-demo-examples{padding:0 16px}
+  #view-reboot #reboot-schedule-status{padding:10px 16px}
+}
+@media(max-width:480px){
+  #view-reboot .reboot-schedule-panel .form-row{grid-template-columns:minmax(0,1fr)}
+  #view-reboot .reboot-schedule-panel .form-row>label,#view-reboot .reboot-schedule-panel .row-label{padding-top:0}
+  #view-reboot .reboot-schedule-panel .field-control{max-width:none}
+  #view-reboot .reboot-schedule-panel .field-help{grid-column:1}
+}
+
+/* VPN feature slice: honest read-only gaps, no placeholder working controls. */
+.vpn-feature-pending{margin:17px 21px;min-width:0;overflow-wrap:anywhere}
+.vpn-feature-pending h3{margin:0;padding:11px 13px;font-size:12px;color:#65717d;background:#f7f8fa}
+.vpn-feature-unavailable{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 12px;padding:11px 13px;border:1px solid var(--line);border-top:0;font-size:12px}
+.vpn-feature-unavailable strong{font-weight:500;color:#65717d}
+.vpn-feature-unavailable p{flex-basis:100%;margin:0;color:#526171;line-height:1.7}
+.vpn-tabs~[role=tabpanel] input[aria-readonly=true]{background:#f7f8fa;color:#65717d;cursor:default}
+@media(max-width:700px){.vpn-feature-pending{margin:14px 13px}}
 
 /* Fixed53 DNS page only: protocol/group inputs and the existing horizontal tabs. */
 #view-dns .dns-tabs{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-inline:contain}

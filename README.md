@@ -1,8 +1,10 @@
 # R3G Lite
 
-面向**小米路由器 3G 第一代（MT7621 / 128 MiB NAND / 256 MiB RAM）**的精简 LEDE 固件工程，使用原创 Tomato 风格管理界面 **VenCI（闻西）**。
+面向**小米路由器 3G 第一代（MT7621 / 128 MiB NAND / 256 MiB RAM）**的精简 LEDE 固件工程，使用原创 Tomato 风格管理界面 **VENCI（闻西）**。
 
 > **当前为开发版本，不能当作已经实机验证的可刷固件。** 本仓库包含界面、C 后端、OpenWrt 包、固定源码配置及 GitHub Actions。完整固件需要在 Linux/Actions 构建，并按测试清单通过真机验收。**不支持 R3G v2**。
+
+> **2027-01-01 当前边界：** Build195 已失败，Build 维修、重跑和自动跟进均已停止；本轮仅恢复整仓同步误覆盖的非 Build 最新资料。下方构建、测试和交付命令保留为通用／历史说明，不是本轮执行授权。全部 VPN 研发、审阅、采用继续暂停；没有完整固件或安全可刷证明。
 
 **上网设置共用「保存」。** 多 WAN 改口和策略先提交，回读匹配后再写 WAN1、LAN 或重拨计划。只有 `multiwan` 这一步带四包恢复记录，后续失败可能只保存了第一步。没有设备侧确认倒计时。结果不明确时先重读，保持 WAN2 外线拔除。见[功能与取舍](docs/MULTIWAN-AUDIT.zh-CN.md)、[121 个显式选包及首启状态](docs/PACKAGES.zh-CN.md)、[验证记录](docs/VALIDATION.md)。
 
@@ -60,7 +62,7 @@
 - 首次设密、登录/退出、管理员改密。
 - 系统/WAN/LAN/内存/连接数、DHCP 租约、浏览器端即时带宽图。
 - WAN DHCP / 静态 IPv4 / PPPoE，按接入方式采用默认 MTU；PPPoE 可设每日定时重拨。WAN、IPv6 WAN 和 LAN 通告 DNS 均可逐行填写，最多四项。
-- WAN2 可占用一个 LAN 口，默认关闭。保留已有 IPv4 主备或按新连接加权均衡；主 LAN 另选一条 IPv6 上联，本轮不扩展双 WAN 策略。WAN2 的 DHCP/PPPoE 新配置默认自动获取 DNS，也可关闭自动获取并填写至少一个手动 IPv4 DNS；静态 IPv4 必须使用手动 DNS。手填框默认两行、最多四项，显式保存的 IPv4 地址写入原生 `dns` 和元数据 `r3g_dns`；WAN2 IPv6 仍只保存 `r3g_dns`。**接入 netifd 配置不等于共享 dnsmasq/SmartDNS 已采用，更不代表专线 DNS 出口保护或全机专用解析已实现。** 详见 [DNS 现状与未部署方案](docs/WAN2-DNS.zh-CN.md)。
+- WAN2 可占用一个 LAN 口，默认关闭。保留已有 IPv4 主备或按新连接加权均衡；主 LAN 另选一条 IPv6 上联，本轮不扩展双 WAN 策略。WAN2 的 DHCP/PPPoE 新配置默认自动获取 DNS，也可关闭自动获取并填写至少一个手动 IPv4 DNS；静态 IPv4 必须使用手动 DNS。手填框默认两行、最多四项，显式保存的 IPv4 地址写入原生 `dns` 和元数据 `r3g_dns`；WAN2 IPv6 仍只保存 `r3g_dns`。**接入 netifd 配置不等于固定53共享 SmartDNS 已实际采用，更不代表专线 DNS 出口保护或全机专用解析已实现。** 现目标是复用现有多 WAN 故障切换，允许短暂等待，不恢复 WAN2 专用解析工程。详见 [DNS 现状与历史方案](docs/WAN2-DNS.zh-CN.md)。
 - 连接数限制按 IPv4、IPv6、MAC 分页，**每族最多 20 条、总计 60 条，包括停用项**；独立设置 TCP/UDP 上限、出口和时间分组，规则原行编辑。新来源为单个 IP、CIDR、有序 IP 范围、单播 MAC，或同类型分组，二选一且不能叠加；旧多地址或地址加分组仅兼容同名、同族、规范化地址顺序和分组均未改变的选择器。MAC 访问规则也在单个 MAC 与 MAC 分组间二选一。
 - VPN 与 FRP 默认关闭。VPN 字段上方滑块只改草稿，启停和参数统一由右下“保存”提交并回读；服务端保存或启用时固定允许所选 WAN 入站访问，不再提供单独的允许开关。启用前风险确认、角色/协议互斥及运行时监听冲突检查仍保留。
 - 双频无线：SSID、国家码、频道、启停、WPA2 / WPA2-WPA3 混合。
@@ -75,7 +77,9 @@
 
 共享 VID 或启用 WAN2 时不产生独立 `r3g_lan2` 端点。静态租约的首选、备选 DNS 各填一个 IPv4 地址，两栏留空时通告对应接口的路由器地址。两族 DHCP 黑名单保留停用项和时间分组；设备名只用于显示。IPv6 条目按 DHCPv6 UDP 源 MAC 过滤，DUID 和其他流量不在此功能范围内。
 
-默认使用 dnsmasq；启用 SmartDNS 模式后由 dnsmasq 转发。可设置 AAAA 过滤、局域网普通 DNS 强制接管、HTTPS 订阅和手填黑白名单；**黑、白名单各最多 15 个 HTTPS 订阅，含停用项**。订阅增删改和启停即时提交；设备上启用 SmartDNS 后，可立即刷新已保存且启用的单条订阅，也会在路由器本地时间 04:00 定时更新。更新失败时保留既有有效规则。启用强制接管后，受管 LAN 经路由器发往其他服务器的 TCP/UDP 53 查询也会交由 SmartDNS，静态租约没有例外。端口映射、DMZ 和自定义 NAT 保留已有按线路配置；UPnP 仍限主 LAN 与 WAN1 的 IPv4，不能把守护进程准备工作当作双 WAN UPnP 已可用。
+DNS 正在按固定后台架构整合：**dnsmasq `port=0` 仅负责 DHCP，PikuZheng/SmartDNS 直接监听主 LAN 与本机 53**；服务开关、端口和运行模式不开放修改。原 DNS 页面保留上游、缓存、AAAA/双栈、域名覆盖/转发、主 LAN 普通 DNS 强制接管、名单及日志；未指定显式上游时沿用 WAN 自动 DNS，不擅加公共 DNS。**黑、白名单各最多 15 个 HTTPS 订阅，含停用项**，失败保留既有有效规则；04:00 更新及单条刷新复用原下载器。强制接管仅限真实主 LAN 的 TCP/UDP 53，不包含 LAN2、DoH 或 DoT。当前为源码整合，未取得本轮固件或设备运行通过证据。见[固定服务边界](docs/SMARTDNS-FIXED-SERVICE.zh-CN.md)及[三项交付历史](docs/DELIVERY-BUILD-ORDER.zh-CN.md)。
+
+端口映射、DMZ 和自定义 NAT 保留已有按线路配置。UPnP 保留 main 的**单 miniupnpd 进程、映射 tuple（内网 IPv4／协议／内部端口）选线**合同，只约束匹配的应用连接，其余连接保持原分流；默认 WAN1，WAN2 仅支持“映射策略”中的**全天静态例外**，WAN1／WAN2 策略地址不可重叠。客户端必须显式选择同一进程提供的 **WAN2 第二服务**；服务与策略不符会拒绝，不透明代选，不支持同一内网 IP 按不同应用透明分线，同一 tuple 不能跨 WAN。原生链接、生命周期／锁协议和双 WAN 数据面尚未验收，不把源码或 Demo 当作双 WAN 已可用。见[映射选线目标及历史](docs/UPNP-MAPPING-WAN-PLAN.zh-CN.md)。
 
 **动态域名（DDNS）**使用独立页面及 `ddns` action 合同，显示 Cloudflare、3322、花生壳、DNSPod、阿里云、自定义六类服务商；显示选项不等于设备支持。固定 packages feed 的 ddns-scripts 2.8.2-58 提供 Cloudflare / 经典 DNSPod 扩展；3322 / 花生壳虽有定义，但使用旧 HTTP 端点，未核实安全传输前保持不可用。**阿里云没有固定包/服务证据，保持 unavailable，写入返回 409。** 所有服务商均须按实际安装的固定文件/服务 fail-closed 核验；凭据只写不读，保存不冒充更新成功。
 

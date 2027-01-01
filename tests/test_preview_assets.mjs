@@ -65,7 +65,8 @@ test('static preview rejects API writes and unlisted files without reading them'
   for (const method of ['POST', 'PUT', 'DELETE']) {
     assert.equal((await app.send('/cgi-bin/r3g-api?action=maintenance.commit', method)).status, 405);
   }
-  for (const path of ['/cgi-bin/r3g-api?action=session', '/assets/../../README.md', '/assets/%2e%2e/README.md', '/etc/shadow']) {
+  for (const path of ['/cgi-bin/r3g-api?action=session', '/assets/../../README.md', '/assets/%2e%2e/README.md',
+    '/etc/shadow', '/assets/reboot-schedule.js.bak', '/assets/reboot-schedule.js/extra', '/assets/unlisted.js']) {
     assert.equal((await app.send(path)).status, 404);
   }
   assert.deepEqual(app.paths, []);

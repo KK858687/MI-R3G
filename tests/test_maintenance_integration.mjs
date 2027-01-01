@@ -65,7 +65,21 @@ test('maintenance does not contaminate legacy apply state or block its own stabi
 });
 
 test('only a successful lease-owning watchdog tick can consume the maintenance queue', () => {
-  assert.match(definition(main, 'watchdog_loop'), /if \(apply_watchdog\(\) == 0\) maintenance_watchdog\(\);/);
+  const loop = definition(main, 'watchdog_loop'), cycle = definition(main, 'watchdog_cycle');
+  assert.match(loop, /while \(!stopping\) \{\s*watchdog_cycle\(&reboot_at\);/);
+  const health = 'if (apply_watchdog() != 0) { *reboot_at = 0; return; }';
+  assert.equal(cycle.split(health).length - 1, 3);
+  assert.match(cycle, /if \(apply_watchdog\(\) != 0\) \{ \*reboot_at = 0; return; \}\s*maintenance_watchdog\(\);/);
+  const checks = [...cycle.matchAll(/if \(apply_watchdog\(\) != 0\)/g)].map(match => match.index);
+  assert(checks[0] < cycle.indexOf('maintenance_watchdog()'));
+  assert(cycle.indexOf('maintenance_watchdog()') < checks[1]);
+  assert(checks[1] < cycle.indexOf('reboot_schedule_tick()'));
+  assert(cycle.indexOf('reboot_schedule_tick()') < checks[2]);
+  assert(checks[2] < cycle.indexOf('access(R3G_RUNTIME "/reboot", F_OK)'));
+  assert.match(cycle, /if \(apply_is_pending\(\) \|\| maintenance_is_pending\(\)\) \{ \*reboot_at = 0; return; \}/);
+  assert(cycle.indexOf('maintenance_is_pending()') < cycle.indexOf('run_command(args'));
+  assert.match(cycle, /if \(!\*reboot_at\) \*reboot_at = now \+ 3/);
+  assert.match(cycle, /unlink\(R3G_RUNTIME "\/reboot"\);\s*\*reboot_at = 0;/);
   assert.equal((main.match(/\bmaintenance_watchdog\(\)/g) || []).length, 1);
   assert.doesNotMatch(definition(main, 'main'), /"\/sbin\/(?:sysupgrade|reboot)"/);
 });

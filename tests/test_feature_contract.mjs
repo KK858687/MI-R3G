@@ -1780,7 +1780,7 @@ test('DoH1–4 URL inputs fill their field-control and can shrink on narrow scre
   const settings = html.match(/<section\b[^>]*id="dns-panel-settings"[\s\S]*?<\/section>/)?.[0];
   assert(settings);
   for (const id of ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4']) {
-    assert.match(settings, new RegExp(`<div class="field-control">\\s*<input\\b[^>]*id="${id}"`));
+    assert.match(settings, new RegExp(`<div\\b(?=[^>]*\\bclass="(?:[^"]*\\s)?field-control(?:\\s[^"]*)?")[^>]*>\\s*<input\\b[^>]*id="${id}"`));
     for (const viewport of [1440, 320]) {
       const style = cssSourceStyle(['input', 'input[type=url]', '.field-control>input',
         '#dns-panel-settings .field-control>input[type=url]', `#${id}`], viewport);

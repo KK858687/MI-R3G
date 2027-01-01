@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Retired. Keep a no-op at the old installed path so upgrades do not retain
+# the outlet event engine. SmartDNS now uses its standard procd interface.*
+# trigger; never call a second reload/helper or touch saved WAN/DNS values.
+exit 0

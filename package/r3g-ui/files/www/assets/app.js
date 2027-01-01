@@ -64,7 +64,7 @@
     'vpn-wireguard': ['WireGuard', '使用密钥对建立点对点的 IPv4 隧道。'],
     'vpn-ipsec': ['IPsec VPN', '配置基于 IKEv2 的远程接入。'],
     system: ['系统设置', '设置主机名、时区和 NTP 对时，或更改本机管理员密码。'],
-    maintenance: ['备份与升级', '仅限小米 R3G v1：下载配置备份，暂存校验后再确认恢复或升级。'],
+    maintenance: ['备份恢复', '仅限小米 R3G v1：下载配置备份，暂存校验后再确认恢复或升级。'],
     'vpn-accounts': ['账号管理', '管理独立 VPN 账号库；尚未绑定各 VPN 协议，不改变实际 VPN 登录控制。'],
     wol: ['网络唤醒', '仅向设备返回的已知 MAC 地址发送一次 Wake-on-LAN 请求。'],
     arp: ['ARP绑定', '管理局域网 IPv4 与 MAC 的一对一绑定策略；不等同于 ARP 防欺骗。'],
@@ -154,6 +154,7 @@
     lastInteraction: Date.now(), idleTimer: null, controllers: new Set(), readControllers: new Set()
   };
   let adminPages = null;
+  let rebootSchedule = null;
 
   class ApiError extends Error {
     constructor(code, message, status = 0) { super(message); this.name = 'ApiError'; this.code = code; this.status = status; }
@@ -303,7 +304,10 @@
     node.textContent = message;
     node.hidden = !message;
   }
-  function clearSecrets(root = document) { all('[data-secret]', root).forEach(input => { input.value = ''; }); }
+  function clearSecrets(root = document) {
+    all('[data-secret]', root).forEach(input => { input.value = ''; });
+    all('[data-wan-password-clear]', root).forEach(input => { input.checked = false; });
+  }
   function authError(error) { return error.status === 401 || ['UNAUTHORIZED', 'UNAUTHENTICATED', 'NOT_AUTHENTICATED', 'AUTH_REQUIRED', 'AUTH', 'LOGIN_REQUIRED', 'SESSION_EXPIRED', 'SESSION_INVALID', 'NO_SESSION'].includes(str(error.code).toUpperCase()); }
   function describeError(error) { return error.message + (error.code ? ' [' + error.code + ']' : ''); }
   function handleError(error, context = '') {
@@ -468,6 +472,7 @@
     state.epoch++;
     state.viewEpoch++;
     adminPages?.reset();
+    rebootSchedule?.reset();
     stopTimers();
     state.controllers.forEach(controller => controller.abort());
     if (state.readControllers) state.readControllers.clear();
@@ -604,7 +609,7 @@
     $('auth-submit').textContent = modeText(setup ? '设置密码并登录' : '登录', setup ? '演示设密并登录' : '登录本地演示');
     $('auth-submit').disabled = !secureTransport();
     authMessage(message || (!secureTransport() ? '真实设备仅允许 HTTPS 登录。请使用 HTTPS 管理地址并核验浏览器证书；开发预览请显式使用 ?demo=1。' : ''), info);
-    document.title = (setup ? '首次设密' : '管理员登录') + ' · VenCI（闻西）';
+    document.title = (setup ? '首次设密' : '管理员登录') + ' · VENCI（闻西）';
   }
 
   async function bootstrap() {
@@ -1551,7 +1556,8 @@
         nat: { rules: [], dmz: { enabled: false, host: '' },
           upnp: { supported: false, installed: false, status: 'unsupported',
             reason: 'UPnP is not installed in this firmware.' } },
-        upnp: { available: true, reason: '', interfaces: ['wan'], settings: {
+        upnp: { available: true, reason: '', interfaces: ['wan', 'wan2'],
+          wan2_scope: '本地演示：WAN2 仅支持全天静态映射例外，客户端须显式选择 WAN2 第二服务；不透明迁移请求，不代表 native 或双 WAN 数据面已验证。', settings: {
           enabled: true, excluded_ports: [], allowed_start: UPNP_DEFAULT_START, allowed_end: UPNP_DEFAULT_END, default_line: 'wan', line_detection: false,
           scheduled_restart: false, restart_day: '1234560', restart_time: '00:00', policies: [] } },
         'upnp.status': { available: true, reason: '', running: true, can_delete: true, can_cleanup: true, mappings: [
@@ -1566,7 +1572,9 @@
           { line: 'wan', protocol: 'TCP', external_port: 54443, remote_address: '', internal_address: '192.168.8.207', internal_port: 8443,
             created: null, description: 'Home NAS · 照片备份与远程文件浏览（HTTPS）', offline: null },
           { line: 'wan', protocol: 'UDP', external_port: 19000, remote_address: '', internal_address: '192.168.8.9', internal_port: 9000,
-            created: Math.floor(Date.now() / 1000) - 150, description: '语音', offline: false }
+            created: Math.floor(Date.now() / 1000) - 150, description: '语音', offline: false },
+          { line: 'wan2', protocol: 'UDP', external_port: 3074, remote_address: '', internal_address: '192.168.8.80', internal_port: 3074,
+            created: null, description: '合成 WAN2 示例（仅内存，无真实映射）', offline: null }
         ] },
         'mac.groups': { groups: [] },
         'time.groups': { groups: [] },
@@ -1740,7 +1748,12 @@
       if (store.multiwan.enabled) data.interfaces.splice(1, 0, 'wan2');
       return data;
     }
-    if (method === 'GET' && ['network', 'dns', 'vlan', 'ipv6', 'routes', 'wifi', 'dhcp',
+    if (method === 'GET' && action === 'network') {
+      const data = clone(store.network);
+      data.wan.mac_observation = demoWanMacObservation('wan', data.wan);
+      return data;
+    }
+    if (method === 'GET' && ['dns', 'vlan', 'ipv6', 'routes', 'wifi', 'dhcp',
       'firewall', 'system', 'ntp', 'arp', 'wol', 'nat.policies', 'upnp', 'upnp.status', 'ipv6.groups', 'mac.groups'].includes(action)) return clone(store[action]);
     if (action === 'connection.limits' || action === 'mac.access') {
       if (method === 'GET') return clone(store[action]);
@@ -1881,7 +1894,8 @@
       const saved = store.upnp.settings;
       const stopOnly = saved?.enabled && payload?.enabled === false && hasExactFields(payload, UPNP_SETTINGS_FIELDS) &&
         UPNP_SETTINGS_FIELDS.every(key => key === 'enabled' || JSON.stringify(payload[key]) === JSON.stringify(saved[key]));
-      if (!store.upnp.available || !stopOnly && (!validUpnpSettings(payload) || !upnpPolicyGroupsValid(payload.policies, groups) ||
+      if (!store.upnp.available || !stopOnly && (!validUpnpSettings(payload) ||
+          !payload.policies.every(policy => store.upnp.interfaces.includes(policy.line)) || !upnpPolicyGroupsValid(payload.policies, groups) ||
           !validTimeReferences(payload.policies, store['time.groups'].groups)))
         throw new ApiError('DEMO_INVALID_UPNP', '演示 UPnP 设置或分组引用无效，未保存。');
       const ranges = payload.enabled ? upnpMainLANRanges(payload, store.network.lan) : [];
@@ -1889,6 +1903,15 @@
         throw new ApiError('DEMO_INVALID_UPNP', '允许范围须位于主 LAN 子网，并排除路由器地址。');
       if (payload.enabled && !upnpPoliciesMatchRange(payload.policies, groups, ranges))
         throw new ApiError('DEMO_INVALID_UPNP', '映射策略没有匹配允许范围内的任何 IPv4 地址。');
+      if (payload.enabled && payload.policies.some(policy => policy.line === 'wan2')) {
+        const wan2 = upnpEffectiveLineRanges(payload.policies, groups, ranges, 'wan2');
+        const wan1 = upnpEffectiveLineRanges(payload.policies, groups, ranges, 'wan');
+        if (!wan2.length || wan2.length > 128)
+          throw new ApiError('DEMO_INVALID_UPNP', 'WAN2 策略裁剪到主 LAN 允许范围后，须匹配 1–128 段合并后的有效地址范围。');
+        // A WAN1 time group never makes an overlapping WAN2 selection safe.
+        if (wan2.some(([lo, hi]) => wan1.some(([first, last]) => lo <= last && first <= hi)))
+          throw new ApiError('DEMO_INVALID_UPNP', 'WAN1 与 WAN2 策略的有效地址不能重叠，包括带时间分组的 WAN1 策略。');
+      }
       store.upnp.settings = clone(payload);
       Object.assign(store['upnp.status'], { running: payload.enabled, can_delete: payload.enabled, can_cleanup: false, mappings: [] });
       return { applied: true, demo: true };
@@ -1993,8 +2016,9 @@
               (wan.wan2_redial_enabled && wan.proto === 'pppoe' && wan.redial_enabled && wan.redial_time === wan.wan2_redial_time))
             throw new ApiError('invalid_config', '请检查 WAN2 重拨时间，并与 WAN 错开。');
         }
-        store.network = { ...before, ...clone(payload), wan: { ...wan, password_set: wan.password_clear ? false : Boolean(wan.password) || before.wan.password_set } };
-        delete store.network.wan.password; delete store.network.wan.password_clear;
+        const { password, password_clear, ...settings } = wan;
+        store.network = { ...before, ...clone(payload), wan: { ...settings,
+          password_set: password_clear ? false : Boolean(password) || before.wan.password_set } };
       } else {
         if (Object.hasOwn(payload, 'remove_combined')) {
           const keys = Object.keys(payload);
@@ -2238,7 +2262,7 @@
     if (!online()) return '浏览器离线，写入已暂停。';
     if (state.rebooting) return modeText('设备正在重启，请重新连接后再操作。', '本地演示已模拟重启，未操作设备；请点击“重新打开本地演示”。');
     if (state.maintenanceQueued) return '维护操作已排队或执行中，请等待并手动重新连接；勿重复提交。';
-    if (state.maintenanceUncertain) return '维护操作结果未知，写入已暂停；请到“备份与升级”重新读取状态。';
+    if (state.maintenanceUncertain) return '维护操作结果未知，写入已暂停；请到“备份恢复”重新读取状态。';
     if (state.macCloneBusy) return '正在读取管理客户端 ARP 邻居，暂不能提交配置。';
     if (state.writing || state.multiwan?.verifying || (state.dialogOpen && !(insideGroup && state.groupDialog))) return '已有操作正在进行，请稍候。';
     if (state.legacyPending) return '检测到旧版未结束的配置事务，请通过原管理界面或可信本地维护通道处理后重新登录。';
@@ -2287,6 +2311,7 @@
     syncArpControls();
     syncWolControls();
     adminPages?.sync();
+    rebootSchedule?.sync();
     if (!state.wifiRows.length) $('wifi-save').disabled = true;
   }
   function markDirty(key, scope = 'settings') {
@@ -2385,6 +2410,7 @@
       if (!options.fromGroup) $('page-title').focus({ preventScroll: true });
       if (view === 'wol' && !state.wolReady && !state.wolLoading && !writeBlocked()) await loadWol();
       if (['maintenance', 'vpn-accounts'].includes(view) && !state.writing && !state.dialogOpen) await adminPages?.enter(view);
+      if (view === 'reboot' && !state.writing && !state.dialogOpen) await rebootSchedule?.enter();
       if (isSecurityPage(view) && !state.ready.has(view) && !state.viewLoading && !state.writing && !state.dialogOpen) {
         $('notice').hidden = true;
         await loadConfiguration(view);
@@ -2398,6 +2424,7 @@
     const epoch = state.epoch;
     const previous = state.view;
     adminPages?.leave(previous);
+    rebootSchedule?.leave(previous);
     const previousNode = $('view-' + previous);
     if (previous === 'wol') {
       state.wolController?.abort();
@@ -2455,7 +2482,7 @@
       if (state.natSubview === 'upnp-settings') setUpnpSettingsTab('basic');
       setNatSubview(state.natSubview);
     }
-    else document.title = PAGES[view][0] + ' · VenCI（闻西）';
+    else document.title = PAGES[view][0] + ' · VENCI（闻西）';
     if (!options.initial) {
       $('notice').hidden = true;
       if (!options.fromGroup) $('page-title').focus({ preventScroll: true });
@@ -2464,6 +2491,7 @@
     window.clearTimeout(state.logsTimer);
     if (upnpStatusActive()) { renderUpnpStatus(null); await refreshUpnpStatus(); }
     else if (['maintenance', 'vpn-accounts'].includes(view)) await adminPages?.enter(view);
+    else if (view === 'reboot') await rebootSchedule?.enter();
     else if (CONFIG_VIEWS.includes(view)) await loadConfiguration(activeConfigKey());
     else if (view === 'routes') await loadRouteTable();
     else if (view === 'logs') await loadLogs();
@@ -3922,7 +3950,7 @@
       ipaddr: '', netmask: '', gateway: '', mode: 'failover', primary: 'wan', weight1: 1, weight2: 1,
       status: { wan: 'unknown', wan2: 'unknown' } };
   }
-  function multiwanIssue(fields, saved, requireDns = false) {
+  function multiwanIssue(fields, saved, requireDns = false, stored = false) {
     if (fields.enabled && !Object.hasOwn(MULTIWAN_PORTS, fields.port)) return ['port', '请选择要改为 WAN2 的 LAN 口。'];
     if (saved.enabled && fields.port !== saved.port) return ['port', '更换端口前请先停用多WAN。'];
     if (!['dhcp', 'static', 'pppoe'].includes(fields.proto)) return ['proto', '请选择 WAN2 连接方式。'];
@@ -3934,7 +3962,14 @@
     if (fields.proto === 'pppoe') {
       const valid = value => typeof value === 'string' && value.length > 0 && bytesOf(value) <= 128 && !/[\x00-\x1f\x7f]/.test(value);
       if (!valid(fields.username) || !fields.username.trim()) return ['username', '请填写 WAN2 拨号账号，最多 128 字节。'];
-      if (Object.hasOwn(fields, 'password') ? !valid(fields.password) : !saved.password_set)
+      if (Object.hasOwn(fields, 'password_clear') && typeof fields.password_clear !== 'boolean')
+        return ['password-clear', '清除密码确认值无效。'];
+      if (fields.password_clear === true && saved.password_clear_supported !== true)
+        return ['password-clear', '当前固件未提供单独清除宽带密码的能力，请重新读取或升级固件。'];
+      if (fields.password_clear === true && Object.hasOwn(fields, 'password'))
+        return ['password-clear', '不能同时填写新密码并确认清除密码。'];
+      if (Object.hasOwn(fields, 'password') ? !valid(fields.password) :
+          !stored && fields.password_clear !== true && (!saved.enabled || saved.proto !== 'pppoe'))
         return ['password', '请填写 WAN2 拨号密码，最多 128 字节。'];
     }
     if (fields.proto === 'static') {
@@ -3967,10 +4002,16 @@
   function validMultiwan(data) {
     const defaults = multiwanDefaults();
     const keys = Object.keys(defaults);
-    return data && hasExactFields(data, [...keys, ...MULTIWAN_OPTIONAL.filter(key => Object.hasOwn(data, key))]) &&
+    return data && hasExactFields(data, [...keys, ...MULTIWAN_OPTIONAL.filter(key => Object.hasOwn(data, key)),
+      ...(Object.hasOwn(data, 'mac_observation') ? ['mac_observation'] : []),
+      ...(Object.hasOwn(data, 'password_clear_supported') ? ['password_clear_supported'] : [])]) &&
       keys.every(key => typeof data[key] === typeof defaults[key]) &&
+      (!Object.hasOwn(data, 'password_clear_supported') || typeof data.password_clear_supported === 'boolean') &&
       hasExactFields(data.status, ['wan', 'wan2']) && Object.values(data.status).every(value => typeof value === 'string' && Object.hasOwn(MULTIWAN_HEALTH, value)) &&
-      (data.enabled || data.port === '') && data.password_set === (data.enabled && data.proto === 'pppoe') && !multiwanIssue(data, data);
+      (!Object.hasOwn(data, 'mac_observation') || Object.hasOwn(data, 'macaddr')) &&
+      validWanMacObservation(data.mac_observation, 'wan2', data) &&
+      (data.enabled || data.port === '') && (data.enabled && data.proto === 'pppoe'
+        ? data.password_set || data.password_clear_supported === true : data.password_set === false) && !multiwanIssue(data, data, false, true);
   }
   function multiwanMacConflict(mac, network) {
     return Boolean(mac && [network?.wan?.macaddr, network?.lan?.macaddr].some(value => value?.toUpperCase() === mac.toUpperCase()));
@@ -3984,8 +4025,8 @@
     }
   }
   function demoMultiwan(store, method, body) {
-    const current = store.multiwan;
-    if (method === 'GET') return clone(current);
+    const current = { ...store.multiwan, password_clear_supported: true };
+    if (method === 'GET') return { ...clone(current), mac_observation: demoWanMacObservation('wan2', current) };
     if (!current.available || method !== 'POST') throw new ApiError('multiwan_unavailable', '当前无法配置多WAN。');
     if (body.enabled === false && hasExactFields(body, ['enabled'])) {
       if (store.ipv6?.lan?.uplink === 'wan2' || store.ipv6?.wan2?.enabled)
@@ -4012,6 +4053,7 @@
     if (body.proto === 'pppoe') {
       keys.push('username');
       if (Object.hasOwn(body, 'password')) keys.push('password');
+      if (Object.hasOwn(body, 'password_clear')) keys.push('password_clear');
     }
     if (body.enabled !== true || !hasExactFields(body, keys) || typeof body.port !== 'string')
       throw new ApiError('INVALID_MULTIWAN', '多WAN 配置字段无效。');
@@ -4029,8 +4071,9 @@
     if (!lan1?.enabled || !lan2?.enabled || !wan?.enabled || Number(lan1.vid) !== 1 || Number(lan2.vid) !== 1 || Number(wan.vid) !== 2)
       throw new ApiError('multiwan_vlan_conflict', '请先在端口VLAN中恢复默认布局：两个 LAN 口共用 VLAN 1，WAN 使用 VLAN 2。');
     checkDemoWan2Subnet(body, store.network.lan, store.network.wan);
-    const { password, ...settings } = body;
-    store.multiwan = { ...multiwanDefaults(), ...settings, ...options, password_set: body.proto === 'pppoe' && Boolean(password || current.password_set) };
+    const { password, password_clear, ...settings } = body;
+    store.multiwan = { ...multiwanDefaults(), ...settings, ...options,
+      password_set: body.proto === 'pppoe' && !password_clear && Boolean(password || current.password_set) };
     if (body.proto !== 'pppoe') {
       delete store.network.wan.wan2_redial_enabled;
       delete store.network.wan.wan2_redial_time;
@@ -4041,6 +4084,10 @@
   }
   function closeMultiwan() {
     state.multiwan?.controller?.abort();
+    invalidateWanMac('wan');
+    invalidateWanMac('wan2');
+    wanMacDisplays.wan = null;
+    wanMacDisplays.wan2 = null;
     state.multiwan = null;
     clearSecrets($('network-multiwan-fields'));
     $('tab-wan2').hidden = true;
@@ -4049,8 +4096,9 @@
     multiwanControl('form').hidden = true;
   }
   function multiwanChanged(body, data) {
-    return Object.hasOwn(body, 'password') || Object.keys(body).some(key => key === 'macaddr'
-      ? body.macaddr.toUpperCase() !== data.macaddr?.toUpperCase() : key === 'dns' ? !dnsListEqual(body.dns, data.dns) : body[key] !== data[key]);
+    return Object.hasOwn(body, 'password') || body.password_clear === true || Object.keys(body).some(key =>
+      key === 'password_clear' ? false : key === 'macaddr' ? body.macaddr.toUpperCase() !== data.macaddr?.toUpperCase() :
+        key === 'dns' ? !dnsListEqual(body.dns, data.dns) : body[key] !== data[key]);
   }
   function syncMultiwanControls() {
     const page = state.multiwan;
@@ -4073,9 +4121,15 @@
     all('input,select,button', form).forEach(control => { control.disabled = blocked || !enabled; });
     for (const row of all('[data-multiwan-' + field + ']', form)) {
       row.hidden = !enabled || row.getAttribute('data-multiwan-' + field) !== multiwanControl(field).value;
-      row.querySelector('input,select').disabled = blocked || row.hidden;
+      all('input,select', row).forEach(control => { control.disabled = blocked || row.hidden; });
     }
     if (!network) return;
+    const clearPassword = multiwanControl('password-clear');
+    if (!enabled || multiwanControl('proto').value !== 'pppoe' || data?.password_clear_supported !== true) clearPassword.checked = false;
+    clearPassword.disabled ||= data?.password_clear_supported !== true;
+    if (clearPassword.checked) multiwanControl('password').value = '';
+    multiwanControl('password').disabled ||= clearPassword.checked;
+    syncWanMacObservation('wan2');
     for (const row of all('[data-multiwan-optional]', form)) {
       row.hidden = !enabled || !Object.hasOwn(data, row.dataset.multiwanOptional);
       all('input,button', row).forEach(control => { control.disabled = blocked || row.hidden; });
@@ -4093,9 +4147,11 @@
     }
     updateDnsAddressList('multiwan-dns', policyBlocked || !Object.hasOwn(data, 'dns') ||
       Object.hasOwn(data, 'peerdns') && multiwanControl('peerdns').checked);
-    text('multiwan-dns-help', Object.hasOwn(data || {}, 'peerdns')
-      ? '每行一个 IPv4 地址，最多 4 个。手填值会同步为 netifd 接口 DNS；自动获取时暂停编辑但保留地址，也可能与上游 DNS 同时使用。清空地址后开启自动获取并保存，可删除全部手填值。SmartDNS 使用独立上游；没有 WAN2 专用线路解析器。'
-      : '每行一个 IPv4 地址，最多 4 个。清空后保存可删除全部地址。当前固件未提供 DNS 获取方式；手填值沿用现有保存能力，不表示已提供 netifd DNS 来源设置。SmartDNS 使用独立上游；没有 WAN2 专用线路解析器。');
+    text('multiwan-dns-note', Object.hasOwn(data || {}, 'peerdns')
+      ? 'WAN2 补充：仅支持 IPv4 地址。手填值会同步为 netifd 接口 DNS；清空全部手填值后开启自动获取并保存，可删除全部手填值。没有 WAN2 专用线路解析器。'
+      : 'WAN2 补充：仅支持 IPv4 地址。当前固件未提供 DNS 获取方式；清空后保存可删除全部地址，手填值沿用现有保存能力，不表示已提供 netifd DNS 来源设置。没有 WAN2 专用线路解析器。');
+    for (const [id, field] of [['multiwan-macaddr-state', 'macaddr'], ['multiwan-peerdns-note', 'peerdns'], ['multiwan-dns-note', 'dns']])
+      $(id).hidden = !enabled || !Object.hasOwn(data || {}, field);
     const body = usable ? collectMultiwan(data, 'network', enabled) : null;
     const changed = Boolean(body && multiwanChanged(body, data));
     multiwanControl('enabled').disabled = blocked;
@@ -4108,7 +4164,7 @@
     $('network-multiwan-draft').hidden = !changed;
     updateWAN2RedialControls(Boolean(writeBlocked()) || !state.ready.has('network'));
   }
-  function renderMultiwan() {
+  function renderMultiwan(resetMacDraft = false) {
     const page = state.multiwan;
     const data = page.data;
     const network = state.view === 'network';
@@ -4135,7 +4191,7 @@
       multiwanControl('port').removeAttribute('aria-invalid');
       multiwanControl('mtu').dataset.auto = str(!settings.mtu);
       inputValue('multiwan-mtu', settings.mtu || defaultMultiwanMtu(settings.proto));
-      inputValue('multiwan-macaddr', settings.macaddr || '');
+      renderWanMac('wan2', data, resetMacDraft, page.macObservationAllowed !== false);
       multiwanControl('peerdns').checked = settings.peerdns === true;
       renderDnsAddressList('multiwan-dns', settings.dns);
       for (const key of ['wan', 'wan2']) {
@@ -4143,10 +4199,7 @@
         $(key + '-failover').checked = settings.enabled && (settings['failover_' + key] ?? true);
       }
     }
-    if (network && data) {
-      text('multiwan-password-help', data.password_set ? '已保存密码，留空保留原密码。' : '首次拨号须填写密码。');
-      multiwanControl('password').placeholder = data.password_set ? '留空保留原密码' : '';
-    }
+    if (network) renderWanPasswordState('wan2', data);
     syncMultiwanControls();
   }
   async function readMultiwan(signal) {
@@ -4171,7 +4224,9 @@
     const network = state.view === 'network';
     if ((!network && state.view !== 'multiwan') || !state.session?.authenticated || state.multiwan?.loading ||
         (!network && state.viewLoading) || state.writing || state.dialogOpen) return;
+    if (network) clearSecrets(multiwanControl('password').closest('.form-row'));
     const controller = new AbortController();
+    const macRead = captureWanMacRead('wan2');
     const page = { data: state.multiwan?.data || null, redialError: state.multiwan?.redialError, controller, loading: true, verifying: Boolean(outcome) };
     state.multiwan = page;
     if (!network) {
@@ -4186,12 +4241,14 @@
     else syncMultiwanControls();
     try {
       const data = outcome ? await readAfterWrite('multiwan', controller) : await readMultiwan(controller.signal);
-      if (state.multiwan !== page || controller.signal.aborted) return;
+      if (state.multiwan !== page || controller.signal.aborted || !wanMacReadLifecycle(macRead)) return;
       if (outcome && (!validMultiwan(data) || !data.available))
         throw new ApiError('INVALID_RESPONSE', '设备没有返回可核实的多WAN 配置。');
+      page.macObservationAllowed = (page.data ?? null) === (macRead.owner ?? null) && wanMacReadUnedited(macRead);
       page.data = data;
       if (network && state.ready.has('network')) await refreshWAN2Redial(page, controller.signal);
-      if (state.multiwan !== page || controller.signal.aborted) return;
+      if (state.multiwan !== page || controller.signal.aborted || !wanMacReadLifecycle(macRead)) return;
+      page.macObservationAllowed &&= wanMacReadUnedited(macRead);
       if (outcome?.expected && !outcome.failed) return reportMultiwanReadback(outcome.expected, data, page.redialError);
     } catch (error) {
       if (state.multiwan === page && !controller.signal.aborted) {
@@ -4210,7 +4267,7 @@
           state.viewLoading = false;
           $('view-loading').hidden = true;
         }
-        renderMultiwan();
+        if (wanMacReadLifecycle(macRead)) renderMultiwan(Boolean(outcome));
         if (network && outcome) syncWriteAccess();
       }
     }
@@ -4232,7 +4289,8 @@
       if (body.proto === 'pppoe') {
         body.username = value('username');
         const password = multiwanControl('password').value;
-        if (password) body.password = password;
+        if (data.password_clear_supported === true && multiwanControl('password-clear').checked) body.password_clear = true;
+        else if (password) body.password = password;
       }
       if (Object.hasOwn(data, 'mtu')) {
         const mtu = multiwanControl('mtu');
@@ -4240,8 +4298,7 @@
         if (next !== data.mtu) body.mtu = next;
       }
       if (Object.hasOwn(data, 'macaddr')) {
-        const next = value('macaddr').toUpperCase();
-        if (next !== data.macaddr.toUpperCase()) body.macaddr = next;
+        body.macaddr = wanMacOverride('wan2');
       }
       if (Object.hasOwn(data, 'dns')) {
         const dns = collectDnsAddressList('multiwan-dns', false);
@@ -4316,8 +4373,9 @@
     state.writing = true;
     syncWriteAccess();
     clearSecrets($('network-multiwan-fields'));
-    const { password, ...settings } = body;
-    const expected = enable ? { ...savedOptions, ...settings, password_set: body.proto === 'pppoe' && Boolean(password || data.password_set) } : { enabled: false, port: '' };
+    const { password, password_clear, ...settings } = body;
+    const expected = enable ? { ...savedOptions, ...settings,
+      password_set: body.proto === 'pppoe' && !password_clear && Boolean(password || data.password_set) } : { enabled: false, port: '' };
     let failed = true;
     try {
       const response = await api('multiwan', { method: 'POST', body, timeout: 119000 });
@@ -4337,7 +4395,7 @@
           wan2_mac_conflict: 'WAN2 的自定义 MAC 不能与 WAN 或 LAN 相同。请修改 WAN2 MAC，或留空使用系统选定的地址。',
           wan2_gateway: '两条外线不能使用相同的 IPv4 网关，请先修改上游网络。',
           wan2_unverified: '无法确认当前线路的地址和路由，请查看运行概览和路由表。',
-          wan2_upnp: 'UPnP 仅支持原 WAN。请核对其对外接口配置。',
+          wan2_upnp: 'UPnP 对外接口仍引用 WAN2，请核对配置后再停用多WAN。',
           multiwan_restored: '应用失败，设备已恢复之前的配置。请核对端口和线路状态。',
           multiwan_recovery: '设备仍在尝试恢复配置。请保持 WAN2 外网线断开。'
         }[error.code];
@@ -4345,6 +4403,7 @@
       }
     } finally {
       delete body.password;
+      delete body.password_clear;
       if (state.multiwan === page) {
         state.writing = false;
         syncWriteAccess();
@@ -4360,8 +4419,11 @@
     const edit = event => {
       const page = state.multiwan;
       if (!page?.data?.available || page.loading || state.view !== 'network' || state.viewLoading || writeBlocked()) return;
+      if (event.target === multiwanControl('macaddr')) editWanMac('wan2');
+      if (['port', 'proto', 'enabled'].some(key => event.target === multiwanControl(key))) invalidateWanMac('wan2');
       if (event.target === multiwanControl('proto') || event.target === multiwanControl('enabled') && !event.target.checked)
         clearSecrets($('network-multiwan-fields'));
+      if (event.target === multiwanControl('password-clear') && event.target.checked) multiwanControl('password').value = '';
       if (event.target === multiwanControl('proto') && multiwanControl('mtu').dataset.auto === 'true')
         inputValue('multiwan-mtu', defaultMultiwanMtu(event.target.value));
       if (event.target === multiwanControl('proto') && event.target.value === 'static' && Object.hasOwn(page.data, 'peerdns'))
@@ -4859,6 +4921,7 @@
     if (!data || typeof data !== 'object') return false;
     if (key === 'network') return data.wan && typeof data.wan === 'object' &&
       ['proto', 'username', 'ipaddr', 'netmask', 'gateway', 'macaddr'].every(field => typeof data.wan[field] === 'string') &&
+      validWanMacObservation(data.wan.mac_observation, 'wan', data.wan) &&
       ((!('wan2_redial_enabled' in data.wan) && !('wan2_redial_time' in data.wan)) ||
         (typeof data.wan.wan2_redial_enabled === 'boolean' && typeof data.wan.wan2_redial_time === 'string' && validRedialTime(data.wan.wan2_redial_time))) &&
       typeof data.wan.password_set === 'boolean' && typeof data.wan.peerdns === 'boolean' &&
@@ -5031,6 +5094,10 @@
     if (!CONFIG_VIEWS.includes(key) || !state.session || !state.session.authenticated || activeConfigKey() !== key) return;
     const epoch = state.epoch;
     const viewEpoch = ++state.viewEpoch;
+    if (key === 'network') {
+      invalidateWanMac('wan'); invalidateWanMac('wan2');
+      clearSecrets($('wan-password').closest('.form-row'));
+    }
     if (state.viewController) state.viewController.abort();
     const controller = new AbortController();
     state.viewController = controller;
@@ -5512,6 +5579,131 @@
     }
     return values;
   }
+  // GET observations and explicit override drafts have separate lifetimes.
+  const wanMacDisplays = { wan: null, wan2: null };
+  const wanMacInput = line => $(line === 'wan2' ? 'multiwan-macaddr' : 'wan-macaddr');
+  const wanMacOwner = line => line === 'wan2' ? state.multiwan?.data : state.config.network?.wan;
+  function wanMacSelection(line) {
+    return line === 'wan2' ? JSON.stringify([multiwanControl('enabled').checked, multiwanControl('port').value,
+      multiwanControl('proto').value]) : $('wan-proto').value;
+  }
+  function validWanMacObservation(o, line, saved) {
+    if (o === undefined) return true; // Legacy GET: no observation, never infer one.
+    const strings = ['state', 'interface', 'port', 'proto', 'carrier', 'device', 'l3_device', 'address', 'config_id'];
+    const ifname = value => value === '' || /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,15}$/.test(value);
+    if (!hasExactFields(o, [...strings, 'ifindex']) || !strings.every(key => typeof o[key] === 'string') ||
+        !['known', 'unknown', 'unconfigured'].includes(o.state) || o.interface !== line ||
+        ![o.carrier, o.device, o.l3_device].every(ifname) ||
+        !Number.isInteger(o.ifindex) || o.ifindex < 0 || o.ifindex > 2147483647 ||
+        o.config_id.length >= 224 || (o.config_id !== '' && !/^v1:(?:\d+:){3}-?\d+:\d+:-?\d+:\d+$/.test(o.config_id)) ||
+        (o.proto !== '' && o.proto !== saved.proto) ||
+        (line === 'wan' ? o.port !== '' : o.port !== '' && (!saved.enabled || o.port !== saved.port)) ||
+        (line === 'wan2' && o.carrier !== '' && o.carrier !== 'eth0.3')) return false;
+    if (o.state === 'unconfigured') return line === 'wan2' && !saved.enabled && o.port === '' && o.proto === '' &&
+      o.carrier === '' && o.device === '' && o.l3_device === '' && o.address === '' && o.ifindex === 0 && o.config_id !== '';
+    if (o.state !== 'known') return o.address === '' && o.device === '' && o.l3_device === '' && o.ifindex === 0;
+    return o.config_id !== '' && o.proto === saved.proto && ['dhcp', 'static', 'pppoe'].includes(o.proto) &&
+      o.carrier !== '' && o.device === o.carrier && validMac(o.address) && o.ifindex > 0 &&
+      o.l3_device === (o.proto === 'pppoe' ? 'pppoe-' + line : o.carrier) &&
+      (line !== 'wan2' || saved.enabled && o.port === saved.port);
+  }
+  function demoWanMacObservation(line, saved) {
+    // Independent, explicitly simulated samples. Not derived from any other MAC,
+    // and intentionally not changed to a saved override to fake native apply.
+    const configured = line === 'wan' || saved.enabled;
+    const carrier = configured ? line === 'wan' ? 'eth0.2' : 'eth0.3' : '';
+    return { state: configured ? 'known' : 'unconfigured', interface: line,
+      port: configured && line === 'wan2' ? saved.port : '', proto: configured ? saved.proto : '', carrier,
+      device: carrier, l3_device: configured ? saved.proto === 'pppoe' ? 'pppoe-' + line : carrier : '',
+      address: configured ? line === 'wan' ? '02:9C:47:16:B2:68' : '02:64:A9:5E:31:C8' : '',
+      ifindex: configured ? line === 'wan' ? 42 : 57 : 0, config_id: 'v1:0:1:1:1:0:1:0' };
+  }
+  function captureWanMacRead(line) {
+    const display = wanMacDisplays[line];
+    return { line, epoch: state.epoch, viewEpoch: state.viewEpoch, session: state.session, view: state.view,
+      owner: wanMacOwner(line), display, revision: display?.revision, selection: wanMacSelection(line),
+      input: wanMacInput(line).value };
+  }
+  function wanMacReadLifecycle(read) {
+    return read.epoch === state.epoch && read.viewEpoch === state.viewEpoch && read.session === state.session &&
+      read.view === state.view && Boolean(state.session?.authenticated);
+  }
+  function wanMacReadUnedited(read) {
+    return wanMacReadLifecycle(read) && wanMacDisplays[read.line] === read.display &&
+      read.revision === wanMacDisplays[read.line]?.revision && read.selection === wanMacSelection(read.line) &&
+      read.input === wanMacInput(read.line).value;
+  }
+  function renderWanMacHelp(line) {
+    const d = wanMacDisplays[line], o = d?.observation;
+    const saved = d?.savedOverride;
+    let detail = saved === undefined ? '尚未读取自定义 MAC 设置。' : saved
+      ? '已保存自定义 MAC：' + saved + '。' : '未设置自定义 MAC。';
+    if (o?.state === 'known') {
+      detail += '当前 Ethernet carrier MAC：' + o.address + '（' + o.carrier + '）。';
+      if (saved && saved !== o.address.toUpperCase()) detail += '与已保存值不同，尚不能确认自定义值已生效。';
+      if (!saved && !d.edited) detail += '输入框仅展示当前地址；未编辑时保存其它设置不会把它写成自定义值。';
+    } else detail += o?.state === 'unconfigured' ? 'WAN2 尚未配置，当前 MAC 未分配。'
+      : d?.invalidated ? '连接或配置身份已变化，旧运行 MAC 已失效，请重新读取。'
+        : '当前设备 MAC 未知：未取得匹配当前配置的 Ethernet 观测。';
+    if (d?.edited) detail += '输入框是明确编辑的草稿，尚未提交。';
+    text(line === 'wan2' ? 'multiwan-macaddr-state' : 'wan-macaddr-state',
+      (DEMO ? '本地演示：以下配置和运行 MAC 均为模拟样本，不代表真实设备。' : '') + detail);
+  }
+  function renderWanPasswordState(line, data) {
+    const status = typeof data?.password_set !== 'boolean' ? '尚未读取密码保存状态。'
+      : data.password_set ? '已保存密码。' : '尚未保存密码。';
+    text(line === 'wan2' ? 'multiwan-password-state' : 'wan-password-state',
+      (DEMO ? '本地演示：仅模拟密码保存状态，不保存或回填真实密码。' : '') + status +
+      (line === 'wan2' && data && data.password_clear_supported !== true ? '当前固件未提供单独清除密码的能力。' : ''));
+  }
+  function renderWanMac(line, data, resetDraft = false, allowObservation = true) {
+    const old = wanMacDisplays[line];
+    const keepDraft = !resetDraft && old?.edited && old.epoch === state.epoch && old.viewEpoch === state.viewEpoch && old.session === state.session;
+    const savedOverride = typeof data?.macaddr === 'string' ? data.macaddr.toUpperCase() : undefined;
+    const observation = allowObservation && data && validWanMacObservation(data.mac_observation, line, data)
+      ? data.mac_observation : null;
+    const baseline = !savedOverride && observation?.state === 'known' ? observation.address.toUpperCase() : '';
+    const shown = keepDraft ? old.draftValue : savedOverride || baseline;
+    wanMacDisplays[line] = { owner: data, savedOverride, observation, displayOnlyBaseline: baseline,
+      renderedValue: savedOverride || baseline, edited: Boolean(keepDraft), draftValue: keepDraft ? old.draftValue : '',
+      revision: (old?.revision ?? 0) + 1, epoch: state.epoch, viewEpoch: state.viewEpoch, session: state.session,
+      selection: wanMacSelection(line), invalidated: !allowObservation };
+    wanMacInput(line).value = shown || '';
+    renderWanMacHelp(line);
+  }
+  function invalidateWanMac(line) {
+    const d = wanMacDisplays[line];
+    if (!d) return;
+    d.observation = null;
+    d.displayOnlyBaseline = '';
+    d.invalidated = true;
+    if (!d.edited) {
+      d.renderedValue = d.savedOverride || '';
+      wanMacInput(line).value = d.renderedValue;
+    }
+    d.revision++;
+    renderWanMacHelp(line);
+  }
+  function syncWanMacObservation(line) {
+    const d = wanMacDisplays[line];
+    if (d && !d.invalidated && (d.epoch !== state.epoch || d.viewEpoch !== state.viewEpoch || d.session !== state.session || state.view !== 'network' ||
+        d.owner !== wanMacOwner(line) || d.selection !== wanMacSelection(line))) invalidateWanMac(line);
+  }
+  function editWanMac(line) {
+    const d = wanMacDisplays[line];
+    if (!d) return;
+    d.edited = true;
+    d.draftValue = wanMacInput(line).value;
+    d.revision++;
+    renderWanMacHelp(line);
+  }
+  function wanMacOverride(line) {
+    syncWanMacObservation(line);
+    const d = wanMacDisplays[line], input = wanMacInput(line).value;
+    // An untouched displayed observation is never promoted into a POST field.
+    if (d && !d.edited && input === d.renderedValue) return d.savedOverride || '';
+    return input.trim().toUpperCase();
+  }
   function renderNetwork(data) {
     selectValue($('wan-proto'), data.wan.proto);
     const mtu = $('wan-mtu');
@@ -5524,18 +5716,18 @@
     ['username', 'ipaddr', 'netmask', 'gateway'].forEach(key => inputValue('wan-' + key, data.wan[key]));
     $('wan-password').value = '';
     $('wan-password-clear').checked = false;
-    $('wan-password-state').textContent = modeText(data.wan.password_set ? '已有密码不会显示。留空且不勾选清除可保留原密码。' : '设备尚未保存宽带密码。', data.wan.password_set ? '本地演示：仅模拟已保存密码的状态，不保存或回填真实密码。' : '本地演示：尚未模拟保存宽带密码，不会读取设备密码。');
+    renderWanPasswordState('wan', data.wan);
     $('wan-peerdns').checked = Boolean(data.wan.peerdns);
     renderDnsAddressList('wan-dns', data.wan.dns);
     inputValue('lan-ipaddr', data.lan.ipaddr);
     inputValue('lan-netmask', data.lan.netmask);
-    inputValue('wan-macaddr', data.wan.macaddr);
+    renderWanMac('wan', data.wan, true);
     inputValue('lan-macaddr', data.lan.macaddr);
     updateNetworkMacConflict();
     updateWANControls();
   }
   function updateNetworkMacConflict() {
-    const wan = $('wan-macaddr').value.trim().toUpperCase();
+    const wan = wanMacOverride('wan');
     const lan = $('lan-macaddr').value.trim().toUpperCase();
     const conflict = Boolean(wan && lan && wan === lan);
     $('network-mac-conflict').hidden = !conflict;
@@ -5552,6 +5744,8 @@
     const epoch = state.epoch;
     const viewEpoch = state.viewEpoch;
     const input = wan2 ? multiwanControl('macaddr') : $(target + '-macaddr');
+    const macRead = target === 'lan' ? null : captureWanMacRead(wan2 ? 'wan2' : 'wan');
+    const config = state.config.network, originalInput = input.value, session = state.session;
     state.macCloneBusy = true;
     button.disabled = true;
     input.disabled = true;
@@ -5560,11 +5754,14 @@
     try {
       const result = await api('mac.clone');
       if (epoch !== state.epoch || viewEpoch !== state.viewEpoch || state.view !== 'network') return;
+      if (session !== state.session || config !== state.config.network || input.value !== originalInput ||
+          macRead && (!wanMacReadUnedited(macRead) || wanMacOwner(macRead.line) !== macRead.owner)) return;
       if (wan2 && (state.multiwan !== multiwan || state.networkTab !== 'wan2' || !multiwanControl('enabled').checked)) return;
       if (!result || typeof result.mac !== 'string' || !validMac(result.mac)) {
         throw new ApiError('INVALID_RESPONSE', '设备未返回有效的管理客户端 ARP 邻居 MAC；没有填入替代值。');
       }
       input.value = result.mac.toUpperCase();
+      if (macRead) editWanMac(macRead.line);
       if (!wan2) {
         updateNetworkMacConflict();
         markDirty('network');
@@ -5616,9 +5813,11 @@
     clock.addEventListener('focus', close);
   }
   function updateWANControls(blocked = Boolean(writeBlocked())) {
+    syncWanMacObservation('wan');
     const proto = $('wan-proto').value;
     all('.wan-pppoe').forEach(row => { row.hidden = proto !== 'pppoe'; all('input', row).forEach(input => { input.disabled = blocked || proto !== 'pppoe'; }); });
     all('.wan-static').forEach(row => { row.hidden = proto !== 'static'; all('input', row).forEach(input => { input.disabled = blocked || proto !== 'static'; }); });
+    if ($('wan-password-clear').checked) $('wan-password').value = '';
     $('wan-password').disabled = blocked || proto !== 'pppoe' || $('wan-password-clear').checked;
     const redial = proto === 'pppoe' && $('wan-redial-enabled').checked;
     const row = $('wan-redial-time').closest('.wan-pppoe');
@@ -5789,7 +5988,7 @@
     fail($('wan-peerdns').checked || dns.length > 0, '不使用上游 DNS 时，请填写至少一个自定义 DNS。', $('wan-dns'), 'wan');
     fail(validIPv4(value('lan-ipaddr')), 'LAN IPv4 地址格式不正确。', $('lan-ipaddr'), 'lan');
     fail(validMask(value('lan-netmask')), 'LAN 子网掩码必须连续，支持 /1 至 /30。', $('lan-netmask'), 'lan');
-    const wanMac = value('wan-macaddr').toUpperCase();
+    const wanMac = wanMacOverride('wan');
     const lanMac = value('lan-macaddr').toUpperCase();
     fail(!wanMac || validMac(wanMac), 'WAN MAC 地址须为有效的单播 MAC。留空会取消自定义。', $('wan-macaddr'), 'wan');
     fail(!lanMac || validMac(lanMac), 'LAN MAC 地址须为有效的单播 MAC。留空会取消自定义。', $('lan-macaddr'), 'lan');
@@ -6984,11 +7183,15 @@
     add.disabled = !state.wifiRows.some(row => /2g|2\.4/i.test(row.original.band)) ||
       !state.wifiRows.some(row => /5g|5 ghz/i.test(row.original.band)) || state.wifiCombinedRows.length >= 4;
     const enabled = makeCheck('wifi-combined-enabled', state.wifiCombinedActive, '启用双频合一');
-    heading.append(enabled.wrapper, add); panel.append(heading);
+    enabled.wrapper.className = 'line-switch';
+    enabled.wrapper.replaceChildren(enabled.input);
+    enabled.input.setAttribute('aria-label', '启用双频合一');
+    heading.append(add); panel.append(heading);
+    const toggleRow = addFormRow(panel, '启用双频合一', enabled.wrapper,
+      '最多 4 组，每组共用名称、加密方式和密码。各频段保留原有 MAC 名单，解除配对后可编辑。关闭双频合一并保存可解除配对，保留当前无线设置。', 'wifi-combined-enabled');
+    toggleRow.classList.add('wifi-combined-toggle-row');
     state.wifiCombinedAdd = add;
     state.wifiCombinedEnable = enabled.input;
-    panel.append(element('div', 'panel-foot',
-      '最多 4 组，每组共用名称、加密方式和密码。各频段保留原有 MAC 名单，解除配对后可编辑。关闭双频合一并保存可解除配对，保留当前无线设置。'));
     const used = new Set(state.wifiCombinedRows.flatMap(row =>
       [row.original.interface_2g, row.original.interface_5g]));
     state.wifiCombinedRows.forEach((row, index) => {
@@ -8245,7 +8448,7 @@
     provider.title = capability && capability.reason || '';
     const domain = cell(service.domain, 'mono');
     const setting = cell(service.use_ipv6 ? 'AAAA（IPv6）' : 'A（IPv4）');
-    const iface = cell(service.interface);
+    const iface = cell(({ wan: 'WAN（wan）', wan2: 'WAN2（wan2）', wan6: 'WAN6（wan6）' })[service.interface] || service.interface);
     const mac = cell('—', 'mono'); mac.title = '设备未提供可核实的接口 MAC。';
     const result = cell('未知'); result.title = '本页无法确认域名是否已更新，请到服务商处查看。';
     const actions = element('div', 'ddns-row-actions');
@@ -8326,7 +8529,7 @@
     const interfaces = state.config.ddns && state.config.ddns.interfaces || [];
     let ipv4Interface = service.use_ipv6 ? (interfaces.includes('wan') ? 'wan' : 'wan2') : service.interface;
     if (!interfaces.includes(service.interface)) option(iface, '', '没有匹配的设备接口');
-    interfaces.forEach(value => option(iface, value, value));
+    interfaces.forEach(value => option(iface, value, ({ wan: 'WAN（wan）', wan2: 'WAN2（wan2）', wan6: 'WAN6（wan6）' })[value] || value));
     iface.value = service.interface;
     addFormRow(editor, '名称', name, '填写便于识别的名称，长度为 1–64 字节。', name.id);
     addFormRow(editor, '服务商', provider, '更换服务商时，请替换或清除原凭据。', provider.id);
@@ -9361,7 +9564,7 @@
     text('page-title', title);
     text('breadcrumb-page', title);
     text('page-description', NAT_SUBVIEWS[name][1]);
-    document.title = title + ' · VenCI（闻西）';
+    document.title = title + ' · VENCI（闻西）';
     syncNatControls();
     syncNatPolicyControls();
     syncUpnpSettings();
@@ -10119,7 +10322,7 @@
       ? '本地演示 · 不代表 WAN2 服务状态' : wan2Rows
         ? '已读到 ' + wan2Rows + ' 条 WAN2 映射；服务在线未核实' : '未读到 WAN2 映射；服务是否发布未核实');
     text('nat-upnp-status-notice', message || (!status ? '正在读取 UPnP 运行状态…' : DEMO
-      ? '演示映射只保存在页面内存。清理会移除已标为离线的样例；未知状态的映射会保留。'
+      ? '演示映射（含合成 WAN2 条目）仅在页面内存中，保存设置后清空；不代表 native 服务或双 WAN 转发已通过验证。WAN2 仅支持全天静态例外，客户端须显式选择第二服务。清理只移除已标为离线的样例，未知状态保留。'
       : status.reason || (!status.available ? '当前固件未提供 UPnP。' : status.running === true ? '每 5 秒读取一次映射。线路字段不证明服务在线、外网可达或已完成故障切换。' :
         status.running === false ? 'UPnP 服务当前未在运行。' : '未能确认 UPnP 运行状态。')));
     const focusedKey = document.activeElement?.getAttribute?.('data-upnp-delete');
@@ -10247,6 +10450,29 @@
       });
     });
   }
+  function upnpEffectiveLineRanges(policies, groups, ranges, line) {
+    const effective = [];
+    for (const policy of policies) {
+      if (policy.line !== line) continue;
+      const addresses = [...policy.addresses, ...(groups.find(group => group.name === policy.group)?.addresses || [])];
+      for (const address of addresses) {
+        const bounds = ipGroupAddressBounds(address);
+        if (!bounds) continue;
+        for (const [lo, hi] of ranges) {
+          const first = Math.max(lo, bounds[0]), last = Math.min(hi, bounds[1]);
+          if (first <= last) effective.push([first, last]);
+        }
+      }
+    }
+    effective.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const [first, last] of effective) {
+      const previous = merged[merged.length - 1];
+      if (previous && first <= previous[1] + 1) previous[1] = Math.max(previous[1], last);
+      else merged.push([first, last]);
+    }
+    return merged;
+  }
   function upnpAddress(value) {
     const normalized = ipGroupAddress(value);
     return normalized && normalized.split('-').every(part => natPolicyUnicast(part.split('/')[0])) ? normalized : '';
@@ -10322,7 +10548,6 @@
       upnpControl('settings-reset').disabled = blocked;
       return;
     }
-    upnpControl('default-line').disabled = true;
     const lineControl = upnpControl('policy-line'), lines = state.config['upnp-settings']?.interfaces || [];
     for (const choice of lineControl.options) choice.disabled = !lines.includes(choice.value);
     lineControl.disabled = blocked || !lines.includes('wan2');
@@ -10349,14 +10574,15 @@
     notice.classList.toggle('notice-info', Boolean(settings) && !state.upnpStopOnly);
     notice.textContent = state.upnpStopOnly ? '未能核实 IP 分组。' + (settings.enabled
       ? '当前仅可停用 UPnP，已保存的策略将原样保留。' : 'UPnP 已设置停用，核实分组前无法编辑。') : message || (settings
-      ? modeText('开启后，符合策略的局域网客户端可申请 WAN 端口映射。保存前请核对允许的 IPv4 地址范围。', notice.dataset.demoText)
+      ? modeText('开启后，符合策略的局域网客户端可申请 WAN 端口映射。保存前请核对允许的 IPv4 地址范围。',
+        notice.dataset.demoText + ' WAN2 仅模拟全天静态例外，客户端须显式选择 WAN2 第二服务；不代表 native 或双 WAN 转发已验证。')
       : data?.reason || '当前固件未提供可用的 UPnP 设置。');
     upnpControl('settings-state').textContent = message ? '尚未核实' : settings
       ? modeText(settings.enabled ? '已设置启用' : '已设置停用', '本地演示') : '未启用 · 不支持';
     all('[aria-invalid]', upnpControl('settings-form')).forEach(node => node.removeAttribute('aria-invalid'));
     for (const key of ['enabled', 'line_detection', 'scheduled_restart']) upnpControl(key.replaceAll('_', '-')).checked = settings?.[key] === true;
     const legacyEmpty = settings?.enabled === false && settings.allowed_start === '' && settings.allowed_end === '';
-    for (const [key, fallback] of [['allowed_start', UPNP_DEFAULT_START], ['allowed_end', UPNP_DEFAULT_END], ['default_line', 'wan'],
+    for (const [key, fallback] of [['allowed_start', UPNP_DEFAULT_START], ['allowed_end', UPNP_DEFAULT_END],
       ['restart_time', '00:00']])
       inputValue('upnp-' + key.replaceAll('_', '-'), legacyEmpty && key.startsWith('allowed_') ? fallback : settings?.[key] ?? fallback);
     for (const day of upnpWeekdays()) day.checked = (settings?.restart_day || '1234560').includes(day.value);
@@ -10451,8 +10677,8 @@
     const enabled = upnpControl('enabled').checked;
     if (baseline.enabled && !enabled && hasLegacyUpnpPolicies(baseline)) {
       // The backend compares the full saved object. Preserve even the original weekday order.
-      const unchanged = upnpControl('excluded-ports').value === baseline.excluded_ports.join(', ') &&
-        ['allowed_start', 'allowed_end', 'default_line', 'restart_time'].every(key => upnpControl(key.replaceAll('_', '-')).value === baseline[key]) &&
+      const unchanged = upnpControl('excluded-ports').value === baseline.excluded_ports.join(', ') && baseline.default_line === 'wan' &&
+        ['allowed_start', 'allowed_end', 'restart_time'].every(key => upnpControl(key.replaceAll('_', '-')).value === baseline[key]) &&
         ['line_detection', 'scheduled_restart'].every(key => upnpControl(key.replaceAll('_', '-')).checked === baseline[key]) &&
         upnpWeekdays().every(day => day.checked === baseline.restart_day.includes(day.value)) &&
         JSON.stringify(state.upnpPolicies) === JSON.stringify(baseline.policies);
@@ -10475,7 +10701,7 @@
       fail(upnpRestartDay(day), '重启周期至少选择一天。', upnpWeekdays()[0]);
       fail(upnpRestartTime(time), '请填写有效的定时重启时间。', upnpControl('restart-time'));
     }
-    const next = { enabled, excluded_ports, allowed_start, allowed_end, default_line: upnpControl('default-line').value,
+    const next = { enabled, excluded_ports, allowed_start, allowed_end, default_line: 'wan',
       line_detection,
       scheduled_restart, restart_day: upnpRestartDay(day) ? day : baseline.restart_day,
       restart_time: upnpRestartTime(time) ? time : baseline.restart_time, policies: state.upnpPolicies };
@@ -11840,6 +12066,10 @@
       state, $, all, api, demo: DEMO, syncWriteAccess, writeBlocked, secureTransport, online,
       clearSecrets, handleError, flash, askConfirm, modeText
     });
+    if (window.R3GRebootSchedule) rebootSchedule = window.R3GRebootSchedule.create({
+      state, $, all, api, demo: DEMO, requireApplied, readAfterWrite, writeBlocked, online,
+      syncWriteAccess, handleError, authError, scheduleStatus, scheduleLogs
+    });
     // Confirmation and selection checkboxes retain their native semantics.
     ['wan-redial-enabled', 'wan2-redial-enabled', 'wan-peerdns', 'multiwan-peerdns', 'dns-enabled', 'dns-block-aaaa', 'dns-dualstack',
       'dns-intercept', 'dns-force-proxy', 'dns-serve-expired', 'ipv6-wan-enabled', 'ipv6-wan2-enabled', 'ipv6-lan-enabled',
@@ -11989,6 +12219,8 @@
     bindRedialPicker('wan2', '05:00');
     $('wan-mtu').addEventListener('input', () => { $('wan-mtu').dataset.auto = str(!$('wan-mtu').value.trim()); });
     $('wan-proto').addEventListener('change', () => {
+      invalidateWanMac('wan');
+      clearSecrets($('wan-password').closest('.form-row'));
       if ($('wan-mtu').dataset.auto === 'true') inputValue('wan-mtu', defaultWanMtu());
       updateWANControls();
     });
@@ -12003,6 +12235,7 @@
     });
     $('wan-password-clear').addEventListener('change', () => { if ($('wan-password-clear').checked) $('wan-password').value = ''; updateWANControls(); });
     ['wan-macaddr', 'lan-macaddr'].forEach(id => $(id).addEventListener('input', updateNetworkMacConflict));
+    $('wan-macaddr').addEventListener('input', () => editWanMac('wan'));
     all('[data-clone-mac]').forEach(button => button.addEventListener('click', () => { void cloneRemoteMac(button.dataset.cloneMac); }));
     $('ipv6-wan-mode').addEventListener('change', () => updateIPv6Controls());
     $('ipv6-lan-type').addEventListener('change', () => updateIPv6Controls());

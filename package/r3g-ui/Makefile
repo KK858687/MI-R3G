@@ -76,6 +76,11 @@ define Package/r3g-ui/install
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-cert-info $(1)/usr/sbin/r3g-cert-info
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-dns-filter $(1)/usr/sbin/r3g-dns-filter
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-dns-intercept $(1)/usr/sbin/r3g-dns-intercept
+	# Overwrite old outlet executables on upgrade with denial/no-op tombstones.
+	# The fixed SmartDNS init owns standard procd reloads; no outlet ABI is shipped.
+	$(INSTALL_BIN) ./files/usr/sbin/r3g-dns-outlet $(1)/usr/sbin/r3g-dns-outlet
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface $(1)/usr/share/r3g-ui
+	$(INSTALL_BIN) ./files/etc/hotplug.d/iface/40-r3g-dns-outlet $(1)/etc/hotplug.d/iface/40-r3g-dns-outlet
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-pppoe-redial $(1)/usr/sbin/r3g-pppoe-redial
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-ddns-update $(1)/usr/sbin/r3g-ddns-update
 	$(INSTALL_BIN) ./files/usr/sbin/r3g-upnp-timer $(1)/usr/sbin/r3g-upnp-timer

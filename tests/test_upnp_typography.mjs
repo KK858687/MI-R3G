@@ -188,7 +188,7 @@ test('weekly selection, keyboard focus and disabled native controls remain disti
   assert(disabled.background && disabled.color, 'Disabled inputs retain a visible state.');
   const form = /<form\b(?=[^>]*\bid="upnp-settings-form")[^>]*>[\s\S]*?<\/form>/.exec(html)?.[0];
   assert(form, 'UPnP settings form must exist.');
-  for (const id of ['upnp-settings-fields', 'upnp-default-line', 'upnp-restart-time', 'upnp-settings-save'])
+  for (const id of ['upnp-settings-fields', 'upnp-policy-line', 'upnp-restart-time', 'upnp-settings-save'])
     assert.match(form, new RegExp(`<[^>]+\\bid="${id}"[^>]*\\bdisabled(?:\\s|>)`));
   const week = /<div\b(?=[^>]*\bid="upnp-restart-days")[^>]*>([\s\S]*?)<\/div>/.exec(form)?.[1];
   assert(week, 'Weekly schedule must exist.');

@@ -97,7 +97,8 @@ static bool reload_multiwan(void)
     const char *const engine[] = {"/etc/init.d/mwan3", "restart", NULL};
     bool intercept_reload;
     /* No uhttpd restart: the management address and bridge never move.
-     * The pinned network init does not propagate every swconfig error. */
+     * The pinned network init does not propagate every swconfig error.
+     * Unified fixed53 DNS has no private outlet suspension prerequisite. */
     return !run_command(net, NULL, 0, 7) && mw_readback() &&
            prepare_dns_interception_bounded(&intercept_reload, 5) &&
            !run_command(fw, NULL, 0, 8) && !run_command(dhcp, NULL, 0, 5) &&
@@ -168,13 +169,14 @@ static json_object *set_multiwan(struct uci_context *ctx, json_object *body, str
     bool committed = commit_changes(ctx, &ch, e);
     if (!committed) {
         /* A commit error may follow any of the four durable package writes.
-         * Keep the existing undo record and original error for recovery; do
-         * not automatically rewrite configuration whose commit is unknown. */
+         * Preserve the existing undo record and original error for recovery;
+         * a retired DNS stop flag is not proof that nothing was committed.
+         * Do not reload or automatically resubmit writes from unknown state. */
         return NULL;
     }
-    if (reload_multiwan()) {
+    if (committed && reload_multiwan()) {
         snap.confirmed = true;
-        if (save_marker(&snap) && finish_snapshot()) {
+        if (save_marker(&snap) && finish_snapshot_dns(snap.kind)) {
             json_object *out = json_object_new_object();
             add_bool(out, "applied", true);
             return out;
@@ -182,7 +184,7 @@ static json_object *set_multiwan(struct uci_context *ctx, json_object *body, str
         fail(e, 500, "commit_failed_may_be_applied", "Check WAN2 state and recovery before connecting a cable.");
         return NULL;
     }
-    if (restore_snapshot() && reload_multiwan() && finish_snapshot())
+    if (restore_snapshot() && reload_multiwan() && finish_snapshot_dns(snap.kind))
         fail(e, 500, "multiwan_restored", "Multi-WAN apply failed; previous configuration restored.");
     else
         fail(e, 500, "multiwan_recovery", "Recovery incomplete. Keep WAN2 disconnected and check the router.");

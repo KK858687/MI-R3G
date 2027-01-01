@@ -6,9 +6,10 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#4794EB">
-  <title>VenCI（闻西） · 路由管理</title>
+  <title>VENCI（闻西） · 路由管理</title>
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=venci">
   <link rel="stylesheet" href="assets/app.css">
+  <script src="assets/reboot-schedule.js" defer></script>
   <script src="assets/admin-pages.js" defer></script>
   <script src="assets/app.js" defer></script>
 </head>
@@ -21,7 +22,7 @@
   </div>
 
   <section id="auth-screen" class="auth-shell" aria-labelledby="auth-heading">
-    <div class="auth-identity"><span class="brand-mark" aria-hidden="true">V</span><span class="brand-name">VenCI<span class="brand-annotation">（闻西）</span></span><small>轻量路由管理</small></div>
+    <div class="auth-identity"><span class="brand-mark" aria-hidden="true">V</span><span class="brand-name">VENCI<span class="brand-annotation">（闻西）</span></span><small>轻量路由管理</small></div>
     <div class="auth-card">
       <div class="eyebrow">LOCAL DEVICE MANAGEMENT</div>
       <h1 id="auth-heading">正在连接设备</h1>
@@ -41,7 +42,7 @@
 
   <div id="app-shell" class="app-shell" hidden>
     <header class="topbar">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">V</span><div class="brand-line"><span class="brand-name">VenCI<span class="brand-annotation">（闻西）</span></span><span class="header-device"><span id="header-hostname">—</span></span></div></div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true">V</span><div class="brand-line"><span class="brand-name">VENCI<span class="brand-annotation">（闻西）</span></span><span class="header-device"><span id="header-hostname">—</span></span></div></div>
       <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar" aria-label="切换导航">☰</button>
       <div class="header-tools"><span class="header-status"><span id="header-dot" class="small-dot"></span><span id="header-state">正在连接</span></span><span id="session-timeout" class="session-timeout">本地会话</span><button id="header-reboot" type="button" data-go="reboot">重启</button><button id="logout-button" type="button">退出</button></div>
     </header>
@@ -152,7 +153,7 @@
           </button>
           <div id="system-nav-items" class="nav-group-items" hidden>
             <button class="nav-item" type="button" data-view="system"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2"/><circle cx="13" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg><span>系统设置</span><span class="nav-chevron">›</span></button>
-            <button class="nav-item" type="button" data-view="maintenance"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4zM8 4v6h8V4m-8 16v-6h8v6"/></svg><span>备份与升级</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="maintenance"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4zM8 4v6h8V4m-8 16v-6h8v6"/></svg><span>备份恢复</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="logs"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3h9l5 5v13H5zm9 0v5h5m-10 4h6m-6 4h6"/></svg><span>系统日志</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="reboot"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 9a8 8 0 1 0 .2 5M20 4v5h-5m-3 0v5"/></svg><span>重启设备</span><span class="nav-chevron">›</span></button>
           </div>
@@ -239,7 +240,7 @@
               <div class="panel-heading"><h2 id="network-multiwan-heading">多WAN</h2><button type="button" id="network-multiwan-reload" class="text-button" disabled>重新读取 WAN2</button></div>
               <p id="network-multiwan-state" class="panel-foot" role="status" hidden></p>
               <p id="network-multiwan-unavailable" class="notice notice-warning network-multiwan-notice" role="status" hidden></p>
-               <div class="form-row"><label for="multiwan-enabled">启用多wan</label><div class="field-control"><label class="line-switch"><input id="multiwan-enabled" type="checkbox" role="switch" form="network-form" aria-controls="network-wan2" disabled><span aria-hidden="true"></span></label></div><p class="field-help">选择物理端口后保存（默认 DHCP）。需要拨号或静态 IPv4 时，先在 WAN2 标签填写设置。</p></div>
+               <div class="form-row"><label for="multiwan-enabled">启用多WAN</label><div class="field-control"><label class="line-switch"><input id="multiwan-enabled" type="checkbox" role="switch" form="network-form" aria-controls="network-wan2" disabled><span aria-hidden="true"></span></label></div><p class="field-help">选择物理端口后保存（默认 DHCP）。需要拨号或静态 IPv4 时，先在 WAN2 标签填写设置。</p></div>
                <div id="network-multiwan-port-row" class="form-row" hidden><label for="multiwan-port">WAN2 物理端口</label><div class="field-control"><select id="multiwan-port" form="network-form" disabled><option value="">请选择 LAN 口</option><option value="lan1">LAN 1</option><option value="lan2">LAN 2</option></select></div><p class="field-help">使用未选中的 LAN 口或管理 Wi-Fi 保持管理连接。更换端口前须先停用多WAN。</p></div>
               <p id="network-multiwan-draft" class="notice notice-warning network-multiwan-notice" role="status" hidden>当前编辑与设备已保存的多WAN 设置不同。应用后请核对设备回读结果。</p>
                <p id="network-multiwan-off-actions" class="inset-note" hidden>保存停用前须先拔掉 WAN2 外网线，清空 WAN2 DMZ 主机地址并移除其他 WAN2 引用。保存后，两口恢复共用一个 VLAN。</p>
@@ -248,10 +249,10 @@
           <div class="tabs network-tabs" role="tablist" aria-label="网络配置类别"><button id="tab-wan" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="network-wan" data-network-tab="wan">WAN 上网设置</button><button id="tab-wan2" class="tab" type="button" role="tab" aria-selected="false" aria-controls="network-wan2" data-network-tab="wan2" tabindex="-1" hidden>WAN2 上网设置</button><button id="tab-lan" class="tab" type="button" role="tab" aria-selected="false" aria-controls="network-lan" data-network-tab="lan" tabindex="-1">LAN 局域网</button></div>
             <form id="network-form" data-config="network" novalidate>
               <section id="network-wan" role="tabpanel" aria-labelledby="tab-wan">
-              <div class="form-row"><label for="wan-proto">连接方式</label><div class="field-control"><select id="wan-proto"><option value="dhcp">自动获取 IP（DHCP）</option><option value="pppoe">宽带拨号（PPPoE）</option><option value="static">固定 IP（静态 IPv4）</option></select></div><p class="field-help">上级自动分配地址选 DHCP；有拨号账号选 PPPoE；已分配固定地址、掩码和网关时选固定 IP。</p></div>
-              <div class="form-row wan-pppoe" hidden><label for="wan-username">宽带账户</label><div class="field-control"><input id="wan-username" type="text" maxlength="128" autocomplete="off"></div><p class="field-help">填写运营商提供的拨号账号，不能为空。</p></div>
-              <div class="form-row wan-pppoe" hidden><label for="wan-password">宽带密码</label><div class="field-control"><input id="wan-password" type="password" autocomplete="new-password" maxlength="128" data-secret placeholder="留空保留原密码"><label class="check-line"><input id="wan-password-clear" type="checkbox">清除已保存的宽带密码</label></div><p id="wan-password-state" class="field-help">已保存的密码不会显示。留空且不勾选清除可保留原密码。</p></div>
-              <div class="form-row wan-pppoe" hidden><label for="wan-redial-enabled">定时重拨</label><div class="field-control"><label class="check-line"><input id="wan-redial-enabled" type="checkbox">每天重新拨号</label></div><p class="field-help">默认关闭。重拨会短暂中断通过此 WAN 的连接，公网地址也可能变化。</p></div>
+              <div class="form-row"><label for="wan-proto">连接方式</label><div class="field-control"><select id="wan-proto"><option value="dhcp">自动获取 IP（DHCP）</option><option value="pppoe">宽带拨号（PPPoE）</option><option value="static">固定 IP（静态 IPv4）</option></select></div><p id="wan-proto-help" class="field-help">上级自动分配地址选 DHCP；有拨号账号选 PPPoE；已分配固定地址、掩码和网关时选固定 IP。</p></div>
+              <div class="form-row wan-pppoe" hidden><label for="wan-username">宽带账户</label><div class="field-control"><input id="wan-username" type="text" maxlength="128" autocomplete="off"></div><p id="wan-username-help" class="field-help">填写运营商提供的拨号账号，不能为空。</p></div>
+              <div class="form-row wan-pppoe" hidden><label for="wan-password">宽带密码</label><div class="field-control"><input id="wan-password" type="password" autocomplete="new-password" maxlength="128" data-secret placeholder="留空保留原密码" aria-describedby="wan-password-help wan-password-state wan-password-note"><label class="check-line"><input id="wan-password-clear" type="checkbox" data-wan-password-clear aria-describedby="wan-password-note">清除已保存的宽带密码</label><small id="wan-password-state" role="status">尚未读取密码保存状态。</small><br><small id="wan-password-note">勾选清除并保存后才会清除已保存的密码。</small></div><p id="wan-password-help" class="field-help">已保存的密码不会显示。未选择清除时，留空可保留原密码；首次拨号须填写密码。</p></div>
+              <div class="form-row wan-pppoe" hidden><label for="wan-redial-enabled">定时重拨</label><div class="field-control"><label class="check-line"><input id="wan-redial-enabled" type="checkbox">每天重新拨号</label></div><p id="wan-redial-enabled-help" class="field-help">默认关闭。重拨只影响本线路，会短暂中断连接，公网地址也可能变化。</p></div>
               <div class="form-row wan-pppoe" hidden>
                 <label for="wan-redial-time">每日重拨时间</label>
                 <div class="field-control redial-clock">
@@ -265,17 +266,21 @@
                     <button id="wan-redial-apply" class="button button-primary" type="button">确定</button>
                   </div>
                 </div>
-                <p id="wan-redial-help" class="field-help">按路由器的本地时间执行，默认 04:30。可直接输入 24 小时制时间（HH:MM）。</p>
+                <p id="wan-redial-help" class="field-help">按路由器本地时间执行，可直接输入 24 小时制时间（HH:MM）。两条线路须错开重拨；都启用时，若另一条线路未连接，本次跳过。</p>
               </div>
-              <div class="form-row wan-static" hidden><label for="wan-ipaddr">WAN IPv4 地址</label><div class="field-control"><input id="wan-ipaddr" type="text" inputmode="decimal" autocomplete="off" placeholder="例如 192.168.1.2"></div><p class="field-help">填写上级分配的固定 IPv4 地址；外网与 LAN 网段不能重叠。</p></div>
-              <div class="form-row wan-static" hidden><label for="wan-netmask">子网掩码</label><div class="field-control"><input id="wan-netmask" type="text" inputmode="decimal" autocomplete="off" placeholder="例如 255.255.255.0"></div><p class="field-help">填写 /1–/30 的连续掩码，例如 255.255.255.0。</p></div>
-              <div class="form-row wan-static" hidden><label for="wan-gateway">默认网关</label><div class="field-control"><input id="wan-gateway" type="text" inputmode="decimal" autocomplete="off"></div><p class="field-help">必填，须是外网同网段内另一台设备的可用 IPv4 地址。</p></div>
+              <p id="wan-redial-note" class="inset-note wan-pppoe" hidden>WAN 补充：默认重拨时间为 04:30；实际保存值以输入框和设备回读为准。</p>
+              <div class="form-row wan-static" hidden><label for="wan-ipaddr">WAN IPv4 地址</label><div class="field-control"><input id="wan-ipaddr" type="text" inputmode="decimal" autocomplete="off" placeholder="例如 192.168.1.2"></div><p id="wan-ipaddr-help" class="field-help">填写上级分配的固定 IPv4 地址；外网与 LAN 网段不能重叠。启用多WAN 时，WAN、WAN2 与 LAN 的 IPv4 网段须互不重叠。</p></div>
+              <div class="form-row wan-static" hidden><label for="wan-netmask">子网掩码</label><div class="field-control"><input id="wan-netmask" type="text" inputmode="decimal" autocomplete="off" placeholder="例如 255.255.255.0"></div><p id="wan-netmask-help" class="field-help">填写 /1–/30 的连续掩码，例如 255.255.255.0。</p></div>
+              <div class="form-row wan-static" hidden><label for="wan-gateway">默认网关</label><div class="field-control"><input id="wan-gateway" type="text" inputmode="decimal" autocomplete="off"></div><p id="wan-gateway-help" class="field-help">必填，须是外网同网段内另一台设备的可用 IPv4 地址。启用多WAN 时，两条外线的网关须不同。</p></div>
               <div class="form-row"><label for="wan-mtu">MTU 设置</label><div class="field-control"><input id="wan-mtu" type="text" inputmode="numeric" maxlength="4" autocomplete="off" aria-describedby="wan-mtu-help"></div><p id="wan-mtu-help" class="field-help">单位：字节。默认值随上网方式变化：PPPoE 为 1492，DHCP 和静态 IPv4 为 1500。清空后保存可恢复默认。</p></div>
-              <div class="form-row"><label for="wan-macaddr">WAN MAC 地址</label><div class="field-control mac-control"><input id="wan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC"><button class="button button-small" type="button" data-clone-mac="wan">克隆当前客户端 MAC</button></div><p class="field-help">克隆只填入当前客户端的 MAC，保存后才应用。清空并保存会改用系统选定的 MAC。</p></div>
-              <div class="form-row"><label for="wan-peerdns">DNS 获取方式</label><div class="field-control"><label class="check-line"><input id="wan-peerdns" type="checkbox">自动获取上游 DNS</label></div><p class="field-help">默认开启。使用 DHCP 或 PPPoE 时接收上游下发的 DNS；取消勾选后至少填写一个自定义 DNS。</p></div>
-               <div class="form-row"><label for="wan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="wan-dns" type="text" maxlength="45" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="wan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加自定义 DNS 地址" title="添加自定义 DNS 地址">+</button></div></div><p id="wan-dns-help" class="field-help">每行一个 IPv4 或 IPv6 地址，最多 4 个。启用自动获取后，已有地址可能与上游 DNS 同时使用。SmartDNS 使用独立上游。</p></div>
-               <div class="form-row"><label for="wan-default-route">默认网关</label><div class="field-control"><label class="line-switch"><input id="wan-default-route" type="checkbox" role="switch" checked disabled aria-label="设 WAN 为默认网关"><span aria-hidden="true"></span></label></div><p class="field-help">设此条线路为默认网关。有多条 ISP 线路时请选择其中一条。</p></div>
-               <div class="form-row"><label for="wan-failover">自动切换</label><div class="field-control"><label class="line-switch"><input id="wan-failover" type="checkbox" role="switch" disabled aria-label="WAN 掉线自动切换"><span aria-hidden="true"></span></label></div><p class="field-help">默认线路掉线时，新建 IPv4 连接自动使用备用线路。单线无需开启。</p></div>
+              <div class="form-row"><label for="wan-macaddr">WAN MAC 地址</label><div class="field-control mac-control"><input id="wan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC" aria-describedby="wan-macaddr-help wan-macaddr-state"><button class="button button-small" type="button" data-clone-mac="wan">克隆当前客户端 MAC</button></div><p id="wan-macaddr-help" class="field-help">未设置自定义 MAC 时，输入框可展示当前 Ethernet carrier MAC；未编辑的展示值不会保存成自定义值。克隆只填入当前客户端的 MAC 草稿，保存后才会提交。清空并保存会取消自定义 MAC，改用系统选定的地址。</p></div>
+              <p id="wan-macaddr-state" class="inset-note" role="status">尚未读取自定义设置和当前运行 MAC。</p>
+              <div class="form-row"><label for="wan-peerdns">DNS 获取方式</label><div class="field-control"><label class="check-line"><input id="wan-peerdns" type="checkbox">自动获取上游 DNS</label></div><p id="wan-peerdns-help" class="field-help">DHCP / PPPoE 默认开启，已有配置按设备回读显示。使用 DHCP 或 PPPoE 时接收上游下发的 DNS；取消勾选后至少填写一个自定义 DNS。</p></div>
+              <p id="wan-peerdns-note" class="inset-note">WAN 补充：静态 IPv4 不会下发 DNS；此处仍按设备回读显示开关。</p>
+               <div class="form-row"><label for="wan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="wan-dns" type="text" maxlength="45" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="wan-dns-help wan-dns-note"><button class="dns-address-button" type="button" data-dns-add aria-label="添加自定义 DNS 地址" title="添加自定义 DNS 地址">+</button></div></div><p id="wan-dns-help" class="field-help">每行一个 IP 地址，最多 4 个。自动获取时暂停编辑但保留地址，已有地址可能与上游 DNS 同时使用。SmartDNS 使用独立上游，不随这里的 DNS 获取方式自动绑定出口。</p></div>
+              <p id="wan-dns-note" class="inset-note">WAN 补充：支持 IPv4 或 IPv6 地址。清空全部手填值后开启自动获取并保存，可删除全部手填值。</p>
+               <div class="form-row"><label for="wan-default-route">默认网关</label><div class="field-control"><label class="line-switch"><input id="wan-default-route" type="checkbox" role="switch" checked disabled aria-label="设 WAN 为默认网关"><span aria-hidden="true"></span></label></div><p id="wan-default-route-help" class="field-help">设此条线路为默认网关。有多条 ISP 线路时请选择其中一条。</p></div>
+               <div class="form-row"><label for="wan-failover">自动切换</label><div class="field-control"><label class="line-switch"><input id="wan-failover" type="checkbox" role="switch" disabled aria-label="WAN 掉线自动切换"><span aria-hidden="true"></span></label></div><p id="wan-failover-help" class="field-help">默认线路掉线时，新建 IPv4 连接自动使用备用线路。单线无需开启；负载均衡时由在线成员接管。</p></div>
               </section>
               <section id="network-lan" role="tabpanel" aria-labelledby="tab-lan" hidden>
                 <div class="form-row"><label for="lan-ipaddr">路由器 IPv4 地址</label><div class="field-control"><input id="lan-ipaddr" type="text" inputmode="decimal" autocomplete="off" required></div><p class="field-help" data-demo-text="本地演示中的主 LAN（lan）地址，不会改变此页面的管理地址。">这是主 LAN（lan）的 IPv4 地址，也是 HTTPS 管理地址。</p></div>
@@ -286,11 +291,12 @@
               <div id="network-mac-conflict" class="notice notice-warning mac-conflict" role="alert" hidden>WAN 与 LAN 的自定义 MAC 不能相同。请修改其中一项，或清空一栏以取消自定义。</div>
                <section id="network-wan2" role="tabpanel" aria-labelledby="tab-wan2" hidden>
                  <div id="network-multiwan-fields">
-                  <div class="form-row"><label for="multiwan-proto">连接方式</label><div class="field-control"><select id="multiwan-proto" disabled><option value="dhcp">自动获取 IP（DHCP）</option><option value="pppoe">宽带拨号（PPPoE）</option><option value="static">固定 IP（静态 IPv4）</option></select></div><p class="field-help">此处配置 WAN2 的 IPv4 连接。IPv6 出口请在 IPv6 设置中选择。请确保 WAN、WAN2 与 LAN 的 IPv4 网段互不重叠。</p></div>
-                  <div class="form-row" data-multiwan-proto="pppoe" hidden><label for="multiwan-username">宽带账户</label><div class="field-control"><input id="multiwan-username" type="text" autocomplete="off" maxlength="128" spellcheck="false" disabled></div><p class="field-help">填写运营商提供的拨号账号，不能为空。</p></div>
-                  <div class="form-row" data-multiwan-proto="pppoe" hidden><label for="multiwan-password">宽带密码</label><div class="field-control"><input id="multiwan-password" type="password" autocomplete="new-password" maxlength="128" data-secret aria-describedby="multiwan-password-help" disabled></div><p class="field-help" id="multiwan-password-help">首次拨号须填写密码。</p></div>
+                  <div class="form-row"><label for="multiwan-proto">连接方式</label><div class="field-control"><select id="multiwan-proto" disabled><option value="dhcp">自动获取 IP（DHCP）</option><option value="pppoe">宽带拨号（PPPoE）</option><option value="static">固定 IP（静态 IPv4）</option></select></div><p id="multiwan-proto-help" class="field-help">上级自动分配地址选 DHCP；有拨号账号选 PPPoE；已分配固定地址、掩码和网关时选固定 IP。</p></div>
+                  <p id="multiwan-proto-note" class="inset-note">WAN2 补充：此处仅配置 IPv4；IPv6 出口须在 IPv6 设置中单独选择。WAN、WAN2 与 LAN 的 IPv4 网段须互不重叠。</p>
+                  <div class="form-row" data-multiwan-proto="pppoe" hidden><label for="multiwan-username">宽带账户</label><div class="field-control"><input id="multiwan-username" type="text" autocomplete="off" maxlength="128" spellcheck="false" disabled></div><p id="multiwan-username-help" class="field-help">填写运营商提供的拨号账号，不能为空。</p></div>
+                  <div class="form-row" data-multiwan-proto="pppoe" hidden><label for="multiwan-password">宽带密码</label><div class="field-control"><input id="multiwan-password" type="password" autocomplete="new-password" maxlength="128" data-secret placeholder="留空保留原密码" aria-describedby="multiwan-password-help multiwan-password-state multiwan-password-note" disabled><label class="check-line"><input id="multiwan-password-clear" type="checkbox" data-wan-password-clear aria-describedby="multiwan-password-note" disabled>清除已保存的宽带密码</label><small id="multiwan-password-state" role="status">尚未读取密码保存状态。</small><br><small id="multiwan-password-note">勾选清除并保存后才会清除已保存的密码。</small></div><p id="multiwan-password-help" class="field-help">已保存的密码不会显示。未选择清除时，留空可保留原密码；首次拨号须填写密码。</p></div>
                <div id="network-wan2-redial" hidden>
-               <div id="wan2-redial-row" class="form-row" hidden><label for="wan2-redial-enabled">定时重拨</label><div class="field-control"><label class="check-line"><input id="wan2-redial-enabled" type="checkbox" form="network-form" disabled>每天重新拨号</label></div><p class="field-help">默认关闭。仅重拨 WAN2，使用该线路的连接会短暂中断。停用多WAN或将 WAN2 改为其他协议会清除计划。</p></div>
+               <div id="wan2-redial-row" class="form-row" hidden><label for="wan2-redial-enabled">定时重拨</label><div class="field-control"><label class="check-line"><input id="wan2-redial-enabled" type="checkbox" form="network-form" disabled>每天重新拨号</label></div><p id="wan2-redial-enabled-help" class="field-help">默认关闭。重拨只影响本线路，会短暂中断连接，公网地址也可能变化。</p></div>
               <div id="wan2-redial-schedule" class="form-row" hidden>
                  <label for="wan2-redial-time">每日重拨时间</label>
                 <div class="field-control redial-clock">
@@ -304,18 +310,22 @@
                     <button id="wan2-redial-apply" class="button button-primary" type="button" disabled>确定</button>
                   </div>
                 </div>
-                <p id="wan2-redial-help" class="field-help">按路由器本地时间执行，默认 05:00。两条线路须错开重拨；都启用时，若另一条线路未连接，本次跳过。</p>
+                <p id="wan2-redial-help" class="field-help">按路由器本地时间执行，可直接输入 24 小时制时间（HH:MM）。两条线路须错开重拨；都启用时，若另一条线路未连接，本次跳过。</p>
               </div>
-               </div>
-                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-ipaddr">WAN2 IPv4 地址</label><div class="field-control"><input id="multiwan-ipaddr" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p class="field-help">填写上级分配的固定 IPv4 地址；WAN、WAN2 与 LAN 网段不能重叠。</p></div>
-                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-netmask">子网掩码</label><div class="field-control"><input id="multiwan-netmask" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p class="field-help">填写 /1–/30 的连续掩码，例如 255.255.255.0。</p></div>
-                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-gateway">默认网关</label><div class="field-control"><input id="multiwan-gateway" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p class="field-help">填写与 WAN2 地址同一网段的上级网关。两条外线的网关须不同。</p></div>
-                  <div class="form-row" data-multiwan-optional="mtu" hidden><label for="multiwan-mtu">MTU 设置</label><div class="field-control"><input id="multiwan-mtu" type="text" inputmode="numeric" maxlength="4" autocomplete="off" aria-describedby="multiwan-mtu-help" disabled></div><p id="multiwan-mtu-help" class="field-help">单位：字节。默认值随上网方式变化：PPPoE 为 1492，DHCP 和静态 IPv4 为 1500。清空后应用可恢复默认。</p></div>
-                  <div class="form-row" data-multiwan-optional="macaddr" hidden><label for="multiwan-macaddr">WAN2 MAC 地址</label><div class="field-control mac-control"><input id="multiwan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC" disabled><button class="button button-small" type="button" data-clone-mac="wan2" disabled>克隆当前客户端 MAC</button></div><p class="field-help">克隆只填入当前客户端的 MAC，应用后才生效。清空并应用会改用系统选定的 MAC。</p></div>
-                  <div class="form-row" data-multiwan-optional="peerdns" hidden><label for="multiwan-peerdns">DNS 获取方式</label><div class="field-control"><label class="check-line"><input id="multiwan-peerdns" type="checkbox" aria-describedby="multiwan-peerdns-help" disabled>自动获取上游 DNS</label></div><p class="field-help" id="multiwan-peerdns-help">新启用 DHCP / PPPoE 时默认开启；已有配置按设备回读显示。静态 IPv4 不会下发 DNS，此开关关闭且不可选。手动模式须填写至少一个自定义 DNS。</p></div>
-                  <div class="form-row" data-multiwan-optional="dns" hidden><label for="multiwan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="multiwan-dns" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="multiwan-dns-help"><button class="dns-address-button" type="button" data-dns-add aria-label="添加 WAN2 DNS 地址" title="添加 WAN2 DNS 地址">+</button></div></div><p class="field-help" id="multiwan-dns-help">每行一个 IPv4 地址，最多 4 个。支持的固件会将手填值同步为 netifd 接口 DNS；SmartDNS 使用独立上游，没有 WAN2 专用线路解析器。</p></div>
-                  <div class="form-row"><label for="wan2-default-route">默认网关</label><div class="field-control"><label class="line-switch"><input id="wan2-default-route" type="checkbox" role="switch" disabled aria-label="设 WAN2 为默认网关"><span aria-hidden="true"></span></label></div><p class="field-help">设此条线路为默认网关。有多条 ISP 线路时请选择其中一条。</p></div>
-                  <div class="form-row"><label for="wan2-failover">自动切换</label><div class="field-control"><label class="line-switch"><input id="wan2-failover" type="checkbox" role="switch" disabled aria-label="WAN2 掉线自动切换"><span aria-hidden="true"></span></label></div><p class="field-help">默认线路掉线时，新建 IPv4 连接自动使用备用线路。负载均衡时由在线成员接管。</p></div>
+               <p id="wan2-redial-note" class="inset-note">WAN2 补充：默认重拨时间为 05:00；实际保存值以输入框和设备回读为准。停用多WAN 或将 WAN2 改为其它协议会清除计划。</p>
+                </div>
+                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-ipaddr">WAN2 IPv4 地址</label><div class="field-control"><input id="multiwan-ipaddr" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p id="multiwan-ipaddr-help" class="field-help">填写上级分配的固定 IPv4 地址；外网与 LAN 网段不能重叠。启用多WAN 时，WAN、WAN2 与 LAN 的 IPv4 网段须互不重叠。</p></div>
+                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-netmask">子网掩码</label><div class="field-control"><input id="multiwan-netmask" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p id="multiwan-netmask-help" class="field-help">填写 /1–/30 的连续掩码，例如 255.255.255.0。</p></div>
+                  <div class="form-row" data-multiwan-proto="static" hidden><label for="multiwan-gateway">默认网关</label><div class="field-control"><input id="multiwan-gateway" type="text" maxlength="15" inputmode="decimal" autocomplete="off" disabled></div><p id="multiwan-gateway-help" class="field-help">必填，须是外网同网段内另一台设备的可用 IPv4 地址。启用多WAN 时，两条外线的网关须不同。</p></div>
+                  <div class="form-row" data-multiwan-optional="mtu" hidden><label for="multiwan-mtu">MTU 设置</label><div class="field-control"><input id="multiwan-mtu" type="text" inputmode="numeric" maxlength="4" autocomplete="off" aria-describedby="multiwan-mtu-help" disabled></div><p id="multiwan-mtu-help" class="field-help">单位：字节。默认值随上网方式变化：PPPoE 为 1492，DHCP 和静态 IPv4 为 1500。清空后保存可恢复默认。</p></div>
+                  <div class="form-row" data-multiwan-optional="macaddr" hidden><label for="multiwan-macaddr">WAN2 MAC 地址</label><div class="field-control mac-control"><input id="multiwan-macaddr" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="留空取消自定义 MAC" aria-describedby="multiwan-macaddr-help multiwan-macaddr-state" disabled><button class="button button-small" type="button" data-clone-mac="wan2" disabled>克隆当前客户端 MAC</button></div><p id="multiwan-macaddr-help" class="field-help">未设置自定义 MAC 时，输入框可展示当前 Ethernet carrier MAC；未编辑的展示值不会保存成自定义值。克隆只填入当前客户端的 MAC 草稿，保存后才会提交。清空并保存会取消自定义 MAC，改用系统选定的地址。</p></div>
+                  <p id="multiwan-macaddr-state" class="inset-note" role="status">尚未读取自定义设置和当前运行 MAC。</p>
+                  <div class="form-row" data-multiwan-optional="peerdns" hidden><label for="multiwan-peerdns">DNS 获取方式</label><div class="field-control"><label class="check-line"><input id="multiwan-peerdns" type="checkbox" aria-describedby="multiwan-peerdns-help" disabled>自动获取上游 DNS</label></div><p class="field-help" id="multiwan-peerdns-help">DHCP / PPPoE 默认开启，已有配置按设备回读显示。使用 DHCP 或 PPPoE 时接收上游下发的 DNS；取消勾选后至少填写一个自定义 DNS。</p></div>
+                  <p id="multiwan-peerdns-note" class="inset-note">WAN2 补充：静态 IPv4 不会下发 DNS，此开关关闭且不可选。</p>
+                  <div class="form-row" data-multiwan-optional="dns" hidden><label for="multiwan-dns">自定义 DNS</label><div class="field-control dns-address-list" data-dns-address-list><div class="dns-address-row"><input id="multiwan-dns" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="例如 223.5.5.5" aria-describedby="multiwan-dns-help multiwan-dns-note"><button class="dns-address-button" type="button" data-dns-add aria-label="添加 WAN2 DNS 地址" title="添加 WAN2 DNS 地址">+</button></div></div><p class="field-help" id="multiwan-dns-help">每行一个 IP 地址，最多 4 个。自动获取时暂停编辑但保留地址，已有地址可能与上游 DNS 同时使用。SmartDNS 使用独立上游，不随这里的 DNS 获取方式自动绑定出口。</p></div>
+                  <p id="multiwan-dns-note" class="inset-note">WAN2 补充：仅支持 IPv4 地址。DNS 同步与清空方式须以当前固件能力为准；没有 WAN2 专用线路解析器。</p>
+                  <div class="form-row"><label for="wan2-default-route">默认网关</label><div class="field-control"><label class="line-switch"><input id="wan2-default-route" type="checkbox" role="switch" disabled aria-label="设 WAN2 为默认网关"><span aria-hidden="true"></span></label></div><p id="wan2-default-route-help" class="field-help">设此条线路为默认网关。有多条 ISP 线路时请选择其中一条。</p></div>
+                  <div class="form-row"><label for="wan2-failover">自动切换</label><div class="field-control"><label class="line-switch"><input id="wan2-failover" type="checkbox" role="switch" disabled aria-label="WAN2 掉线自动切换"><span aria-hidden="true"></span></label></div><p id="wan2-failover-help" class="field-help">默认线路掉线时，新建 IPv4 连接自动使用备用线路。单线无需开启；负载均衡时由在线成员接管。</p></div>
                  </div>
                 </section>
                <div class="save-bar"><p data-demo-text="本地演示：仅保存到本页内存。">保存上网设置可能短暂断开网络或管理连接。启用 WAN2 时，核对端口切换成功后再接入外网线。</p><button id="network-save" class="button button-primary" type="submit">保存</button></div>
@@ -463,6 +473,7 @@
             <div class="inset-note" role="status"><p><strong>查询出口：</strong><span id="dns-routing">尚未读取线路策略。</span></p><p id="dns-routing-help"></p></div>
             <div id="dns-routing-warning" class="notice notice-warning" role="status" hidden></div>
             <div class="form-row" hidden><label for="dns-enabled">DNS 加速</label><div class="field-control"><label class="check-line"><input id="dns-enabled" type="checkbox" disabled>系统管理，不可修改</label></div><p class="field-help">SmartDNS 固定后台53；此处不提供恢复dnsmasq DNS的开关。</p></div>
+            <div class="form-row" hidden><label for="dns-mode">解析模式</label><div class="field-control"><select id="dns-mode" disabled><option value="">系统管理</option></select></div><p class="field-help">上游的实际保存类型在下方显示；这里不切换DNS提供者。</p></div>
             <div id="dns-primary-row" class="form-row"><label id="dns-primary-label" for="dns-primary">上游DNS1</label><div class="field-control dns-upstream-control"><input id="dns-primary" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="未配置时沿用系统自动DNS" aria-describedby="dns-primary-help"><select id="dns-primary-outlet" aria-label="上游1协议和分组" aria-describedby="dns-outlets-help dns-primary-outlet-status" disabled><option value="udp">UDP</option><option value="https">DoH / HTTPS</option></select><span id="dns-primary-outlet-status" class="dns-outlet-status" role="status">尚未读取上游配置。</span></div><p id="dns-primary-help" class="field-help">UDP填写单播IPv4/IPv6；DoH填写HTTPS URL。未改行的其它参数保留。</p></div>
             <div id="dns-secondary-row" class="form-row"><label id="dns-secondary-label" for="dns-secondary">上游DNS2</label><div class="field-control dns-upstream-control"><input id="dns-secondary" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="可留空" aria-describedby="dns-secondary-help"><select id="dns-secondary-outlet" aria-label="上游2协议和分组" aria-describedby="dns-outlets-help dns-secondary-outlet-status" disabled><option value="udp">UDP</option><option value="https">DoH / HTTPS</option></select><span id="dns-secondary-outlet-status" class="dns-outlet-status" role="status">尚未读取上游配置。</span></div><p id="dns-secondary-help" class="field-help">未配置的空行不提交；清空可编辑的已保存行表示删除该行。</p></div>
             <div id="dns-upstream-3-row" class="form-row"><label id="dns-upstream-3-label" for="dns-upstream-3">上游DNS3</label><div class="field-control dns-upstream-control"><input id="dns-upstream-3" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="可留空" aria-describedby="dns-upstream-3-help"><select id="dns-upstream-3-outlet" aria-label="上游3协议和分组" aria-describedby="dns-outlets-help dns-upstream-3-outlet-status" disabled><option value="udp">UDP</option><option value="https">DoH / HTTPS</option></select><span id="dns-upstream-3-outlet-status" class="dns-outlet-status" role="status">尚未读取上游配置。</span></div><p id="dns-upstream-3-help" class="field-help">可留空；不支持编辑的原有协议会只读保留。</p></div>
@@ -471,7 +482,6 @@
             <div class="form-row"><label for="dns-block-aaaa">AAAA 过滤</label><div class="field-control"><label class="check-line"><input id="dns-block-aaaa" type="checkbox" aria-describedby="dns-block-aaaa-help">过滤 IPv6 地址结果</label></div><p id="dns-block-aaaa-help" class="field-help">开启后，DNS 查询不再返回 IPv6 地址，IPv6 网络仍可使用。</p></div>
             <div class="form-row"><label for="dns-dualstack">IPv4/IPv6 双栈优选</label><div class="field-control"><label class="check-line"><input id="dns-dualstack" type="checkbox" aria-describedby="dns-dualstack-help">比较 IPv4 和 IPv6 地址的连通速度</label></div><p id="dns-dualstack-help" class="field-help">仅适用于 SmartDNS。开启 AAAA 过滤后暂停优选，保留原设置。</p></div>
             <div class="form-row"><label for="dns-intercept">局域网强制 DNS</label><div class="field-control"><label class="check-line"><input id="dns-intercept" type="checkbox" aria-describedby="dns-intercept-help">主LAN普通DNS交给SmartDNS</label></div><p id="dns-intercept-help" class="field-help">仅真实主LAN设备的TCP/UDP53，排除路由器本地/广播/组播；不覆盖LAN2、WAN、DoH/DoT或其它端口。不改变服务监听端口。</p></div>
-            <div class="form-row" hidden><label for="dns-mode">解析模式</label><div class="field-control"><select id="dns-mode" disabled><option value="">系统管理</option></select></div><p class="field-help">上游的实际保存类型在下方显示；这里不切换DNS提供者。</p></div>
             <div id="dns-mode-help" class="inset-note">尚未读取解析模式。</div>
             <div id="dns-force-proxy-row" class="form-row"><label for="dns-force-proxy">上游经代理查询</label><div class="field-control"><label class="check-line"><input id="dns-force-proxy" type="checkbox">已配置活动上游使用原生代理</label></div><p class="field-help">需预先配置真实SmartDNS代理；不代理自动WAN DNS。横杠表示活动上游的代理设置混合，未切换时保留。</p></div>
             <div id="dns-serve-expired-row" class="form-row"><label for="dns-serve-expired">过期缓存</label><div class="field-control"><label class="check-line"><input id="dns-serve-expired" type="checkbox">允许返回过期缓存并后台刷新</label></div><p class="field-help">默认关闭。开启后，SmartDNS 可能先返回旧地址，再在后台更新。</p></div>
@@ -723,7 +733,7 @@
                       <td><label><input id="connection-limits-udp-limit" aria-label="UDP上限" type="text" inputmode="numeric" pattern="[0-9]+" required autocomplete="off" aria-describedby="connection-limits-hint"></label></td>
                       <td><label><select id="connection-limits-outlet" aria-label="出口" aria-describedby="connection-limits-outlet-help"><option value="all">全部</option><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></label></td>
                       <td><label><select id="connection-limits-time-group" aria-label="生效时间" aria-describedby="connection-limits-schedule-help"><option value="">全天</option></select></label><p id="connection-limits-schedule-help" class="field-help" hidden></p></td>
-                      <td><label class="check-line"><input id="connection-limits-enabled" type="checkbox" role="switch">启用规则</label><div class="config-row-actions"><button id="connection-limits-stage" class="table-action-button table-edit-toggle" type="button">加入列表</button><button id="connection-limits-cancel" class="table-action-button" type="button">取消</button></div></td>
+                      <td class="security-editor-actions"><div class="config-row-actions"><label class="check-line"><input id="connection-limits-enabled" type="checkbox" role="switch" aria-label="启用规则"></label><button id="connection-limits-stage" class="table-action-button table-edit-toggle" type="button">加入列表</button><button id="connection-limits-cancel" class="table-action-button" type="button">取消</button></div></td>
                     </tr>
                   </tbody>
                 </table>
@@ -756,7 +766,7 @@
                     <td><label><select id="mac-access-group" aria-label="MAC 分组" aria-describedby="mac-access-help"></select></label></td>
                     <td><label><select id="mac-access-outlet" aria-label="出口" aria-describedby="mac-access-outlet-help"><option value="all">全部</option><option value="wan">WAN1</option><option value="wan2">WAN2</option></select></label></td>
                     <td><label><select id="mac-access-time-group" aria-label="生效时间" aria-describedby="mac-access-schedule-help"><option value="">全天</option></select></label><p id="mac-access-schedule-help" class="field-help" hidden></p></td>
-                    <td><label class="check-line"><input id="mac-access-enabled" type="checkbox" role="switch">启用规则</label><div class="config-row-actions"><button id="mac-access-stage" class="table-action-button table-edit-toggle" type="button">加入列表</button><button id="mac-access-cancel" class="table-action-button" type="button">取消</button></div></td>
+                    <td class="security-editor-actions"><div class="config-row-actions"><label class="check-line"><input id="mac-access-enabled" type="checkbox" role="switch" aria-label="启用规则"></label><button id="mac-access-stage" class="table-action-button table-edit-toggle" type="button">加入列表</button><button id="mac-access-cancel" class="table-action-button" type="button">取消</button></div></td>
                   </tr>
                 </tbody>
               </table>
@@ -782,7 +792,7 @@
               </table>
             </div>
             <div id="nat-policy-rule-editor" class="nat-policy-editor" role="group" aria-labelledby="nat-policy-rule-heading" hidden>
-              <div class="nat-policy-editor-heading"><h3 id="nat-policy-rule-heading">添加 NAT 规则</h3><label class="check-line"><input id="nat-policy-rule-enabled" type="checkbox">启用规则</label></div>
+              <div class="nat-policy-editor-heading"><h3 id="nat-policy-rule-heading">添加 NAT 规则</h3><label class="check-line"><input id="nat-policy-rule-enabled" type="checkbox" role="switch">启用规则</label></div>
               <div class="nat-policy-editor-grid">
                 <label>名称<input id="nat-policy-rule-name" type="text" maxlength="48" autocomplete="off"></label>
                 <label>动作<select id="nat-policy-rule-action"><option value="filter">过滤</option><option value="snat">源地址 NAT</option><option value="dnat">目的地址 NAT</option></select></label>
@@ -845,13 +855,8 @@
             <fieldset id="upnp-settings-fields" class="upnp-settings-fields" aria-label="常规设置" disabled>
               <div class="upnp-setting">
                 <span class="upnp-setting-title">UPnP 开关</span>
-                <label class="check-line"><input id="upnp-enabled" type="checkbox" aria-describedby="upnp-enabled-help">启用 UPnP</label>
+                <label class="check-line"><input id="upnp-enabled" type="checkbox" role="switch" aria-describedby="upnp-enabled-help">启用 UPnP</label>
                 <p class="field-help" id="upnp-enabled-help">允许主 LAN 内符合策略的客户端申请 IPv4 端口映射。</p>
-              </div>
-              <div class="upnp-setting">
-                <label class="upnp-setting-title" for="upnp-default-line">映射线路</label>
-                <select id="upnp-default-line" aria-describedby="upnp-line-help" disabled><option value="wan">WAN（wan）</option></select>
-                <p class="field-help" id="upnp-line-help">默认线路固定 WAN1；WAN2 例外请在“映射策略”设置。WAN2 仅支持静态策略，客户端必须显式选择 WAN2 UPnP 服务；不支持该选择的客户端不会被透明转到 WAN2。</p>
               </div>
               <div class="upnp-setting">
                 <span class="upnp-setting-title" id="upnp-allowed-label">允许内网IP映射</span>
@@ -869,12 +874,12 @@
               </div>
                <div class="upnp-setting">
                  <span class="upnp-setting-title">线路断线检测</span>
-                 <label class="check-line"><input id="upnp-line-detection" type="checkbox" aria-describedby="upnp-detection-help">启用检测</label>
+                 <label class="check-line"><input id="upnp-line-detection" type="checkbox" role="switch" aria-describedby="upnp-detection-help">启用检测</label>
                  <p class="field-help" id="upnp-detection-help">每 5 分钟检查一次原 WAN 接口状态，不测试互联网连通性。检测到断线时尝试停止 UPnP，恢复后尝试重启。</p>
                </div>
                <div class="upnp-setting">
                  <span class="upnp-setting-title">定时重启 UPnP</span>
-                 <label class="check-line"><input id="upnp-scheduled-restart" type="checkbox">启用定时重启</label>
+                 <label class="check-line"><input id="upnp-scheduled-restart" type="checkbox" role="switch">启用定时重启</label>
                </div>
                <div class="upnp-setting">
                  <span class="upnp-setting-title" id="upnp-cycle-label">重启周期</span>
@@ -894,10 +899,11 @@
                    <input id="upnp-restart-time" type="time" step="60" value="00:00" aria-describedby="upnp-time-help" disabled>
                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
                  </div>
-                <p class="field-help" id="upnp-time-help">按路由器本地时间执行。若原 WAN 接口未连接或错过指定分钟，本次跳过，不补跑。</p>
-              </div>
-            </fieldset>
-            </section>
+                 <p class="field-help" id="upnp-time-help">按路由器本地时间执行。若原 WAN 接口未连接或错过指定分钟，本次跳过，不补跑。</p>
+               </div>
+             </fieldset>
+            <p class="panel-foot" id="upnp-line-help">默认UPNP从WAN1建立，如有需求请在“映射策略”添加规则。WAN2 仅支持全天静态例外，客户端必须显式选择 WAN2 UPnP 服务；不支持该选择的客户端不会被透明转到 WAN2。</p>
+             </section>
             <section id="upnp-settings-panel-policy" role="tabpanel" aria-labelledby="upnp-settings-tab-policy" tabindex="0" hidden>
             <div class="panel-heading"><h2>UPnP 映射策略</h2><button id="upnp-policy-add" class="button button-small" type="button" disabled>＋ 添加策略</button></div>
              <p id="upnp-policy-help" class="upnp-policy-intro field-help">每条策略可填一个 IPv4 地址、CIDR 或起止范围，也可选择 IP 分组。未添加策略时使用 WAN1；仅固件明确支持时可选 WAN2 静态例外，时间分组须为“全天”，且客户端必须选择 WAN2 服务。服务与策略不符会拒绝请求，不会透明替应用猜外部 IP；不支持同一内网 IP 按不同应用透明分线，同一内部 IP／端口／协议不能跨 WAN。WAN1／WAN2 策略地址不可重叠。</p>
@@ -1036,7 +1042,7 @@
         </article><div class="save-bar"><p>请使用独立的管理密码，勿复用 Wi-Fi 或网站密码。</p><button class="button button-primary" type="submit">更改密码</button></div></form>
       </section>
 
-      <section id="view-maintenance" class="view" aria-label="备份与升级" hidden>
+      <section id="view-maintenance" class="view" aria-label="备份恢复" hidden>
         <div class="notice notice-warning" role="note">仅支持小米 R3G v1（MT7621、128 MiB NAND、256 MiB RAM），不支持 R3G v2。升级前先备份配置及另行保存 NAND / 校准分区备份，使用有线连接，写入和重启期间不要断电。固件必须是本机型的 sysupgrade 镜像，不能使用 initramfs 镜像。</div>
         <article class="panel"><div class="panel-heading"><h2>设备维护状态</h2><button id="maintenance-refresh" class="button button-small" type="button" disabled>重新读取状态</button></div><div id="maintenance-status" class="inset-note" role="status" aria-live="polite">尚未读取设备维护能力。</div><div class="panel-foot">上传只会暂存并校验，不会直接恢复或刷写。写入结果未知时不要重复提交，请重新读取状态。离页会清空本页文件选择和暂存信息，不会自动取消或重试设备操作。</div></article>
         <article class="panel"><div class="panel-heading"><h2>配置备份</h2><span class="read-only">JSON 配置备份</span></div><div class="inset-note">备份包含 Wi-Fi / VPN 等配置中的敏感凭据，请妥善保管，勿公开分享。备份不含管理员密码、NAND 原始内容或校准分区，不能代替整机恢复备份。恢复仅接受本设备生成的 r3g-lite-settings-v1 格式。</div><div class="form-row"><span class="row-label">下载配置</span><div class="field-control"><button id="maintenance-backup" class="button" type="button" disabled>下载配置备份</button></div><p class="field-help">由设备固定文件清单生成；只下载一次，不写入浏览器存储。</p></div></article>
@@ -1076,7 +1082,35 @@
       </section>
 
       <section id="view-reboot" class="view" aria-label="重启设备" hidden>
-        <article class="panel reboot-panel"><div class="panel-heading"><h2>重启设备</h2><span class="read-only">维护操作</span></div><div class="reboot-content"><div class="reboot-symbol" aria-hidden="true">↻</div><h2 data-demo-text="本地演示 · 模拟重启">重启前请先保存设置</h2><p data-demo-text="仅在本页内存中模拟重启和退出演示会话，不会重启设备，也不会中断真实网络。">有线、无线和互联网连接将暂时断开。<br>请选择方便中断的时段操作，启动期间请勿断电。</p><form id="reboot-form"><label class="check-line"><input id="reboot-ack" type="checkbox" required><span data-demo-text="我了解此操作仅为本地演示，不会控制设备">我已保存所需配置，并了解连接将中断</span></label><button id="reboot-submit" class="button button-danger" type="submit" data-demo-text="模拟重启">重启设备</button></form><div id="reboot-result" class="notice notice-info" role="status" hidden></div><button id="reconnect-button" class="button button-primary" type="button" data-demo-text="重新打开本地演示" hidden>重新连接管理界面</button></div></article>
+        <article class="panel reboot-panel"><div class="reboot-content">
+          <div class="reboot-summary"><div class="reboot-symbol" aria-hidden="true">↻</div><div class="reboot-copy"><div class="reboot-title"><h2 data-demo-text="本地演示 · 模拟重启">立即重启</h2><span class="read-only">维护操作</span></div><p data-demo-text="仅在本页内存中模拟重启和退出演示会话，不会重启设备，也不会中断真实网络。">请先保存所需配置。有线、无线和互联网连接将暂时断开；请选择方便中断的时段操作，启动期间请勿断电。</p></div></div>
+          <form id="reboot-form"><label class="check-line"><input id="reboot-ack" type="checkbox" required><span data-demo-text="我了解此操作仅为本地演示，不会控制设备">我已保存所需配置，并了解连接将中断</span></label><button id="reboot-submit" class="button button-danger" type="submit" data-demo-text="模拟重启">重启设备</button></form>
+          <div id="reboot-result" class="notice notice-info" role="status" hidden></div><button id="reconnect-button" class="button button-primary" type="button" data-demo-text="重新打开本地演示" hidden>重新连接管理界面</button>
+        </div></article>
+        <form id="reboot-schedule-form" aria-describedby="reboot-schedule-status reboot-schedule-clock" novalidate>
+          <article class="panel reboot-schedule-panel">
+            <div class="panel-heading"><h2>定时重启</h2><button id="reboot-schedule-refresh" class="button button-small" type="button" disabled>重新读取</button></div>
+            <div class="reboot-schedule-overview">
+              <div class="reboot-schedule-reference"><strong>路由器时区：<span id="reboot-schedule-timezone">尚未读取</span></strong><p id="reboot-schedule-local-time">路由器当前本地时间：尚未读取</p><p id="reboot-schedule-clock">尚未确认路由器时钟是否可信；不会以浏览器时区或时钟代替。</p></div>
+              <div class="reboot-schedule-readback"><h3>读取摘要</h3><div id="reboot-schedule-state" role="status">尚未读取设备计划状态。</div><div id="reboot-schedule-saved">读取时配置（不代表运行状态）：尚未读取。</div></div>
+              <div id="reboot-schedule-next" class="reboot-schedule-next">下次计划时间尚未读取；此页面不会自行计时或触发重启。</div>
+            </div>
+            <div class="reboot-schedule-editor">
+              <div class="form-row"><label for="reboot-schedule-enabled">启用定时重启</label><div class="field-control"><label class="line-switch"><input id="reboot-schedule-enabled" type="checkbox" role="switch" aria-controls="reboot-schedule-options" aria-expanded="false" aria-describedby="reboot-schedule-help" disabled><span aria-hidden="true"></span></label></div><p id="reboot-schedule-help" class="field-help">滑块和时间选择仅修改草稿；点击下方“保存”后才会提交。关闭滑块仍保留有效草稿。</p></div>
+              <div id="reboot-schedule-options" hidden>
+                <div class="form-row"><label for="reboot-schedule-mode">重复方式</label><div class="field-control"><select id="reboot-schedule-mode" disabled><option value="once">定时一次</option><option value="weekly">每周</option><option value="daily" selected>每天</option></select></div><p class="field-help">一次按所选本地日期执行；每周可选多个星期。</p></div>
+                <div id="reboot-schedule-date-row" class="form-row" hidden><label for="reboot-schedule-date">执行日期</label><div class="field-control"><input id="reboot-schedule-date" type="date" min="2024-01-01" max="2099-12-31" aria-describedby="reboot-schedule-date-help" disabled></div><p id="reboot-schedule-date-help" class="field-help">填写路由器时区的日期（2024–2099 年）。是否晚于当前路由器时间由设备校验，过期一次计划不会补执行。</p></div>
+                <div id="reboot-schedule-weekdays-row" class="form-row" hidden><span class="row-label">执行星期</span><div class="field-control"><fieldset id="reboot-schedule-weekdays"><legend>每周重复（可多选）</legend><div class="time-group-weekdays">
+                  <label class="check-line"><input id="reboot-schedule-day-1" type="checkbox" value="1" disabled>周一</label><label class="check-line"><input id="reboot-schedule-day-2" type="checkbox" value="2" disabled>周二</label><label class="check-line"><input id="reboot-schedule-day-3" type="checkbox" value="3" disabled>周三</label><label class="check-line"><input id="reboot-schedule-day-4" type="checkbox" value="4" disabled>周四</label><label class="check-line"><input id="reboot-schedule-day-5" type="checkbox" value="5" disabled>周五</label><label class="check-line"><input id="reboot-schedule-day-6" type="checkbox" value="6" disabled>周六</label><label class="check-line"><input id="reboot-schedule-day-0" type="checkbox" value="0" disabled>周日</label>
+                </div></fieldset></div><p class="field-help">至少选择一天；按路由器本地星期执行。</p></div>
+                <div class="form-row"><label for="reboot-schedule-time">执行时间</label><div class="field-control"><input id="reboot-schedule-time" type="time" step="60" value="03:00" aria-describedby="reboot-schedule-time-help" disabled></div><p id="reboot-schedule-time-help" class="field-help">24 小时制，精确到分钟。所有日期、星期与时间均按上方路由器时区解释。</p></div>
+              </div>
+            </div>
+            <div id="reboot-schedule-demo-examples" class="reboot-schedule-demo-examples" role="group" aria-label="定时重启演示示例（仅填草稿）" hidden><details class="reboot-schedule-demo-tools"><summary>填入演示示例 <span>仅填草稿</span></summary><small>仅填草稿；点保存才生效到本页模拟，不操作设备。</small><span class="reboot-schedule-demo-buttons"><button id="reboot-schedule-demo-once" class="button button-small" type="button" disabled>一次</button><button id="reboot-schedule-demo-weekly" class="button button-small" type="button" disabled>每周多天</button><button id="reboot-schedule-demo-daily" class="button button-small" type="button" disabled>每天</button><button id="reboot-schedule-demo-disabled" class="button button-small" type="button" disabled>停用</button><button id="reboot-schedule-demo-clock_untrusted" class="button button-small" type="button" disabled>时钟未同步</button><button id="reboot-schedule-demo-expired" class="button button-small" type="button" disabled>一次已过期</button><button id="reboot-schedule-demo-busy" class="button button-small" type="button" disabled>设备忙</button></span></details></div>
+            <div id="reboot-schedule-status" class="notice notice-info" role="status" aria-live="polite">尚未读取定时重启配置。</div>
+          </article>
+          <div id="reboot-schedule-save-bar" class="save-bar"><p id="reboot-schedule-draft-note" data-demo-text="本地演示：仅保存到本页内存，不运行计划、不发送 CGI 或重启命令。">仅保存定时重启计划，不会立即重启；保存后将精确回读配置。</p><button id="reboot-schedule-save" class="button button-primary" type="submit" disabled>保存</button></div>
+        </form>
       </section>
 
       <footer class="main-footer"><span><strong>R3G Lite</strong> · 轻量、清晰、本地优先</span><span id="footer-mode">实时设备数据 · 流量 3 秒采样</span></footer>

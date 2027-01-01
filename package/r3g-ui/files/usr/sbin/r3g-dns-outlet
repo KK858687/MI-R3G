@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Retired fixed-outlet engine. Do not report the old capabilities, modify a
+# barrier, call native private flags/RPC, or make a stale caller look successful.
+printf '%s\n' 'r3g-dns-outlet is retired; use the fixed SmartDNS service through its normal caller' >&2
+exit 2
