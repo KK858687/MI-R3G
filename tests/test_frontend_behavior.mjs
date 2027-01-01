@@ -26,7 +26,9 @@ const isolated = source.replace(startup, `
          renderDdns, collectDdns, appendDdnsRow,
            renderDns, collectDns, collectDnsLists, validDnsListUrl, validDnsListDomain, renderNat, collectNat, collectNtp, collectArp,
         renderArp, renderWol, syncRecordTables,
-     demoData, hasDemoStore: () => Boolean(demoStore) };`);
+      demoData, hasDemoStore: () => Boolean(demoStore),
+      wireguardTest: { fields: vpnFields, issue: vpnIssue, valid: validVpn, key: vpnWireGuardKey,
+        load: loadVpn, save: saveVpn, render: renderVpn, sync: syncVpnControls } };`);
 // Compile the isolated closure once, then run it in fresh realms. Recompiling
 // the large app for every case wastes V8 compiler memory without adding isolation.
 const isolatedScript = new vm.Script(isolated, { filename: 'isolated-app.js' });
@@ -7737,6 +7739,12 @@ test('VPN navigation includes independent accounts and horizontal, keyboard-acce
     assert.equal(h.$('page-title').textContent, ['FRP', 'PPTP', 'L2TP', 'IKEv2/IPsec', 'WireGuard', 'IPsec VPN'][index]);
     assert.equal(button.getAttribute('aria-current'), 'page');
     assert.equal(h.$('view-' + view).querySelector('[role="tablist"]').getAttribute('aria-orientation'), 'horizontal');
+    if (view === 'vpn-wireguard') {
+      assert.match(h.$('view-' + view).textContent, /本构建暂未提供 WireGuard/);
+      for (const role of ['server', 'client']) assert.equal(h.$(view + '-tab-' + role).disabled, true);
+      assert.equal(h.$('view-' + view).querySelector('form'), null);
+      continue;
+    }
     const server = h.$(view + '-tab-server'), client = h.$(view + '-tab-client');
     assert.equal(server.getAttribute('aria-selected'), 'true');
     assert.equal(h.document.querySelector(`[id="${view}-server-allow_wan"]`), null,
@@ -7790,6 +7798,17 @@ test('VPN Demo validates and saves both roles per protocol locally, keeps only s
     ['ipsec', { ...ids, local_subnet: ike.local_subnet, peer_ip: '192.168.9.1' }, { ...ids, remote_subnet: ike.remote_subnet }]
   ]) {
     const view = 'vpn-' + protocol, action = 'vpn.' + protocol;
+    if (protocol === 'wireguard') {
+      // Preserve the old WG defaults and valid-input cases as unwired pure validators.
+      const defaults = { server: h.app.wireguardTest.fields(view, 'server'), client: h.app.wireguardTest.fields(view, 'client') };
+      assert.equal(defaults.server.port, 51820);
+      assert.equal(defaults.client.port, 51820);
+      for (const [role, fields] of [['server', server], ['client', { ...client, host: 'vpn.example.org' }]])
+        assert.equal(h.app.wireguardTest.issue(view, role, { ...fields, secret: vpnTestPrivate }, false), null);
+      await assert.rejects(h.app.api(action), { code: 'UNSUPPORTED', status: 501 });
+      await assert.rejects(h.app.api(action, { method: 'POST', body: { role: 'server', enabled: true, ...server, secret: vpnTestPrivate } }), { code: 'UNSUPPORTED' });
+      continue;
+    }
     await h.app.navigate(view);
     const defaults = await h.app.api(action);
     if (protocol === 'frp') assert.deepEqual(copy(defaults), vpnFrpDevice());
@@ -7851,6 +7870,15 @@ test('VPN rejects invalid credentials, addresses, ports, identities and noncanon
       { remote_subnet: '192.168.8.1/32' }, { local_subnet: '192.168.8.1' }, { local_subnet: '10.0.0.0/7' }]]
   ]) {
     const view = 'vpn-' + protocol;
+    if (protocol === 'wireguard') {
+      // All eleven original invalid WG cases remain asserted, without a writable page.
+      const defaults = h.app.wireguardTest.fields(view, role);
+      for (const change of changes) {
+        const issue = h.app.wireguardTest.issue(view, role, { ...defaults, ...fields, secret: vpnTestPrivate, ...change }, false);
+        assert.equal(issue?.[0], Object.keys(change)[0], protocol + ' ' + JSON.stringify(change));
+      }
+      continue;
+    }
     await h.app.navigate(view);
     await h.$(view + '-tab-' + role).click();
     const edit = vpnEditor(h, protocol, role);
@@ -8004,7 +8032,27 @@ test('VPN Demo blocks every combination of site-to-site and remote-access IPsec 
   assert.equal(h.requests.length, 0);
 });
 
-test('VPN WireGuard submits a manual key over the authenticated API, confirms UDP port exposure and never echoes or resends the saved key', async () => {
+test('VPN WireGuard retained validators are pure and unwired in the disabled build', () => {
+  const h = harness();
+  const wg = h.app.wireguardTest;
+  const fields = { local_ip: '172.17.0.1', peer_ip: '172.17.0.2', peer_key: vpnTestPublic };
+  for (const role of ['server', 'client']) {
+    const defaults = wg.fields('vpn-wireguard', role);
+    assert.equal(defaults.port, 51820);
+    assert.equal(wg.issue('vpn-wireguard', role, { ...defaults, ...fields, ...(role === 'client' ? { host: 'vpn.example.org' } : {}), secret: vpnTestPrivate }, false), null);
+  }
+  // Exact invalid inputs from the original mixed-protocol validator scenario.
+  for (const change of [{ port: 1023 }, { port: 65536 }, { local_ip: '8.8.8.8' }, { peer_ip: '172.17.0.1' }, { peer_key: vpnTestPrivate },
+    { peer_key: 'A'.repeat(43) + '=' }, { peer_key: vpnTestPublic.slice(0, 42) + 'B=' }, { secret: vpnTestSecret },
+    { secret: 'A'.repeat(43) + '=' }, { secret: vpnTestPrivate.slice(0, 42) + 'F=' }, { secret: vpnTestPrivate.slice(1) }]) {
+    const issue = wg.issue('vpn-wireguard', 'server', { ...wg.fields('vpn-wireguard', 'server'), ...fields, secret: vpnTestPrivate, ...change }, false);
+    assert.equal(issue?.[0], Object.keys(change)[0], JSON.stringify(change));
+  }
+  assert.equal(h.app.state.vpn, undefined, 'Pure validation must not create page state.');
+  assert.equal(h.requests.length, 0);
+});
+
+test('VPN WireGuard disabled build refuses reads and all writes without transport, forms or secret exposure', async () => {
   const defaults = { port: 51820, local_ip: '', peer_ip: '', peer_key: '' };
   const data = { available: true, reason: '', server: vpnProfile({ ...defaults, allow_wan: false }), client: vpnProfile({ ...defaults, host: '' }) };
   const h = harness({ demo: false, fetchImpl: (action, options) => {
@@ -8014,21 +8062,47 @@ test('VPN WireGuard submits a manual key over the authenticated API, confirms UD
     return jsonResponse({ applied: true });
   } });
   await h.app.navigate('vpn-wireguard');
-  const edit = vpnEditor(h, 'wireguard', 'server');
   const fields = { local_ip: '10.5.0.1', peer_ip: '10.5.0.2', peer_key: vpnTestPublic };
-  edit.fill({ ...fields, secret: vpnTestPrivate });
-  await edit.setEnabled(true);
-  const operation = edit.submit();
-  assert.match(h.$('dialog-summary').textContent, /UDP.*51820/);
+  assert.match(h.$('view-vpn-wireguard').textContent, /本构建暂未提供 WireGuard/);
+  assert.equal(h.$('view-vpn-wireguard').querySelector('form'), null);
+  for (const role of ['server', 'client']) {
+    assert.equal(h.$('vpn-wireguard-tab-' + role).disabled, true);
+    for (const enabled of [true, false]) {
+      const body = { role, enabled, ...fields, port: 51820, secret: vpnTestPrivate };
+      await assert.rejects(h.app.api('vpn.wireguard', { method: 'POST', body }), { code: 'UNSUPPORTED', status: 501 });
+      // Even stale handlers with an apparently available/saved backend cannot submit.
+      assert.equal(await h.app.wireguardTest.save({ view: 'vpn-wireguard', role, data }, null, body), false);
+      await assert.rejects(h.app.api('vpn.wireguard', { method: 'POST', body: { role, enabled } }), { code: 'UNSUPPORTED' });
+    }
+    await h.app.wireguardTest.load('vpn-wireguard', role);
+  }
+  await assert.rejects(h.app.api('vpn.wireguard'), { code: 'UNSUPPORTED', status: 501 });
   assert.equal(h.$('action-dialog').textContent.includes(vpnTestPrivate), false);
-  await confirm(h, operation);
-  assert.deepEqual(posts(h)[0].body, { role: 'server', enabled: true, allow_wan: true, ...fields, port: 51820, secret: vpnTestPrivate });
-  assert.equal(edit.field('secret').value, '');
-  assert.equal(edit.field('peer_key').value, vpnTestPublic);
-  edit.fill({ port: 1024 });
-  await confirm(h, edit.submit());
-  assert.deepEqual(posts(h)[1].body, { role: 'server', enabled: true, ...fields, allow_wan: true, port: 1024 });
-  assert(h.requests.every(request => request.action === 'vpn.wireguard' && request.headers['X-CSRF-Token'] === 'initial-test-csrf'));
+  assert.equal(h.$('view-vpn-wireguard').textContent.includes(vpnTestPrivate), false);
+  assert.deepEqual(posts(h), []);
+  assert.equal(h.requests.length, 0, 'No GET, POST, confirmation, CSRF submission or reread reaches transport.');
+});
+
+test('VPN WireGuard disabled demo rejects saved-looking profiles and stale rendering cannot restore controls', async () => {
+  const h = harness();
+  await h.app.navigate('vpn-wireguard');
+  for (const role of ['server', 'client']) {
+    await assert.rejects(h.app.api('vpn.wireguard'), { code: 'UNSUPPORTED' });
+    for (const enabled of [false, true])
+      await assert.rejects(h.app.api('vpn.wireguard', { method: 'POST', body: { role, enabled } }), { code: 'UNSUPPORTED' });
+    const stale = { view: 'vpn-wireguard', role, dirty: true, data: { available: true,
+      server: { enabled: true, has_secret: true, running: true }, client: { enabled: false, has_secret: true, running: false } } };
+    h.app.state.vpn = stale;
+    h.app.state.dirty.add('vpn-wireguard');
+    h.app.wireguardTest.render();
+    h.app.wireguardTest.sync();
+    assert.equal(stale.dirty, false);
+    assert.equal(h.app.state.dirty.has('vpn-wireguard'), false);
+    assert.equal(h.$('view-vpn-wireguard').querySelector('form'), null);
+    for (const name of ['server', 'client']) assert.equal(h.$('vpn-wireguard-tab-' + name).disabled, true);
+    assert.equal(await h.app.wireguardTest.save(stale, null, { role, enabled: true }), false);
+  }
+  assert.equal(h.requests.length, 0);
 });
 
 test('VPN remote-access IPsec client submits only its target subnet and explains the device mode conflict', async () => {

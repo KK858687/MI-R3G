@@ -35,7 +35,8 @@ BUILD218_RETURN_ROOTS = {
 REVIEWED_ORDINARY = ROUND3_ORDINARY | BUILD218_RETURN_ROOTS
 UI_TOKENS = sorted(name if name in REVIEWED_ORDINARY else "+" + name for name in UI_DEPS)
 # Historical snapshots are independent of the new candidate's fourteen directions.
-MAIN1DDA6E9_TOKENS = sorted(name if name in ROUND3_ORDINARY else "+" + name for name in UI_DEPS)
+HISTORICAL_UI_DEPS = sorted(set(UI_DEPS) | {"wireguard-tools", "kmod-wireguard"})
+MAIN1DDA6E9_TOKENS = sorted(name if name in ROUND3_ORDINARY else "+" + name for name in HISTORICAL_UI_DEPS)
 MAIN20B0934_TOKENS = sorted("+strongswan" if token == "strongswan" else token for token in MAIN1DDA6E9_TOKENS)
 MAIN18291B4_TOKENS = sorted("+miniupnpd-nftables" if name == "miniupnpd-nftables" else name
                            for name in MAIN20B0934_TOKENS)
@@ -559,7 +560,7 @@ class KconfigCycleTests(unittest.TestCase):
                 after.remove("PACKAGE_miniupnpd-nftables")
             self.assertEqual(before, after, symbol)
         self.assertEqual({t.lstrip("+") for t in MAIN18291B4_TOKENS},
-                         {t.lstrip("+") for t in UI_TOKENS})
+                         {t.lstrip("+") for t in UI_TOKENS} | {"wireguard-tools", "kmod-wireguard"})
 
     def test_build206_recursion_is_structural_even_with_all_defaults_disabled(self):
         for value in ("n", "m", "y"):
@@ -604,10 +605,10 @@ class KconfigCycleTests(unittest.TestCase):
             if symbol == "PACKAGE_r3g-ui":
                 after.remove("PACKAGE_strongswan")
             self.assertEqual(before, after, symbol)
-        self.assertEqual(len(UI_TOKENS), 47)
+        self.assertEqual(len(HISTORICAL_UI_DEPS), 47)
         self.assertEqual(len([token for token in MAIN1DDA6E9_TOKENS if token.startswith("+")]), 43)
         self.assertEqual({t.lstrip("+") for t in MAIN20B0934_TOKENS},
-                         {t.lstrip("+") for t in UI_TOKENS})
+                         {t.lstrip("+") for t in UI_TOKENS} | {"wireguard-tools", "kmod-wireguard"})
 
     def test_flipping_only_strongswan_back_to_select_restores_build212_cycle_and_fails_recipe_contract(self):
         tokens = ["+strongswan" if t == "strongswan" else t for t in MAIN1DDA6E9_TOKENS]
@@ -627,22 +628,22 @@ class KconfigCycleTests(unittest.TestCase):
                                   latest212_fixture(tokens))
                     self.assertEqual(bool(cycle_path(package_graph(text))), cyclic)
 
-    def test_build218_exact_fourteen_directions_keep_47_packages_and_33_selects(self):
-        self.assertEqual(len(UI_TOKENS), 47)
+    def test_build218_exact_fourteen_directions_keep_45_non_wg_packages_and_31_selects(self):
+        self.assertEqual(len(UI_TOKENS), 45)
         self.assertEqual(len(REVIEWED_ORDINARY), 14)
-        self.assertEqual(len([t for t in UI_TOKENS if t.startswith("+")]), 33)
+        self.assertEqual(len([t for t in UI_TOKENS if t.startswith("+")]), 31)
         self.assertEqual(len([t for t in MAIN1DDA6E9_TOKENS if t.startswith("+")]), 43)
         self.assertEqual({t.lstrip("+") for t in UI_TOKENS},
-                         {t.lstrip("+") for t in MAIN1DDA6E9_TOKENS})
+                         {t.lstrip("+") for t in MAIN1DDA6E9_TOKENS} - {"wireguard-tools", "kmod-wireguard"})
         self.assertEqual({t.lstrip("+") for t in set(UI_TOKENS) ^ set(MAIN1DDA6E9_TOKENS)},
-                         BUILD218_RETURN_ROOTS)
+                         BUILD218_RETURN_ROOTS | {"wireguard-tools", "kmod-wireguard"})
         self.assertEqual(set(BUILD218_RETURN_TAILS), BUILD218_RETURN_ROOTS)
 
     def test_fourteen_candidate_retains_only_partial_legacy_206_212_no_cycle_results(self):
         for text in (complete_fixture(fixed_ui_kconfig()), latest206_fixture(UI_TOKENS), latest212_fixture(UI_TOKENS)):
             self.assertEqual(cycle_path(package_graph(text)), [])  # Only the three old reduced inputs.
 
-    def test_build218_all_47_required_seed_and_runtime_edges_remain_mandatory(self):
+    def test_build218_all_45_non_wg_required_seed_and_runtime_edges_remain_mandatory(self):
         seed = POLICY["parse_config"](ROOT / "config/r3g.config")
         good = {**POLICY["REQUIRED_FLAGS"], **seed,
                 **{"CONFIG_PACKAGE_" + name: "y" for name in POLICY["REQUIRED_CONFIG_PACKAGES"]}}
@@ -792,6 +793,29 @@ class KconfigCycleTests(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^    checked_defconfig (\w+)$", source), ["initialize", "prune"])
         self.assertIn("/error: recursive dependency detected/ { cycle = 1 }", source)
         self.assertIn("END { if (cycle) exit 1 }", source)
+
+    def test_restoring_any_wireguard_recipe_dependency_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for name in ("wireguard-tools", "kmod-wireguard"):
+                for token in (name, "+" + name, "+IPV6:" + name):
+                    with self.subTest(token=token):
+                        self.write_recipe(temporary, "DEPENDS:=" + " ".join([*UI_TOKENS, token]))
+                        with self.assertRaisesRegex(ValueError, "mixed UI dependency contract"):
+                            recipe_tokens(temporary)
+
+    def test_wireguard_seed_exclusions_reject_y_and_m_without_banning_shared_dependencies(self):
+        seed = POLICY["parse_config"](ROOT / "config/r3g.config")
+        for name in ("wireguard-tools", "kmod-wireguard"):
+            key = "CONFIG_PACKAGE_" + name
+            self.assertEqual(seed[key], "n")
+            for value in ("y", "m"):
+                with self.subTest(package=name, value=value):
+                    errors = POLICY["verify"]({**seed, key: value}, seed=seed)["errors"]
+                    self.assertIn("forbidden package selected: " + name, errors)
+                    self.assertIn("seed exclusion reselected: " + key, errors)
+        for name in POLICY["WIREGUARD_DEPS"]:
+            self.assertNotIn("CONFIG_PACKAGE_" + name, seed)
+            self.assertFalse(POLICY["forbidden_package"](name))
 
     @unittest.skipUnless(os.environ.get("R3G_KCONFIG_CONF"), "set R3G_KCONFIG_CONF for the pinned native Kconfig parser")
     def test_legacy_and_build206_212_reduced_fixtures_with_supplied_native_kconfig(self):
