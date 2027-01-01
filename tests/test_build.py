@@ -273,7 +273,7 @@ class BuildPolicyTests(unittest.TestCase):
         packages["kmod-nft-connlimit"]["Kernel-Config"] = "CONFIG_NFT_CONNLIMIT"
         for name, dependencies in policy.REQUIRED_RUNTIME_DEPENDENCIES.items():
             packages[name]["Depends"] = " ".join(
-                dep if name == "r3g-ui" and dep in {"ppp", "pptpd"} else "+" + dep
+                dep if name == "r3g-ui" and dep in {"ppp", "pptpd", "miniupnpd-nftables"} else "+" + dep
                 for dep in sorted(dependencies))
         packages[daemon].update({"Version": "2.3.11-1", "Build-Variant": "nftables",
                                 "Provides": "@miniupnpd-nftables-any miniupnpd"})
@@ -281,18 +281,35 @@ class BuildPolicyTests(unittest.TestCase):
         self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
         return config, packages
 
-    def test_ui_recipe_preserves_all_selects_except_ppp_and_pptpd(self):
+    def test_ui_recipe_preserves_all_selects_except_reviewed_ppp_and_upnp_prerequisites(self):
         source = (ROOT / "package/r3g-ui/Makefile").read_text(encoding="utf-8")
         stanzas = re.findall(r"^define Package/r3g-ui\n(.*?)^endef$", source, re.M | re.S)
         self.assertEqual(len(stanzas), 1)
         declarations = re.findall(r"^[ \t]*DEPENDS:=(.*)$", stanzas[0].replace("\\\n", " "), re.M)
         self.assertEqual(len(declarations), 1)
-        expected = sorted(name if name in {"ppp", "pptpd"} else "+" + name
+        ordinary = {"ppp", "pptpd", "miniupnpd-nftables"}
+        self.assertEqual(set(self.policy.UI_ORDINARY_DEPENDENCIES), ordinary)
+        expected = sorted(name if name in ordinary else "+" + name
                           for name in self.policy.REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"])
         self.assertEqual(sorted(declarations[0].split()), expected)
         seed = self.policy.parse_config(ROOT / "config/r3g.config")
         for name in self.policy.REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"]:
             self.assertEqual(seed["CONFIG_PACKAGE_" + name], "y", name)
+
+    def test_ui_ordinary_prerequisites_cannot_be_missing_modular_or_disabled(self):
+        seed = self.policy.parse_config(ROOT / "config/r3g.config")
+        good = {**self.policy.REQUIRED_FLAGS,
+                **dict.fromkeys(("CONFIG_PACKAGE_" + name for name in self.policy.REQUIRED_CONFIG_PACKAGES), "y")}
+        for name in ("ppp", "pptpd", "miniupnpd-nftables"):
+            key = "CONFIG_PACKAGE_" + name
+            for value in (None, "m", "n"):
+                with self.subTest(package=name, value=value):
+                    changed = {k: v for k, v in good.items() if k != key}
+                    if value is not None:
+                        changed[key] = value
+                    errors = self.policy.verify(changed, seed=seed)["errors"]
+                    self.assertIn(f"required package {name} must be y, not m/n/absent", errors)
+                    self.assertIn(f"seed request not satisfied: {key}=y", errors)
 
     def test_generated_provides_requires_exact_self_marker_and_provider(self):
         config, packages = self.reviewed_packages()
