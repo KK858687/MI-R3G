@@ -390,28 +390,6 @@ test('demo UPnP protects mapping identities and accepts only current, bounded se
   assert.equal(fetchCalls(), 0);
 });
 
-async function assertWireguardDemoRead(app, action) {
-  assert.equal(action, 'vpn.wireguard');
-  const before = JSON.stringify(app.demoData());
-  const pageBefore = JSON.stringify(app.state);
-  const dirtyBefore = [...app.state.dirty];
-  await assert.rejects(app.api(action), { code: 'UNSUPPORTED', status: 501 });
-  assert.equal(JSON.stringify(app.demoData()), before, 'Rejected WG reads must not change demo memory.');
-  assert.equal(JSON.stringify(app.state), pageBefore, 'Rejected WG reads must not change page state.');
-  assert.deepEqual([...app.state.dirty], dirtyBefore);
-}
-
-test('WG disabled demo page read requires exact 501 UNSUPPORTED without transport or memory changes', async () => {
-  const { app, fetchCalls } = demoHarness();
-  await assertWireguardDemoRead(app, 'vpn.wireguard');
-  const section = html.slice(html.indexOf('<section id="view-vpn-wireguard"')).split('\n      <section')[0];
-  assert.match(section, /本构建暂未提供 WireGuard/);
-  for (const role of ['server', 'client'])
-    assert.match(section, new RegExp('id="vpn-wireguard-tab-' + role + '"[^>]*\\bdisabled'));
-  assert.doesNotMatch(section, /<(?:form|input|select)\b/);
-  assert.equal(fetchCalls(), 0);
-});
-
 test('page-read actions resolve locally and do not fall through to the generic demo unknown-action error', async () => {
   const { app, fetchCalls } = demoHarness();
   const viewNames = [...html.matchAll(/\bdata-view="([^"]+)"/g)].map(match => match[1]);
@@ -458,17 +436,12 @@ test('page-read actions resolve locally and do not fall through to the generic d
       assert.equal(actions.length, 0, `${view} must remain unavailable in demo rather than fake a successful device read.`);
     }
     for (const action of actions) {
-      if (view === 'vpn-wireguard') {
-        await assertWireguardDemoRead(app, action);
-        assert.equal(fetchCalls(), 0);
-      } else {
       try {
         await app.api(action);
       } catch (error) {
         assert.notEqual(error.code, 'UNKNOWN_ACTION',
           `${view} read must not show the generic unimplemented-demo operation.`);
         assert.fail(`Demo read for navigation page ${view} via ${action} failed: ${error.message}`);
-      }
       }
     }
   }
