@@ -154,6 +154,10 @@ test('real json-c plus real libc calendar, leap/month/year, weekday, POSIX TZ an
   compileRun(t, 'reboot_schedule_calendar.c', `${preamble}\n/* FIXTURE */`);
 });
 
+test('serialization preserves parser-valid time/date edges and rejects invalid internal integers', t => {
+  compileRun(t, 'reboot_schedule_serialization.c', `${preamble}\n/* FIXTURE */`);
+});
+
 test('production APIs/tick with memory storage and syscall boundaries cover locks, drafts and at-most-once failures', t => {
   compileRun(t, 'reboot_schedule_queue.c', `${preamble}
 static struct rs_observation rs_watch;
@@ -187,9 +191,16 @@ ${structs}
 /* FIXTURE_DECLARATIONS */
 ${definition('rs_clock_read')}
 /* FIXTURE */`.replace('/* FIXTURE_DECLARATIONS */', `
-struct timex { unsigned modes; int status; };
-#define STA_UNSYNC 64
-#define TIME_ERROR 5
+ /* All system headers are already included. Only the extracted reader and
+  * fixture below use this private type; no kernel timex ABI is exercised. */
+ #define timex fixture_timex
+ struct fixture_timex { unsigned modes; int status; };
+ #ifndef STA_UNSYNC
+ #define STA_UNSYNC 64
+ #endif
+ #ifndef TIME_ERROR
+ #define TIME_ERROR 5
+ #endif
 #ifndef CLOCK_BOOTTIME
 #define CLOCK_BOOTTIME 7001
 #endif

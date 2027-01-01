@@ -435,7 +435,11 @@ test('HTML IDs, labels, accessibility references, JS literal lookups, and naviga
 });
 
 test('general refresh is removed while the log viewer retains its own automatic refresh', () => {
-  assert.doesNotMatch(htmlWithoutComments, /<button\b[^>]*(?:id="refresh(?:-button)?"|data-action="refresh")|<button\b[^>]*>\s*刷新\s*<\/button>/);
+  assert.doesNotMatch(htmlWithoutComments, /<button\b[^>]*(?:id="refresh(?:-button)?"|data-action="refresh")/);
+  const refreshButtons = [...htmlWithoutComments.matchAll(/<button\b[^>]*>\s*刷新\s*<\/button>/g)].map(match => match[0]);
+  assert.equal(refreshButtons.length, 1);
+  assert(refreshButtons.every(button => /id="dns-logs-refresh"/.test(button)),
+    'Only the SmartDNS log viewer has a page-local Refresh button.');
   assert.doesNotMatch(js, /\brefreshCurrent\b/);
   assert(tags.some(tag => tag.name === 'input' && tag.attrs.get('id') === 'logs-auto'));
   assert.match(functionSource('bindEvents'), /\$\('logs-auto'\)\.addEventListener\('change'/);
@@ -1004,7 +1008,7 @@ test('demo traffic uses the IPv6 status schema and three explicit IPv6 rows', ()
     'Demo status must include a full 39-character IPv6 address.');
 });
 
-test('DNS upstream slots are one form and are visible only for multi or DoH modes', () => {
+test('fixed53 exposes four stable typed upstream slots without WAN outlet choices', () => {
   const form = htmlWithoutComments.match(/<form\b(?=[^>]*id="dns-form")(?=[^>]*data-config="dns")[^>]*>[\s\S]*?<\/form>/)?.[0];
   assert(form, 'Missing the single DNS configuration form.');
   for (const id of ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4']) {
@@ -1014,43 +1018,34 @@ test('DNS upstream slots are one form and are visible only for multi or DoH mode
   assert.doesNotMatch(form, /dns-upstream-[5-9]/, 'DNS must not advertise more than four upstream slots.');
   for (const id of ['dns-upstream-3-row', 'dns-upstream-4-row']) {
     const row = tags.find(tag => tag.attrs.get('id') === id);
-    assert(row && row.attrs.has('hidden'), `${id} must start hidden outside managed SmartDNS modes.`);
+    assert(row && !row.attrs.has('hidden'), `${id} remains visible in the fixed53 editor.`);
   }
-  const sync = functionSource('syncDnsControls');
-  assert.match(sync, /const fourUpstreams\s*=\s*enabled\s*&&\s*\['multi',\s*'doh'\]\.includes\(mode\)/);
-  assert.match(sync, /upstream3Row\.hidden\s*=\s*!fourUpstreams/);
-  assert.match(sync, /upstream4Row\.hidden\s*=\s*!fourUpstreams/);
-  const collect = functionSource('collectDns');
-  const extraLine = /const extraUpstreams\s*=\s*([^;]+);/.exec(collect)?.[1] || '';
-  const upstreamLine = /const upstreams\s*=\s*([^;]+);/.exec(collect)?.[1] || '';
-  const supportedModeGate = /fourUpstreams|\[['"]multi['"],\s*['"]doh['"]\]\.includes\(mode\)|mode\s*===\s*['"]multi['"][\s\S]*?mode\s*===\s*['"]doh['"]/;
-  assert(supportedModeGate.test(extraLine) || supportedModeGate.test(upstreamLine),
-    'Only multi / DoH collection may include slots three and four.');
-  assert.match(collect, /mode\s*===\s*'udp'[\s\S]*?mode\s*===\s*'proxy'|mode\s*===\s*'proxy'[\s\S]*?mode\s*===\s*'udp'/,
-    'DNS collection must retain explicit UDP/proxy mode handling.');
+  assert.match(functionSource('syncDnsControls'), /contract === 'fixed53-page-v2'[\s\S]*syncDnsFixedPageControls\(\)/);
+  const sync = functionSource('syncDnsFixedPageControls');
+  assert.match(sync, /row\.hidden = false/);
+  assert.match(sync, /!saved\.editable/);
+  assert.match(sync, /上游协议（非DNS提供者或WAN绑定）/);
+  const collect = functionSource('collectDnsFixedPreferences');
+  assert.match(collect, /saved && !saved\.editable\) return/);
+  assert.match(collect, /type === 'https' \? validDnsHttps\(address\) : type === 'udp' && validDnsAddress\(address\)/);
+  assert.match(collect, /changes\.push\(\{ id: saved\.id, remove: true \}\)/);
+  assert.match(collect, /if \(changes\.length\) payload\.upstreams = changes/);
 });
 
-test('DNS labels follow upstream mode without changing input IDs or payload keys', () => {
+test('DNS labels identify stable upstream rows and fixed service metadata is not writable', () => {
   const form = htmlWithoutComments.match(/<form\b(?=[^>]*id="dns-form")(?=[^>]*data-config="dns")[^>]*>[\s\S]*?<\/form>/)?.[0];
   assert(form, 'Missing DNS settings form.');
   for (const id of ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4']) {
     assert.equal((form.match(new RegExp(`\\bid="${id}"`, 'g')) || []).length, 1,
       `Presentation-label changes must preserve the existing DNS input ID: ${id}`);
   }
-  assert.match(form, /<label\b[^>]*id="dns-primary-label"[^>]*for="dns-primary">首选DNS<\/label>/);
-  assert.match(form, /<label\b[^>]*id="dns-secondary-label"[^>]*for="dns-secondary">备用DNS<\/label>/);
-
-  const sync = functionSource('syncDnsControls');
-  assert.match(sync, /const dnsLabels\s*=\s*mode\s*===\s*['"]doh['"]/);
-  assert.match(sync, /mode\s*===\s*['"]multi['"]/);
-  for (const label of ['上游DNS1', '上游DNS2', '上游DoH1', '上游DoH2', '上游DoH3', '上游DoH4'])
-    assert(sync.includes(label), `DNS mode switch must provide the requested label ${label}.`);
-  assert.match(sync, /dnsLabels\[index\]/);
+  assert.match(form, /<label\b[^>]*id="dns-primary-label"[^>]*for="dns-primary">上游DNS1<\/label>/);
+  assert.match(form, /<label\b[^>]*id="dns-secondary-label"[^>]*for="dns-secondary">上游DNS2<\/label>/);
+  const sync = functionSource('syncDnsFixedPageControls');
   assert.match(sync, /dns-primary-label[\s\S]*dns-upstream-4-label/);
-  assert.match(sync, /首选DNS/);
-  assert.match(sync, /备用DNS/);
-  assert.match(sync, /dns-upstream-3/);
-  assert.match(sync, /dns-upstream-4/);
+  assert.match(sync, /'上游DNS' \+ \(index \+ 1\)/);
+  assert.match(sync, /\['dns-enabled', 'dns-mode'\][\s\S]*disabled = true/);
+  assert.match(sync, /SmartDNS 固定 53/);
 
   assert.doesNotMatch(html + '\n' + js, /主(?:\s*\/\s*备用)?\s*DNS|备用\s+DNS/,
     'Visible help, validation and summary text must use 首选DNS / 备用DNS instead of main/backup DNS.');
@@ -1573,17 +1568,17 @@ test('DDNS row icons expose their actions and A/AAAA edits keep the update resul
     assert.equal(toggle.getAttribute('aria-pressed'), String(enabled));
     return toggle.getAttribute('aria-label');
   };
-  const pause = checkRow('A（IPv4）', 'wan', true);
+  const pause = checkRow('A（IPv4）', 'WAN（wan）', true);
   await h.state.ddnsRows[0].edit.click();
   const family = h.$('ddns-family');
   assert.deepEqual(family.options.map(item => item.textContent), ['A（IPv4）', 'AAAA（IPv6）']);
   family.value = 'ipv6';
   await family.emit('change');
   assert.equal(service.ip_network, 'wan6');
-  checkRow('AAAA（IPv6）', 'wan6', true);
+  checkRow('AAAA（IPv6）', 'WAN6（wan6）', true);
   h.$('ddns-enabled').checked = false;
   await h.$('ddns-enabled').emit('change');
-  assert.notEqual(checkRow('AAAA（IPv6）', 'wan6', false), pause);
+  assert.notEqual(checkRow('AAAA（IPv6）', 'WAN6（wan6）', false), pause);
 });
 
 test('demo is an explicit URL opt-in, not a protocol/file/network fallback', () => {

@@ -20,6 +20,22 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 const reply = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify({ ok: status < 400, ...(status < 400 ? { data } : { error: data }) }) });
+const upstream = (address, id) => ({ id, address, type: 'udp', port: '', group: '', saved_outlet: '',
+  enabled: true, use_proxy: false, excluded: false, editable: true });
+function saveDnsResponse(saved, body) {
+  const next = { ...saved, ...copy(body) };
+  if (Object.hasOwn(body, 'overrides')) next.overrides_status = 'managed-smartdns-include';
+  if (body.upstreams) {
+    next.upstreams = copy(saved.upstreams);
+    for (const change of body.upstreams) {
+      const index = next.upstreams.findIndex(row => row.id === change.id);
+      if (change.remove) next.upstreams.splice(index, 1);
+      else if (index >= 0) Object.assign(next.upstreams[index], change);
+      else next.upstreams.push({ ...upstream(change.address, 'added_' + next.upstreams.length), ...change, id: 'added_' + next.upstreams.length });
+    }
+  }
+  return next;
+}
 
 class Node {
   constructor(tagName, document) {
@@ -475,18 +491,21 @@ test('PPPoE picker changes only count on confirmation and the summary never disp
   assert.doesNotMatch(h.f.configSummary('network', payload).join(' '), /重拨|密码|dummy-example/);
 });
 
-test('all four upstream fields switch to URL in DoH mode and back to text in multi mode', async () => {
+test('fixed53 uses per-row UDP/HTTPS choices without enabling retired service modes', async () => {
   const h = harness(); ready(h, 'dns');
-  h.$('dns-enabled').checked = true;
-  for (const [mode, type] of [['doh', 'url'], ['multi', 'text']]) {
-    h.$('dns-mode').value = mode;
-    await h.$('dns-mode').emit('change');
-    for (const id of ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4']) {
-      assert.equal(h.$(id).type, type, `${id} in ${mode}`);
-      assert.equal(h.$(id).disabled, false);
-      assert.match(h.$(`${id}-help`).textContent, mode === 'doh' ? /HTTPS 上游 URL/ : /单播 IPv4 或 IPv6 地址/);
-    }
+  for (const id of ['dns-enabled', 'dns-mode']) {
+    assert.equal(h.$(id).disabled, true);
+    assert.equal(h.$(id).closest('.form-row').hidden, true);
   }
+  for (const id of ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4']) {
+    assert.equal(h.$(id).disabled, false);
+    const protocol = h.$(id + '-outlet');
+    assert(protocol.options.some(option => option.value === 'udp'));
+    assert(protocol.options.some(option => option.value === 'https'));
+    assert.equal(protocol.getAttribute('aria-label'), '上游协议（非DNS提供者或WAN绑定）');
+    assert.equal(protocol.options.some(option => ['wan', 'wan2'].includes(option.value)), false);
+  }
+  assert.match(h.$('dns-routing').textContent, /SmartDNS 固定 53.*未验证/);
   assert.equal(h.calls.length, 0);
 });
 
@@ -498,7 +517,7 @@ test('DNS subscriptions save immediately while the list footer saves only custom
     if (method === 'GET') return reply(copy(saved));
     assert.equal(method, 'POST');
     assert([...h.timers.values()].some(timer => timer.delay === 90000));
-    saved = { ...saved, ...copy(body) };
+    saved = saveDnsResponse(saved, body);
     for (const list of lists) {
       const key = list + '_subscriptions';
       saved[key] = saved[key].map(row => ({ count: null, updated_at: null, ...row }));
@@ -507,8 +526,8 @@ test('DNS subscriptions save immediately while the list footer saves only custom
     return reply({ applied: true });
   } });
   const existing = { name: 'Keep', enabled: true, url: 'https://example.org/keep.txt' };
-  saved = { ...copy(h.f.demoData().dns), enabled: true, mode: 'multi',
-    upstreams: ['223.5.5.5', '1.1.1.1'], blacklist_domains: ['saved.example.com'],
+  saved = { ...copy(h.f.demoData().dns), upstream_source: 'configured', transport: 'udp',
+    upstreams: [upstream('223.5.5.5', 'first'), upstream('1.1.1.1', 'second')], blacklist_domains: ['saved.example.com'],
     whitelist_subscriptions: [{ ...existing, count: 12, updated_at: 1800000000 }], whitelist_urls: [existing.url] };
   h.f.state.view = 'dns';
   await h.f.loadConfiguration('dns');
@@ -528,9 +547,16 @@ test('DNS subscriptions save immediately while the list footer saves only custom
   async function verifyWrite(number, domainsExpected) {
     await turn();
     assert.equal(posts().length, number, `Expected DNS POST #${number}: ${h.$('notice-text').textContent}`);
-    assert.deepEqual(posts().at(-1).body.whitelist_subscriptions[0], existing,
-      'Preserve the other subscription and omit read-only rule count and timestamp.');
-    assert.equal(saved.primary, '223.5.5.5', 'The DNS setting remains at its saved value.');
+    const posted = posts().at(-1).body;
+    const expectedKeys = number <= 4 ? ['blacklist_subscriptions'] : number <= 8 ? ['whitelist_subscriptions']
+      : number === 9 ? ['blacklist_domains', 'whitelist_domains'] : ['upstreams'];
+    assert.deepEqual(Object.keys(posted).sort(), expectedKeys.sort(),
+      'Each immediate action writes only its owned saved section, never sibling drafts or service metadata.');
+    if (posted.whitelist_subscriptions) assert.deepEqual(posted.whitelist_subscriptions[0], existing);
+    for (const rows of Object.values(posted).filter(Array.isArray)) for (const row of rows) {
+      if (row && typeof row === 'object') assert(!Object.hasOwn(row, 'count') && !Object.hasOwn(row, 'updated_at'));
+    }
+    assert.equal(saved.upstreams[0].address, number === 10 ? '9.9.9.9' : '223.5.5.5', 'Only settings Save may change the upstream.');
     assert.deepEqual(saved.blacklist_domains, domainsExpected);
     assert.equal(primary.value, '9.9.9.9', 'Other actions preserve unsaved settings in the editor.');
     assert.equal(domains.value, 'custom.example.com');
@@ -595,7 +621,7 @@ test('DNS subscriptions save immediately while the list footer saves only custom
   await h.$('dns-tab-settings').emit('click');
   await h.$('dns-form').emit('submit', { submitter: h.$('dns-save-settings') });
   assert.equal(posts().length, 10);
-  assert.equal(saved.primary, '9.9.9.9');
+  assert.equal(saved.upstreams[0].address, '9.9.9.9');
   assert.deepEqual(saved.blacklist_domains, ['custom.example.com']);
   assert.equal(domains.value, '*invalid-domain');
   assert.equal(whitelistDraft.value, 'Another unsaved name');
@@ -682,12 +708,12 @@ test('DNS confirmed removal of a saved forward rule or override keeps other draf
     }
     assert.equal(method, 'POST');
     assert([...h.timers.values()].some(timer => timer.delay === 90000));
-    assert.deepEqual(body.blacklist_domains, []);
-    assert.notEqual(body.primary, '9.9.9.9');
-    saved = { ...saved, ...body };
+    assert.equal(Object.hasOwn(body, 'blacklist_domains'), false, 'Deleting a record must not submit list drafts.');
+    assert.equal(Object.hasOwn(body, 'upstreams'), false);
+    saved = saveDnsResponse(saved, body);
     return reply({ applied: true });
   } });
-  saved = { ...copy(h.f.demoData().dns), mode: 'multi', primary: '1.1.1.1', secondary: '', upstreams: ['1.1.1.1'],
+  saved = { ...copy(h.f.demoData().dns), upstream_source: 'configured', transport: 'udp', upstreams: [upstream('1.1.1.1', 'first')],
     blacklist_domains: [], rules, overrides };
   h.f.state.view = 'dns';
   await h.f.loadConfiguration('dns');
@@ -705,7 +731,7 @@ test('DNS confirmed removal of a saved forward rule or override keeps other draf
     await removal;
     await turn();
     assert.deepEqual(saved[field], []);
-    assert.equal(h.$(id).querySelector('button'), null);
+    assert.equal(h.$(id).querySelectorAll('button').length, 0);
     assert.equal(primary.value, '9.9.9.9');
     assert.equal(domains.value, 'draft.example.com');
   }

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import vm from 'node:vm';
+import { dnsUpstream } from '../../../tests/dns_fixed53_fixture.mjs';
 
 export const HTML = readFileSync(new URL('../files/www/index.html', import.meta.url), 'utf8');
 export const APP = readFileSync(new URL('../files/www/assets/app.js', import.meta.url), 'utf8');
@@ -28,8 +29,14 @@ class Element {
   get children() { return this._children.filter(node => node.tagName !== '#text'); }
   get parentNode() { return this.parent; }
   get parentElement() { return this.parent; }
+  get value() { return this._value ?? ''; }
+  set value(value) { this._value = String(value); delete this._selectedIndex; }
   get options() { return this.children.filter(node => node.tagName === 'option'); }
-  get selectedIndex() { return this.options.findIndex(node => node.value === this.value); }
+  get selectedIndex() { return this._selectedIndex ?? this.options.findIndex(node => node.value === this.value); }
+  set selectedIndex(index) {
+    this.value = this.options[index]?.value ?? '';
+    this._selectedIndex = index >= 0 && index < this.options.length ? index : -1;
+  }
   get textContent() { return (this._text || '') + this._children.map(node => node.textContent).join(''); }
   set textContent(value) { this.replaceChildren(); this._text = String(value); }
   setAttribute(name, value = '') {
@@ -131,7 +138,7 @@ export function makeDocument() {
 const exports = `globalThis.ui = { state, CONFIG_VIEWS, PAGES, validConfig, validRecordName, api, demoData, demoRequest,
   syncRecordTable, syncRecordTables, recordNameInput, renderStaticRoutes, appendRoute, collectRoutes, toggleStaticRouteStatus,
   renderDhcpStatic, appendLease, collectDhcpStatic, renderDhcpBlacklist, appendBlacklistRow, collectDhcpBlacklist,
-  renderDns, collectDns, dnsSettingsMatch, dnsPayloadFromBaseline, routeTable, renderNat, appendNatRule,
+  renderDns, collectDns, collectDnsDomains, dnsSettingsMatch, routeTable, renderNat, appendNatRule,
   renderAddressGroups, renderUpnpStatus, renderUpnpSettings, renderArp, renderWol, renderDdnsTable,
   renderSecurityRules, openSecurityEditor, stageSecurityRule, collectSecurityRules, saveGroupDialog, bindSecurityRules,
   renderStatus, renderTrafficFamily, syncDnsControls, openDnsSubscriptionEditor, clearArpEditor,
@@ -229,18 +236,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     assert.equal(blocked.row.children[0].textContent, '1'); blocked.name.value = '\u0085'; assert.throws(() => ui.collectDhcpBlacklist(), /64/);
   });
 
-  test('DNS names render, collect, survive baseline deletion payloads, and are checked during independent readback', () => {
+  test('DNS names render and collect; independent readback rejects renamed or unmigrated records', () => {
     const h = createUi(), { ui } = h, data = copy(ui.demoData().dns);
-    Object.assign(data, { enabled: true, mode: 'multi', primary: '1.1.1.1', secondary: '', upstreams: ['1.1.1.1'],
+    Object.assign(data, { upstreams: [dnsUpstream('1.1.1.1')],
       rules: [{ name: '办公解析', domain: 'office.example.org', mode: 'forward', target: 'default' }],
       overrides: [{ name: '家庭服务', domain: 'home.example.org', ip: '192.168.8.20' }] });
     ui.state.view = 'dns'; ui.state.config.dns = data; ui.state.ready.add('dns'); ui.renderDns(data);
     assert.equal(h.$('dns-rules-body').children[0].children.length, 6); assert.equal(h.$('dns-overrides-body').children[0].children.length, 5);
     ui.state.dnsRows[0].name.value = '中文转发'; ui.state.dnsOverrides[0].name.value = '中文覆盖';
     const payload = copy(ui.collectDns()); assert.equal(payload.rules[0].name, '中文转发'); assert.equal(payload.overrides[0].name, '中文覆盖');
-    const baseline = copy(ui.dnsPayloadFromBaseline(data, [], data.overrides)); assert.equal(baseline.overrides[0].name, '家庭服务');
-    assert.equal(ui.dnsSettingsMatch(payload, { ...data, ...payload }), true);
-    assert.equal(ui.dnsSettingsMatch(payload, { ...data, ...payload, rules: [{ ...payload.rules[0], name: '' }] }), false);
+    assert.equal(data.overrides[0].name, '家庭服务', 'Collecting edited names must not mutate the saved baseline.');
+    const readback = { ...data, ...payload, overrides_status: 'managed-smartdns-include' };
+    assert.equal(ui.dnsSettingsMatch(payload, readback), true);
+    assert.equal(ui.dnsSettingsMatch(payload, { ...readback, rules: [{ ...payload.rules[0], name: '' }] }), false);
+    assert.equal(ui.dnsSettingsMatch(payload, { ...readback, overrides_status: 'stored-dhcp-records-not-migrated' }), false);
     for (const value of ['中'.repeat(22), '\u0000', '\u0085', '\ud800']) assert.equal(ui.validConfig('dns', { ...data, rules: [{ ...data.rules[0], name: value }] }), false);
   });
 
@@ -250,8 +259,46 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await ui.demoRequest('routes', 'POST', { routes }); assert.equal(store.routes.routes[0].name, '示例静态路由');
     const dhcp = copy(store.dhcp); delete dhcp.leases[0].display_name;
     await ui.demoRequest('dhcp', 'POST', dhcp); assert.equal(store.dhcp.leases[0].display_name, '家庭存储'); assert.equal(store.dhcp.leases[0].name, 'Home-NAS');
-    Object.assign(store.dns, { enabled: true, mode: 'multi', overrides: [{ name: '内网服务', domain: 'home.example.org', ip: '192.168.8.20' }] });
+    Object.assign(store.dns, { overrides: [{ name: '内网服务', domain: 'home.example.org', ip: '192.168.8.20' }] });
     await ui.demoRequest('dns', 'POST', { overrides: [{ domain: 'HOME.EXAMPLE.ORG', ip: '192.168.8.21' }] }); assert.equal(store.dns.overrides[0].name, '内网服务');
+  });
+
+  test('demo DNS override names follow domain identity across reordered omissions, explicit names and new domains', async () => {
+    const { ui } = createUi(), store = ui.demoData();
+    const upstreams = [dnsUpstream('192.0.2.53', { group: 'office', saved_outlet: 'wan2', excluded: true }),
+      dnsUpstream('tls.example.org', { id: 'native_tls', type: 'tls', editable: false, port: '853' })];
+    Object.assign(store.dns, { upstreams: copy(upstreams), groups: ['default', 'office'], upstream_source: 'configured', transport: 'mixed', overrides: [
+      { name: '服务甲', domain: 'a.example.org', ip: '192.168.8.20' },
+      { name: '服务乙', domain: 'b.example.org', ip: '192.168.8.21' },
+      { name: '应清空', domain: 'clear.example.org', ip: '192.168.8.22' }
+    ] });
+    const payload = { overrides: [
+      { domain: 'b.example.org', ip: '192.168.8.31' },
+      { name: '', domain: 'clear.example.org', ip: '192.168.8.32' },
+      { name: '显式改名', domain: 'a.example.org', ip: '192.168.8.30' },
+      { domain: 'new.example.org', ip: '192.168.8.33' }
+    ] };
+    const before = copy(payload);
+    await ui.demoRequest('dns', 'POST', payload);
+    assert.deepEqual(copy(store.dns.overrides), [
+      { name: '服务乙', domain: 'b.example.org', ip: '192.168.8.31' },
+      { name: '', domain: 'clear.example.org', ip: '192.168.8.32' },
+      { name: '显式改名', domain: 'a.example.org', ip: '192.168.8.30' },
+      { name: '', domain: 'new.example.org', ip: '192.168.8.33' }
+    ]);
+    assert.deepEqual(copy(store.dns.upstreams), upstreams, 'Override-only writes preserve native upstream IDs and metadata.');
+    assert.deepEqual(payload, before, 'Inherited presentation metadata must not mutate the caller payload.');
+    await ui.demoRequest('dns', 'POST', { overrides: [{ domain: 'a.example.org', ip: '192.168.8.40' },
+      { domain: 'b.example.org', ip: '192.168.8.41' }] });
+    assert.deepEqual(copy(store.dns.overrides).map(row => row.name), ['显式改名', '服务乙']);
+  });
+
+  test('demo DNS name inheritance leaves malformed override rows rejected without changing saved configuration', async () => {
+    const { ui } = createUi(), store = ui.demoData(), before = copy(store.dns);
+    for (const row of [null, [], 'home.example.org', {}, { domain: 42, ip: '192.168.8.20' }]) {
+      await assert.rejects(ui.demoRequest('dns', 'POST', { overrides: [row] }));
+      assert.deepEqual(copy(store.dns), before);
+    }
   });
 
   test('immediate route/DHCP/blacklist actions preserve stored names and exclude unrelated unsaved name drafts', async () => {

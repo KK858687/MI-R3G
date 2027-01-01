@@ -1067,7 +1067,8 @@ def self_test():
         selected = {key[len("CONFIG_PACKAGE_"):] for key, value in config.items()
                     if key.startswith("CONFIG_PACKAGE_") and value == "y"}
         fixture_dependencies = {
-            name: " ".join("+" + dep for dep in sorted(dependencies))
+            name: " ".join(dep if name == "r3g-ui" and dep in {"ppp", "pptpd"} else "+" + dep
+                           for dep in sorted(dependencies))
             for name, dependencies in POLICY.REQUIRED_RUNTIME_DEPENDENCIES.items()
         }
         fixture_dependencies["smartdns"] = "+libopenssl"
@@ -1094,9 +1095,9 @@ def self_test():
             if name in POLICY.CONNLIMIT_MODULES:
                 origin += f"Kernel-Config: {POLICY.CONNLIMIT_MODULES[name]['kconfig']}\n"
             miniupnpd_fields = (f"Version: {POLICY.MINIUPNPD_VERSION}\nBuild-Variant: nftables\n"
-                                "Provides: miniupnpd\n") if name == daemon else "Provides: \n"
+                                 "Provides: @miniupnpd-nftables-any miniupnpd\n") if name == daemon else "Provides: \n"
             if name == "ip-full":
-                miniupnpd_fields = "Provides: ip\n"
+                miniupnpd_fields = "Provides: @ip-full-any ip\n"
             metadata_lines.append(f"Source-Makefile: {source}\nPackage: {name}\n{origin}"
                                   f"Depends: +libc {fixture_dependencies.get(name, '')}\n{miniupnpd_fields}@@\n")
         (build / "tmp/.packageinfo").write_text("".join(metadata_lines))

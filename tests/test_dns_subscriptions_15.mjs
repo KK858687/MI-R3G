@@ -11,6 +11,8 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import vm from 'node:vm';
+import { fixed53Dns, dnsListPayload } from './dns_fixed53_fixture.mjs';
+import { createUi } from '../package/r3g-ui/tests/test_table_names_ui.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const src = path.join(root, 'package/r3g-ui/src');
@@ -30,9 +32,7 @@ const row = (list, i, long = false) => {
   return { name: long ? '\\'.repeat(64) : `${list} ${i}`, url: long ? prefix.padEnd(512, '/') : prefix,
     enabled: i % 2 === 0, count: null, updated_at: null };
 };
-const response = (size = 15, long = false) => ({ enabled: true, mode: 'multi', primary: '1.1.1.1', secondary: '',
-  upstreams: ['1.1.1.1'], force_proxy: false, block_aaaa: false, dualstack: false, intercept: false,
-  serve_expired: false, upstream_port: 6053, cache_size: 1500, rules: [], overrides: [],
+const response = (size = 15, long = false) => fixed53Dns({
   ...Object.fromEntries(lists.flatMap(list => [[list + '_subscriptions', Array.from({ length: size }, (_, i) => row(list, i, long))],
     [list + '_domains', []]])) });
 const subscriptionUci = values => {
@@ -80,7 +80,7 @@ function frontend() {
       ok: true, status: 200, text: async () => JSON.stringify({ ok: true, data: { fixture: true } })
     }; } });
   vm.runInContext(app.replace(startup, `\n globalThis.dns = { state, validConfig, validDnsListUrl,
-    dnsPayloadFromBaseline, syncDnsControls, configWritePayload, api };\n})();`), context, { timeout: 1000 });
+    syncDnsControls, configWritePayload, api };\n})();`), context, { timeout: 1000 });
   return { ...context.dns, node, requests };
 }
 
@@ -105,11 +105,11 @@ test('both DNS lists accept 15 mixed enabled/disabled identities and reject 16 o
 });
 
 test('add controls count disabled rows, stay independent between lists, and re-enable below 15', () => {
-  const h = frontend();
+  const uiHarness = createUi({ demo: false });
+  const h = { ...uiHarness.ui, node: uiHarness.$ };
   h.state.session = { authenticated: true };
+  h.state.config.dns = response();
   h.state.ready.add('dns');
-  h.node('dns-enabled').checked = true;
-  h.node('dns-mode').value = 'multi';
   for (const [index, list] of lists.entries()) h.state.dnsSubscriptions[list] = {
     writable: true, rows: response()[list + '_subscriptions'].slice(0, index ? 14 : 15), editing: null, controls: new Map()
   };
@@ -124,7 +124,7 @@ test('add controls count disabled rows, stay independent between lists, and re-e
 test('DNS save profile carries all 30 long rows above 16 KiB, but still rejects above 64 KiB', async () => {
   const h = frontend();
   const full = response(15, true);
-  const payload = copy(h.dnsPayloadFromBaseline(full, [], []));
+  const payload = dnsListPayload(full);
   assert.equal(h.configWritePayload('dns', payload), payload, 'The shared write mapper must not trim the DNS document');
   assert(Buffer.byteLength(JSON.stringify(payload)) > 16384);
   assert(Buffer.byteLength(JSON.stringify(payload)) < 65536);
@@ -132,26 +132,40 @@ test('DNS save profile carries all 30 long rows above 16 KiB, but still rejects 
   assert(!JSON.stringify(payload).includes('updated_at'));
   const posts = [], messages = [];
   const context = vm.createContext({ state: { view: 'dns', ready: new Set(['dns']), epoch: 1, viewEpoch: 1, config: {} },
+    document: { activeElement: null },
     window: { clearTimeout() {} }, bytesOf: value => Buffer.byteLength(value), writeBlocked: () => false,
     syncWriteAccess() {}, scheduleStatus() {}, scheduleLogs() {}, flash: text => messages.push(text),
     api: async (action, options) => { posts.push({ action, ...options }); return { applied: true }; },
     requireApplied: value => assert.equal(value.applied, true), readDnsAfterWrite: async () => full,
-    validConfig: (action, data) => h.validConfig(action, data), modeText: text => text });
-  vm.runInContext(definition(app, 'commitDns', true) + '\nglobalThis.commit = commitDns;', context);
+    validConfig: (action, data) => h.validConfig(action, data), modeText: text => text,
+    ApiError: class extends Error { constructor(code, message) { super(message); this.code = code; } },
+    authError: () => false, uncertainCommit: () => false, describeError: error => error.message,
+    handleError: error => assert.fail(error.message) });
+  const definitions = app.slice(app.indexOf('  const DNS_LISTS ='), app.indexOf('  const MAX_DDNS_SERVICES ='));
+  vm.runInContext(definitions + ['dnsListsOnlyPayload', 'dnsListFieldsMatch', 'dnsSettingsMatch', 'dnsRecordRowsEqual', 'commitDns']
+    .map(name => definition(app, name, true)).join('\n') + '\nglobalThis.commit = commitDns;', context);
   assert.equal(await context.commit(payload, 'saved', () => {}, () => true), true);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].action, 'dns');
   assert.deepEqual(copy(posts[0].body), payload);
-  const oversized = { ...payload, padding: 'x'.repeat(65536) };
+  const oversized = { ...payload, blacklist_domains: ['x'.repeat(65536)] };
   assert.equal(await context.commit(oversized, '', () => {}, () => true), false);
   assert.equal(posts.length, 1, 'No over-limit write or automatic retry');
   assert.match(messages.at(-1), /65,536/);
+  context.readDnsAfterWrite = async () => ({ ...full, blacklist_subscriptions: full.blacklist_subscriptions.map((row, i) =>
+    i ? row : { ...row, name: 'readback-name-mismatch' }) });
+  assert.equal(await context.commit(payload, 'must not report success', () => assert.fail('Mismatched readback must not update the UI'), () => true), false);
+  assert.equal(posts.length, 2, 'Exactly one new POST; readback mismatch does not retry it');
+  assert.equal(context.state.ready.has('dns'), false, 'Uncertain writes block further writes until a fresh read');
+  assert.match(messages.at(-1), /未能核实 DNS 写入结果.*不会自动重试/);
+  assert.equal(await context.commit(payload, '', () => {}, () => true), false);
+  assert.equal(posts.length, 2);
 });
 
 test('actual API applies the 64 KiB DNS-only profile while refresh and unrelated actions retain 16 KiB', async () => {
   const h = frontend();
   h.state.session = { authenticated: true, csrf: 'fixture-csrf' };
-  const long = copy(h.dnsPayloadFromBaseline(response(15, true), [], []));
+  const long = dnsListPayload(response(15, true));
   await h.api('dns', { method: 'POST', body: long });
   assert.equal(h.requests.length, 1);
   assert.deepEqual(JSON.parse(h.requests[0].body), long);
@@ -391,13 +405,15 @@ test('real json-c runs extracted 15-entry DNS prepare/get with an in-memory UCI 
   const short = response();
   const payload = Object.fromEntries(lists.flatMap(list => [[list + '_subscriptions', short[list + '_subscriptions'].map(({ name, url, enabled }) => ({ name, url, enabled }))],
     [list + '_domains', []]]));
-  const long = frontend().dnsPayloadFromBaseline(response(15, true), [], []);
+  const long = dnsListPayload(response(15, true));
   let dns = config.slice(config.indexOf('static bool dns_rule_domain('), config.indexOf('static bool dns_domains_overlap('));
   dns = dns.replace(definition(config, 'dns_subscriptions_status'), '');
   const macros = config.split('\n').filter(line => /^#define MAX_DNS_SUBSCRIPTION/.test(line)).join('\n');
   const backupDeclarations = maintenance.slice(maintenance.indexOf('struct m_file '), maintenance.indexOf('struct m_record '));
   const backupFunctions = ['m_fail', 'm_utf8', 'm_text', 'm_ws', 'm_hex4', 'm_string', 'm_scalar', 'm_value',
-    'm_parse', 'm_keys', 'm_equal_string', 'm_file_valid', 'm_backup_valid'].map(name => definition(maintenance, name)).join('\n');
+    'm_parse', 'm_keys', 'm_equal_string', 'm_reboot_number', 'm_reboot_string', 'm_reboot_digits',
+    'm_reboot_date', 'm_reboot_time', 'm_reboot_config', 'm_reboot_pair', 'm_file_valid', 'm_backup_valid']
+    .map(name => definition(maintenance, name)).join('\n');
   const harness = `#include "r3g.h"
 #include <assert.h>
 #include <ctype.h>

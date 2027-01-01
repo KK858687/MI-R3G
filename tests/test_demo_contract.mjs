@@ -43,9 +43,10 @@ const apiAction = (app, view) => app.configAction(view);
 function postPayload(view, data) {
   switch (view) {
     case 'dns': {
-      const { upstream_port, ...settings } = copy(data);
-      assert.equal(upstream_port, 6053);
-      return settings;
+      assert.equal(data.contract, 'fixed53-page-v2');
+      assert.equal(data.listen_port, 53);
+      assert.equal(data.runtime_verified, false);
+      return { cache_size: data.cache_size };
     }
     case 'ddns': return { services: [] };
     case 'nat': return { rules: [], dmz: copy(data.dmz) };
@@ -137,7 +138,7 @@ test('every CONFIG_VIEWS page has a local GET fixture and shape-correct in-memor
     }
     assert.equal(result.applied, true, `Demo POST for ${view} must acknowledge an in-memory apply.`);
     const reread = await app.api(action);
-    if (view === 'dns') assert.equal(reread.upstream_port, 6053);
+    if (view === 'dns') assert.equal(reread.listen_port, 53);
     assert.equal(app.validConfig(schemaView, reread), true,
       `The in-memory ${view} fixture must remain schema-correct after POST.`);
     assert.equal(fetchCalls(), 0);
@@ -156,7 +157,10 @@ test('legacy NAT capability stays separate from the UPnP demo and unavailable DD
   assert.equal(nat.upnp.status, 'unsupported');
   assert.match(nat.upnp.reason, /\S/, 'UPnP unavailability needs an honest explanation.');
   assert.equal((await app.api('upnp')).available, true);
-  assert.equal((await app.api('upnp.status')).mappings.length, 6);
+  const mappings = (await app.api('upnp.status')).mappings;
+  assert.equal(mappings.length, 7);
+  assert.deepEqual(new Set(mappings.map(row => row.line)), new Set(['wan', 'wan2']));
+  assert.deepEqual(copy((await app.api('upnp')).interfaces), ['wan', 'wan2']);
 
   const ddns = await app.api('ddns');
   assert.equal(app.validConfig('ddns', ddns), true);
@@ -329,14 +333,18 @@ test('demo UPnP protects mapping identities and accepts only current, bounded se
     mappings: [], can_delete: false, can_cleanup: false }), true);
   assert.equal(app.validUpnpStatus({ ...initial, running: false }), false);
   assert.equal(app.validUpnpStatus({ ...initial, mappings: [...initial.mappings, initial.mappings[0]] }), false);
+  assert.equal(app.validUpnpStatus({ ...initial, mappings: [initial.mappings[0], { ...initial.mappings[0], line: 'wan2' }] }), true,
+    'Otherwise identical mappings belong to distinct service tuples on different lines.');
   await assert.rejects(post('upnp.cleanup', { all: true }), { code: 'DEMO_INVALID_UPNP_ACTION' });
   const retained = initial.mappings.filter(item => item.offline !== true);
   assert(retained.some(item => item.offline === null) && retained.length < initial.mappings.length);
   assert.equal((await post('upnp.cleanup', {})).removed, initial.mappings.length - retained.length);
   assert.deepEqual((await status()).mappings, retained);
-  const { protocol, external_port, internal_address, internal_port, remote_address } = retained[0];
-  const key = { protocol, external_port, internal_address, internal_port, remote_address };
-  for (const change of [{ internal_port: internal_port + 1 }, { remote_address: '203.0.113.11' }, { offline: true }])
+  const { line, protocol, external_port, internal_address, internal_port, remote_address } = retained[0];
+  const key = { line, protocol, external_port, internal_address, internal_port, remote_address };
+  const { line: omittedLine, ...withoutLine } = key;
+  await assert.rejects(post('upnp.delete', withoutLine), { code: 'DEMO_INVALID_UPNP_ACTION' });
+  for (const change of [{ line: 'wan2' }, { line: 'wan6' }, { internal_port: internal_port + 1 }, { remote_address: '203.0.113.11' }, { offline: true }])
     await assert.rejects(post('upnp.delete', { ...key, ...change }), { code: 'DEMO_INVALID_UPNP_ACTION' });
   assert.deepEqual((await status()).mappings, retained);
   assert.equal((await post('upnp.delete', key)).removed, 1);

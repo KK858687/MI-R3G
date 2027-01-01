@@ -77,6 +77,7 @@ json_object *config_get(const char *a, struct api_error *e) { (void)a;(void)e; C
 json_object *config_set(const char *a,json_object *b,const struct session *s,struct api_error *e) { (void)a;(void)b;(void)s;(void)e; CHECK(false);return NULL; }
 int apply_boot_restore(void) { CHECK(false); return 1; }
 int upnp_tick(void) { CHECK(false); return 1; }
+int upnp25_command(const char *command) { (void)command; CHECK(false); return 1; }
 int schedule_tick(void) { CHECK(false); return 1; }
 static int watchdog_loop(void) { CHECK(false); return 1; }
 struct lan_policy { char ip[16], mask[16], hostname[64]; struct in_addr address, netmask, old_address, old_netmask; bool have_old; };

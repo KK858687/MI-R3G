@@ -19,7 +19,7 @@ const functions = (source, names) => names.split(' ').map(name => {
   return match[0];
 }).join('\n');
 
-test('UPnP keeps the original WAN binding during multi-WAN failover', () => {
+test('UPnP retains WAN1 default and permits only explicit static WAN2 service selection', () => {
   const read = functions(upnp, 'upnp_read_settings');
   assert.match(read, /uci_lookup_option\(ctx, config, "config_file"\)/);
   assert.match(read, /strcmp\(option\(ctx, config, "external_iface", ""\), "wan"\)/);
@@ -28,14 +28,21 @@ test('UPnP keeps the original WAN binding during multi-WAN failover', () => {
   assert.match(tick, /ubus_call\("network\.interface\.wan", "status"\)/);
   assert.doesNotMatch(tick, /wan2|mwan3/);
   const html = load('../files/www/index.html');
-  assert.match(html, /id="upnp-line-help">[^<]*仅使用原 WAN 口[^<]*故障切换[^<]*WAN2/);
+  assert.match(html, /id="upnp-line-help">[^<]*WAN1[^<]*WAN2[^<]*全天静态例外[^<]*显式选择 WAN2 UPnP 服务[^<]*不会被透明转到 WAN2/);
   assert.match(html, /id="upnp-detection-help">[^<]*每 5 分钟[^<]*原 WAN 接口状态/);
-  const app = load('../files/www/assets/app.js');
-  for (const name of ['default-line', 'policy-line']) {
-    assert.ok(app.includes(`upnpControl('${name}').disabled = true;`));
-    const select = html.match(new RegExp(`<select id="upnp-${name}"[^>]*disabled[^>]*>(.*?)</select>`));
-    assert.deepEqual([...select[1].matchAll(/value="([^"]*)"/g)].map(match => match[1]), ['wan']);
-  }
+  assert.doesNotMatch(html, /id="upnp-default-line"/);
+  const select = html.match(/<select id="upnp-policy-line"[^>]*>(.*?)<\/select>/);
+  assert(select, 'The real policy editor must retain its explicit service selector.');
+  assert.deepEqual([...select[1].matchAll(/value="([^"]*)"/g)].map(match => match[1]), ['wan', 'wan2']);
+  const validate = functions(upnp, 'upnp_validate');
+  assert.match(validate, /strcmp\(line, "wan"\) \|\|/);
+  assert.match(validate, /strcmp\(line, "wan"\) && strcmp\(line, "wan2"\)/);
+  assert.match(validate, /!strcmp\(line, "wan2"\) && \*schedule/);
+  assert.match(functions(upnp, 'upnp_wan28_hosts'), /Overlapping WAN1\/WAN2 mapping policies are ambiguous/);
+  const lifecycle = load('upnp25_lifecycle.inc');
+  assert.match(lifecycle, /U25_GUARD/);
+  assert.match(lifecycle, /flock\(fd, LOCK_EX \| LOCK_NB\)/);
+  assert.match(lifecycle, /upnp_wan28_hosts\(&selected/);
 });
 
 test('UPnP timer sends a short-lived snapshot independently of WAN and weekly restart options', () => {
@@ -55,9 +62,9 @@ test('UPnP timer sends a short-lived snapshot independently of WAN and weekly re
   assert.match(refresh, /else if \(!snapshot && marked && !unlink_known\(UPNP_GRANTS\)\)/);
   assert.doesNotMatch(refresh, /write_atomic\(UPNP_CONFIG|upnp_service\("(?:restart|stop|start)"\)|unlink\(UPNP_LEASE/);
   const cleanup = functions(upnp, 'upnp_clear_orphans');
-  assert.deepEqual([...cleanup.matchAll(/flush chain inet fw4 (\w+)/g)].map(match => match[1]),
-    ['upnp_forward', 'upnp_prerouting', 'upnp_postrouting']);
-  assert.match(cleanup, /run_command\(flush, NULL, 0, 3\) == 0 && unlink_known\(UPNP_GRANTS\)/);
+  assert.match(cleanup, /return upnp25_command\("--upnp25-stopped"\) == 0 && unlink_known\(UPNP_GRANTS\)/);
+  assert.doesNotMatch(cleanup, /flush chain|run_command\(/,
+    'Cleanup requires the current lifetime/dirty/empty-chain protocol, not old blind flushing.');
   assert.match(functions(upnp, 'set_upnp'), /upnp_check_time_refs/);
   assert.doesNotMatch(functions(upnp, 'upnp_read_settings'), /time_group_ref_valid|read_time_groups/);
 });
@@ -124,7 +131,7 @@ ${functions(config, 'object_keys string_value string_field bool_field ipv4_numbe
 ${config.slice(config.indexOf('struct nat_policy_interval {'), config.indexOf('static bool nat_policy_normalize_addresses('))}
 ${functions(groups, 'time_group_minutes time_group_days time_group_active')}
 ${functions(upnp, 'upnp_port_range upnp_ipv4_range upnp_time_valid upnp_restart_days_valid upnp_remark upnp_all_lan upnp_validate upnp_timed_policies')}
-${functions(upnp, 'upnp_compare_ranges upnp_merge_hosts upnp_write_acl upnp_write_subnets upnp_collect_hosts upnp_build_acl upnp_build_config upnp_covers upnp_active_policies upnp_acl_snapshot')}
+${functions(upnp, 'upnp_compare_ranges upnp_merge_hosts upnp_write_acl upnp_write_subnets upnp_collect_hosts upnp_build_acl upnp_wan28_hosts upnp_build_config upnp_covers upnp_active_policies upnp_acl_snapshot')}
 
 static const struct upnp_range bounds[] = {{0xc0a80102, 0xc0a8010f}};
 static struct api_error error;
@@ -142,6 +149,14 @@ static char *base(void) {
 }
 static char *at(time_t now) {
     return upnp_acl_snapshot(settings, ipgroups, document, bounds, 1, now, &error);
+}
+static void rejected_config(void) {
+    char *data = NULL; size_t size = 0;
+    FILE *out = open_memstream(&data, &size);
+    assert(out);
+    assert(!upnp_build_config(out, settings, ipgroups, bounds, 1, "192.168.1.1", "255.255.255.0",
+                             upnp_timed_policies(policies), &error));
+    assert(fclose(out) == 0); free(data);
 }
 int main(void) {
     const time_t monday = 1704067200, start = monday + 8 * 3600, end = monday + 18 * 3600;
@@ -161,11 +176,16 @@ int main(void) {
     json_object_array_add(policies, day);
     json_object_object_add(day, "line", json_object_new_string("wan2"));
     assert(!upnp_validate(settings, false, &error) && !upnp_validate(settings, true, &error));
+    json_object_object_add(day, "time_group", json_object_new_string(""));
+    assert(upnp_validate(settings, false, &error) && upnp_validate(settings, true, &error));
+    struct upnp_hosts selected;
+    assert(upnp_wan28_hosts(&selected, settings, ipgroups, bounds, 1, &error) && selected.count > 0);
     json_object_object_add(settings, "default_line", json_object_new_string("wan2"));
     assert(!upnp_validate(settings, false, &error) && !upnp_validate(settings, true, &error));
     json_object_object_add(day, "line", json_object_new_string("wan"));
     assert(!upnp_validate(settings, false, &error) && !upnp_validate(settings, true, &error));
     json_object_object_add(settings, "default_line", json_object_new_string("wan"));
+    json_object_object_add(day, "time_group", json_object_new_string("day"));
     data = base(); assert(!strstr(data, "option action 'allow'")); free(data);
     assert(!at(monday - 1) && !at(start - 1) && !at(end) && !at(start + 86400));
     assert(!at((time_t)UINT32_MAX));
@@ -199,6 +219,25 @@ int main(void) {
     json_object_object_add(day, "addresses", json_tokener_parse("[]"));
     json_object_object_add(day, "time_group", json_object_new_boolean(1));
     assert(!upnp_validate(settings, false, &error));
+    json_object_object_add(day, "time_group", json_object_new_string("day"));
+    json_object_object_add(day, "addresses", json_tokener_parse("[\"192.168.1.8-192.168.1.11\"]"));
+    json_object *wan2 = json_tokener_parse("{\"name\":\"wan2Rule\",\"group\":\"\",\"line\":\"wan2\",\"remark\":\"\","
+        "\"addresses\":[\"192.168.1.14\"],\"time_group\":\"\"}");
+    json_object_array_add(policies, wan2);
+    assert(upnp_validate(settings, false, &error));
+    assert(upnp_wan28_hosts(&selected, settings, ipgroups, bounds, 1, &error));
+    assert(selected.count == 1 && selected.ranges[0].first == 0xc0a8010e && selected.ranges[0].last == 0xc0a8010e);
+    data = base(); assert(strstr(data, "192.168.1.14/32")); free(data);
+    data = at(start); assert(data && strstr(data, "192.168.1.14/32")); free(data);
+    json_object_object_add(wan2, "addresses", json_tokener_parse("[\"192.168.1.9\"]"));
+    assert(upnp_validate(settings, false, &error));
+    assert(!upnp_wan28_hosts(&selected, settings, ipgroups, bounds, 1, &error));
+    rejected_config();
+    json_object_object_add(wan2, "addresses", json_tokener_parse("[\"192.168.2.14\"]"));
+    assert(!upnp_wan28_hosts(&selected, settings, ipgroups, bounds, 1, &error));
+    rejected_config();
+    json_object_object_add(wan2, "time_group", json_object_new_string("day"));
+    assert(!upnp_validate(settings, false, &error) && !upnp_validate(settings, true, &error));
     json_object_put(settings); json_object_put(document); json_object_put(ipgroups);
     return 0;
 }`;

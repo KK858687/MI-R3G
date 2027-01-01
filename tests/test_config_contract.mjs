@@ -267,14 +267,14 @@ test('extracted C reloads, four-package Multi-WAN saves, and watchdog/boot recov
     'ipv4_number', 'pool_valid', 'host_ip_valid',
     'snapshot_included', 'snapshot_required', 'config_path',
     'save_marker', 'load_marker', 'confirm_snapshot', 'save_pending', 'metadata_integer', 'metadata_string',
-    'load_pending', 'restore_snapshot', 'finish_snapshot', 'finish_restored', 'reload_pending',
+    'load_pending', 'restore_snapshot', 'finish_snapshot', 'finish_snapshot_dns', 'finish_restored', 'reload_pending',
     'sync_committed_config',
     'same_transaction', 'pending_authorized', 'pending_description', 'apply_is_pending', 'request_pending',
     'apply_confirm', 'apply_revert', 'watchdog_restore', 'watchdog_activate', 'apply_watchdog', 'apply_boot_restore']
     .map(definition).sort((a, b) => a.start - b.start).map(item => item.text).join('\n\n');
   const snapshots = /static const struct \{[\s\S]*?\} snapshot_files\[\] = \{[\s\S]*?^\};/m.exec(source)?.[0];
   assert(snapshots, 'Missing fixed snapshot table');
-  const macros = source.split(/\r?\n/).filter(line => /^#define (?:APPLY_FILE|SNAP_MARKER|ORDINARY_BACKUP|MAX_CONFIG_SIZE|MAX_DNS_RULE_TEXT|MAX_LEASES|MAX_RADIOS|MAX_WIFI_IFACES|RELOAD_TIMEOUT|WORKER_GRACE|DNS_FILTER_SCRIPT|DNS_RELOAD_DUE|DDNS_CONFIG_PATH)\b/.test(line)).join('\n');
+  const macros = source.split(/\r?\n/).filter(line => /^#define (?:APPLY_FILE|SNAP_MARKER|ORDINARY_BACKUP|MAX_CONFIG_SIZE|MAX_DNS_RULE_TEXT|MAX_LEASES|MAX_RADIOS|MAX_WIFI_IFACES|RELOAD_TIMEOUT|WORKER_GRACE|DNS_FILTER_SCRIPT|DNS_FILTER_CONF|DNS_LISTS_KIND|DNS_PAGE_KIND|DNS_FILTER_SNAPSHOT_INDEX|DNS_OUTLET_TIMEOUT|DNS_RELOAD_DUE|DDNS_CONFIG_PATH)\b/.test(line)).join('\n');
   const harness = `
 #include "r3g.h"
 #undef NDEBUG
@@ -339,6 +339,7 @@ static unsigned fail_commands, copies, ncalls;
 static unsigned heartbeat_calls;
 static bool heartbeat_error;
 static bool lease_available;
+static bool fixed_snapshot_ok = true, fixed_init_ok = true;
 static bool save_visible, alive;
 static struct fixture_file *opened;
 static size_t read_position, read_chunk;
@@ -354,6 +355,10 @@ static void erase(struct fixture_file *f) {
 }
 static bool path_exists(const char *p) { struct fixture_file *f = file(p); return f && f->exists; }
 static bool regular_config(const char *p) { return path_exists(p); }
+static bool snapshot_regular_config(size_t index, const char *p) {
+ assert(index < sizeof(snapshot_files) / sizeof(snapshot_files[0]));
+ return regular_config(p);
+}
 static bool sync_directory(const char *p) { return !mw.fail_dir_sync || strcmp(mw.fail_dir_sync, p); }
 static bool runtime_directory(void) { return true; }
 static bool rollback_directory(void) { return true; }
@@ -436,7 +441,7 @@ int run_command(const char *const argv[], char *out, size_t capacity, unsigned t
  assert(argv && argv[0] && argv[1] && !argv[2]);
  snprintf(calls[ncalls++], sizeof(calls[0]), "%s %s", argv[0], argv[1]);
  if (mw.active) check_mw_command(calls[ncalls - 1], timeout);
- else assert(timeout == RELOAD_TIMEOUT);
+  else assert(timeout == (!strcmp(argv[0], "/etc/init.d/smartdns") ? DNS_OUTLET_TIMEOUT : RELOAD_TIMEOUT));
  if (fail_command && fail_commands && !strcmp(fail_command, argv[0])) { fail_commands--; return 1; }
   return 0;
 }
@@ -448,6 +453,14 @@ static bool watchdog_lease_acquire(void) { return lease_available; }
 
 /* Rendering, service state and native UCI are outside this fixture. */
 static bool prepare_dns_interception(bool *reload) { *reload = false; return true; }
+/* Fixed53 rendering/verification are explicit boundaries, not host /etc reads. */
+static bool dns_fixed_architecture(void) { return true; }
+static bool dns_lists_init_unhooked(void) { return fixed_init_ok; }
+static bool dns_fixed_snapshot_compatible(const struct snapshot *snap) { assert(snap); return fixed_snapshot_ok; }
+static bool dns_lists_snapshot_copy(size_t index, const char *from, const char *to) {
+ assert(index < sizeof(snapshot_files) / sizeof(snapshot_files[0]));
+ return copy_private(from, to);
+}
 static bool reload_multiwan(void);
 
 ${functions}
@@ -460,6 +473,7 @@ static void reset_files(void) {
  for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) erase(&files[i]);
   fail_save = fail_unlink = fail_command = NULL; fail_commands = copies = ncalls = 0;
   heartbeat_calls = 0; heartbeat_error = false; lease_available = true;
+  fixed_snapshot_ok = fixed_init_ok = true;
  save_visible = alive = false; now = 110;
  opened = NULL; read_position = read_chunk = 0;
  open_error = stat_error = read_error = read_interrupt = sync_error = close_error = false;
@@ -679,11 +693,20 @@ static void test_multiwan(void) {
  CHECK(copies == 4 && !apply_is_pending()); mw.fail_dir_sync = NULL;
  CHECK(apply_boot_restore() == 0); check_mw_done(false, 0, "E");
 
- for (unsigned i = 1; i <= 4; i++) {
-  mw_fixture(); mw.fail_commit = i; mw_apply(true, 4, 500, "multiwan_restored");
-  CHECK(copies == 8); check_mw_done(false, i, "Envifdms");
- }
- mw_fixture(); sync_error = true; mw_apply(true, 4, 500, "multiwan_restored");
+  for (unsigned i = 1; i <= 4; i++) {
+   mw_fixture(); mw.fail_commit = i; mw_apply(true, 4, 500, "uci_commit_failed");
+   /* An uncertain commit returns its original error and leaves the undo set;
+    * neither automatic restore nor service application may occur in this POST. */
+   check_mw_marker(false);
+   CHECK(copies == 4 && mw.commits == i && ncalls == 1 && !strcmp(mw.trace, "E"));
+   for (size_t package = 0; package < 4; package++)
+    CHECK(!strcmp(mw_live(package)->text, package < i ? packages[package].after : packages[package].before));
+   CHECK(apply_watchdog() == 0 && copies == 8);
+   check_mw_done(false, i, "Envifdms");
+  }
+  mw_fixture(); sync_error = true; mw_apply(true, 4, 500, "uci_commit_failed");
+  check_mw_marker(false); CHECK(copies == 4 && mw.commits == 1 && ncalls == 1 && !strcmp(mw.trace, "E"));
+  sync_error = false; CHECK(apply_watchdog() == 0 && copies == 8);
  check_mw_done(false, 1, "Envifdms");
  const struct { const char *command, *trace; bool switch_readback, intercept, service_readback; } failures[] = {
   { "/etc/init.d/network", "ENnvifdms", false, false, false }, { NULL, "ENVnvifdms", true, false, false },
@@ -737,13 +760,13 @@ static void test_multiwan(void) {
 
  /* Recovery copies can fail partway through. Keep the complete undo set and
   * suppress reloads until a later watchdog tick restores all four packages. */
- mw_fixture(); mw.fail_commit = 4; mw.fail_copy = "/etc/config/dhcp";
- mw_apply(true, 4, 500, "multiwan_recovery"); check_mw_marker(false);
- CHECK(copies == 5 && apply_watchdog() == 1 && copies == 6);
+  mw_fixture(); mw.fail_commit = 4; mw.fail_copy = "/etc/config/dhcp";
+  mw_apply(true, 4, 500, "uci_commit_failed"); check_mw_marker(false);
+  CHECK(copies == 4 && ncalls == 1 && apply_watchdog() == 1 && copies == 5);
  CHECK(load_pending(&pending) && pending.recovery && !strcmp(pending.kind, "multiwan") &&
        !strcmp(pending.phase, "rollback_failed") && !strcmp(pending.error, "restore_failed"));
- mw.fail_copy = NULL; now += 4; CHECK(apply_watchdog() == 0 && copies == 6 && ncalls == 1);
- now++; CHECK(apply_watchdog() == 0 && copies == 10); check_mw_done(false, 4, "Envifdms");
+  mw.fail_copy = NULL; now += 4; CHECK(apply_watchdog() == 0 && copies == 5 && ncalls == 1);
+  now++; CHECK(apply_watchdog() == 0 && copies == 9); check_mw_done(false, 4, "Envifdms");
 
  /* Failed readback on both the new and restored switch, then a failed
   * watchdog service readback, must all retain the recovery marker. */
@@ -774,9 +797,10 @@ int main(void) {
  const struct { const char *action; unsigned included, required; } coverage[] = {
   { "network", 7, 5 }, { "wifi", 7, 5 }, { "vlan", 21, 21 },
   { "ipv6", 9, 9 }, { "routes", 1, 1 }, { "dhcp", 29, 29 },
-  { "dns", 104, 8 }, { "nat", 16, 16 }, { "multiwan", 153, 153 }
- };
- CHECK(sizeof(snapshot_files) / sizeof(snapshot_files[0]) == 8);
+   { "dns", 104, 8 }, { "nat", 16, 16 }, { "multiwan", 153, 153 },
+   { DNS_LISTS_KIND, 288, 32 }, { DNS_PAGE_KIND, 360, 32 }
+  };
+  CHECK(sizeof(snapshot_files) / sizeof(snapshot_files[0]) == 9);
  for (size_t i = 0; i < sizeof(coverage) / sizeof(coverage[0]); i++) {
   for (size_t index = 0; index <= sizeof(snapshot_files) / sizeof(snapshot_files[0]); index++) {
    CHECK(snapshot_included(coverage[i].action, index) == !!(coverage[i].included & (1U << index)));
@@ -792,11 +816,11 @@ int main(void) {
 
    /* Exercise direct-only service branches with a command double, not just the
     * orchestration's reload_pending(action) double below. NTP and ARP stay on
-    * their direct services, while DNS applies dnsmasq for its DHCP package.
+     * their direct services, while fixed53 DNS reloads only SmartDNS.
     * Failed reloads remain one attempt; no host command or /etc access occurs. */
    const struct { const char *action, *service; } direct_reload[] = {
     { "ntp", "/etc/init.d/sysntpd" }, { "arp", "/etc/init.d/network" },
-    { "dns", "/etc/init.d/dnsmasq" }
+    { "dns", "/etc/init.d/smartdns" }
    };
   for (size_t i = 0; i < sizeof(direct_reload) / sizeof(direct_reload[0]); i++) {
    char expected[96];
@@ -812,7 +836,18 @@ int main(void) {
  fail_command = "/etc/init.d/firewall"; fail_commands = 1;
  CHECK(!reload_pending("dns") && path_exists(DNS_RELOAD_DUE) && ncalls == 2);
  CHECK(reload_pending("dns") && !path_exists(DNS_RELOAD_DUE) && ncalls == 4);
- CHECK(reload_pending("dns") && ncalls == 5);
+  CHECK(reload_pending("dns") && ncalls == 5);
+  fixture(); fixed_init_ok = false;
+  CHECK(!reload_pending(DNS_LISTS_KIND) && !ncalls);
+  CHECK(!reload_pending(DNS_PAGE_KIND) && !ncalls);
+  CHECK(!reload_pending("dns") && !ncalls);
+  fixed_init_ok = true;
+  CHECK(reload_pending(DNS_LISTS_KIND) && ncalls == 1 && !strcmp(calls[0], "/etc/init.d/smartdns reload"));
+  fixture(); fixed_snapshot_ok = false;
+  CHECK(!restore_snapshot() && !copies && path_exists(SNAP_MARKER));
+  check_live("new");
+  fixed_snapshot_ok = true;
+  CHECK(restore_snapshot() && copies == 3); check_live("old");
  CHECK(pool_valid("192.168.8.1", "255.255.255.0", 100, 150));
  CHECK(!pool_valid("192.168.8.1", "255.255.255.0", 1, 10));
  CHECK(!pool_valid("192.168.8.1", "255.255.255.128", 100, 150));
@@ -1160,6 +1195,11 @@ static json_object *set_multiwan(struct uci_context *ctx, json_object *body, str
     CHECK(ctx);
     return independent_fixture("multiwan", body, e);
 }
+static json_object *set_dns_lists(struct uci_context *ctx, json_object *body, struct api_error *e)
+{
+    CHECK(ctx);
+    return independent_fixture("dns", body, e);
+}
 static json_object *set_ipv6_groups(json_object *body, struct api_error *e)
 {
     return independent_fixture("ipv6.groups", body, e);
@@ -1255,7 +1295,7 @@ int main(void)
     reset(); request("nat.policies", &s, 409, "nat_policy_unavailable"); unchanged(); CHECK(!state.prepares);
     maintenance_race("nat.policies", &s);
     reset(); state.fail_lock = 1; request("network", &s, 503, "busy"); unchanged(); CHECK(!state.allocations);
-    const char *independent[] = {"multiwan", "ip.groups", "ipv6.groups", "mac.groups", "time.groups", "mac.access", "connection.limits", "upnp", "upnp.delete", "upnp.cleanup"};
+    const char *independent[] = {"dns", "multiwan", "ip.groups", "ipv6.groups", "mac.groups", "time.groups", "mac.access", "connection.limits", "upnp", "upnp.delete", "upnp.cleanup"};
     for (size_t i = 0; i < sizeof(independent) / sizeof(independent[0]); i++) {
         reset(); request(independent[i], NULL, 401, "auth_required"); unchanged(); CHECK(!state.locks);
         maintenance_race(independent[i], &s);
@@ -1266,7 +1306,7 @@ int main(void)
         reset(); request(independent[i], &s, 409, "fixture_independent"); unchanged();
         CHECK(!strcmp(state.trace, "LAIFU"));
     }
-    const char *actions[] = { ${CONFIG_ACTIONS.map(action => `"${action}"`).join(', ')} };
+    const char *actions[] = { ${CONFIG_ACTIONS.filter(action => action !== 'dns').map(action => `"${action}"`).join(', ')} };
     for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++) {
         reset(); request(actions[i], NULL, 401, "auth_required"); unchanged();
         CHECK(!state.locks && !state.prepares);
@@ -1314,11 +1354,11 @@ int main(void)
     '-I', path.join(jsonPrefix, 'include'), path.join(jsonPrefix, 'lib/libjson-c.a'), '-o', binary], { cwd: build });
   else command(process.env.CC || 'cc', [...common, ...flags, '-o', binary], { cwd: build });
   const output = command(binary, [], { cwd: build });
-  assert.match(output, new RegExp(`PASS: \\d+ direct config_set orchestration assertions across ${CONFIG_ACTIONS.length} actions`));
+  assert.match(output, new RegExp(`PASS: \\d+ direct config_set orchestration assertions across ${CONFIG_ACTIONS.length - 1} actions`));
   t.diagnostic(output.trim());
 });
 
-test('UI runtime dependencies are ordinary, explicitly seeded, and keep only user SmartDNS rules across upgrades', () => {
+test('UI runtime dependencies keep only PPP cycle edges ordinary, remain explicitly seeded, and preserve fixed53 SmartDNS files', () => {
   const pkg = path.join(ROOT, 'package/r3g-ui');
   const recipe = fs.readFileSync(path.join(pkg, 'Makefile'), 'utf8').replace(/\\\r?\n/g, ' ');
   const dependencies = /^\s*DEPENDS:=([^\r\n]+)$/m.exec(recipe)?.[1].trim().split(/\s+/);
@@ -1331,8 +1371,9 @@ test('UI runtime dependencies are ordinary, explicitly seeded, and keep only use
     'strongswan-charon', 'strongswan-swanctl', 'strongswan-mod-openssl', 'strongswan-mod-vici',
     'strongswan-mod-kdf', 'strongswan-mod-random', 'strongswan-mod-kernel-netlink', 'strongswan-mod-socket-default'];
   assert.equal(expected.length, 47);
-  assert.deepEqual(dependencies?.slice().sort(), expected.slice().sort(),
-    'Keep the full reviewed runtime dependency set without Kconfig select (+) edges.');
+  const declared = expected.map(name => ['ppp', 'pptpd'].includes(name) ? name : '+' + name);
+  assert.deepEqual(dependencies?.slice().sort(), declared.slice().sort(),
+    'Keep all runtime dependencies; only ppp/pptpd omit Kconfig select (+) to avoid the current cycle.');
   const seed = fs.readFileSync(path.join(ROOT, 'config/r3g.config'), 'utf8');
   for (const dependency of expected) assert(seed.split(/\r?\n/).includes(`CONFIG_PACKAGE_${dependency}=y`),
     `Ordinary runtime dependency ${dependency} must remain explicitly enabled in the seed.`);
@@ -1344,7 +1385,9 @@ test('UI runtime dependencies are ordinary, explicitly seeded, and keep only use
       commit: '96f770111db45309b676bfb672a780ec95ef7091', enabled: true }]);
   assert.equal(lock.feed_syntax, 'src-git packages https://github.com/coolsnowwolf/packages.git^96f770111db45309b676bfb672a780ec95ef7091');
   const keep = fs.readFileSync(path.join(pkg, 'files/lib/upgrade/keep.d/r3g-ui'), 'utf8').split(/\r?\n/);
-  assert.deepEqual(keep.filter(line => line.startsWith('/etc/smartdns')), ['/etc/smartdns/conf.d/r3g-ui.conf']);
+  assert.deepEqual(keep.filter(line => line.startsWith('/etc/smartdns')),
+    ['/etc/smartdns/conf.d/r3g-ui.conf', '/etc/smartdns/r3g-filter.conf'],
+    'Keep the user rules and fixed53 managed filter include, never cache directories or entire SmartDNS trees.');
 });
 
 const shell = WINDOWS ? path.join(TOOLROOT, 'git/usr/bin/dash.exe') : '/bin/sh';
@@ -1526,7 +1569,13 @@ test('defaults require both recovery links and the uhttpd startup link before cl
 test('init blocks later boot services until recovery succeeds and preserves manual-restart transactions', { skip: !shellAvailable }, () => {
   assert.match(init, /^START=18$/m);
   assert.match(init, /^USE_PROCD=1$/m);
-  const safe = init.replaceAll('/usr/sbin/r3g-api', 'fixture_api');
+  const resolver = /^fixed53_local_resolver\(\) \(\r?\n[^]*?^\)\r?$/m;
+  assert.equal([...init.matchAll(new RegExp(resolver.source, 'gm'))].length, 1,
+    'Only the known fixed53 resolver function may be replaced at this orchestration boundary.');
+  const safe = init.replace(resolver, 'fixed53_local_resolver() { printf "RESOLVER_BOUNDARY\\n"; }')
+    .replaceAll('/usr/sbin/r3g-api', 'fixture_api');
+  assert.doesNotMatch(safe, /mktemp|\/etc\/resolv\.conf|\/etc\/\.r3g|\b(?:uci|chmod|mv|ln|rm)\s/,
+    'No resolver filesystem/UCI implementation may escape the memory-only boot fixture.');
   const prelude = `
 recover_calls=0
 fixture_api() {
@@ -1547,6 +1596,8 @@ ${safe}
   const success = command(shell, ['-c', prelude + '\nboot\nprintf "NETWORK_START\\n"\n']);
   assert.equal((success.match(/API:--recover/g) || []).length, 1);
   assert(success.indexOf('API:--recover') < success.indexOf('PARAM:command fixture_api --watchdog'));
+  assert(success.indexOf('API:--recover') < success.indexOf('RESOLVER_BOUNDARY'));
+  assert(success.indexOf('RESOLVER_BOUNDARY') < success.indexOf('PARAM:command fixture_api --watchdog'));
   assert(success.indexOf('CLOSE') < success.indexOf('NETWORK_START'));
   assert.match(success, /PARAM:respawn 3600 2 0/);
   assert(!success.includes('CRITICAL:'));
@@ -1576,5 +1627,6 @@ ${safe}
 
   const manual = command(shell, ['-c', prelude + '\nstart_service\n']);
   assert(!manual.includes('API:--recover'), 'Manual start must leave active transactions to the service-reloading watchdog');
+  assert(!manual.includes('RESOLVER_BOUNDARY'), 'Manual start must not invoke boot-only resolver repair.');
   assert.match(manual, /PARAM:command fixture_api --watchdog/);
 });
