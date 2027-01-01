@@ -221,7 +221,7 @@ def main():
         timeout = 300
     else:
         command = ["make", "-C", str(args.directory), "-j" + str(args.jobs), "download", "V=s"]
-        timeout = 1200
+        timeout = 2400
 
     def cancel(signum, _frame):
         raise Cancelled(signum)
