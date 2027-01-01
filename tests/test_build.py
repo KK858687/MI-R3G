@@ -8,6 +8,7 @@ this module does not fetch sources, start a process, or touch device state.
 import ast
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -904,6 +905,201 @@ class NetworkRetryTests(unittest.TestCase):
         with self.assertRaises(self.retry.Cancelled):
             self.exercise([(2, "Connection timed out"), (0, "must not run")], sleeper=cancel)
         self.assertEqual(slept, [5])
+
+    @contextlib.contextmanager
+    def recovered_archive_fixture(self, count=1):
+        # These are independent synthetic locks, never replacements for real
+        # source pins. Only ordinary temporary file bytes are hashed/read.
+        with tempfile.TemporaryDirectory(prefix="r3g-final-hash-test-") as temporary:
+            root = Path(temporary).resolve()
+            (root / "dl").mkdir()
+            entries = {}
+            for index in range(count):
+                filename = f"synthetic-source-{index}.tar.xz"
+                content = b"synthetic archive bytes, not firmware\n" + str(index).encode()
+                expected = hashlib.sha256(content).hexdigest()
+                relative = f"package/synthetic-{index}/Makefile"
+                recipe = root / relative
+                recipe.parent.mkdir(parents=True)
+                recipe_bytes = f"PKG_NAME:=synthetic-{index}\nPKG_HASH:={expected}\n".encode()
+                recipe.write_bytes(recipe_bytes)
+                archive = root / "dl" / filename
+                archive.write_bytes(content)
+                entries[filename] = {
+                    "archive": archive, "recipe": recipe, "expected": expected,
+                    "lock": (relative, expected, hashlib.sha256(recipe_bytes).hexdigest()),
+                    "diagnostic": (
+                        filename + ": Wrong hash (probably caused by .gitattributes), expecting "
+                        + expected + ", got " + "0" * 64),
+                    "invocation": (
+                        str(root / "scripts/download.pl") + ' "' + str(root / "dl")
+                        + '" "' + filename + '" "' + expected + '"'),
+                }
+            yield root, entries
+
+    def exercise_archive_recovery(self, root, entries, text, code=0, mode="download"):
+        calls, delays = [], []
+        command = ["make", "-C", str(root), "-j4", "download", "V=s"]
+        locks = {filename: entry["lock"] for filename, entry in entries.items()}
+        original_pins = dict(self.retry.RECOVERY_RECIPES)
+        before = {str(path.relative_to(root)): path.read_bytes()
+                  for path in root.rglob("*") if path.is_file()}
+        directories = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_dir()}
+
+        def runner(actual_command, log, timeout):
+            calls.append(tuple(actual_command))
+            self.assertEqual(actual_command, command)
+            self.assertEqual(len(calls), 1, "integrity recovery must not start another attempt")
+            log.write_text(text, encoding="utf-8")
+            return code, False
+
+        stderr = io.StringIO()
+        with mock.patch.dict(self.retry.RECOVERY_RECIPES, locks, clear=True), \
+                mock.patch.object(self.retry.subprocess, "Popen", side_effect=AssertionError("no real process allowed")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            rc = self.retry.run_retry(command, mode, runner=runner, sleeper=delays.append)
+            self.assertEqual(self.retry.RECOVERY_RECIPES, locks)
+        self.assertEqual(self.retry.RECOVERY_RECIPES, original_pins)
+        self.assertEqual({str(path.relative_to(root)): path.read_bytes()
+                          for path in root.rglob("*") if path.is_file()}, before)
+        self.assertEqual({str(path.relative_to(root)) for path in root.rglob("*") if path.is_dir()}, directories)
+        self.assertEqual((len(calls), delays), (1, []))
+        return rc, stderr.getvalue()
+
+    def test_final_archive_sha256_recovers_a_historical_wrong_hash(self):
+        with self.recovered_archive_fixture() as (root, entries):
+            filename, entry = next(iter(entries.items()))
+            text = entry["invocation"] + "\n" + entry["diagnostic"] + "\nlater mirror success\n"
+            rc, output = self.exercise_archive_recovery(root, entries, text)
+            self.assertEqual(rc, 0)
+            self.assertIn("Source checksum diagnostic at log line 2: " + entry["diagnostic"], output)
+            self.assertIn("Final source SHA256 verified: " + filename + " " + entry["expected"], output)
+            self.assertNotIn("refusing apparent download success", output)
+
+    def test_final_archive_recovery_rejects_missing_wrong_or_nonregular_files(self):
+        for state in ("missing", "mismatch", "directory"):
+            with self.subTest(state=state), self.recovered_archive_fixture() as (root, entries):
+                entry = next(iter(entries.values()))
+                if state == "mismatch":
+                    entry["archive"].write_bytes(b"still the wrong archive")
+                else:
+                    entry["archive"].unlink()
+                    if state == "directory":
+                        entry["archive"].mkdir()
+                rc, output = self.exercise_archive_recovery(
+                    root, entries, entry["invocation"] + "\n" + entry["diagnostic"] + "\n")
+                self.assertEqual(rc, 1)
+                self.assertIn("Final source SHA256 verification failed:", output)
+                self.assertNotIn("Final source SHA256 verified:", output)
+
+    def test_final_archive_recovery_rejects_unknown_partial_md5_and_unmapped_diagnostics(self):
+        for kind in ("unknown", "partial", "md5", "unmapped"):
+            with self.subTest(kind=kind), self.recovered_archive_fixture() as (root, entries):
+                filename, entry = next(iter(entries.items()))
+                extra = {
+                    "unknown": "Checksum mismatch",
+                    "partial": entry["diagnostic"].split(": ", 1)[1],
+                    "md5": entry["diagnostic"].replace(entry["expected"], "a" * 32).replace("0" * 64, "b" * 32),
+                    "unmapped": entry["diagnostic"].replace(filename, "unmapped-source.tar.xz", 1),
+                }[kind]
+                text = entry["invocation"] + "\n" + entry["diagnostic"] + "\n" + extra + "\n"
+                rc, output = self.exercise_archive_recovery(root, entries, text)
+                self.assertEqual(rc, 1)
+                self.assertIn("Final source SHA256 verification failed:", output)
+                self.assertNotIn("Final source SHA256 verified:", output)
+
+    def test_final_archive_recovery_requires_unchanged_recipe_and_original_expected_sha256(self):
+        for kind in ("recipe-changed", "expected-not-locked", "conflicting-expectations"):
+            with self.subTest(kind=kind), self.recovered_archive_fixture() as (root, entries):
+                entry = next(iter(entries.values()))
+                text = entry["invocation"] + "\n" + entry["diagnostic"] + "\n"
+                if kind == "recipe-changed":
+                    entry["recipe"].write_bytes(entry["recipe"].read_bytes() + b"# metadata changed\n")
+                elif kind == "expected-not-locked":
+                    text = text.replace(entry["diagnostic"], entry["diagnostic"].replace(entry["expected"], "f" * 64))
+                else:
+                    text += entry["diagnostic"].replace(entry["expected"], "f" * 64) + "\n"
+                rc, output = self.exercise_archive_recovery(root, entries, text)
+                self.assertEqual(rc, 1)
+                self.assertIn("Final source SHA256 verification failed:", output)
+                self.assertNotIn("Final source SHA256 verified:", output)
+
+    def test_final_archive_recovery_requires_the_exact_resolved_download_invocation(self):
+        for kind in ("absent", "wrong-directory", "wrong-sha256", "mixed-invocations"):
+            with self.subTest(kind=kind), self.recovered_archive_fixture() as (root, entries):
+                entry = next(iter(entries.values()))
+                invocation = entry["invocation"]
+                if kind == "absent":
+                    invocation = "later mirror success"
+                elif kind == "wrong-directory":
+                    invocation = invocation.replace(str(root / "dl"), str(root / "another-dl"))
+                elif kind == "wrong-sha256":
+                    invocation = invocation.replace(entry["expected"], "f" * 64)
+                else:
+                    invocation += "\n" + invocation.replace(str(root / "dl"), str(root / "another-dl"))
+                rc, output = self.exercise_archive_recovery(root, entries, invocation + "\n" + entry["diagnostic"] + "\n")
+                self.assertEqual(rc, 1)
+                self.assertIn("Final source SHA256 verification failed:", output)
+                self.assertNotIn("Final source SHA256 verified:", output)
+
+    def test_final_archive_recovery_requires_every_affected_package_to_match(self):
+        for complete in (True, False):
+            with self.subTest(complete=complete), self.recovered_archive_fixture(2) as (root, entries):
+                if not complete:
+                    list(entries.values())[1]["archive"].write_bytes(b"second archive remains incorrect")
+                text = "\n".join(entry["invocation"] + "\n" + entry["diagnostic"] for entry in entries.values()) + "\n"
+                rc, output = self.exercise_archive_recovery(root, entries, text)
+                self.assertEqual(rc, 0 if complete else 1)
+                self.assertEqual(output.count("Source checksum diagnostic at log line "), 2)
+                self.assertEqual(output.count("Final source SHA256 verified:"), 2 if complete else 0)
+
+    def test_final_archive_recovery_cannot_hide_nonzero_make_or_fetch_failures(self):
+        for code, mode in ((2, "download"), (0, "fetch")):
+            with self.subTest(code=code, mode=mode), self.recovered_archive_fixture() as (root, entries):
+                entry = next(iter(entries.values()))
+                text = entry["invocation"] + "\nConnection timed out\n" + entry["diagnostic"] + "\n"
+                rc, output = self.exercise_archive_recovery(root, entries, text, code=code, mode=mode)
+                self.assertEqual(rc, code if code else 1)
+                self.assertNotIn("Final source SHA256 verified:", output)
+
+    def test_final_archive_recovery_scans_both_early_diagnostics_and_a_long_tail(self):
+        with self.recovered_archive_fixture(2) as (root, entries):
+            first, second = entries.values()
+            text = (first["diagnostic"] + "\n" + first["invocation"] + "\n"
+                    + "later mirror success\n" * 20000 + second["invocation"] + "\n" + second["diagnostic"] + "\n")
+            rc, output = self.exercise_archive_recovery(root, entries, text)
+            self.assertEqual(rc, 0)
+            self.assertIn("Source checksum diagnostic at log line 1: " + first["diagnostic"], output)
+            self.assertIn("Source checksum diagnostic at log line 20004: " + second["diagnostic"], output)
+            self.assertEqual(output.count("Final source SHA256 verified:"), 2)
+
+    @unittest.skipUnless(os.name == "posix", "Linux descriptor/symlink recovery checks run in CI")
+    def test_final_archive_recovery_refuses_symlink_inputs(self):
+        for kind in ("archive", "parent", "recipe"):
+            with self.subTest(kind=kind), self.recovered_archive_fixture() as (root, entries):
+                entry = next(iter(entries.values()))
+                if kind == "parent":
+                    (root / "dl").rename(root / "actual-dl")
+                    (root / "dl").symlink_to(root / "actual-dl", target_is_directory=True)
+                else:
+                    path = entry[kind]
+                    saved = path.with_name(path.name + ".saved")
+                    path.rename(saved)
+                    path.symlink_to(saved)
+                with self.assertRaises(ValueError):
+                    relative = entry["lock"][0] if kind == "recipe" else "dl/" + entry["archive"].name
+                    with self.retry.recovery_file(root, relative):
+                        self.fail("symlink input must not open")
+
+    @unittest.skipUnless(os.name == "posix", "Linux descriptor replacement checks run in CI")
+    def test_final_archive_recovery_detects_path_replacement_during_read(self):
+        with self.recovered_archive_fixture() as (root, entries):
+            entry = next(iter(entries.values()))
+            with self.assertRaisesRegex(ValueError, "changed during verification"):
+                with self.retry.recovery_file(root, "dl/" + entry["archive"].name) as stream:
+                    content = stream.read()
+                    entry["archive"].unlink()
+                    entry["archive"].write_bytes(content)
 
 
 class ArtifactGateTests(unittest.TestCase):
