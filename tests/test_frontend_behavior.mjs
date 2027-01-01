@@ -24,7 +24,7 @@ const isolated = source.replace(startup, `
       renderVlan, collectVlan, renderIPv6, collectIPv6, renderRouteTables, renderStaticRoutes, collectRoutes,
      renderWifi, collectWifi, collectNetwork, validConfig, sampleTraffic, createCharts, renderLogs,
          renderDdns, collectDdns, appendDdnsRow,
-          renderDns, collectDns, validDnsListUrl, validDnsListDomain, renderNat, collectNat, collectNtp, collectArp,
+           renderDns, collectDns, collectDnsLists, validDnsListUrl, validDnsListDomain, renderNat, collectNat, collectNtp, collectArp,
         renderArp, renderWol, syncRecordTables,
      demoData, hasDemoStore: () => Boolean(demoStore) };`);
 // Compile the isolated closure once, then run it in fresh realms. Recompiling
@@ -446,14 +446,39 @@ const WIFI_FOUR_PAIR_DEVICE = {
     ]
   }))
 };
+const dnsUpstream = (address, id, type = 'udp') => ({ id, address, type, port: '', group: '', saved_outlet: '',
+  enabled: true, use_proxy: false, excluded: false, editable: ['udp', 'https'].includes(type) });
 const DNS_SETTINGS = {
-  enabled: true, primary: '1.1.1.1', secondary: '8.8.8.8', block_aaaa: false,
-  mode: 'multi', force_proxy: false, serve_expired: false, dualstack: false, intercept: false,
-  upstream_port: 6053, cache_size: 1500, rules: [], overrides: [],
+  contract: 'fixed53-page-v2', fixed_service: true, runtime_verified: false,
+  service_enabled: true, listen_port: 53, service_configured: true, filter_linked: true,
+  upstream_source: 'configured', transport: 'udp', system_resolver_file: '',
+  upstreams: [dnsUpstream('1.1.1.1', 'first'), dnsUpstream('8.8.8.8', 'second')],
+  writable_fields: ['cache_size', 'serve_expired', 'block_aaaa', 'dualstack', 'upstreams', 'force_proxy',
+    'overrides', 'rules', 'intercept', 'blacklist_domains', 'whitelist_domains',
+    'blacklist_subscriptions', 'blacklist_urls', 'whitelist_subscriptions', 'whitelist_urls'],
+  groups: ['default', 'primary', 'secondary'], proxy_configured: false,
+  rules_status: 'saved-managed-file-not-runtime-verified', overrides_status: 'managed-smartdns-include',
+  block_aaaa: false, force_proxy: false, serve_expired: false, dualstack: false, dualstack_effective: false, intercept: false,
+  cache_size: 1500, rules: [], overrides: [],
   blacklist_domains: [], whitelist_domains: []
 };
 const DNS_DEVICE = { ...DNS_SETTINGS, blacklist_urls: [], whitelist_urls: [] };
-const DNS_SUBSCRIPTION_DEVICE = { ...DNS_SETTINGS, blacklist_subscriptions: [], whitelist_subscriptions: [] };
+const DNS_SUBSCRIPTION_DEVICE = { ...DNS_DEVICE, blacklist_subscriptions: [], whitelist_subscriptions: [] };
+// Model only the saved response transformation, never turn write patches into GET rows.
+const dnsSavedResponse = (baseline, payload) => {
+  const data = { ...copy(baseline), ...copy(payload) };
+  if (payload.upstreams) {
+    data.upstreams = copy(baseline.upstreams);
+    for (const change of payload.upstreams) {
+      const index = data.upstreams.findIndex(row => row.id === change.id);
+      if (change.remove) data.upstreams.splice(index, 1);
+      else if (index >= 0) Object.assign(data.upstreams[index], change);
+      else data.upstreams.push(dnsUpstream(change.address, `new_${data.upstreams.length}`, change.type));
+    }
+  }
+  if (payload.overrides) data.overrides_status = 'managed-smartdns-include';
+  return data;
+};
 const dnsSubscription = (name, path, metadata = {}) => ({ name, url: `https://lists.example.org/${path}`,
   enabled: true, count: null, updated_at: null, ...metadata });
 const dnsSubscriptionPayload = ({ name, url, enabled }) => ({ name, url, enabled });
@@ -588,7 +613,7 @@ const dnsHarness = (fixture, refreshMetadata) => {
           count: null, updated_at: null, ...current[key].find(entry => entry.url === item.url), ...item
         }));
       }
-      current = { ...current, ...payload };
+      current = dnsSavedResponse(current, payload);
       return jsonResponse({ applied: true });
     }
     if (action === 'dns.refresh' && options.method === 'POST') {
@@ -1118,7 +1143,7 @@ test('header reboot stays on the current page during writes, confirmation, reboo
   }
 });
 
-test('UPNP状态 displays six Demo mappings and confirms cleanup and deletion in page memory', async () => {
+test('UPNP状态 displays seven dual-line Demo mappings and confirms cleanup and deletion in page memory', async () => {
   const h = harness();
   await h.$('nat-nav-toggle').click();
   await h.$('nat-nav-upnp').click();
@@ -1127,7 +1152,7 @@ test('UPNP状态 displays six Demo mappings and confirms cleanup and deletion in
   assert.equal(h.$('upnp-settings-form').hidden, true);
   assert.match(h.$('nat-upnp-state').textContent, /本地演示/);
   const body = h.$('nat-upnp-mappings-body');
-  assert.equal(body.children.length, 6);
+  assert.equal(body.children.length, 7);
   for (const row of body.children) {
     assert.equal(row.tagName, 'tr');
     assert.equal(row.children.length, 9);
@@ -1141,6 +1166,7 @@ test('UPNP状态 displays six Demo mappings and confirms cleanup and deletion in
   assert(mappings.some(row => row.description.length >= 28));
   assert(mappings.some(row => row.external_port >= 10000));
   assert.deepEqual(new Set(mappings.map(row => row.protocol)), new Set(['TCP', 'UDP']));
+  assert.deepEqual(new Set(mappings.map(row => row.line)), new Set(['wan', 'wan2']));
   const cleanup = h.$('nat-upnp-cleanup');
   assert.equal(cleanup.disabled, false);
   const cancelled = cleanup.click();
@@ -1181,7 +1207,7 @@ test('UPNP状态 and UPNP设置 show device unavailability and send no writes', 
   assert.equal(h.$('nat-upnp-panel').hidden, false);
   assert.equal(h.$('upnp-settings-form').hidden, true);
   assert.match(h.$('nat-upnp-state').textContent, /不可用/);
-  assert.match(h.$('nat-upnp-wan2-state').textContent, /不支持 UPnP/);
+  assert.equal(h.$('nat-upnp-wan2-state').textContent, '不可用');
   assert.match(h.$('nat-upnp-status-notice').textContent, /miniupnpd.*不可用/);
   const body = h.$('nat-upnp-mappings-body');
   assert.equal(body.children.length, 1);
@@ -2522,6 +2548,7 @@ for (const code of ['uci_commit_failed', 'reload_failed_committed']) {
       const h = harness({ demo: false, fetchImpl: (action, options) => options.method === 'POST'
         ? natPolicyErrorResponse(code) : jsonResponse(key === 'dns' ? DNS_DEVICE : DEVICE.ipv6) });
       await load(h, key);
+      if (key === 'dns') h.$('dns-cache-size').value = '1501';
       await h.app.saveConfiguration(event(), key);
       assert(h.$('notice').classList.contains('notice-warning'));
       assert.match(h.$('notice-text').textContent, code === 'uci_commit_failed' ? /可能已生效/ : /已保存.*重载失败/);
@@ -2577,18 +2604,21 @@ for (const outcome of ['deadline', 'cache', 'upstreams', 'rules', 'overrides', '
       }
       if (!sent) return jsonResponse(baseline);
       if (outcome === 'deadline') return { status: 503, ok: false };
-      const data = { ...baseline, ...copy(sent) };
+      const data = dnsSavedResponse(baseline, sent);
       if (outcome === 'cache') data.cache_size = baseline.cache_size;
       if (outcome === 'upstreams') data.upstreams.pop();
-      if (outcome === 'rules') data.rules[0].target = 'secondary';
+      if (outcome === 'rules') data.rules[0].target = 'primary';
       if (outcome === 'overrides') data.overrides = [];
-      if (outcome === 'match') data.rules = [{ target: 'primary', mode: 'forward', domain: 'one.test' }];
+      if (outcome === 'match') data.rules = [{ target: 'secondary', mode: 'forward', domain: 'one.test' }];
       return jsonResponse(data);
     } });
     await load(h, 'dns');
     const cache = h.$('dns-cache-size');
     cache.value = '2700';
     h.$('dns-upstream-3').value = '9.9.9.9';
+    // Every mismatch case changes the field whose independent readback is checked.
+    h.app.state.dnsRows[0].target.value = 'secondary';
+    h.app.state.dnsOverrides[0].ip.value = '192.168.8.23';
     await h.$('dns-form').emit('input', { target: cache });
     const operation = h.app.saveConfiguration(event(), 'dns');
     if (outcome === 'deadline') {
@@ -2616,75 +2646,44 @@ for (const outcome of ['deadline', 'cache', 'upstreams', 'rules', 'overrides', '
   });
 }
 
-test('DNS mode changes immediately enable only the controls supported by the selected mode', async () => {
+test('fixed53 controls keep service modes locked, protocol rows editable and unsupported rows readonly', async () => {
   const h = harness({ demo: false, fetchImpl: (action, options) =>
-    action === 'dns' ? jsonResponse(copy(DNS_DEVICE)) : defaultDeviceFetch(action, options) });
+    action === 'dns' ? jsonResponse({ ...copy(DNS_DEVICE), upstreams: [
+      ...copy(DNS_DEVICE.upstreams), { ...dnsUpstream('tls.example.com', 'tls_row', 'tls'), port: '853', group: 'primary' }
+    ] }) : defaultDeviceFetch(action, options) });
   await load(h, 'dns');
   const usable = node => {
     for (let current = node; current; current = current.parent) if (current.hidden) return false;
     return !node.disabled;
   };
-  const mode = h.$('dns-mode');
-  const setMode = async value => { mode.value = value; await mode.emit('change'); };
-
   assert.equal(h.$('dns-primary-row').hidden, false);
   assert.equal(h.$('dns-secondary-row').hidden, false);
-  assert.equal(usable(h.$('dns-primary')), true,
-    'Initial rendering from a returned enabled mode must leave the primary field editable.');
-  assert.equal(usable(h.$('dns-secondary')), true);
-  assert.match(h.$('dns-mode-help').textContent, /保存时会检查 SmartDNS 是否可用/);
-  assert.equal(h.document.querySelector('[id="dns-upstream-port"]'), null, 'The fixed service port has no editable field.');
-
-  await setMode('udp');
-  assert.equal(usable(h.$('dns-primary')), true, 'The native DNS server stays editable in UDP mode.');
-  assert.equal(usable(h.$('dns-secondary')), true);
-  assert.equal(usable(h.$('dns-force-proxy')), false, 'Proxy-only controls must not be active in UDP mode.');
-  assert.equal(usable(h.$('dns-serve-expired')), false, 'Expired-cache controls require SmartDNS.');
-  assert.equal(usable(h.$('dns-dualstack')), false);
-  assert.equal(usable(h.$('dns-intercept')), false);
-  assert.equal(h.$('dns-primary-label').textContent, '首选DNS');
-  assert.match(h.$('dns-primary-help').textContent, /IPv4 或 IPv6/);
-
-  await setMode('multi');
   assert.equal(usable(h.$('dns-primary')), true);
   assert.equal(usable(h.$('dns-secondary')), true);
+  assert.match(h.$('dns-mode-help').textContent, /上游配置类型.*tls.*tls.example.com/);
+  assert.equal(h.document.querySelector('[id="dns-upstream-port"]'), null, 'The fixed service port has no editable field.');
   assert.equal(usable(h.$('dns-serve-expired')), true);
   assert.equal(usable(h.$('dns-dualstack')), true);
   assert.equal(usable(h.$('dns-intercept')), true);
-  assert.equal(usable(h.$('dns-force-proxy')), false, 'Multi-upstream mode must not expose forced proxy control.');
-  assert.match(h.$('dns-mode-help').textContent, /多个上游查询.*1–4 个 IPv4 或 IPv6 地址/);
-  assert.equal(h.$('dns-primary').type, 'text');
-  assert.match(h.$('dns-primary').placeholder, /223\.5\.5\.5/);
+  assert.equal(usable(h.$('dns-force-proxy')), false, 'No configured proxy means force-proxy cannot be newly enabled.');
   assert.equal(h.$('dns-primary-label').textContent, '上游DNS1');
   assert.equal(h.$('dns-secondary-label').textContent, '上游DNS2');
   assert.equal(h.$('dns-upstream-3-label').textContent, '上游DNS3');
   assert.equal(h.$('dns-upstream-4-label').textContent, '上游DNS4');
-
-  await setMode('doh');
-  assert.equal(usable(h.$('dns-force-proxy')), true, 'DoH may use an explicitly optional proxy.');
-  assert.equal(h.$('dns-primary-label').textContent, '上游DoH1');
-  assert.equal(h.$('dns-secondary-label').textContent, '上游DoH2');
-  assert.equal(h.$('dns-upstream-3-label').textContent, '上游DoH3');
-  assert.equal(h.$('dns-upstream-4-label').textContent, '上游DoH4');
-  assert.match(h.$('dns-primary').placeholder, /^https:\/\//);
-  assert.match(h.$('dns-primary-help').textContent, /HTTPS.*URL/);
-  await setMode('proxy');
-  assert.equal(usable(h.$('dns-serve-expired')), true);
-  assert.equal(h.$('dns-force-proxy').checked, true, 'Proxy mode enforces its required proxy setting.');
-  assert.equal(h.$('dns-force-proxy-row').hidden, false);
-  assert.equal(h.$('dns-force-proxy').disabled, true,
-    'The required proxy toggle is fixed on in proxy mode rather than user-editable.');
-  assert.match(h.$('dns-mode-help').textContent, /通过已配置的代理查询.*1–2 个上游 DNS/);
-
-  h.$('dns-enabled').checked = false;
-  await h.$('dns-enabled').emit('change');
-  assert.equal(usable(h.$('dns-primary')), false);
-  assert.equal(usable(h.$('dns-secondary')), false);
-  assert.equal(usable(h.$('dns-mode')), false);
-  assert.equal(h.$('dns-force-proxy-row').hidden, true);
-  assert.equal(h.$('dns-serve-expired-row').hidden, true);
-  assert.equal(usable(h.$('dns-intercept')), false);
-  assert.equal(posts(h).length, 0, 'Changing DNS modes updates local controls only.');
+  for (const id of ['dns-mode', 'dns-enabled']) assert.equal(usable(h.$(id)), false);
+  assert.equal(h.$('dns-upstream-3').readOnly, true);
+  assert.equal(usable(h.$('dns-upstream-3')), false);
+  assert.equal(h.$('dns-upstream-3-outlet').disabled, true);
+  h.$('dns-upstream-3').value = ''; // Even a forged DOM edit must not delete the readonly TLS row.
+  assert.deepEqual(copy(h.app.collectDns()), {});
+  const protocol = h.$('dns-primary-outlet');
+  protocol.value = 'https';
+  await protocol.emit('change');
+  h.$('dns-primary').value = 'http://invalid.example/dns-query';
+  assert.throws(() => h.app.collectDns(), /UDP地址或HTTPS/);
+  h.$('dns-primary').value = 'https://dns.example.com/dns-query';
+  assert.deepEqual(copy(h.app.collectDns()), { upstreams: [{ id: 'first', type: 'https', address: 'https://dns.example.com/dns-query' }] });
+  assert.equal(posts(h).length, 0, 'Editing a protocol does not itself write configuration.');
 });
 
 for (const [type, body] of [['rule', 'rules'], ['override', 'overrides']]) {
@@ -2776,14 +2775,15 @@ test('SmartDNS list validation enforces URL syntax, manual domain limits and dom
   for (const value of ['123.456', '12345', 'example.com.', '*.example.com', '-bad.example',
     'bücher.example', 'bad_name.example', 'a'.repeat(64) + '.com']) assert.equal(domain(value), false, value);
 
+  h.app.state.config.dns = copy(DNS_DEVICE);
   h.app.renderDns(copy(DNS_DEVICE));
   const domains = h.$('dns-whitelist-domains');
   domains.value = 'Example.com\nexample.COM';
-  assert.throws(() => h.app.collectDns(), /域名第 2 行重复/);
+  assert.throws(() => h.app.collectDnsLists(), /域名第 2 行重复/);
   assert.equal(h.$('dns-panel-lists').hidden, false, 'Invalid manual domains reveal their tab.');
   assert.equal(h.document.activeElement, domains);
   domains.value = Array.from({ length: 65 }, (_, i) => `d${i}.example`).join('\n');
-  assert.throws(() => h.app.collectDns(), /最多 64 条/);
+  assert.throws(() => h.app.collectDnsLists(), /最多 64 条/);
 });
 
 test('SmartDNS tabs preserve legacy subscription URLs and AAAA priority in the saved payload', async () => {
@@ -2811,24 +2811,23 @@ test('SmartDNS tabs preserve legacy subscription URLs and AAAA priority in the s
   h.$('dns-intercept').checked = true;
   h.$('dns-block-aaaa').checked = true;
   await h.$('dns-block-aaaa').emit('change');
-  assert.match(h.$('dns-dualstack-help').textContent, /AAAA 过滤.*保存后暂停双栈优选.*保留本项设置/);
+  assert.match(h.$('dns-dualstack-help').textContent, /保留双栈偏好.*AAAA 过滤.*有效优选关闭/);
   assert.equal(h.$('dns-dualstack').checked, true);
-  h.$('dns-mode').value = 'udp';
-  await h.$('dns-mode').emit('change');
-  assert.equal(h.app.collectDns().intercept, false);
-  h.$('dns-mode').value = 'multi';
-  await h.$('dns-mode').emit('change');
+  assert.equal(h.$('dns-mode').disabled, true);
+  assert.equal(h.app.collectDns().intercept, true);
   await h.app.saveConfiguration(event(), 'dns');
   assert.equal(posts(h).length, 1);
   const { body } = posts(h)[0];
   assert.equal(Object.hasOwn(body, 'upstream_port'), false);
   assert.deepEqual([body.block_aaaa, body.dualstack, body.intercept], [true, true, true]);
-  assert.deepEqual(body.blacklist_urls, blacklist);
-  assert.deepEqual(body.whitelist_urls, whitelist);
+  assert.equal(Object.hasOwn(body, 'blacklist_urls'), false);
+  assert.equal(Object.hasOwn(body, 'whitelist_urls'), false);
+  assert.deepEqual(copy(h.app.state.config.dns.blacklist_urls), blacklist);
+  assert.deepEqual(copy(h.app.state.config.dns.whitelist_urls), whitelist);
   assert.equal(Object.hasOwn(body, 'blacklist_subscriptions'), false);
   assert.equal(Object.hasOwn(body, 'whitelist_subscriptions'), false);
-  assert.deepEqual(body.blacklist_domains, []);
-  assert.deepEqual(body.whitelist_domains, []);
+  assert.equal(Object.hasOwn(body, 'blacklist_domains'), false);
+  assert.equal(Object.hasOwn(body, 'whitelist_domains'), false);
   await h.$('dns-tab-lists').emit('click');
   await h.$('dns-save-domains').emit('click');
   assert.deepEqual(posts(h)[1].body.blacklist_domains, ['block.example']);
@@ -2868,7 +2867,8 @@ for (const list of ['blacklist', 'whitelist']) {
     assert.deepEqual(savedRows.map(rowDataText), original);
     assert.equal(second.querySelectorAll('input').length, 0);
     assert(dnsAction(h, list, 'edit', 1).closest('tr') === second);
-    assert.deepEqual(copy(h.app.collectDns()[key]), subscriptions.map(dnsSubscriptionPayload));
+    assert.deepEqual(copy(h.app.state.config.dns[key]).map(dnsSubscriptionPayload), subscriptions.map(dnsSubscriptionPayload));
+    assert.equal(Object.hasOwn(h.app.collectDns(), key), false, 'Unchanged subscription rows are not settings patches.');
     assert.equal(h.app.state.dirty.has('dns'), false);
     assert.equal(posts(h).length, 0);
   });
@@ -2886,7 +2886,7 @@ test('DNS subscription forms immediately save each add, rename, disable and conf
   h.$('dns-whitelist-subscription-name').value = 'Discarded name';
   h.$('dns-whitelist-subscription-url').value = 'https://lists.example.org/discard.txt';
   await h.$('dns-whitelist-subscription-cancel').emit('click');
-  assert.deepEqual(copy(h.app.collectDns().whitelist_subscriptions), []);
+  assert.deepEqual(copy(h.app.state.config.dns.whitelist_subscriptions), []);
   await stageDnsSubscription(h, 'whitelist', allow);
   await stageDnsSubscription(h, 'blacklist', added);
   await stageDnsSubscription(h, 'blacklist', { ...saved, name: 'Renamed block' }, 0);
@@ -2902,9 +2902,11 @@ test('DNS subscription forms immediately save each add, rename, disable and conf
   await h.$('dns-save-domains').emit('click');
   assert.equal(posts(h).length, 6);
   const { body } = posts(h)[5];
-  assert.deepEqual(body.blacklist_subscriptions, [dnsSubscriptionPayload({ ...saved, name: 'Renamed block', enabled: false }),
+  assert.deepEqual(copy(h.app.state.config.dns.blacklist_subscriptions).map(dnsSubscriptionPayload), [dnsSubscriptionPayload({ ...saved, name: 'Renamed block', enabled: false }),
     dnsSubscriptionPayload(added)]);
-  assert.deepEqual(body.whitelist_subscriptions, [dnsSubscriptionPayload(allow)]);
+  assert.deepEqual(copy(h.app.state.config.dns.whitelist_subscriptions).map(dnsSubscriptionPayload), [dnsSubscriptionPayload(allow)]);
+  assert.equal(Object.hasOwn(body, 'blacklist_subscriptions'), false);
+  assert.equal(Object.hasOwn(body, 'whitelist_subscriptions'), false);
   assert.deepEqual(body.blacklist_domains, ['ads.example']);
   assert.equal(Object.hasOwn(body, 'blacklist_urls'), false);
   assert.equal(Object.hasOwn(body, 'whitelist_urls'), false);
@@ -2921,10 +2923,10 @@ test('DNS subscription editor rejects duplicate and invalid URLs and caps each l
     assert.equal(h.$('dns-blacklist-subscription-editor').hidden, false);
     assert.equal(posts(h).length, 0);
     await h.$('dns-blacklist-subscription-cancel').emit('click');
-    assert.deepEqual(copy(h.app.collectDns().blacklist_subscriptions), [dnsSubscriptionPayload(saved)]);
+    assert.deepEqual(copy(h.app.state.config.dns.blacklist_subscriptions).map(dnsSubscriptionPayload), [dnsSubscriptionPayload(saved)]);
   }
   for (let i = 2; i <= 15; i++) await stageDnsSubscription(h, 'blacklist', dnsSubscription(`Block ${i}`, `${i}.txt`));
-  assert.equal(h.app.collectDns().blacklist_subscriptions.length, 15);
+  assert.equal(h.app.state.config.dns.blacklist_subscriptions.length, 15);
   assert.equal(h.$('dns-add-blacklist-subscription').disabled, true);
   assert.equal(h.$('dns-add-whitelist-subscription').disabled, false);
   assert.equal(posts(h).length, 14);
@@ -3007,7 +3009,7 @@ test('DDNS empty list has no result polling; populated rows remain unknown witho
   await populated.app.navigate('ddns');
   const rows = populated.$('ddns-body').children;
   assert.equal(rows.length, 2);
-  for (const [index, [recordType, iface]] of [['A（IPv4）', 'wan'], ['AAAA（IPv6）', 'wan6']].entries()) {
+  for (const [index, [recordType, iface]] of [['A（IPv4）', 'WAN（wan）'], ['AAAA（IPv6）', 'WAN6（wan6）']].entries()) {
     const cells = rows[index].children;
     assert.equal(cells.length, 9);
     assert.equal(cells[0].textContent, String(index + 1));
@@ -8054,6 +8056,16 @@ const multiwanDevice = () => ({ available: true, reason: '', enabled: false, por
   status: { wan: 'unknown', wan2: 'unknown' } });
 const multiwanBody = { enabled: true, port: 'lan2', proto: 'dhcp', mode: 'failover', primary: 'wan', weight1: 1, weight2: 1 };
 const demoMultiwanDevice = () => ({ ...multiwanDevice(), mtu: '', macaddr: '', dns: [], peerdns: true, failover_wan: true, failover_wan2: true });
+const demoMultiwanResponse = (patch = {}) => {
+  const saved = { ...demoMultiwanDevice(), ...patch };
+  const configured = saved.enabled;
+  return { ...saved, password_clear_supported: true, mac_observation: {
+    state: configured ? 'known' : 'unconfigured', interface: 'wan2', port: configured ? saved.port : '',
+    proto: configured ? saved.proto : '', carrier: configured ? 'eth0.3' : '', device: configured ? 'eth0.3' : '',
+    l3_device: configured ? saved.proto === 'pppoe' ? 'pppoe-wan2' : 'eth0.3' : '',
+    address: configured ? '02:64:A9:5E:31:C8' : '', ifindex: configured ? 57 : 0, config_id: 'v1:0:1:1:1:0:1:0'
+  } };
+};
 function multiwanEditor(h) {
   const field = name => h.$('multiwan-' + name);
   const form = h.$('network-form');
@@ -8156,7 +8168,7 @@ test('MultiWAN Demo starts on shared LAN, requires an explicit port, isolates ei
   await h.app.navigate('multiwan');
   expectNavGroup(h, 'network', true);
   assert.equal(h.$('page-title').textContent, '多WAN 策略');
-  assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanDevice());
+  assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanResponse());
   assert.equal(field('form').hidden, true);
   assert.equal(field('wan').textContent, '未知');
   assert.equal(field('wan2').textContent, '未知');
@@ -8205,7 +8217,7 @@ test('MultiWAN Demo starts on shared LAN, requires an explicit port, isolates ei
     assert.deepEqual(copy(await h.app.api('vlan')), active);
     await confirm(h, disable());
     assert.deepEqual(copy(await h.app.api('vlan')), initial);
-    assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanDevice());
+    assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanResponse());
     assert.equal(field('port').value, '');
   }
   assert.equal(h.requests.length, 0);
@@ -8247,7 +8259,7 @@ test('MultiWAN authenticated saves send only active protocol fields, keep omitte
   const ppp = { ...multiwanBody, proto: 'pppoe', username: 'second-account' };
   assert.deepEqual(posts(h)[0].body, { ...ppp, password });
   assert.equal(field('password').value, '');
-  assert.match(field('password-help').textContent, /留空保留/);
+  assert.match(field('password-help').textContent, /未选择清除.*留空可保留原密码/);
   assert.equal(h.$('network-wan2-redial').hidden, false);
   await h.app.navigate('multiwan');
   assert.equal(field('wan').textContent, '在线');
@@ -8295,9 +8307,11 @@ test('MultiWAN uses the ordinary WAN Save button to enable WAN2 after selecting 
   assert.equal(enabled.getAttribute('role'), 'switch');
   const switchLabel = enabled.closest('label');
   assert(switchLabel?.classList.contains('line-switch'));
-  assert(switchLabel.querySelector('span[aria-hidden="true"]'), 'The native checkbox has a styled visual switch.');
-  assert.match(css, /\.line-switch\s*>\s*span\s*\{[^}]*border-radius\s*:/, 'The switch has a rounded track.');
-  assert.match(css, /\.line-switch\s*>\s*input:checked\s*\+\s*span::before\s*\{[^}]*transform\s*:/, 'The thumb moves when checked.');
+  assert(switchLabel.querySelector('span[aria-hidden="true"]'), 'The legacy decorative span remains aria-hidden.');
+  assert.match(css, /\.line-switch>span\[aria-hidden=true\]\{display:none\}/, 'The legacy span must not render a second track.');
+  assert.match(css, /input\[type=checkbox\]\[role=switch\][^{]*\{[^}]*appearance:none/);
+  assert.match(css, /input\[type=checkbox\]\[role=switch\]:checked[^{]*\{[^}]*--thumb-offset:8px/);
+  assert.match(css, /:is\(input\[role=switch\],button\.table-status-toggle\)::after\s*\{[^}]*transform:translateX\(var\(--thumb-offset\)\)/);
   assert.doesNotMatch(h.$('view-network').textContent, /设备已停用多WAN/,
     'The checkbox itself communicates the disabled state.');
   assert.equal(h.document.querySelector('[id="network-multiwan-apply"]'), null, 'The upper apply button is removed.');
@@ -8355,7 +8369,7 @@ test('MultiWAN primary route switches are exclusive, transfer selection, and sav
   assert.equal(save().disabled, false);
   await submit();
   assert.deepEqual(posts(h).map(request => [request.action, request.body]), [
-    ['multiwan', { ...multiwanBody, primary: 'wan2', failover_wan: false }]
+    ['multiwan', { ...multiwanBody, primary: 'wan2', failover_wan: false, macaddr: '' }]
   ]);
   assert.deepEqual(checked(routes), [false, true]);
   assert.deepEqual(checked(flags), [false, true]);
@@ -8363,7 +8377,7 @@ test('MultiWAN primary route switches are exclusive, transfer selection, and sav
   await set(flags[1], false);
   assert.deepEqual(checked(flags), [false, false], 'Both independent flags may be disabled.');
   await submit();
-  assert.deepEqual(posts(h)[1].body, { ...multiwanBody, primary: 'wan2', failover_wan2: false });
+  assert.deepEqual(posts(h)[1].body, { ...multiwanBody, primary: 'wan2', failover_wan2: false, macaddr: '' });
   assert.deepEqual(checked(flags), [false, false]);
 
   await h.app.navigate('multiwan');
@@ -8392,7 +8406,7 @@ test('MultiWAN primary route switches are exclusive, transfer selection, and sav
   const before = posts(h).length;
   await submitFromWan(h);
   assert.deepEqual(posts(h).slice(before).map(request => [request.action, request.body]), [
-    ['multiwan', { ...multiwanBody, weight1: 4, failover_wan: true }]
+    ['multiwan', { ...multiwanBody, weight1: 4, failover_wan: true, macaddr: '' }]
   ]);
   assert.deepEqual(checked(flags), [true, false]);
 });
@@ -8421,8 +8435,8 @@ test('WAN2 DNS supports ordered optional rows, validation, persistence, and netw
   await open();
   await h.$('tab-wan2').click();
   assert.equal(isVisible(h.$('multiwan-dns')), true);
-  assert.equal(h.$('multiwan-dns').getAttribute('aria-describedby'), 'multiwan-dns-help');
-  assert.match(h.$('multiwan-dns-help').textContent, /清空后保存/);
+  assert.deepEqual(h.$('multiwan-dns').getAttribute('aria-describedby').split(/\s+/), ['multiwan-dns-help', 'multiwan-dns-note']);
+  assert.match(h.$('multiwan-dns-help').textContent, /DNS/);
   assert.equal(h.$('multiwan-dns').disabled, false);
   assert.equal(h.$('network-multiwan-draft').hidden, true, 'Reading an unchanged DNS array does not create a draft.');
   assert.deepEqual(values(), addresses.slice(0, 2));
@@ -8528,12 +8542,12 @@ test('MultiWAN validation rejects invalid weights and static routes; Demo stores
     await change(key, 1);
   }
   await confirm(h, savePolicy());
-  assert.deepEqual(copy(await h.app.api('multiwan')), { ...demoMultiwanDevice(), ...multiwanBody, mode: 'balance', proto: 'pppoe', username: 'test', password_set: true, peerdns: false, dns: ['1.1.1.1'] });
+  assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanResponse({ ...multiwanBody, mode: 'balance', proto: 'pppoe', username: 'test', password_set: true, peerdns: false, dns: ['1.1.1.1'] }));
   assert.equal((await h.app.api('multiwan')).password_set, true);
   await open();
   await toggle(false);
   await confirm(h, disable());
-  assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanDevice());
+  assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanResponse());
   const post = body => h.app.api('multiwan', { method: 'POST', body });
   for (const change of [{ port: '' }, { port: 'wan' }, { primary: 'lan' }, { weight2: '3' }, { proto: 'pppoe', username: 'test' },
     { failover_wan: 'false' }, { failover_wan2: 1 }, { dns: '1.1.1.1' }, { dns: [1] },
@@ -8546,7 +8560,7 @@ test('MultiWAN validation rejects invalid weights and static routes; Demo stores
   const saveDefault = enabled => h.app.api('routes', { method: 'POST', body: { routes: [{ ...defaultRoute, enabled }] } });
   await saveDefault(true);
   await assert.rejects(post(multiwanBody), { code: 'multiwan_default_route' });
-  assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanDevice());
+  assert.deepEqual(copy(await h.app.api('multiwan')), demoMultiwanResponse());
   await saveDefault(false);
   assert.equal((await post(multiwanBody)).applied, true);
   assert.equal(h.requests.length, 0);

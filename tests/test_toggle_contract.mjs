@@ -5,12 +5,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { dnsUpstream, fixed53Dns } from './dns_fixed53_fixture.mjs';
 
 const app = fs.readFileSync(new URL('../package/r3g-ui/files/www/assets/app.js', import.meta.url), 'utf8');
 const css = fs.readFileSync(new URL('../package/r3g-ui/files/www/assets/app.css', import.meta.url), 'utf8');
 const html = fs.readFileSync(new URL('../package/r3g-ui/files/www/index.html', import.meta.url), 'utf8');
 const copy = value => JSON.parse(JSON.stringify(value));
 const dnsListFields = app.match(/^  const DNS_LIST_FIELDS = \[[\s\S]*?^  \];/m)?.[0];
+const dnsWriteFields = app.slice(app.indexOf('  const DNS_LIST_WRITE_FIELDS ='), app.indexOf('  const MAX_DDNS_SERVICES ='));
 const definitions = [...app.matchAll(/^  const (?:DNS_LISTS|SVG_NS|MAX_ROUTES|MAX_LEASES|validIPv4|validIPv6|validInterfaceName|validMac|validRecordName|isSecurityPage) = .*;$/gm)]
   .map(match => match[0]).join('\n');
 const unicastValidator = app.match(/^  const validUnicastIPv6 = [\s\S]*?^  };/m)?.[0];
@@ -196,8 +198,7 @@ function harness({ view = 'static-routes', natSubview = view === 'nat' ? 'ports'
         }
         assert.equal(action, 'dns');
         calls.reads.push(action);
-        const { rules, overrides } = calls.posts.at(-1).body;
-        return copy({ ...state.config.dns, rules, overrides });
+        return copy({ ...state.config.dns, ...calls.posts.at(-1).body });
       }
       assert.equal(options.method, 'POST');
       calls.posts.push({ action, ...copy(options) });
@@ -243,11 +244,12 @@ function harness({ view = 'static-routes', natSubview = view === 'nat' ? 'ports'
     'validDdnsFqdn', 'ddnsDomainHost', 'ddnsPayload', 'toggleDdnsStatus',
     'appendLease', 'appendDhcpServer', 'appendBlacklistRow', 'updateEmptyBlacklist', 'appendDnsRule', 'appendDnsOverride',
     'timeGroupChoices', 'natPolicyChoices', 'addCreateGroupChoice',
-    'dnsPayloadFromBaseline', 'readAfterWrite', 'readDnsAfterWrite', 'commitDns', 'appendDdnsRow', 'appendNatRule', 'natPortRange', 'collectNatRules', 'collectNat', 'syncNatControls',
+    'dnsListsOnlyPayload', 'dnsListFieldsMatch', 'dnsSettingsMatch', 'dnsRecordRowsEqual',
+    'readAfterWrite', 'readDnsAfterWrite', 'commitDns', 'appendDdnsRow', 'appendNatRule', 'natPortRange', 'collectNatRules', 'collectNat', 'syncNatControls',
     'arpInterfaceLabel', 'appendArpRow', 'updateArpRow', 'removeArpRow', 'arpEditorControl',
     'populateArpInterfaces', 'editArpRow', 'clearArpEditor', 'bindArpControls', 'stageArpEntry', 'validArpName', 'arpHostIPValid',
     'dnsJoinActions', 'dnsSubscriptionControl', 'openDnsSubscriptionEditor', 'closeDnsSubscriptionEditor'];
-  vm.runInNewContext([definitions, unicastValidator, dnsListFields, deviceNameSegments, recordColumnKeys, ...names.map(productionFunction)].join('\n') +
+  vm.runInNewContext([definitions, unicastValidator, dnsListFields, dnsWriteFields, deviceNameSegments, recordColumnKeys, ...names.map(productionFunction)].join('\n') +
     `\nglobalThis.extracted = { ${names.join(', ')} };`, context, { timeout: 1000 });
   return { $, state, calls, f: context.extracted,
     confirm(value) { assert(resolveDialog, 'A confirmation must be requested first.'); state.dialogOpen = false; resolveDialog(value); },
@@ -309,11 +311,10 @@ const arpEntry = () => ({
   id: 'arp_a', name: 'device-a', ip: '192.168.8.11', mac: '02:00:00:00:00:11',
   interface: 'lan', mode: 'normal', enabled: true
 });
-const dnsFixture = () => ({
-  enabled: true, primary: '1.1.1.1', secondary: '9.9.9.9', block_aaaa: true,
-  mode: 'multi', force_proxy: false, serve_expired: true, upstream_port: 6053, cache_size: 4096,
-  dualstack: true, intercept: true,
-  blacklist_urls: ['https://lists.example.org/deny.txt'], blacklist_domains: ['ads.example.org'],
+const dnsFixture = () => fixed53Dns({
+  block_aaaa: true, force_proxy: false, serve_expired: true, cache_size: 4096,
+  dualstack: true, intercept: true, groups: ['default', 'primary'],
+  blacklist_urls: [], blacklist_domains: ['ads.example.org'],
   blacklist_subscriptions: [{ name: 'deny', url: 'https://lists.example.org/deny.txt', enabled: false,
     count: 12, updated_at: 1700000000 }],
   whitelist_urls: ['https://lists.example.org/allow.txt'], whitelist_domains: ['news.example.org'],
@@ -325,13 +326,10 @@ const dnsFixture = () => ({
     { name: '内网地址', domain: 'example.net', ip: '192.168.8.20' },
     { name: '备用地址', domain: 'keep.example.com', ip: '192.168.8.21' }
   ],
-  upstreams: ['1.1.1.1', '9.9.9.9', '8.8.8.8', '8.8.4.4']
+  upstreams: ['1.1.1.1', '9.9.9.9', '8.8.8.8', '8.8.4.4'].map((address, i) =>
+    dnsUpstream(address, { id: 'saved_' + i, group: i === 0 ? 'primary' : '' }))
 });
-const expectedDnsDelete = (base, key, domain) => {
-  const { upstream_port, blacklist_urls, blacklist_subscriptions, ...payload } = base;
-  return { ...payload, blacklist_subscriptions: blacklist_subscriptions.map(({ name, url, enabled }) => ({ name, url, enabled })),
-    [key]: base[key].filter(item => item.domain !== domain) };
-};
+const expectedDnsDelete = (base, key, domain) => ({ [key]: base[key].filter(item => item.domain !== domain) });
 const natFixture = () => ({
   rules: [
     { id: 'nat_a', name: 'web', enabled: true, protocol: 'tcp', src_port: '8080',
@@ -798,12 +796,12 @@ for (const spec of deleteRenderers) {
     assert.equal(h.calls.posts[0].action, action);
     const payload = expected(baseline);
     assert.deepEqual(h.calls.posts[0].body, action === 'dhcp' ? expectedDhcpWrite(payload) : payload,
-      'The POST must be rebuilt from the saved baseline, excluding only the stable target.');
+      'The POST must use only the saved target change; DNS omits every unrelated setting and list field.');
     assert.deepEqual(loaded, baseline, 'Preparing the target-only request must not mutate the loaded baseline.');
     if (view === 'dns') {
       assert.deepEqual(h.calls.reads, ['dns']);
       assert.deepEqual(h.calls.reloads, []);
-      assert.deepEqual(h.state.config.dns, { ...baseline, rules: payload.rules, overrides: payload.overrides });
+      assert.deepEqual(h.state.config.dns, { ...baseline, ...payload });
       assert.equal(countRows(h, rows), rowCount - 1);
       assert.equal(container.parent, null);
       assertDnsDraft();

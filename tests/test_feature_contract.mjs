@@ -1392,10 +1392,10 @@ test('feature implementation keeps its complete dispatched API inventories and C
   const dispatch = cFunction(main, 'main');
   assert.match(dispatch, /else if \(config_action\(action\)\)\s*\{\s*bool upnp_status = !strcmp\(action, "upnp\.status"\);\s*bool upnp_mapping = upnp_mapping_action\(action\);\s*if \(\(post && upnp_status\) \|\| \(!post && upnp_mapping\)\)\s*\{\s*set_error\(&error, 405, "METHOD", [^;]+;\s*goto done;\s*\}[\s\S]*?data = post \? config_set\(action, body, &session, &error\) : config_get\(action, &error\);/,
     'Reject POST status and GET mapping mutations before calling the configuration handlers.');
-  const getters = [...get.matchAll(/!strcmp\(\s*action,\s*"([^"]+)"\s*\)\)\s*\{?\s*o\s*=\s*(\w+)\((?:ctx,\s*)?e\)/g)];
+  const getters = [...get.matchAll(/!strcmp\(\s*action,\s*"([^"]+)"\s*\)\)\s*\{?\s*(?:\/\*[\s\S]*?\*\/\s*)?o\s*=\s*(\w+)\((?:ctx,\s*)?e\)/g)];
   assert.deepEqual(getters.map(match => match[1]).sort(), [...CONFIG_READ_WRITE_ACTIONS, ...READ_ONLY_ACTIONS].sort(),
     'GET dispatch must cover the editable actions and UPnP status.');
-  const groupGetters = { 'ipv6.groups': 'read_ipv6_groups', 'mac.groups': 'read_mac_groups', 'time.groups': 'read_time_groups' };
+  const groupGetters = { dns: 'dns_page_get', 'ipv6.groups': 'read_ipv6_groups', 'mac.groups': 'read_mac_groups', 'time.groups': 'read_time_groups' };
   for (const [, action, handler] of getters) assert.equal(handler, groupGetters[action] ?? `get_${action.replace('.', '_')}`,
     `GET ${action} handler mismatch.`);
   const preparers = [...set.matchAll(/!strcmp\(\s*action,\s*"([^"]+)"\s*\)\)\s*prepared\s*=\s*prepare_(\w+)\(ctx,\s*body,\s*&ch,\s*e\)/g)];
@@ -1514,7 +1514,7 @@ test('UPnP deletion rechecks mapping identity after confirmation and cleanup pre
   assert.match(change, /await askConfirm\([\s\S]*!confirmed[\s\S]*!upnpStatusCan\(action\)[\s\S]*upnpMappingKey\(row\) === key[\s\S]*mapping\.created !== current\.created[\s\S]*Object\.fromEntries\(UPNP_MAPPING_KEY\.map[\s\S]*await api\('upnp\.' \+ action/);
   assert.equal((change.match(/await api\(/g) || []).length, 1);
   const writer = cFunction(upnpSource, 'change_upnp_mapping');
-  assert.deepEqual(keys(writer, 'delete_keys').sort(), ['external_port', 'internal_address', 'internal_port', 'protocol', 'remote_address']);
+  assert.deepEqual(keys(writer, 'delete_keys').sort(), ['external_port', 'internal_address', 'internal_port', 'line', 'protocol', 'remote_address']);
   assert.deepEqual(keys(writer, 'cleanup_keys'), []);
   assert.match(cFunction(upnpSource, 'upnp_neighbors'), /ndm_state == NUD_FAILED \? 1 : neighbor->ndm_state == NUD_REACHABLE \? 0 : -1/);
   assert.match(writer, /capped \|\|[\s\S]*!upnp_neighbors\([\s\S]*"upnp_offline_unknown"[\s\S]*goto done;[\s\S]*if \(states\[i\] == 1\)[\s\S]*upnp_remove_mapping\(/);
@@ -1790,36 +1790,30 @@ test('DoH1–4 URL inputs fill their field-control and can shrink on narrow scre
   }
 });
 
-test('DNS exposes four upstream inputs only for multi/DoH and caps UDP/proxy at two', () => {
+test('fixed53 exposes four typed upstream inputs while preserving readonly rows and per-row identities', () => {
   const form = html.match(/<form\b(?=[^>]*id="dns-form")(?=[^>]*data-config="dns")[^>]*>[\s\S]*?<\/form>/)?.[0];
   assert(form, 'Missing DNS configuration form.');
   for (const id of ['dns-primary', 'dns-secondary', 'dns-upstream-3', 'dns-upstream-4'])
     assert.equal((form.match(new RegExp(`\\bid="${id}"`, 'g')) || []).length, 1);
   assert.doesNotMatch(form, /dns-upstream-[5-9]/);
   for (const id of ['dns-upstream-3-row', 'dns-upstream-4-row'])
-    assert.match(form, new RegExp(`id="${id}"[^>]*hidden`));
+    assert.match(form, new RegExp(`id="${id}"[^>]*class="form-row"`));
 
-  const sync = cFunction(app, 'syncDnsControls');
-  assert.match(sync, /const fourUpstreams\s*=\s*enabled\s*&&\s*\['multi',\s*'doh'\]\.includes\(mode\)/);
-  assert.match(sync, /upstream3Row\.hidden\s*=\s*!fourUpstreams/);
-  assert.match(sync, /upstream4Row\.hidden\s*=\s*!fourUpstreams/);
+  assert.match(cFunction(app, 'syncDnsControls'), /contract === 'fixed53-page-v2'[\s\S]*syncDnsFixedPageControls\(\)/);
+  const sync = cFunction(app, 'syncDnsFixedPageControls');
+  assert.match(sync, /row\.hidden = false/);
   for (const id of ['dns-primary-label', 'dns-secondary-label', 'dns-upstream-3-label', 'dns-upstream-4-label'])
     assert.match(form, new RegExp(`id="${id}"`), `Missing persistent DNS label ID ${id}.`);
-  assert.match(sync, /const dnsLabels\s*=\s*mode\s*===\s*['"]doh['"]/);
-  for (const label of ['上游DNS1', '上游DNS2', '上游DoH1', '上游DoH2', '上游DoH3', '上游DoH4'])
-    assert(sync.includes(label), `DNS mode-specific labels must include ${label}.`);
-  assert.match(sync, /dnsLabels\[index\]/,
-    'The selected mode must update all four stable label targets without changing input IDs.');
+  assert.match(sync, /'上游DNS' \+ \(index \+ 1\)/);
+  assert.match(sync, /readOnly = Boolean\(saved && !saved\.editable\)/);
+  assert.match(sync, /上游协议（非DNS提供者或WAN绑定）/);
   assert.doesNotMatch(html + app, /主\s*DNS|备用\s+DNS/,
     'The rest of the UI must call these 首选DNS / 备用DNS rather than main/backup DNS.');
-  const collect = cFunction(app, 'collectDns');
-  const extraLine = /const extraUpstreams\s*=\s*([^;]+);/.exec(collect)?.[1] || '';
-  const upstreamLine = /const upstreams\s*=\s*([^;]+);/.exec(collect)?.[1] || '';
-  const supportedModeGate = /fourUpstreams|\[['"]multi['"],\s*['"]doh['"]\]\.includes\(mode\)|mode\s*===\s*['"]multi['"][\s\S]*?mode\s*===\s*['"]doh['"]/;
-  assert(supportedModeGate.test(extraLine) || supportedModeGate.test(upstreamLine),
-    'Slots three and four may enter the outgoing upstreams[] only in multi or DoH mode.');
-  assert.match(collect, /mode\s*===\s*['"]udp['"]/);
-  assert.match(collect, /mode\s*===\s*['"]proxy['"]/);
+  const collect = cFunction(app, 'collectDnsFixedPreferences');
+  assert.match(collect, /saved && !saved\.editable\) return/);
+  assert.match(collect, /type === 'https' \? validDnsHttps\(address\) : type === 'udp' && validDnsAddress\(address\)/);
+  assert.match(collect, /changes\.push\(\{ id: saved\.id, remove: true \}\)/);
+  assert.match(collect, /changes\.push\(\{ id: saved\?\.id \|\| '', address, type/);
 });
 
 test('IPv6 WAN/LAN tabs remain horizontal and share one direct-save form', () => {

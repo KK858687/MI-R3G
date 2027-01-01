@@ -8,23 +8,30 @@ import test from 'node:test';
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const keep = read('package/r3g-ui/files/lib/upgrade/keep.d/r3g-ui');
 const entries = keep.trimEnd().split('\n');
-const original = [
+const currentBase = [
   ...['nat-policies', 'mac-groups', 'ipv6-groups', 'time-groups', 'connection-limits', 'mac-access']
     .map(name => `/etc/r3g-ui/${name}.json`),
   '/etc/smartdns/conf.d/r3g-ui.conf',
+  '/etc/smartdns/r3g-filter.conf',
+  '/etc/r3g-dns-resolv.conf',
+  '/etc/resolv.conf',
   ...['frp', 'pptp', 'l2tp', 'ikev2', 'wireguard', 'ipsec'].flatMap(protocol =>
     ['server', 'client'].map(role => `/etc/r3g-ui/vpn-${protocol}-${role}.json`)),
   '/etc/r3g-ui/vpn-accounts.json',
 ];
 const pair = ['/etc/r3g-ui/reboot-schedule/config.json', '/etc/r3g-ui/reboot-schedule/state.json'];
 
-test('static keep list preserves the original exact 20 paths and appends only config/state', () => {
-  assert.equal(original.length, 20);
-  assert.deepEqual(entries, [...original, ...pair]);
-  assert.equal(new Set(entries).size, 22);
+test('static keep list preserves the current fixed-53 DNS paths and exact config/state pair', () => {
+  assert.equal(currentBase.length, 23);
+  assert.deepEqual(entries, [...currentBase, ...pair]);
+  assert.equal(new Set(entries).size, 25);
   assert(keep.endsWith('\n'));
   assert(entries.every(path => path.startsWith('/etc/') && !/[\s*?\[\]{}!]/.test(path) && !path.endsWith('/')));
   assert(!entries.includes('/etc/r3g-ui') && !entries.includes('/etc/r3g-ui/reboot-schedule'));
+  assert.match(read('package/r3g-ui/src/config.c'), /^#define DNS_FILTER_CONF "\/etc\/smartdns\/r3g-filter\.conf"$/m);
+  const bootstrap = read('package/r3g-ui/files/etc/uci-defaults/96-r3g-dns');
+  assert.match(bootstrap, /^local_resolv=\/etc\/r3g-dns-resolv\.conf$/m);
+  assert.match(bootstrap, /ln -sf "\$local_resolv" \/etc\/resolv\.conf/);
 });
 
 test('static keep paths agree with the actual production path macro chain and backup pair', () => {

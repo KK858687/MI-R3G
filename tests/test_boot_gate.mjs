@@ -84,6 +84,13 @@ function lex(source) {
 }
 
 function deriveSafeInit(source) {
+  // The resolver is an explicit opaque side-effect boundary, NOT shell fixture
+  // code: discard its whole standalone subshell definition before lexing. Its
+  // filesystem/UCI behavior must never reach a host shell in boot-order tests.
+  const resolver = /^fixed53_local_resolver\(\) \(\n[\s\S]*?^\)\n/gm;
+  const definitions = [...source.matchAll(resolver)];
+  if (definitions.length > 1) unsafe('duplicate resolver boundary');
+  source = source.replace(resolver, '');
   const tokens = lex(source);
   const edits = [];
   const functions = new Set();
@@ -158,6 +165,10 @@ function deriveSafeInit(source) {
       case 'wait_for_recovery':
         if (args.length) unsafe('unexpected recovery barrier arguments');
         break;
+      case 'fixed53_local_resolver':
+        if (definitions.length !== 1 || args.length) unsafe('unexpected resolver boundary');
+        replace(command, 'fixture_resolver');
+        break;
       default:
         unsafe('unmapped command ' + command.value);
     }
@@ -229,7 +240,7 @@ function deriveSafeInit(source) {
   // replacement-only source. Drop comments too, for an unambiguous final audit.
   safe = safe.split('\n').map(line => /^\s*#/.test(line) ? '' : line).join('\n');
   const executable = lex(safe);
-  if (executable.some(token => ['/usr/sbin/r3g-api', '/usr/sbin/r3g-upnp-timer', '/usr/bin/logger', 'logger', 'sleep', 'start',
+  if (executable.some(token => ['fixed53_local_resolver', '/usr/sbin/r3g-api', '/usr/sbin/r3g-upnp-timer', '/usr/bin/logger', 'logger', 'sleep', 'start',
     'procd_open_instance', 'procd_set_param', 'procd_close_instance'].includes(token.value))) unsafe('unreplaced production command');
   return safe;
 }
@@ -259,6 +270,7 @@ fixture_api() {
  return 1
 }
 fixture_logger() { printf 'LOG:%s\n' "$*"; }
+fixture_resolver() { printf 'RESOLVER_BOUNDARY\n'; return 0; }
 fixture_sleep() {
  fixture_sleeps=$((fixture_sleeps + 1))
  printf 'RETRY_WAIT:%s\n' "$*"
@@ -350,6 +362,7 @@ function remainsBlocked(result) {
   assert(!events.some(line => /^(?:NETWORK_START|READ_CONFIG_SENTINEL)/.test(line)), result.output);
   assert(!events.includes('START'), result.output);
   assert(!events.some(line => /^PROCD_/.test(line)), result.output);
+  assert(!events.includes('RESOLVER_BOUNDARY'), result.output);
   return events;
 }
 function ordered(events, expected) {
@@ -379,7 +392,20 @@ test('safe init derivation replaces every production side-effect site before she
   assert.match(safe, /fixture_procd_set_param command fixture_api --watchdog/);
   assert.match(safe, /fixture_procd_set_param command fixture_upnp_timer/);
   assert.match(safe, /fixture_sleep "\$RECOVERY_RETRY_SECONDS"/);
+  assert.equal((safe.match(/fixture_resolver/g) || []).length, 2);
+  assert.doesNotMatch(safe, /\b(?:uci|readlink|mktemp|chmod|cmp|mv|ln)\b|\/etc\/|\/proc\//);
   assert.doesNotMatch(safe, /\/etc\/rc\.common|\/usr\/sbin\/(?:r3g-api|r3g-upnp-timer)|\/usr\/bin\/logger/);
+});
+
+test('resolver boundary is discarded, while escaped or duplicate definitions fail closed', () => {
+  const boundary = INIT.match(/^fixed53_local_resolver\(\) \(\n[\s\S]*?^\)\n/m)?.[0];
+  assert(boundary);
+  const replaced = INIT.replace(boundary, 'fixed53_local_resolver() (\ntouch /etc/NEVER_EXECUTE_THIS\n)\n');
+  assert.doesNotMatch(deriveSafeInit(replaced), /NEVER_EXECUTE_THIS|touch/);
+  assert.throws(() => deriveSafeInit(INIT + boundary), /duplicate resolver boundary/);
+  assert.throws(() => deriveSafeInit(INIT.replace(boundary, boundary + 'touch /etc/NEVER_EXECUTE_THIS\n')), /Unsafe or unsupported/);
+  assert.throws(() => deriveSafeInit(INIT.replace(boundary, '')), /unexpected resolver boundary/);
+  assert.throws(() => deriveSafeInit(INIT.replace('fixed53_local_resolver ||', 'fixed53_local_resolver unexpected ||')), /unexpected resolver boundary/);
 });
 
 test('source validator fails closed on unmapped commands, expansions, redirections and top-level effects', () => {
@@ -419,7 +445,7 @@ test('repeated recovery failures remain blocked, in a bounded cancellable shell 
 test('successful recovery registers runtime services before sequential network sentinels', SHELL_TEST, async t => {
   const events = completed(await runFixture({ signal: t.signal }));
   assertServiceRegistrations(events);
-  ordered(events, ['RECOVER:1', 'RECOVER_OK:1', 'START', ...SERVICE_REGISTRATIONS,
+  ordered(events, ['RECOVER:1', 'RECOVER_OK:1', 'RESOLVER_BOUNDARY', 'START', ...SERVICE_REGISTRATIONS,
     'NETWORK_START', 'READ_CONFIG_SENTINEL']);
   assert.equal(events.filter(line => line.startsWith('RECOVER:')).length, 1);
   assert.equal(events.filter(line => line.startsWith('RETRY_WAIT:')).length, 0);
@@ -430,7 +456,7 @@ test('a failed first recovery followed by success releases startup exactly once'
   const events = completed(result);
   assertServiceRegistrations(events);
   ordered(events, ['RECOVER:1', 'RECOVER_FAILED:1', 'RECOVER:2', 'RECOVER_OK:2',
-    'START', ...SERVICE_REGISTRATIONS, 'NETWORK_START', 'READ_CONFIG_SENTINEL']);
+    'RESOLVER_BOUNDARY', 'START', ...SERVICE_REGISTRATIONS, 'NETWORK_START', 'READ_CONFIG_SENTINEL']);
   assert.equal(events.filter(line => line.startsWith('RETRY_WAIT:')).length, 0);
   for (const event of ['START', 'NETWORK_START', 'READ_CONFIG_SENTINEL']) assert.equal(events.filter(line => line === event).length, 1, result.output);
 });
@@ -439,6 +465,7 @@ test('manual start registers both runtime services without running boot recovery
   const result = await runFixture({ recovery: 'failure', mode: 'manual', holdSleep: 1, signal: t.signal });
   const events = completed(result);
   assert(!events.some(line => /^(?:RECOVER|RETRY_WAIT|LOG):/.test(line)), result.output);
+  assert(!events.includes('RESOLVER_BOUNDARY'), result.output);
   assertServiceRegistrations(events);
 });
 

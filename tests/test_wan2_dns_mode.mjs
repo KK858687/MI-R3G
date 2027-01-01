@@ -35,10 +35,11 @@ function harness() {
     replaceChildren(...nodes) { this.children.forEach(node => { node.parent = null; }); this.children = []; this.append(...nodes); }
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); this.parent = null; }
     matches(selector) {
-      const match = /^(\w+)?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(selector.trim());
+      const match = /^(\w+)?(?:\.([\w-]+))?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(selector.trim());
       assert(match, 'Unsupported isolated DOM selector: ' + selector);
-      return (!match[1] || this.tagName === match[1]) && (!match[2] ||
-        (match[3] === undefined ? this.hasAttribute(match[2]) : this.getAttribute(match[2]) === match[3]));
+      return (!match[1] || this.tagName === match[1]) &&
+        (!match[2] || (this.getAttribute('class') || '').split(/\s+/).includes(match[2])) && (!match[3] ||
+        (match[4] === undefined ? this.hasAttribute(match[3]) : this.getAttribute(match[3]) === match[4]));
     }
     querySelectorAll(selector) {
       return this.children.flatMap(node => [...(selector.split(',').some(part => node.matches(part)) ? [node] : []), ...node.querySelectorAll(selector)]);
@@ -63,12 +64,17 @@ function harness() {
   form.append($('multiwan-proto'));
   for (const key of ['mtu', 'macaddr', 'dns', 'peerdns']) {
     const row = new Node(); row.setAttribute('data-multiwan-optional', key);
+    row.setAttribute('class', 'form-row');
     row.append($('multiwan-' + key)); form.append(row);
   }
   for (const [proto, keys] of [['pppoe', ['username', 'password']], ['static', ['ipaddr', 'netmask', 'gateway']]]) {
     for (const key of keys) {
       const row = new Node(); row.setAttribute('data-multiwan-proto', proto);
-      row.append($('multiwan-' + key)); form.append(row);
+      row.setAttribute('class', 'form-row');
+      const control = new Node(); control.setAttribute('class', 'field-control');
+      control.append($('multiwan-' + key));
+      if (key === 'password') control.append($('multiwan-password-clear'));
+      row.append(control); form.append(row);
     }
   }
   const list = new Node(); list.setAttribute('data-dns-address-list', '');
@@ -140,6 +146,17 @@ test('WAN2 IPv6 and DNS mode use the same native switch roles as WAN', () => {
   assert.doesNotMatch(html, /WAN2 不接收运营商下发的 DNS|目前仅保存 WAN2 的地址/);
 });
 
+test('WAN2 password fixture matches class tokens and resolves the real nested form-row ancestor', () => {
+  const { $ } = harness(), input = $('multiwan-password');
+  assert(input.matches('input[data-secret]'));
+  assert.equal(input.parent.getAttribute('class'), 'field-control');
+  const row = input.closest('.form-row');
+  assert(row && row !== input.parent);
+  assert.equal(row.getAttribute('data-multiwan-proto'), 'pppoe');
+  assert.equal(input.closest('.form'), null, 'Class matching must not accept partial class names.');
+  assert.equal(input.closest('.unrelated'), null, 'closest must not fabricate an ancestor.');
+});
+
 for (const proto of ['dhcp', 'pppoe', 'static']) {
   test(`${proto}: manual DNS persists, unchanged fields are omitted, automatic is protocol-aware`, async () => {
     const h = harness(), { ui, $ } = h;
@@ -152,12 +169,14 @@ for (const proto of ['dhcp', 'pppoe', 'static']) {
     if (proto !== 'static') await h.edit('peerdns', false);
     h.inputs()[1].value = '9.9.9.9';
     await h.inputs()[1].emit('input');
+    if (proto === 'pppoe') await h.edit('password', 'unsaved-fixture-secret');
     const body = copy(ui.collectMultiwan(saved, 'network'));
     assert.deepEqual(body.dns, ['1.1.1.1', '9.9.9.9']);
     assert.equal(body.peerdns, proto === 'static' ? undefined : false);
     assert.equal(await ui.saveMultiwan('network'), true);
     assert.deepEqual(h.posts()[0].body, body);
     assert.equal(ui.state.multiwan.data.peerdns, false);
+    assert.equal($('multiwan-password').value, '', 'Readback must clear WAN2 password drafts through the real form-row.');
     assert.deepEqual(h.values(), ['1.1.1.1', '9.9.9.9']);
     const unchanged = ui.collectMultiwan(ui.state.multiwan.data, 'network');
     assert.equal(Object.hasOwn(unchanged, 'peerdns'), false);
@@ -245,7 +264,8 @@ test('Old responses hide/disable unsupported DNS mode and never submit a fabrica
   assert.deepEqual(copy(body.dns), ['9.9.9.9']);
   ui.syncMultiwanControls();
   assert.equal(h.inputs()[0].disabled, false);
-  assert.match($('multiwan-dns-help').textContent, /未提供 DNS 获取方式/);
+  assert.match($('multiwan-dns-note').textContent, /未提供 DNS 获取方式/);
+  assert.equal($('multiwan-dns-note').hidden, false);
 });
 
 test('Optional mode is strictly boolean; new defaults are automatic, legacy false is preserved', async () => {

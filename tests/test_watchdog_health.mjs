@@ -38,8 +38,15 @@ test('watchdog loop uses the fixed internal entry point and bounded one-second t
   assert.match(header, /#define R3G_WATCHDOG_HEARTBEAT\s+R3G_RUNTIME "\/watchdog\.json"/);
   assert.match(config, /#define WATCHDOG_POLL_MS 1000/);
   const loop = functionBody(main, 'watchdog_loop');
-  assert.match(loop, /apply_watchdog\(\)/);
+  assert.match(loop, /while \(!stopping\)\s*\{\s*watchdog_cycle\(&reboot_at\);\s*struct timespec wait = \{1, 0\};/);
   assert.match(loop, /nanosleep\(&wait,\s*NULL\)/);
+  const cycle = functionBody(main, 'watchdog_cycle');
+  assert.equal((cycle.match(/apply_watchdog\(\)/g) || []).length, 3,
+    'Recheck watchdog ownership before maintenance, schedule publication, and consuming the reboot marker.');
+  assert.match(cycle, /if \(apply_watchdog\(\) != 0\) \{ \*reboot_at = 0; return; \}\s*maintenance_watchdog\(\);/);
+  assert.match(cycle, /maintenance_watchdog\(\);\s*if \(apply_watchdog\(\) != 0\) \{ \*reboot_at = 0; return; \}\s*reboot_schedule_tick\(\);/);
+  assert.match(cycle, /reboot_schedule_tick\(\);[^]*?if \(apply_watchdog\(\) != 0\) \{ \*reboot_at = 0; return; \}\s*if \(access\(R3G_RUNTIME "\/reboot", F_OK\)/);
+  assert.match(cycle, /if \(apply_is_pending\(\) \|\| maintenance_is_pending\(\)\) \{ \*reboot_at = 0; return; \}/);
   assert.match(main, /argc == 2 && !strcmp\(argv\[1\], "--watchdog"\)/);
 });
 

@@ -265,18 +265,54 @@ class BuildPolicyTests(unittest.TestCase):
         for name, version in policy.VPN_PACKAGE_VERSIONS.items():
             packages[name]["Version"] = version
         packages[policy.MWAN_PACKAGE]["Version"] = policy.MWAN_SOURCE["version"]
-        packages["ip-full"]["Provides"] = "ip"
+        packages["ip-full"]["Provides"] = "@ip-full-any ip"
         packages["kmod-nft-xfrm"]["Kernel-Config"] = "CONFIG_NFT_XFRM"
         for name in policy.CONNLIMIT_PACKAGES:
             packages[name] = {"Source-Makefile": "package/kernel/linux/Makefile"}
         packages["kmod-nf-conncount"]["Kernel-Config"] = "CONFIG_NETFILTER_CONNCOUNT"
         packages["kmod-nft-connlimit"]["Kernel-Config"] = "CONFIG_NFT_CONNLIMIT"
         for name, dependencies in policy.REQUIRED_RUNTIME_DEPENDENCIES.items():
-            packages[name]["Depends"] = " ".join("+" + dep for dep in sorted(dependencies))
-        packages[daemon].update({"Version": "2.3.11-1", "Build-Variant": "nftables", "Provides": "miniupnpd"})
+            packages[name]["Depends"] = " ".join(
+                dep if name == "r3g-ui" and dep in {"ppp", "pptpd"} else "+" + dep
+                for dep in sorted(dependencies))
+        packages[daemon].update({"Version": "2.3.11-1", "Build-Variant": "nftables",
+                                "Provides": "@miniupnpd-nftables-any miniupnpd"})
         self.assertEqual(policy.audit_package_origins(config, packages), [])
         self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
         return config, packages
+
+    def test_ui_recipe_preserves_all_selects_except_ppp_and_pptpd(self):
+        source = (ROOT / "package/r3g-ui/Makefile").read_text(encoding="utf-8")
+        stanzas = re.findall(r"^define Package/r3g-ui\n(.*?)^endef$", source, re.M | re.S)
+        self.assertEqual(len(stanzas), 1)
+        declarations = re.findall(r"^[ \t]*DEPENDS:=(.*)$", stanzas[0].replace("\\\n", " "), re.M)
+        self.assertEqual(len(declarations), 1)
+        expected = sorted(name if name in {"ppp", "pptpd"} else "+" + name
+                          for name in self.policy.REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"])
+        self.assertEqual(sorted(declarations[0].split()), expected)
+        seed = self.policy.parse_config(ROOT / "config/r3g.config")
+        for name in self.policy.REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"]:
+            self.assertEqual(seed["CONFIG_PACKAGE_" + name], "y", name)
+
+    def test_generated_provides_requires_exact_self_marker_and_provider(self):
+        config, packages = self.reviewed_packages()
+        for name, marker, provider in (("ip-full", "@ip-full-any", "ip"),
+                                       ("miniupnpd-nftables", "@miniupnpd-nftables-any", "miniupnpd")):
+            valid = marker + " " + provider
+            self.assertEqual(packages[name]["Provides"], valid)
+            invalid = ("", marker, provider, provider + " " + marker,
+                       valid + " " + provider, valid + " " + marker,
+                       "@foreign-any " + provider, marker + " @" + provider,
+                       "@" + marker + " " + provider, valid + " extra",
+                       valid + " @foreign-any", marker.replace("-any", "") + " " + provider)
+            for value in invalid:
+                with self.subTest(package=name, provides=value):
+                    changed = {**packages, name: {**packages[name], "Provides": value}}
+                    self.assertTrue(any(name in error for error in
+                                        self.policy.audit_package_origins(config, changed)))
+            for whitespace in (valid, "\t" + marker + "  " + provider + "\t"):
+                changed = {**packages, name: {**packages[name], "Provides": whitespace}}
+                self.assertEqual(self.policy.audit_package_origins(config, changed), [])
 
     def test_vpn_selection_versions_and_exact_exceptions(self):
         policy = self.policy
@@ -1133,6 +1169,72 @@ class ArtifactGateTests(unittest.TestCase):
 
 
 class BuildScriptContractTests(unittest.TestCase):
+    def checked_defconfig_function(self):
+        source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
+        functions = re.findall(r"(?m)^checked_defconfig\(\) \{\n.*?^\}", source, re.S)
+        self.assertEqual(len(functions), 1)
+        self.assertEqual(re.findall(r"(?m)^    checked_defconfig (\w+)$", source), ["initialize", "prune"])
+        self.assertEqual(source.count("make -j1 defconfig"), 1)
+        self.assertIn('tee "$STATE/logs/defconfig-$1.log"', functions[0])
+        self.assertIn("/error: recursive dependency detected/ { cycle = 1 }", functions[0])
+        self.assertIn("END { if (cycle) exit 1 }", functions[0])
+        self.assertIn("set -Eeuo pipefail", source)
+        return functions[0]
+
+    def test_both_defconfig_passes_have_fatal_cycle_detection_and_separate_logs(self):
+        self.checked_defconfig_function()
+
+    @unittest.skipUnless(shutil.which("awk"), "awk required for the actual cycle-filter fixture")
+    def test_actual_defconfig_awk_filter_rejects_current_recursive_diagnostic(self):
+        function = self.checked_defconfig_function()
+        filters = re.findall(r"awk '(.*?)'", function, re.S)
+        self.assertEqual(len(filters), 1)
+        for text, expected in (("configuration written\n", 0), ("", 0),
+                               ("tmp/.config-package.in:2179:error: recursive dependency detected!\n", 1),
+                               ("before\ntmp/.config-package.in:2179:error: recursive dependency detected!\nafter\n", 1)):
+            with self.subTest(text=text):
+                run = subprocess.run([shutil.which("awk"), filters[0]], input=text,
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, expected, run.stderr)
+                self.assertEqual(run.stdout, text)
+
+    @unittest.skipUnless((os.environ.get("R3G_TEST_BASH") or shutil.which("bash")) and
+                         all(shutil.which(tool) for tool in ("awk", "tee")),
+                         "Bash, awk and tee required for isolated defconfig pipeline fixture")
+    def test_defconfig_pipeline_rejects_zero_status_cycles_and_nonzero_make_without_retry(self):
+        function = self.checked_defconfig_function()
+        # This executes only the extracted pipeline against a shell-function
+        # timeout/make stand-in. No LEDE, network, services or real /etc access.
+        prefix = '''set -Eeuo pipefail
+STATE="$PWD"
+mkdir logs
+timeout() {
+    printf '%s\\n' "$*" >> invocations
+    printf '%s\\n' "$FIXTURE_OUTPUT" >&"$FIXTURE_FD"
+    return "$FIXTURE_STATUS"
+}
+'''
+        for phase in ("initialize", "prune"):
+            for status, output, fd, success in (
+                    (0, "configuration written", 1, True),
+                    (0, "tmp/.config-package.in:2179:error: recursive dependency detected!", 1, False),
+                    (0, "tmp/.config-package.in:2179:error: recursive dependency detected!", 2, False),
+                    (2, "configuration failed", 2, False),
+                    (124, "", 1, False)):
+                with self.subTest(phase=phase, status=status, fd=fd, output=output), tempfile.TemporaryDirectory() as tmp:
+                    bash = os.environ.get("R3G_TEST_BASH") or shutil.which("bash")
+                    run = subprocess.run([bash, "-c", prefix + function + "\nchecked_defconfig " + phase],
+                                         cwd=tmp, capture_output=True, text=True, timeout=10,
+                                         env={**os.environ, "FIXTURE_STATUS": str(status),
+                                              "FIXTURE_OUTPUT": output, "FIXTURE_FD": str(fd)})
+                    self.assertEqual(run.returncode == 0, success, run.stderr)
+                    root = Path(tmp)
+                    self.assertEqual((root / "invocations").read_text().splitlines(),
+                                     ["--kill-after=15s 15m make -j1 defconfig"])
+                    self.assertEqual([path.name for path in (root / "logs").iterdir()],
+                                     ["defconfig-" + phase + ".log"])
+                    self.assertEqual((root / "logs" / ("defconfig-" + phase + ".log")).read_text(), output + "\n")
+
     def test_tests_workflow_requires_manual_dispatch(self):
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
         # Check the trigger block in its current mapping form without adding a YAML dependency.
