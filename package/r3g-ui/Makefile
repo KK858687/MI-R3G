@@ -11,23 +11,20 @@ PKG_ASLR_PIE_REGULAR:=1
 
 include $(INCLUDE_DIR)/package.mk
 
-# All prerequisites are explicitly enabled in r3g.config. Keep ordinary
-# dependencies: select imports constraints from unrelated provider graphs
-# in this pinned LEDE tree and creates recursive Kconfig dependencies.
 define Package/r3g-ui
   SECTION:=admin
   CATEGORY:=Administration
   TITLE:=R3G Lite native management interface (without LuCI)
-  DEPENDS:=uhttpd libustream-openssl openssl-util libuci libjson-c ubus uci \
-           netifd swconfig dnsmasq firewall4 odhcpd-ipv6only procd \
-           ddns-scripts ddns-scripts-services ddns-scripts-cloudflare ddns-scripts-dnspod \
-           smartdns curl ca-bundle miniupnpd-nftables \
-           jsonfilter resolveip ip-full coreutils-stat r3g-mwan3 frpc frps pptpd xl2tpd \
-           ppp ppp-mod-pptp ppp-mod-pppol2tp wireguard-tools kmod-wireguard \
-           kmod-nft-xfrm kmod-crypto-gcm kmod-crypto-seqiv \
-           strongswan strongswan-charon strongswan-swanctl strongswan-mod-openssl \
-           strongswan-mod-vici strongswan-mod-kdf strongswan-mod-random \
-           strongswan-mod-kernel-netlink strongswan-mod-socket-default
+  DEPENDS:=+uhttpd +libustream-openssl +openssl-util +libuci +libjson-c +ubus +uci \
+           +netifd +swconfig +dnsmasq +firewall4 +odhcpd-ipv6only +procd \
+           +ddns-scripts +ddns-scripts-services +ddns-scripts-cloudflare +ddns-scripts-dnspod \
+           +smartdns +curl +ca-bundle +miniupnpd-nftables \
+           +jsonfilter +resolveip +ip-full +coreutils-stat +r3g-mwan3 +frpc +frps +pptpd +xl2tpd \
+           +ppp +ppp-mod-pptp +ppp-mod-pppol2tp +wireguard-tools +kmod-wireguard \
+           +kmod-nft-xfrm +kmod-crypto-gcm +kmod-crypto-seqiv \
+           +strongswan +strongswan-charon +strongswan-swanctl +strongswan-mod-openssl \
+           +strongswan-mod-vici +strongswan-mod-kdf +strongswan-mod-random \
+           +strongswan-mod-kernel-netlink +strongswan-mod-socket-default
 endef
 
 define Package/r3g-ui/description
