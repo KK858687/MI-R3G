@@ -1,0 +1,15 @@
+# Selected diagnostic lines from the user-provided Build 52866267218-1 log.
+# Read as text only. This is not a full build log or evidence of a passing build.
+# Earlier mirror misses recovered upstream; a later active download was killed
+# at the wrapper's 1200-second attempt deadline. No source/configuration changes.
+curl: (22) The requested URL returned error: 404
+Download failed.
++ curl -f --connect-timeout 20 --retry 5 --location https://sources.cdn.openwrt.org/fakeroot_1.36.orig.tar.gz
+100  559k  100  559k    0     0  16.0M      0 --:--:-- --:--:-- --:--:-- 16.0M
+time: tools/fakeroot/download#0.18#0.11#3.90
+curl: (28) Failed to connect to ftp.denx.de port 443 after 20002 ms: Timeout was reached
+curl: (92) HTTP/2 stream 1 was not closed cleanly: PROTOCOL_ERROR (err 1)
+Download failed.
++ curl -f --connect-timeout 20 --retry 5 --location https://sources.openwrt.org/broadcom-wl-5.100.138.tar.bz2
+  1 12.8M    1  159k    0     0  14211      0  0:15:50  0:00:11  0:15:39 15317
+make: *** [/home/runner/work/MI-R3G/MI-R3G/build/lede/include/toplevel.mk:203: download] Terminated
