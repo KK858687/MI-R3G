@@ -24,13 +24,13 @@ PATCHES = {
     "packages": "patches/packages/910-r3g-smartdns-download.patch",
 }
 PATCH_SHA256 = {
-    "lede": "f6f9539a1153790a84d0b034e3709d7aaf4a9796ec7f23113d5496012b6fed45",
+    "lede": "d924f1d7fd92afd7a3850833fc957569b766a0ebaedb24e0df9f681a6577cd75",
     "packages": "e06ba7f11fc394ae0f4eaee9f66f49731f4d047cfdb1610fbfbf6e28379bfc83",
 }
 LEDE_FILES = {
     "include/download.mk": {
         "before_sha256": "df003dbf1ab6972af67ee9c7e9c7d1a38500317df392a1913c3286064a1b1e0d",
-        "after_sha256": "6e88a1545b5db5a201cac83437a22a4a92297e52c5464c6c2403ad2f4b8b7b24",
+        "after_sha256": "a283456ca0aac6792b0dac92760603b8344d8ebbbb5305f780ab27f68b7fe536",
     },
     "scripts/dl_github_archive.py": {
         "before_sha256": "1c36e9668de221d92810d64d41c6ff8797f7795862b628433d31d92639765cb0",
@@ -47,6 +47,10 @@ LEDE_FILES = {
     "package/network/services/dnsmasq/files/dnsmasq.init": {
         "before_sha256": "0a5b5719fa7a176b0754aadeac30e4e7859d4f6082ac5362ebaa6a35cb06cf6c",
         "after_sha256": "c7cfa647aa3192dd11858c1235b6a45d296e651ab2f1321803c5fa13c27bccb6",
+    },
+    "tools/yafut/Makefile": {
+        "before_sha256": "1660a08c6f2038c6041073a799ffa8acb1d004a696a38c0523b3300442ed5cef",
+        "after_sha256": "2f344a258379bda4533d641aa6c0a5130c6a3679789c1c27e8937904798357ee",
     },
 }
 FEED_FILES = {
