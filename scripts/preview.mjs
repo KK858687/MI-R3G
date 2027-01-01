@@ -11,6 +11,7 @@ const files = new Map([
   ['/assets/app.css', ['assets/app.css', 'text/css; charset=utf-8']],
   ['/assets/app.js', ['assets/app.js', 'text/javascript; charset=utf-8']],
   ['/assets/admin-pages.js', ['assets/admin-pages.js', 'text/javascript; charset=utf-8']],
+  ['/assets/reboot-schedule.js', ['assets/reboot-schedule.js', 'text/javascript; charset=utf-8']],
   ['/assets/favicon.svg', ['assets/favicon.svg', 'image/svg+xml']],
 ]);
 const port = Number(process.env.PORT || 8088);
