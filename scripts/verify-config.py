@@ -236,7 +236,9 @@ REQUIRED_RUNTIME_DEPENDENCIES = {
 # These remain runtime prerequisites and explicit seed selections. Selecting
 # ppp/pptpd closes the reduced PPP cycle; selecting miniupnpd-nftables closes
 # Build206's remaining cycle through imported kmod-ppp and the NSS/iptables graph.
-UI_ORDINARY_DEPENDENCIES = frozenset({"ppp", "pptpd", "miniupnpd-nftables"})
+# Selecting strongswan closes Build212's alternate return through updown.
+# These reviewed directions do not establish complete native graph acceptance.
+UI_ORDINARY_DEPENDENCIES = frozenset({"ppp", "pptpd", "miniupnpd-nftables", "strongswan"})
 # Pinned include/package.mk prepends this exact self marker before dumping the
 # recipe's Provides. This is scanner metadata, not installed OPKG status syntax.
 GENERATED_PROVIDES = {
