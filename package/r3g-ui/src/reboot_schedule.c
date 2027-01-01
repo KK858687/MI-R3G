@@ -143,12 +143,20 @@ static bool rs_config_parse(json_object *o, struct rs_config *c)
 
 static json_object *rs_config_json(const struct rs_config *c)
 {
-    json_object *o = json_object_new_object(), *days = json_object_new_array();
-    char time_text[6], date[11] = "";
+    json_object *o, *days;
+    /* Allow even full-width int formatting without truncation; validate before
+     * formatting and require the canonical lengths accepted by the parser. */
+    char time_text[24], date[40] = "";
+    if (!c || c->minute < 0 || c->minute >= 1440 ||
+        (c->mode != RS_ONCE && c->mode != RS_WEEKLY && c->mode != RS_DAILY) ||
+        (c->mode == RS_WEEKLY ? !c->days || (c->days & ~127U) : c->days != 0) ||
+        (c->mode == RS_ONCE ? !rs_date_valid(&c->date) :
+         c->date.year != 0 || c->date.month != 0 || c->date.day != 0)) return NULL;
+    if (snprintf(time_text, sizeof(time_text), "%02d:%02d", c->minute / 60, c->minute % 60) != 5 ||
+        (c->mode == RS_ONCE &&
+         snprintf(date, sizeof(date), "%04d-%02d-%02d", c->date.year, c->date.month, c->date.day) != 10)) return NULL;
+    o = json_object_new_object(); days = json_object_new_array();
     if (!o || !days) { json_object_put(o); json_object_put(days); return NULL; }
-    snprintf(time_text, sizeof(time_text), "%02d:%02d", c->minute / 60, c->minute % 60);
-    if (c->mode == RS_ONCE)
-        snprintf(date, sizeof(date), "%04d-%02d-%02d", c->date.year, c->date.month, c->date.day);
     add_bool(o, "enabled", c->enabled);
     add_string(o, "mode", c->mode == RS_ONCE ? "once" : c->mode == RS_WEEKLY ? "weekly" : "daily");
     add_string(o, "time", time_text); add_string(o, "date", date);
