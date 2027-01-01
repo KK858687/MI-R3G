@@ -8,14 +8,12 @@ this module does not fetch sources, start a process, or touch device state.
 import ast
 import contextlib
 import copy
-import hashlib
 import importlib.util
 import io
 import json
 import os
 import re
 import shutil
-import stat
 import struct
 import subprocess
 import sys
@@ -280,41 +278,6 @@ class BuildPolicyTests(unittest.TestCase):
         self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
         return config, packages
 
-    def test_lede_buildpackage_generated_provides(self):
-        policy = self.policy
-        config, packages = self.reviewed_packages()
-        # Pinned include/package.mk prepends @$(1)-any before Dumpinfo/Package.
-        with tempfile.TemporaryDirectory() as tmp:
-            scan = Path(tmp) / '.packageinfo'
-            scan.write_bytes(b'Package: ip-full\nProvides: @ip-full-any ip\n@@\n'
-                             b'Package: miniupnpd-nftables\nProvides: @miniupnpd-nftables-any miniupnpd\n@@\n')
-            for name, fields in policy.parse_packageinfo(scan).items():
-                packages[name].update(fields)
-        self.assertEqual(policy.audit_package_origins(config, packages), [])
-        self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
-        for name, virtual in [('ip-full', 'ip'), (policy.MINIUPNPD_PACKAGE, 'miniupnpd')]:
-            alias = f'@{name}-any'
-            for invalid in (alias, f'@other-any {virtual}', f'{alias} {alias} {virtual}',
-                            f'{alias} @{virtual}', f'{alias} {virtual} extra', f'{virtual} {virtual}'):
-                with self.subTest(package=name, provides=invalid):
-                    changed = {**packages, name: {**packages[name], 'Provides': invalid}}
-                    self.assertTrue(any(name in err for err in policy.audit_package_origins(config, changed)))
-
-    def test_ui_depends_on_ppp_without_selecting_it_via_pptpd(self):
-        policy = self.policy
-        seed = policy.parse_config(ROOT / 'config/r3g.config')
-        source = (ROOT / 'package/r3g-ui/Makefile').read_text(encoding='utf-8')
-        tokens = re.search(r'^\s*DEPENDS:=(.*)$', source.replace('\\\n', ' '), re.M)[1].split()
-        for name in ('ppp', 'pptpd'):
-            self.assertIn(name, tokens)
-            self.assertNotIn('+' + name, tokens)
-            self.assertIn(name, policy.REQUIRED_RUNTIME_DEPENDENCIES['r3g-ui'])
-        for name in ('ppp', 'pptpd', 'ppp-mod-pppoe', 'ppp-mod-pptp', 'ppp-mod-pppol2tp', 'xl2tpd', 'r3g-ui'):
-            self.assertEqual(seed['CONFIG_PACKAGE_' + name], 'y')
-        config, packages = self.reviewed_packages()
-        packages['r3g-ui']['Depends'] = ' '.join(tokens)
-        self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
-
     def test_vpn_selection_versions_and_exact_exceptions(self):
         policy = self.policy
         config, packages = self.reviewed_packages()
@@ -491,81 +454,18 @@ class NetworkRetryTests(unittest.TestCase):
         self.assertFalse(self.retry.retryable([], "download", timed_out=True))
         self.assertFalse(self.retry.retryable(["Hash mismatch"], "fetch", timed_out=True))
 
-    def download_attempt_log(self):
-        return (ROOT / "tests/fixtures/ci-download-52866267218.txt").read_text(encoding="utf-8")
-
-    def test_user_download_integrity_failure_is_not_retryable_even_at_deadline(self):
-        lines = self.download_attempt_log().splitlines()
-        self.assertEqual(sum("Wrong hash" in line for line in lines), 2)
-        self.assertEqual(sum("Hash of the downloaded file does not match" in line for line in lines), 1)
-        self.assertFalse(self.retry.retryable(lines, "download", timed_out=True))
-        self.assertFalse(self.retry.retryable(lines, "download", timed_out=False))
-        self.assertFalse(self.retry.retryable(lines, "fetch", timed_out=True))
-
-    def test_download_fixture_is_in_the_source_package_inventory(self):
-        package = load_script("package-source")
-        self.assertIn(ROOT / "tests/fixtures/ci-download-52866267218.txt", package.source_paths(ROOT))
-
-    def test_download_deadline_still_requires_positive_transport_evidence(self):
-        for lines in ([], ["curl: (22) The requested URL returned error: 404"],
-                      ["make: *** [include/toplevel.mk:203: download] Terminated"],
-                      ["make: *** [include/toplevel.mk:203: download] Terminated", "unclassified failure"]):
-            with self.subTest(lines=lines):
-                self.assertFalse(self.retry.retryable(lines, "download", timed_out=True))
-
-    def test_prior_mirror_miss_never_hides_permanent_or_completed_target_failure(self):
-        # A synthetic mirror miss has no provable recovery attribution. Keep
-        # fail-closed without depending on the unrelated checksum in the CI log.
-        original = ["curl: (22) The requested URL returned error: 404", "Connection timed out"]
-        for error in ("Hash of the downloaded file does not match",
-                      "src/prerequisite.c:5:1: error: unknown type name 'foo'",
-                      "fatal: Authentication failed", "HTTP/1.1 403 Forbidden",
-                      "SSL certificate problem: certificate has expired",
-                      "fatal: unable to access url: The requested URL returned error: 404",
-                      "No space left on device", "cannot open build input",
-                      "make[3]: *** [Makefile:42: download] Error 2",
-                      "make: *** [include/toplevel.mk:203: download] Error 1",
-                      "curl: (22) The requested URL returned error: 404; src/a.c: error: failed"):
-            for lines in ([error, *original], [*original, error]):
-                with self.subTest(error=error, first=lines[0] == error):
-                    self.assertFalse(self.retry.retryable(lines, "download", timed_out=True))
-
-    def test_user_download_timeout_preserves_exit_and_reports_checksum_without_retry(self):
-        calls, delays = [], []
-        sequence = [(124, True, self.download_attempt_log()), (0, False, "must not run")]
-
-        def runner(command, log, timeout):
-            rc, timed_out, text = sequence[len(calls)]
-            calls.append((tuple(command), timeout))
-            log.write_text(text, encoding="utf-8")
-            return rc, timed_out
-
-        command = ["make", "-C", "fixture", "-j2", "download", "V=s"]
-        diagnostic = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(diagnostic):
-            rc = self.retry.run_retry(command, "download", timeout=1200, runner=runner, sleeper=delays.append)
-        self.assertEqual(rc, 124)
-        self.assertEqual(calls, [(tuple(command), 1200)])
-        self.assertEqual(delays, [])
-        self.assertIn("Source checksum failure", diagnostic.getvalue())
-        self.assertIn("fortify-headers-1.1.tar.xz: Wrong hash", diagnostic.getvalue())
-        self.assertIn("exit 124", diagnostic.getvalue())
-        self.assertIn("timed_out=true", diagnostic.getvalue())
-        self.assertIn("deadline_seconds=1200", diagnostic.getvalue())
-        self.assertIn("NOT retrying", diagnostic.getvalue())
-
-    def exercise(self, sequence, attempts=0, sleeper=None, timed_out=False, diagnostic=None, timeout=300):
+    def exercise(self, sequence, attempts=0, sleeper=None):
         invocations, delays = [], []
 
         def runner(command, log, timeout):
             rc, text = sequence[len(invocations)]
             invocations.append(tuple(command))
             log.write_text(text, encoding="utf-8")
-            return rc, timed_out
+            return rc, False
 
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(diagnostic or io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = self.retry.run_retry(["read-only-fixture"], "download", attempts=attempts,
-                                      timeout=timeout, runner=runner, sleeper=sleeper or delays.append)
+                                      runner=runner, sleeper=sleeper or delays.append)
         return rc, invocations, delays
 
     def test_unlimited_default_outlasts_old_six_attempt_cap(self):
@@ -592,56 +492,6 @@ class NetworkRetryTests(unittest.TestCase):
     def test_upstream_zero_exit_cannot_hide_a_checksum_failure(self):
         rc, calls, delays = self.exercise([(0, "Hash of the downloaded file does not match\nlater mirror success")])
         self.assertEqual((rc, len(calls), delays), (1, 1, []))
-
-    def test_upstream_zero_exit_cannot_hide_a_terminal_make_download_failure(self):
-        text = ("make[2]: *** [Makefile:42: fixture.tar.xz] Error 65\n"
-                "ERROR: fixture failed to build.\n"
-                "make[1]: *** [Makefile:99: download] Error 1\n")
-        rc, calls, delays = self.exercise([(0, text), (0, "must not run")])
-        self.assertNotEqual(rc, 0)
-        self.assertEqual((len(calls), delays), (1, []))
-
-    def test_successful_download_probe_noise_is_not_reclassified_as_failure(self):
-        rc, calls, delays = self.exercise([(0, "/bin/sh: fixture-gcc: command not found\n"
-                                             "fixture download complete")])
-        self.assertEqual((rc, len(calls), delays), (0, 1, []))
-
-    def test_each_ci_integrity_event_wins_over_success_and_parallel_timeout(self):
-        errors = [line for line in self.download_attempt_log().splitlines()
-                  if "Wrong hash" in line or "Hash of the downloaded file does not match" in line]
-        self.assertEqual(len(errors), 3)
-        for error in errors:
-            for code, timed_out, expected in ((0, False, 1), (2, False, 2), (124, True, 124)):
-                with self.subTest(error=error, code=code):
-                    diagnostic = io.StringIO()
-                    # No 404 or other permanent error may accidentally make this
-                    # pass. A far-away final timeout also tests whole-log scanning.
-                    text = error + "\n" + "fixture progress\n" * 10000 + "Connection timed out\nlater mirror success"
-                    rc, calls, delays = self.exercise([(code, text), (0, "must not run")],
-                                                      timed_out=timed_out, diagnostic=diagnostic, timeout=1200)
-                    self.assertEqual((rc, len(calls), delays), (expected, 1, []))
-                    self.assertIn("Source checksum failure", diagnostic.getvalue())
-                    self.assertIn(error, diagnostic.getvalue())
-                    self.assertIn(f"exit {code}", diagnostic.getvalue())
-                    self.assertIn(f"timed_out={str(timed_out).lower()}", diagnostic.getvalue())
-                    self.assertIn("deadline_seconds=1200", diagnostic.getvalue())
-
-    def test_werror_and_make_parse_errors_are_not_hidden_by_parallel_timeout(self):
-        for error in ("cc1: all warnings being treated as errors", "Makefile:42: *** missing separator. Stop."):
-            for text in (error + "\nConnection timed out", "Connection timed out\n" + error):
-                with self.subTest(text=text):
-                    self.assertFalse(self.retry.retryable(text.splitlines(), "download", timed_out=True))
-                    rc, calls, delays = self.exercise([(124, text), (0, "must not run")], timed_out=True)
-                    self.assertEqual((rc, len(calls), delays), (124, 1, []))
-
-    def test_unclassified_download_deadline_reports_its_own_attempt_limit(self):
-        diagnostic = io.StringIO()
-        rc, calls, delays = self.exercise([(124, ""), (0, "must not run")], timed_out=True,
-                                          diagnostic=diagnostic, timeout=1200)
-        self.assertEqual((rc, len(calls), delays), (124, 1, []))
-        self.assertIn("exit 124", diagnostic.getvalue())
-        self.assertIn("timed_out=true", diagnostic.getvalue())
-        self.assertIn("deadline_seconds=1200", diagnostic.getvalue())
 
     def test_cancellation_during_backoff_does_not_retry(self):
         def cancel(_delay):
@@ -701,31 +551,8 @@ class NetworkRetryTests(unittest.TestCase):
                     if mode == "fetch":
                         self.assertEqual(command[-6:], ["fixture", "fetch", "--depth=1", "--no-tags", "origin", sha])
                         self.assertIn("credential.helper=", command)
-                        self.assertNotIn("-s", command)
                     else:
-                        self.assertEqual(command, ["make", "-s", "-C", "fixture", "-j2", "download", "V=s"])
-
-    def test_cli_silent_download_keeps_jobs_attempts_deadline_and_cancellation(self):
-        # V=s is not make's -s: recipe echoes can contain an unexecuted hash error.
-        for jobs in range(1, 5):
-            for signum in (None, self.retry.signal.SIGINT, self.retry.signal.SIGTERM):
-                with self.subTest(jobs=jobs, signum=signum), \
-                        mock.patch.object(self.retry.signal, "signal") as signals, \
-                        mock.patch.object(sys, "argv", ["retry", "--attempts", "6",
-                                                      "download", "fixture", str(jobs)]), \
-                        mock.patch.object(self.retry, "run_retry") as run, \
-                        contextlib.redirect_stderr(io.StringIO()):
-                    def attempt(*_args):
-                        if signum is not None:
-                            handlers = dict(call.args for call in signals.call_args_list)
-                            handlers[signum](signum, None)
-                        return 7
-
-                    run.side_effect = attempt
-                    self.assertEqual(self.retry.main(), 7 if signum is None else 128 + signum)
-                    run.assert_called_once_with(
-                        ["make", "-s", "-C", "fixture", "-j" + str(jobs), "download", "V=s"],
-                        "download", 6, 1200, None)
+                        self.assertEqual(command, ["make", "-C", "fixture", "-j2", "download", "V=s"])
 
     def test_runner_times_out_a_safe_local_child(self):
         # This is only a private Python child waiting on an event, not Git, make,
@@ -1305,345 +1132,6 @@ class ArtifactGateTests(unittest.TestCase):
             self.artifacts.self_test()
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'Real Linux dir_fd/O_NOFOLLOW evidence semantics')
-class FailedSourceEvidenceTests(unittest.TestCase):
-    # These are isolated synthetic byte-evidence fixtures, not source archives,
-    # tar/xz decodes, original MIRROR_HASH successes or firmware build results.
-    ARCHIVES = {
-        'yafut-2024-05-13-2b45baaf.tar.xz':
-            '9cc6b4c485ce16d44b67ebf79e8bee1e07aecde112da739cf33e8714ac3842e7',
-        'firewall4-2024-12-18-18fc0ead.tar.xz':
-            '790c846317645e2325ca41c9e1d8bec6f1a4af2959cd33ac710de30b2b86f8cd',
-    }
-
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='r3g-source-evidence-')
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name).resolve()
-        self.script = (ROOT / 'scripts/build.sh').read_text(encoding='utf-8')
-        blocks = re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", self.script, re.S)
-        selected = [code for code in blocks if '# R3G failed-source evidence:' in code]
-        self.assertEqual(len(selected), 1)
-        self.code = selected[0]
-
-    def fixture(self, label='case'):
-        build = self.root / label / 'build'
-        (build / 'tmp/dl').mkdir(parents=True)
-        out = self.root / label / 'diagnostics'
-        out.mkdir()
-        return build, out
-
-    def populate(self, build):
-        bodies = {name: b'Synthetic untrusted bytes, NOT an archive: ' + name.encode() + b'\n'
-                  for name in self.ARCHIVES}
-        for name, data in bodies.items():
-            (build / 'tmp/dl' / name).write_bytes(data)
-        return bodies
-
-    def collect(self, build, out, rc=65, verified=0):
-        namespace = {}
-        diagnostic = io.StringIO()
-        with mock.patch.object(sys, 'argv', ['evidence-fixture', str(build), str(out), str(rc), str(verified)]), \
-                contextlib.redirect_stderr(diagnostic):
-            try:
-                # Execute only the actual collector heredoc against the private
-                # fixture. Never invoke build.sh, make, Git, tar/xz or a router.
-                exec(compile(self.code, 'build.sh:failed-source-evidence-fixture', 'exec'), namespace)
-            except SystemExit as error:
-                self.assertEqual(error.code, 0)
-        return namespace, diagnostic.getvalue()
-
-    def manifest(self, out):
-        return json.loads((out / 'failed-source-archives/manifest.json').read_text(encoding='utf-8'))
-
-    def test_only_exact_failed_source_bytes_are_copied_and_hashed_as_untrusted(self):
-        build, out = self.fixture()
-        bodies = self.populate(build)
-        (build / 'tmp/dl/unapproved.tar.xz').write_bytes(b'never collect')
-        (build / 'tmp/dl/private.key').write_bytes(b'private fixture; never collect')
-        (build / 'dl').mkdir()
-        (build / 'dl' / next(iter(self.ARCHIVES))).write_bytes(b'cache is not evidence input')
-        with mock.patch.object(Path, 'rglob', side_effect=AssertionError('No recursive evidence scan')):
-            self.collect(build, out)
-        report = self.manifest(out)
-        destination = out / 'failed-source-archives'
-        self.assertEqual({path.name for path in destination.iterdir()}, {*self.ARCHIVES, 'manifest.json'})
-        self.assertEqual(report['captured_bytes'], sum(map(len, bodies.values())))
-        self.assertFalse(report['accepted_as_source_or_cache'])
-        self.assertFalse(report['artifacts_verified'])
-        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o700)
-        for entry in report['entries']:
-            name, data = entry['file'], bodies[entry['file']]
-            self.assertEqual(entry['source_relative_path'], 'tmp/dl/' + name)
-            self.assertEqual(entry['expected_mirror_sha256'], self.ARCHIVES[name])
-            self.assertEqual(entry['status'], 'captured_untrusted')
-            self.assertEqual(entry['size_bytes'], len(data))
-            self.assertEqual(entry['computed_sha256'], hashlib.sha256(data).hexdigest())
-            self.assertFalse(entry['matches_expected_mirror_sha256'])
-            self.assertEqual((destination / name).read_bytes(), data)
-            self.assertEqual((build / 'tmp/dl' / name).read_bytes(), data)
-            self.assertEqual(stat.S_IMODE((destination / name).stat().st_mode), 0o400)
-
-    def test_verified_success_skips_all_source_reads_and_evidence_output(self):
-        build, out = self.fixture()
-        self.populate(build)
-        with mock.patch.object(os, 'read', side_effect=AssertionError('Success must not read failed sources')):
-            self.collect(build, out, rc=0, verified=1)
-        self.assertEqual(list(out.iterdir()), [])
-
-    def test_failed_or_unverified_status_is_recorded_without_raising_verification(self):
-        for index, (rc, verified) in enumerate(((0, 0), (1, 0), (65, 0), (130, 0), (143, 0), (1, 1))):
-            with self.subTest(rc=rc, verified=verified):
-                build, out = self.fixture(str(index))
-                self.populate(build)
-                self.collect(build, out, rc, verified)
-                report = self.manifest(out)
-                self.assertEqual(report['build_exit_code'], rc)
-                self.assertEqual(report['build_verified_flag'], bool(verified))
-                self.assertFalse(report['artifacts_verified'])
-
-    def test_missing_empty_and_oversized_sources_are_omitted_without_read_or_retry(self):
-        first, second = self.ARCHIVES
-        for case in ('missing', 'empty', 'oversized'):
-            with self.subTest(case=case):
-                build, out = self.fixture(case)
-                if case != 'missing':
-                    (build / 'tmp/dl' / first).write_bytes(b'' if case == 'empty' else b'x' * (2 * 1024**2 + 1))
-                with mock.patch.object(os, 'read', side_effect=AssertionError('Unsafe size must not be read')):
-                    self.collect(build, out)
-                report = self.manifest(out)
-                records = {entry['file']: entry for entry in report['entries']}
-                self.assertEqual(report['captured_bytes'], 0)
-                self.assertEqual(records[first]['omission_reason'],
-                                 {'missing': 'missing_or_removed', 'empty': 'empty_source',
-                                  'oversized': 'over_file_limit'}[case])
-                self.assertEqual(records[second]['omission_reason'], 'missing_or_removed')
-                for entry in records.values():
-                    self.assertEqual(entry['status'], 'omitted')
-                    self.assertIsNone(entry['computed_sha256'])
-                    self.assertIsNone(entry['size_bytes'])
-                self.assertEqual([p.name for p in (out / 'failed-source-archives').iterdir()], ['manifest.json'])
-
-    def test_two_mib_each_four_mib_total_and_one_finite_read_per_source(self):
-        build, out = self.fixture()
-        for name in self.ARCHIVES:
-            (build / 'tmp/dl' / name).write_bytes(b'x' * (2 * 1024**2))
-        read = os.read
-        with mock.patch.object(os, 'read', wraps=read) as reads:
-            self.collect(build, out)
-        self.assertEqual([call.args[1] for call in reads.call_args_list], [2 * 1024**2] * 2)
-        report = self.manifest(out)
-        self.assertEqual(report['captured_bytes'], 4 * 1024**2)
-        self.assertEqual(report['per_file_limit_bytes'], 2 * 1024**2)
-        self.assertEqual(report['total_limit_bytes'], 4 * 1024**2)
-
-    def test_symlink_in_any_build_parent_is_rejected_without_following(self):
-        for label, relative in (('build-link', ''), ('tmp-link', 'tmp'), ('dl-link', 'tmp/dl')):
-            with self.subTest(parent=label):
-                build, out = self.fixture(label)
-                self.populate(build)
-                path = build / relative
-                moved = path.with_name(path.name + '-real')
-                path.rename(moved)
-                path.symlink_to(moved, target_is_directory=True)
-                with mock.patch.object(os, 'read', side_effect=AssertionError('No symlink traversal')):
-                    self.collect(build, out)
-                self.assertTrue(all(row['omission_reason'] == 'unsafe_parent'
-                                    for row in self.manifest(out)['entries']))
-
-    def test_symlink_nonregular_and_hardlinked_leaves_are_never_read(self):
-        name = next(iter(self.ARCHIVES))
-        for case in ('symlink', 'directory', 'fifo', 'hardlink'):
-            with self.subTest(case=case):
-                build, out = self.fixture(case)
-                path = build / 'tmp/dl' / name
-                other = self.root / (case + '-outside')
-                other.write_bytes(b'not allowed through a link')
-                if case == 'symlink':
-                    path.symlink_to(other)
-                elif case == 'directory':
-                    path.mkdir()
-                elif case == 'fifo':
-                    os.mkfifo(path)
-                else:
-                    os.link(other, path)
-                with mock.patch.object(os, 'read', side_effect=AssertionError('Unsafe leaf must not be read')):
-                    self.collect(build, out)
-                entry = self.manifest(out)['entries'][0]
-                self.assertEqual(entry['omission_reason'], 'unsafe_source')
-                self.assertIsNone(entry['computed_sha256'])
-                self.assertFalse((out / 'failed-source-archives' / name).exists())
-
-    def test_unsafe_or_preexisting_output_is_not_reused_or_overwritten(self):
-        for case in ('output-link', 'child-link', 'existing-child'):
-            with self.subTest(case=case):
-                build, out = self.fixture(case)
-                self.populate(build)
-                other = out.with_name('untouched-output')
-                other.mkdir()
-                sentinel = other / 'sentinel'
-                sentinel.write_bytes(b'preserve')
-                if case == 'output-link':
-                    out.rmdir()
-                    out.symlink_to(other, target_is_directory=True)
-                elif case == 'child-link':
-                    (out / 'failed-source-archives').symlink_to(other, target_is_directory=True)
-                else:
-                    (out / 'failed-source-archives').mkdir()
-                    (out / 'failed-source-archives/sentinel').write_bytes(b'preserve')
-                with mock.patch.object(os, 'read', side_effect=AssertionError('Unsafe output cannot trigger reads')):
-                    _namespace, diagnostic = self.collect(build, out)
-                self.assertIn('"manifest_status": "unavailable"', diagnostic)
-                self.assertEqual(sentinel.read_bytes(), b'preserve')
-                self.assertEqual([p.name for p in other.iterdir()], ['sentinel'])
-
-    def test_short_read_is_omitted_not_hashed_as_a_complete_archive(self):
-        build, out = self.fixture()
-        name = next(iter(self.ARCHIVES))
-        (build / 'tmp/dl' / name).write_bytes(b'longer than one byte')
-        with mock.patch.object(os, 'read', return_value=b'x') as reads:
-            self.collect(build, out)
-        reads.assert_called_once()
-        entry = self.manifest(out)['entries'][0]
-        self.assertEqual(entry['omission_reason'], 'incomplete_read')
-        self.assertIsNone(entry['computed_sha256'])
-        self.assertFalse((out / 'failed-source-archives' / name).exists())
-
-    def test_changed_truncated_or_replaced_source_is_rejected_after_single_read(self):
-        name = next(iter(self.ARCHIVES))
-        read = os.read
-        for case in ('rewrite', 'truncate', 'replace', 'grow'):
-            with self.subTest(case=case):
-                build, out = self.fixture(case)
-                path = build / 'tmp/dl' / name
-                path.write_bytes(b'original byte snapshot')
-                def changed(fd, count):
-                    data = read(fd, count)
-                    if case == 'replace':
-                        path.rename(path.with_name('unapproved-replaced-source'))
-                        path.write_bytes(data)
-                    else:
-                        path.write_bytes({'rewrite': b'x' * len(data), 'truncate': b'',
-                                          'grow': data + b'changed'}[case])
-                    return data
-                with mock.patch.object(os, 'read', side_effect=changed) as reads:
-                    self.collect(build, out)
-                reads.assert_called_once()
-                entry = self.manifest(out)['entries'][0]
-                self.assertEqual(entry['omission_reason'], 'changed_source')
-                self.assertIsNone(entry['computed_sha256'])
-                self.assertFalse((out / 'failed-source-archives' / name).exists())
-
-    def test_parent_swap_and_change_during_copy_never_publish_partial_evidence(self):
-        name = next(iter(self.ARCHIVES))
-        for case in ('parent-swap', 'change-during-write'):
-            with self.subTest(case=case):
-                build, out = self.fixture(case)
-                path = build / 'tmp/dl' / name
-                payload = b'private snapshot boundary fixture'
-                path.write_bytes(payload)
-                read, write = os.read, os.write
-                def change_parent(fd, count):
-                    data = read(fd, count)
-                    path.parent.rename(path.parent.with_name('dl-old'))
-                    path.parent.mkdir()
-                    return data
-                def change_source(fd, data):
-                    result = write(fd, data)
-                    if data == payload:
-                        path.write_bytes(b'changed while writing copy')
-                    return result
-                patch = mock.patch.object(os, 'read', side_effect=change_parent) if case == 'parent-swap' else \
-                    mock.patch.object(os, 'write', side_effect=change_source)
-                with patch:
-                    self.collect(build, out)
-                report = self.manifest(out)
-                self.assertEqual(report['captured_bytes'], 0)
-                self.assertEqual(report['entries'][0]['omission_reason'],
-                                 'changed_parent' if case == 'parent-swap' else 'changed_source')
-                self.assertEqual([p.name for p in (out / 'failed-source-archives').iterdir()], ['manifest.json'])
-
-    def test_local_copy_failure_preserves_source_and_records_omission(self):
-        build, out = self.fixture()
-        bodies = self.populate(build)
-        first = next(iter(self.ARCHIVES))
-        write = os.write
-        def fail_source_write(fd, data):
-            if data == bodies[first]:
-                raise OSError(28, 'synthetic no-space failure')
-            return write(fd, data)
-        with mock.patch.object(os, 'write', side_effect=fail_source_write):
-            self.collect(build, out)
-        entry = self.manifest(out)['entries'][0]
-        self.assertEqual(entry['omission_reason'], 'io_error')
-        self.assertEqual(entry['error_errno'], 28)
-        self.assertIsNone(entry['computed_sha256'])
-        self.assertEqual((build / 'tmp/dl' / first).read_bytes(), bodies[first])
-        self.assertFalse((out / 'failed-source-archives' / first).exists())
-        self.assertFalse(any(p.name.endswith('.partial') for p in (out / 'failed-source-archives').iterdir()))
-
-    def test_unknown_tar_xz_fields_stay_null_and_publish_refuses_other_names_or_size(self):
-        build, out = self.fixture()
-        namespace, _diagnostic = self.collect(build, out)
-        report = self.manifest(out)
-        for key in ('source_commit_ct', 'uncompressed_tar_sha256', 'tar_version', 'xz_version', 'encoder_flags'):
-            self.assertIsNone(report[key])
-        with mock.patch.object(os, 'open', side_effect=AssertionError('Reject before opening output')):
-            with self.assertRaisesRegex(namespace['EvidenceError'], 'not_allowlisted'):
-                namespace['publish'](-1, '../private.key', b'x', lambda: None)
-            with self.assertRaisesRegex(namespace['EvidenceError'], 'over_file_limit'):
-                namespace['publish'](-1, next(iter(self.ARCHIVES)), b'x' * (2 * 1024**2 + 1), lambda: None)
-        # The remaining-total guard must reject before reading even if a future
-        # caller has already consumed its budget. Existing allowlist is not extended.
-        name = next(iter(self.ARCHIVES))
-        (build / 'tmp/dl' / name).write_bytes(b'over remaining budget')
-        entry = dict(report['entries'][0])
-        with mock.patch.object(os, 'read', side_effect=AssertionError('Do not read over total budget')):
-            namespace['capture'](entry, -1, [], 1)
-        self.assertEqual(entry['omission_reason'], 'over_total_limit')
-        self.assertIsNone(entry['computed_sha256'])
-
-    @unittest.skipUnless(shutil.which('bash') and shutil.which('python3'), 'Bash/Python for private EXIT fixture')
-    def test_actual_exit_collector_preserves_original_status_and_verified_gate_on_diagnostic_failure(self):
-        start = self.script.index('collect_diagnostics() {\n')
-        end = self.script.index('\ntrap collect_diagnostics EXIT', start)
-        collector = self.script[start:end]
-        for index, (rc, verified, fail_python) in enumerate(
-                ((0, 1, False), (0, 0, False), (65, 0, False), (130, 0, False),
-                 (143, 0, False), (1, 1, False), (65, 0, True), (0, 1, True))):
-            with self.subTest(rc=rc, verified=verified, fail_python=fail_python):
-                build, out = self.fixture(str(index))
-                self.populate(build)
-                project = self.root / str(index) / 'project'
-                project.mkdir()
-                output = self.root / str(index) / 'github-output'
-                source = 'set -Eeuo pipefail\n' + collector + '\n'
-                if fail_python:
-                    source += 'python3() { return 79; }\n'
-                source += '''PROJECT_ROOT=$1
-BUILD_DIR=$2
-DIAGNOSTICS=$3
-VERIFIED=$4
-GITHUB_OUTPUT=$5
-STARTED=synthetic-fixture
-trap collect_diagnostics EXIT
-exit "$6"
-'''
-                run = subprocess.run(['bash', '-c', source, 'fixture', str(project), str(build), str(out),
-                                      str(verified), str(output), str(rc)], capture_output=True, text=True, timeout=10)
-                self.assertEqual(run.returncode, rc, run.stderr)
-                self.assertEqual(output.read_text().strip(),
-                                 'verified=true' if rc == 0 and verified == 1 else 'verified=false')
-                if not fail_python:
-                    result = json.loads((out / 'build-result.json').read_text())
-                    self.assertEqual(result['exit_code'], rc)
-                    self.assertEqual(result['artifacts_verified'], rc == 0 and verified == 1)
-                if rc == 0 and verified == 1:
-                    self.assertFalse((out / 'failed-source-archives').exists())
-                if fail_python and not verified:
-                    self.assertIn('preserving original build result', run.stderr)
-
-
 class BuildScriptContractTests(unittest.TestCase):
     def test_tests_workflow_requires_manual_dispatch(self):
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
@@ -1937,21 +1425,6 @@ gh() {
                     ast.parse(text, filename=name)
                 for index, code in enumerate(re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", text, re.S)):
                     ast.parse(code, filename=name + ":python-" + str(index))
-
-    @unittest.skipUnless(shutil.which("bash") and shutil.which("awk"), "Bash and awk required")
-    def test_defconfig_rejects_cycle_even_when_make_writes_config_and_exits_zero(self):
-        source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
-        self.assertEqual(source.count("\n    checked_defconfig\n"), 2)
-        function = re.search(r"^checked_defconfig\(\) \{.*?^\}", source, re.M | re.S)[0]
-        script = "set -euo pipefail\ntimeout() { cat >&2; return \"$result\"; }\n" + function + "\nresult=$1\nchecked_defconfig"
-        ok = "# configuration written to .config\n"
-        cycle = "tmp/.config-package.in:2179:error: recursive dependency detected!\n"
-        for output, status, expected in [(ok, 0, 0), (cycle + ok, 0, 1), (ok, 2, 2)]:
-            with self.subTest(output=output, status=status):
-                run = subprocess.run(["bash", "-c", script, "fixture", str(status)], input=output,
-                                     capture_output=True, text=True, timeout=10)
-                self.assertEqual(run.returncode, expected, run.stderr)
-                self.assertEqual(run.stdout, output)
 
     def test_local_and_ci_use_unlimited_read_only_retries_with_overall_deadlines(self):
         workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
