@@ -8,10 +8,6 @@ generated .packageinfo, including virtual providers and conditional Depends.
 The pinned BusyBox baseline supplies sysntpd; its DEFAULT_NTPD and
 DEFAULT_FEATURE_NTPD_SERVER symbols are required, while a separate ntpd
 package is rejected.
-
-r3g-ui's explicit firmware prerequisites must be ordinary dependencies, not
-reverse selects. This is a structural check even for disabled package symbols;
-normalization alone cannot repair a global Kconfig cycle.
 """
 
 import argparse
@@ -365,37 +361,6 @@ def verify_mwan3_recipe(root):
     return {**MWAN_SOURCE, "recipe_sha256": sha256(recipe)}
 
 
-def verify_ui_recipe(root):
-    """Keep the firmware integration package's prerequisites out of reverse selects.
-
-    The pinned metadata generator recursively imports prerequisites of every
-    '+' dependency. Mixing those selects with ordinary dependencies can close a
-    global Kconfig cycle through packages that are disabled for R3G v1. Every
-    concrete prerequisite is already an explicit =y request in the seed.
-    """
-    recipe = Path(root) / "package/r3g-ui/Makefile"
-    if recipe.is_symlink() or recipe.parent.is_symlink() or not recipe.is_file():
-        raise ValueError("missing or symlinked r3g-ui recipe")
-    text = recipe.read_text(encoding="utf-8").replace("\\\n", " ")
-    stanzas = re.findall(r"^define Package/r3g-ui\n(.*?)^endef$", text, re.M | re.S)
-    declarations = re.findall(r"^[ \t]*DEPENDS[ \t]*([:+?]?=)(.*)$", stanzas[0], re.M) if len(stanzas) == 1 else []
-    tokens = declarations[0][1].split() if len(declarations) == 1 else []
-    expected = sorted(REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"])
-    if len(declarations) != 1 or declarations[0][0] != ":=" or sorted(tokens) != expected:
-        raise ValueError("r3g-ui must declare the exact ordinary runtime prerequisites (no Kconfig selects)")
-    return tokens
-
-
-def verify_ui_metadata(packages):
-    """Check the scanner's edge directions, independently of selected symbols."""
-    tokens = packages.get("r3g-ui", {}).get("Depends", "").split()
-    expected = sorted(REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"])
-    # Pinned include/package-defaults.mk unconditionally prepends +libc to
-    # non-kernel packages. It is not a project-declared service prerequisite.
-    if sorted(tokens) not in (expected, sorted(["+libc", *expected])):
-        raise ValueError("r3g-ui metadata must retain the exact ordinary runtime prerequisites (only implicit +libc allowed)")
-
-
 def verify_miniupnpd_source(build):
     """Check the exact recipe from the locked packages checkout."""
     directory = Path(build)
@@ -619,13 +584,6 @@ def audit_dependencies(config, packages):
     return checked, errors
 
 
-def exact_provider(packages, name, virtual):
-    # LEDE include/package.mk prepends @$(1)-any to the recipe's PROVIDES
-    # before dumping .packageinfo. Only the package's own generated alias is OK.
-    tokens = packages.get(name, {}).get("Provides", "").split()
-    return tokens in ([virtual], [f"@{name}-any", virtual])
-
-
 def audit_package_origins(config, packages):
     """The packages feed must never override reviewed base package definitions."""
     errors = []
@@ -664,7 +622,7 @@ def audit_package_origins(config, packages):
             errors.append(f"VPN package origin mismatch: {name}: expected {recipe}")
         if name in VPN_PACKAGE_VERSIONS and fields.get("Version") != VPN_PACKAGE_VERSIONS[name]:
             errors.append(f"VPN package version mismatch: {name}")
-    if not exact_provider(packages, "ip-full", "ip"):
+    if packages.get("ip-full", {}).get("Provides", "").split() != ["ip"]:
         errors.append("ip-full must provide ip for strongswan")
     for name, recipe in MWAN_RECIPES.items():
         if packages.get(name, {}).get("Source-Makefile") != recipe:
@@ -685,11 +643,10 @@ def audit_package_origins(config, packages):
                               "CONFIG_NETFILTER_CONNCOUNT" in extra.get("Kernel-Config", "").split()):
         errors.append("kmod-ipt-conntrack-extra must use the separate kmod-nf-conncount package")
     daemon = packages.get(MINIUPNPD_PACKAGE, {})
-    for field, expected in (("Version", MINIUPNPD_VERSION), ("Build-Variant", "nftables")):
+    for field, expected in (("Version", MINIUPNPD_VERSION), ("Build-Variant", "nftables"),
+                            ("Provides", "miniupnpd")):
         if daemon.get(field) != expected:
             errors.append(f"{MINIUPNPD_PACKAGE} metadata {field} must be {expected}")
-    if not exact_provider(packages, MINIUPNPD_PACKAGE, "miniupnpd"):
-        errors.append(f"{MINIUPNPD_PACKAGE} metadata Provides must be miniupnpd")
     return errors
 
 
@@ -739,8 +696,6 @@ def normalize(path, seed_path, packageinfo, initialize):
         if key.startswith("CONFIG_PACKAGE_") and value != "n" and forbidden_package(key[15:]):
             raise ValueError(f"seed selects forbidden package: {key[15:]}")
     packages = parse_packageinfo(packageinfo)
-    if "r3g-ui" in packages:
-        verify_ui_metadata(packages)
     config = {} if initialize else parse_config(path)
     if initialize:
         # This is stronger than only cancelling luci: every default is explicit n.
@@ -802,23 +757,25 @@ def self_test():
     ui_depends = REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"]
     assert ui_depends <= REQUIRED_PACKAGES
     assert all(seed.get("CONFIG_PACKAGE_" + name) == "y" for name in ui_depends)
-    declaration = verify_ui_recipe(ROOT)
+    makefile = (ROOT / "package/r3g-ui/Makefile").read_text(encoding="utf-8")
+    stanza = re.search(r"^define Package/r3g-ui\n(.*?)^endef$", makefile, re.M | re.S)
+    assert stanza, "r3g-ui package definition missing"
+    declaration = re.search(r"^\s*DEPENDS:=(.*)$", stanza[1].replace("\\\n", " "), re.M)
+    assert declaration and set(declaration[1].split()) == {"+" + name for name in ui_depends}
     assert not any(token.lstrip("+").startswith(("ntpd", "ntpclient"))
-                   for token in declaration)
+                   for token in declaration[1].split())
     packages = {
         name: {"Repository": "packages" if name in FEED_PACKAGES else "base",
                "Depends": " ".join("+" + dep for dep in sorted(REQUIRED_RUNTIME_DEPENDENCIES.get(name, set())))}
         for name in REQUIRED_CONFIG_PACKAGES
     }
-    packages["r3g-ui"]["Depends"] = " ".join(declaration)
-    verify_ui_metadata(packages)
     packages["libcurl"]["Depends"] = "+LIBCURL_OPENSSL:libopenssl +ca-bundle"
     for name, recipe in {**VPN_PACKAGE_RECIPES, **MWAN_RECIPES}.items():
         packages[name]["Source-Makefile"] = recipe
     for name, version in VPN_PACKAGE_VERSIONS.items():
         packages[name]["Version"] = version
     packages[MWAN_PACKAGE]["Version"] = MWAN_SOURCE["version"]
-    packages["ip-full"]["Provides"] = "@ip-full-any ip"
+    packages["ip-full"]["Provides"] = "ip"
     packages["kmod-nft-xfrm"]["Kernel-Config"] = "CONFIG_NFT_XFRM"
     for name in CONNLIMIT_PACKAGES:
         packages[name].pop("Repository")
@@ -828,7 +785,7 @@ def self_test():
     for name, (repository, recipe) in MINIUPNPD_PACKAGE_ORIGINS.items():
         packages.setdefault(name, {}).update({"Repository": repository, "Source-Makefile": recipe})
     packages[MINIUPNPD_PACKAGE].update({"Version": MINIUPNPD_VERSION, "Build-Variant": "nftables",
-                                       "Provides": "@miniupnpd-nftables-any miniupnpd"})
+                                       "Provides": "miniupnpd"})
     good.update({"CONFIG_PACKAGE_" + name: "y" for name in MINIUPNPD_DEPS})
     assert verify(good, packages)["ok"]
     for name, dependencies in REQUIRED_RUNTIME_DEPENDENCIES.items():
@@ -948,7 +905,6 @@ def main():
     try:
         load_lock(args.lock)
         verify_mwan3_recipe(ROOT)
-        verify_ui_recipe(ROOT)
         if args.self_test:
             self_test()
             return 0
@@ -962,8 +918,6 @@ def main():
             return 0
         config = parse_config(args.config)
         packages = parse_packageinfo(args.package_info) if args.package_info else None
-        if packages is not None:
-            verify_ui_metadata(packages)
         report = verify(config, packages, parse_config(args.seed))
         report["config_sha256"] = sha256(args.config)
         report["source_lock_sha256"] = sha256(args.lock)

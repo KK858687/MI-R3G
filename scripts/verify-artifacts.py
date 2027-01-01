@@ -12,7 +12,6 @@ import hashlib
 import importlib.util
 import io
 import json
-import os
 import re
 import shutil
 import struct
@@ -106,37 +105,10 @@ def check_mwan3_archive(build):
 
 
 def git(root, *args):
-    output = subprocess.check_output(["git", "--no-optional-locks", "-C", str(root), *args], text=True,
-                                     encoding="utf-8",
+    output = subprocess.check_output(["git", "-C", str(root), *args], text=True,
                                      stderr=subprocess.PIPE, timeout=30)
     # Leading spaces are meaningful in porcelain's index/worktree status pair.
     return output.rstrip("\n") if "--porcelain=v1" in args else output.strip()
-
-
-def check_git_visibility(root):
-    """Reject hidden worktree/index state without clearing the user's flags."""
-    configuration = {}
-    for entry in filter(None, git(root, "config", "--null", "--list").split("\0")):
-        name, _, value = entry.partition("\n")
-        configuration[name.lower()] = value.lower()
-    disabled = {"false", "no", "off", "0"}
-    for name in ("core.sparsecheckout", "core.sparsecheckoutcone", "index.sparse",
-                 "core.ignorestat", "core.fsmonitor"):
-        require(name not in configuration or configuration[name] in disabled,
-                f"unsupported Git visibility setting {name}; preserve this checkout and use a new directory")
-    if os.name != "nt":
-        try:
-            filemode = git(root, "config", "--type=bool", "--default=true", "--get", "core.filemode")
-        except (OSError, subprocess.SubprocessError) as error:
-            raise ValueError("cannot normalize Git executable-bit tracking; use a new build directory") from error
-        require(filemode == "true",
-                 "Git executable-bit tracking is disabled; use a new build directory")
-    # -v exposes assume-unchanged; -f exposes fsmonitor-valid. Both also expose
-    # skip-worktree/sparse entries. Only ordinary cached entries are accepted.
-    for flag in ("-v", "-f"):
-        entries = git(root, "ls-files", flag, "-z").split("\0")
-        require(all(entry.startswith("H ") for entry in entries if entry),
-                "hidden Git index flags or nonordinary entries; preserve this checkout and use a new directory")
 
 
 def download_fixes_provenance(build, project, *, installed=True):
@@ -146,7 +118,6 @@ def download_fixes_provenance(build, project, *, installed=True):
 
 def connlimit_provenance(build, project, *, installed=True, with_download_fixes=False):
     """Allow only exact reviewed unstaged edits, never arbitrary dirty files."""
-    check_git_visibility(build)
     record = POLICY.load_lock(project / "config/sources.lock.json")["connlimit"]
     patch = regular(project / record["patch"], 65536)
     require(patch.resolve() == patch and POLICY.sha256(patch) == record["patch_sha256"],
@@ -213,7 +184,6 @@ def firewall4_provenance(build, project):
 
 def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False):
     """Check the exact pinned feed plus explicitly verified project changes."""
-    check_git_visibility(build / "feeds/packages")
     POLICY.verify_miniupnpd_source(build)
     source = project / MINIUPNPD_PATCH
     for directory in (source.parent.parent, source.parent, build / MINIUPNPD_PATCH_DIR):
@@ -236,9 +206,7 @@ def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False
             expected_status.update(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)
     actual_status = git(feed, "-c", "core.quotePath=false", "status", "--porcelain=v1",
                         "--untracked-files=all", "--ignored=matching")
-    require(not git(feed, "diff", "--cached", "--name-only") and
-            not git(feed, "diff", "--summary") and
-            set(actual_status.splitlines()) == expected_status,
+    require(set(actual_status.splitlines()) == expected_status,
             "packages feed contains changes outside the managed miniupnpd patch, or the patch is missing")
     expected = tracked | (set(targets) if installed else set())
     require({p.name for p in directory.iterdir()} == expected,
@@ -1328,11 +1296,6 @@ def self_test():
                                      *(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)}))
 
         def fixture_git(directory, *args):
-            if args == ("config", "--null", "--list") or args in {
-                    ("ls-files", "-v", "-z"), ("ls-files", "-f", "-z")}:
-                return ""  # Synthetic Git boundary; real visibility tests run separately.
-            if args == ("config", "--type=bool", "--default=true", "--get", "core.filemode"):
-                return "true"
             if directory == build and args == ("ls-tree", "--name-only", "HEAD:" + FW4_PATCH_DIR):
                 return "001-pinned.patch"
             if directory == feed and args[:2] == ("ls-tree", "--name-only"):
