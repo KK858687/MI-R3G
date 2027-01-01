@@ -4,9 +4,9 @@
 
 > **当前为开发版本，不能当作已经实机验证的可刷固件。** 本仓库包含界面、C 后端、OpenWrt 包、固定源码配置及 GitHub Actions。完整固件需要在 Linux/Actions 构建，并按测试清单通过真机验收。**不支持 R3G v2**。
 
-> **2027-01-01 当前边界：** Build195 已失败，Build 维修、重跑和自动跟进均已停止；本轮仅恢复整仓同步误覆盖的非 Build 最新资料。下方构建、测试和交付命令保留为通用／历史说明，不是本轮执行授权。全部 VPN 研发、审阅、采用继续暂停；没有完整固件或安全可刷证明。
+> **2027-01-01 当前边界：** 最新完整 Tests70 和手动 Build224 均失败，维修及远端跟进已恢复。应用户要求，本轮构建候选**临时禁用 WireGuard**，不打包 `wireguard-tools`／`kmod-wireguard`，接口与启动入口拒绝使用，页面仅告知不可用；保留原材料不等于该功能可用。其他 VPN／路由研发、实现审阅和采用仍暂停。另有 fortify-headers／libbpf 源供给失败，禁用 WireGuard 不代表已解决这些问题；校验值与 pins 不变。没有完整固件或安全可刷证明；最新状态以 [PROGRESS.md](docs/PROGRESS.md) 为准。
 
-**上网设置共用「保存」。** 多 WAN 改口和策略先提交，回读匹配后再写 WAN1、LAN 或重拨计划。只有 `multiwan` 这一步带四包恢复记录，后续失败可能只保存了第一步。没有设备侧确认倒计时。结果不明确时先重读，保持 WAN2 外线拔除。见[功能与取舍](docs/MULTIWAN-AUDIT.zh-CN.md)、[121 个显式选包及首启状态](docs/PACKAGES.zh-CN.md)、[验证记录](docs/VALIDATION.md)。
+**上网设置共用「保存」。** 多 WAN 改口和策略先提交，回读匹配后再写 WAN1、LAN 或重拨计划。只有 `multiwan` 这一步带四包恢复记录，后续失败可能只保存了第一步。没有设备侧确认倒计时。结果不明确时先重读，保持 WAN2 外线拔除。见[功能与取舍](docs/MULTIWAN-AUDIT.zh-CN.md)、[显式选包及首启状态](docs/PACKAGES.zh-CN.md)、[验证记录](docs/VALIDATION.md)。
 
 ## 设置界面截图
 
