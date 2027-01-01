@@ -60,38 +60,229 @@ collect_diagnostics() {
     trap - EXIT INT TERM
     set +e
     python3 - "$PROJECT_ROOT" "$BUILD_DIR" "$DIAGNOSTICS" "$rc" "$VERIFIED" "$STARTED" <<'PY'
-import datetime, json, pathlib, shutil, sys
+import datetime, hashlib, json, os, pathlib, stat, sys
 project, build, out = map(pathlib.Path, sys.argv[1:4])
-for source, name in [
-    (project / 'config/sources.lock.json', 'sources.lock.json'),
-    (project / 'config/r3g.config', 'r3g.config'),
-    (build / '.config', 'build.config'),
-    (build / '.r3g-build/prepared.json', 'sources.actual.json'),
-    (build / '.r3g-build/config-verification.json', 'config-verification.json'),
-    (build / '.r3g-build/feeds.actual.buildinfo', 'feeds.actual.buildinfo'),
-    (build / '.r3g-build/source-revision.txt', 'source-revision.txt'),
-]:
-    if source.is_file() and not source.is_symlink(): shutil.copyfile(source, out / name)
-target = build / 'bin/targets/ramips/mt7621'
-for name in ('config.buildinfo', 'feeds.buildinfo', 'version.buildinfo', 'profiles.json'):
-    source = target / name
-    if source.is_file() and not source.is_symlink(): shutil.copyfile(source, out / name)
-for source in target.glob('*.manifest'):
-    if source.is_file() and not source.is_symlink(): shutil.copyfile(source, out / source.name)
-for directory, label in [(build / 'logs', 'openwrt-logs'),
-                         (build / '.r3g-build/logs', 'prepare-logs')]:
-    if directory.is_symlink(): continue
-    for source in directory.rglob('*'):
-        if source.is_file() and not source.is_symlink():
-            dest = out / label / source.relative_to(directory)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, dest)
-(out / 'build-result.json').write_text(json.dumps({
+errors = []
+
+
+class UnsafeSource(Exception):
+    pass
+
+
+def checked_stat(info, directory=False):
+    # Also reject Windows junctions/reparse points in synthetic host tests.
+    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+        raise UnsafeSource('symlink or reparse point')
+    if not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
+        raise UnsafeSource('not a directory' if directory else 'not a regular file')
+
+
+def source_fd(root, relative, directory=False):
+    """Never follow source links. Linux pins each parent with openat/NOFOLLOW."""
+    parts = pathlib.PurePosixPath(relative).parts
+    if not parts or pathlib.PurePosixPath(relative).is_absolute() or '..' in parts:
+        raise UnsafeSource('invalid relative path')
+    checked_stat(root.lstat(), directory=True)
+    if os.open in os.supports_dir_fd and hasattr(os, 'O_NOFOLLOW'):
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(root, flags)
+        try:
+            for index, part in enumerate(parts):
+                is_directory = directory or index < len(parts) - 1
+                checked_stat(os.stat(part, dir_fd=fd, follow_symlinks=False), is_directory)
+                child = os.open(part, flags if is_directory else
+                                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            checked_stat(os.fstat(fd), directory)
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+    # Windows host-only fallback: inspect every component before opening;
+    # production is Linux and uses the race-resistant descriptor walk above.
+    path = root
+    for index, part in enumerate(parts):
+        path = path / part
+        info = path.lstat()
+        checked_stat(info, directory or index < len(parts) - 1)
+    if directory:
+        return None
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+    actual = os.fstat(fd)
+    if (info.st_dev, info.st_ino) != (actual.st_dev, actual.st_ino):
+        os.close(fd)
+        raise UnsafeSource('source changed while opening')
+    return fd
+
+
+def directory_entries(relative):
+    fd = source_fd(build, relative, directory=True)
+    try:
+        with os.scandir(fd if fd is not None else build / relative) as entries:
+            return sorted((entry.name, entry.is_dir(follow_symlinks=False),
+                           entry.is_symlink()) for entry in entries)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def problem(relative, exc):
+    errors.append({'source_relative_path': relative, 'error': type(exc).__name__ + ': ' + str(exc)})
+
+
+def write_json(name, value):
+    try:
+        # Fixed new names must never replace build.log/verifier reports or links.
+        with (out / name).open('x', encoding='utf-8') as dest:
+            dest.write(json.dumps(value, indent=2) + '\n')
+    except Exception as exc:
+        problem(name, exc)
+
+
+# Write the original result before any optional collection can fail.
+write_json('build-result.json', {
     'exit_code': int(sys.argv[4]), 'artifacts_verified': sys.argv[5] == '1' and sys.argv[4] == '0',
     'started_at_utc': sys.argv[6], 'finished_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
     'runtime_tested': False, 'official_stable_guarantee': False,
-}, indent=2) + '\n')
+})
+
+
+def copy_existing(root, relative, name):
+    opened = False
+    try:
+        with os.fdopen(source_fd(root, relative), 'rb') as source:
+            opened = True
+            dest = out / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open('xb') as target:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    target.write(chunk)
+    except FileNotFoundError as exc:
+        if opened:
+            problem(relative, exc)
+        # Existing evidence can legitimately not have been generated yet.
+    except Exception as exc:
+        problem(relative, exc)
+
+
+for root, relative, name in [
+    (project, 'config/sources.lock.json', 'sources.lock.json'),
+    (project, 'config/r3g.config', 'r3g.config'),
+    (build, '.config', 'build.config'),
+    (build, '.r3g-build/prepared.json', 'sources.actual.json'),
+    (build, '.r3g-build/config-verification.json', 'config-verification.json'),
+    (build, '.r3g-build/feeds.actual.buildinfo', 'feeds.actual.buildinfo'),
+    (build, '.r3g-build/source-revision.txt', 'source-revision.txt'),
+]:
+    copy_existing(root, relative, name)
+target = 'bin/targets/ramips/mt7621'
+for name in ('config.buildinfo', 'feeds.buildinfo', 'version.buildinfo', 'profiles.json'):
+    copy_existing(build, target + '/' + name, name)
+try:
+    for name, is_dir, is_link in directory_entries(target):
+        if name.endswith('.manifest'):
+            copy_existing(build, target + '/' + name, name)
+except FileNotFoundError:
+    pass
+except Exception as exc:
+    problem(target, exc)
+for directory, label in [('logs', 'openwrt-logs'), ('.r3g-build/logs', 'prepare-logs')]:
+    pending = [(directory, label)]
+    while pending:
+        relative, destination = pending.pop()
+        try:
+            for name, is_dir, is_link in directory_entries(relative):
+                if is_link:
+                    problem(relative + '/' + name, UnsafeSource('symlink'))
+                elif is_dir:
+                    pending.append((relative + '/' + name, destination + '/' + name))
+                else:
+                    copy_existing(build, relative + '/' + name, destination + '/' + name)
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            problem(relative, exc)
+
+# Fixed LEDE graph/generator inputs only: no source glob, Config source chasing,
+# package/feed trees, rootfs, keys or raw bin images. Sum of limits = 96 MiB.
+# Even all named files copied is NOT proof that all Kconfig sources were captured.
+metadata = [
+    ('tmp/.packageinfo', 'packageinfo', 32),
+    ('tmp/.config-package.in', 'config-package.in', 32),
+    ('tmp/.config-target.in', 'config-target.in', 4),
+    ('tmp/.config-feeds.in', 'config-feeds.in', 1),
+    ('tmp/.targetinfo', 'targetinfo', 16),
+    ('Config.in', 'Config.in', 1),
+    ('config/Config-build.in', 'Config-build.in', 1),
+    ('config/Config-devel.in', 'Config-devel.in', 1),
+    ('config/Config-images.in', 'Config-images.in', 1),
+    ('config/Config-kernel.in', 'Config-kernel.in', 1),
+    ('scripts/package-metadata.pl', 'package-metadata.pl', 1),
+    ('scripts/metadata.pm', 'metadata.pm', 1),
+    ('scripts/target-metadata.pl', 'target-metadata.pl', 1),
+    ('include/toplevel.mk', 'toplevel.mk', 1),
+    ('include/scan.mk', 'scan.mk', 1),
+    ('include/package-dumpinfo.mk', 'package-dumpinfo.mk', 1),
+]
+records = []
+for relative, name, mib in metadata:
+    record = {'source_relative_path': relative, 'destination_relative_path': 'graph-metadata/' + name,
+              'max_bytes': mib * 1024**2, 'length': None, 'sha256': None, 'status': 'error'}
+    records.append(record)
+    try:
+        with os.fdopen(source_fd(build, relative), 'rb') as source:
+            before = os.fstat(source.fileno())
+            record['length'] = before.st_size
+            if before.st_size > record['max_bytes']:
+                record.update(status='omitted', reason='size_limit')
+                problem(relative, ValueError('metadata size limit exceeded; incomplete capture'))
+                continue
+            data = source.read(record['max_bytes'] + 1)
+            after = os.fstat(source.fileno())
+            if len(data) > record['max_bytes']:
+                record.update(status='omitted', length=len(data), reason='size_limit_during_read')
+                problem(relative, ValueError('metadata grew beyond size limit; incomplete capture'))
+                continue
+            if len(data) != before.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError('metadata changed during read; incomplete capture')
+        record['sha256'] = hashlib.sha256(data).hexdigest()
+        destination = out / 'graph-metadata'
+        destination.mkdir(exist_ok=True)
+        checked_stat(destination.lstat(), directory=True)
+        with (destination / name).open('xb') as dest:
+            dest.write(data)
+        record.update(status='copied', length=len(data))
+    except FileNotFoundError as exc:
+        if record['length'] is None:
+            record['status'] = 'missing'
+        else:
+            record['reason'] = type(exc).__name__ + ': ' + str(exc)
+            problem(relative, exc)
+    except UnsafeSource as exc:
+        record.update(status='rejected', reason=str(exc))
+        problem(relative, exc)
+    except Exception as exc:
+        record['reason'] = type(exc).__name__ + ': ' + str(exc)
+        problem(relative, exc)
+write_json('graph-metadata-manifest.json', {
+    'schema_version': 1, 'source_root': 'BUILD_DIR',
+    'named_capture_complete': all(record['status'] == 'copied' for record in records),
+    'full_graph_verified': False,
+    'scope': 'Fixed named inputs only; no transitive Config source discovery or graph acceptance.',
+    'files': records, 'collection_errors': errors,
+})
+if errors:
+    print('Diagnostic collection errors: ' + json.dumps(errors), file=sys.stderr)
+    raise SystemExit(1)
 PY
+    local diagnostics_rc=$?
+    if (( diagnostics_rc != 0 )); then
+        echo "Diagnostic collector failed ($diagnostics_rc); preserving original build exit $rc." >&2
+    fi
     if [[ -n ${GITHUB_OUTPUT:-} ]]; then
         if [[ $VERIFIED == 1 && $rc == 0 ]]; then
             echo 'verified=true' >> "$GITHUB_OUTPUT"

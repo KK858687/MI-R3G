@@ -1358,7 +1358,7 @@ int main(void)
   t.diagnostic(output.trim());
 });
 
-test('UI runtime dependencies keep only PPP cycle edges ordinary, remain explicitly seeded, and preserve fixed53 SmartDNS files', () => {
+test('UI runtime dependency metadata preserves all 47 prerequisites, reviewed directions, pins and fixed53 files', () => {
   const pkg = path.join(ROOT, 'package/r3g-ui');
   const recipe = fs.readFileSync(path.join(pkg, 'Makefile'), 'utf8').replace(/\\\r?\n/g, ' ');
   const dependencies = /^\s*DEPENDS:=([^\r\n]+)$/m.exec(recipe)?.[1].trim().split(/\s+/);
@@ -1371,9 +1371,9 @@ test('UI runtime dependencies keep only PPP cycle edges ordinary, remain explici
     'strongswan-charon', 'strongswan-swanctl', 'strongswan-mod-openssl', 'strongswan-mod-vici',
     'strongswan-mod-kdf', 'strongswan-mod-random', 'strongswan-mod-kernel-netlink', 'strongswan-mod-socket-default'];
   assert.equal(expected.length, 47);
-  const declared = expected.map(name => ['ppp', 'pptpd'].includes(name) ? name : '+' + name);
+  const declared = expected.map(name => ['ppp', 'pptpd', 'miniupnpd-nftables', 'strongswan'].includes(name) ? name : '+' + name);
   assert.deepEqual(dependencies?.slice().sort(), declared.slice().sort(),
-    'Keep all runtime dependencies; only ppp/pptpd omit Kconfig select (+) to avoid the current cycle.');
+    'Keep all 47 runtime dependencies; only reviewed ppp/pptpd/miniupnpd-nftables/strongswan prerequisites omit Kconfig select (+).');
   const seed = fs.readFileSync(path.join(ROOT, 'config/r3g.config'), 'utf8');
   for (const dependency of expected) assert(seed.split(/\r?\n/).includes(`CONFIG_PACKAGE_${dependency}=y`),
     `Ordinary runtime dependency ${dependency} must remain explicitly enabled in the seed.`);
