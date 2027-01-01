@@ -1,4 +1,4 @@
-Subject: [PATCH] smartdns: fixed Piku C core and selected-only optional UI
+Subject: [PATCH] smartdns: retain the fixed Piku core task only
 
 --- a/net/smartdns/Makefile
 +++ b/net/smartdns/Makefile
@@ -45,73 +45,18 @@ Subject: [PATCH] smartdns: fixed Piku C core and selected-only optional UI
  endef
  
  define Package/smartdns/description
-@@ -69,31 +75,44 @@
- /etc/smartdns/domain-forwarding.list
- endef
- 
-+# Registration is a make-time conditional, not an eval inside Build/Prepare.
-+ifneq ($(filter y m,$(CONFIG_PACKAGE_smartdns-ui)),)
-+SMARTDNS_WEBUI_VERSION:=a673732fd541bbd33e3677e6315cf8a9ce3bf248
-+SMARTDNS_WEBUI_SUBDIR:=smartdns-webui-2025.10.25~$(call version_abbrev,$(SMARTDNS_WEBUI_VERSION))
-+SMARTDNS_WEBUI_SOURCE:=$(SMARTDNS_WEBUI_SUBDIR).tar.zst
-+
- define Download/smartdns-webui
-   PROTO:=git
-   URL:=https://github.com/pymumu/smartdns-webui.git
--  SOURCE_DATE:=2025-10-25
--  SOURCE_VERSION:=a673732fd541bbd33e3677e6315cf8a9ce3bf248
-+  VERSION:=$(SMARTDNS_WEBUI_VERSION)
-   MIRROR_HASH:=2dc08e54f36ba9427d628979494b44fc6963a51cbf3fb62b197f65c3e33a6095
--  SUBDIR:=smartdns-webui-$$$$(subst -,.,$$$$(SOURCE_DATE))~$$$$(call version_abbrev,$$$$(SOURCE_VERSION))
--  FILE:=$$(SUBDIR).tar.zst
-+  SUBDIR:=$(SMARTDNS_WEBUI_SUBDIR)
-+  FILE:=$(SMARTDNS_WEBUI_SOURCE)
- endef
-+$(eval $(call Download,smartdns-webui))
-+
-+define Build/Prepare/SmartDNSUI
-+	mkdir -p $(PKG_BUILD_DIR)/smartdns-webui
-+	zstdcat $(DL_DIR)/$(SMARTDNS_WEBUI_SOURCE) | tar -C $(PKG_BUILD_DIR)/smartdns-webui $(TAR_OPTIONS) --strip-components=1
-+endef
-+endif
+@@ -81,6 +87,10 @@
  
  define Build/Prepare
  	$(call Build/Prepare/Default)
--
--ifneq ($(CONFIG_PACKAGE_smartdns-ui),)
--	$(eval $(call Download,smartdns-webui))
--	$(eval $(Download/smartdns-webui))
--	mkdir -p $(PKG_BUILD_DIR)/smartdns-webui
--	zstdcat $(DL_DIR)/$(FILE) | tar -C $(PKG_BUILD_DIR)/smartdns-webui $(TAR_OPTIONS) --strip-components=1
--endif
 +	# Two-dot tree delta includes renames: use git's patch reader, not a
 +	# context-only patch invocation that could leave old compilation units.
 +	git -c core.autocrlf=false -C $(PKG_BUILD_DIR) apply --no-index --whitespace=nowarn $(R3G_SMARTDNS_DIR)/piku-core.diff
 +	git -c core.autocrlf=false -C $(PKG_BUILD_DIR) apply --no-index --whitespace=nowarn $(R3G_SMARTDNS_DIR)/r3g-core.patch
-+	$(Build/Prepare/SmartDNSUI)
- endef
  
- define Build/Compile
- 	$(call Build/Compile/Default)
-+	$(Build/Compile/SmartDNSUI)
-+endef
- 
--ifneq ($(CONFIG_PACKAGE_smartdns-ui),)
-+ifneq ($(filter y m,$(CONFIG_PACKAGE_smartdns-ui)),)
-+define Build/Compile/SmartDNSUI
- 	( \
- 		pushd $(PKG_BUILD_DIR) ; \
- 		pushd smartdns-webui ; \
-@@ -112,15 +131,15 @@
- 		popd ; \
- 		popd ; \
- 	)
-+endef
- endif
--endef
- 
- define Package/smartdns/install
- 	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/config $(1)/etc/init.d
+ ifneq ($(CONFIG_PACKAGE_smartdns-ui),)
+ 	$(eval $(call Download,smartdns-webui))
+@@ -120,7 +130,7 @@
  	$(INSTALL_DIR) $(1)/etc/smartdns $(1)/etc/smartdns/domain-set $(1)/etc/smartdns/conf.d/
  	$(INSTALL_DIR) $(1)/etc/smartdns/ip-set $(1)/etc/smartdns/download
  	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/smartdns $(1)/usr/sbin/smartdns

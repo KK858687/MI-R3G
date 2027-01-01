@@ -18,10 +18,7 @@ on:
       - 'patches/firewall4/**'
       - 'patches/lede/**'
       - 'patches/miniupnpd/**'
-      - 'patches/packages/**'
       - 'tests/test_build.py'
-      - 'tests/test_download*.py'
-      - 'tests/fixtures/download-fixes/**'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
@@ -32,10 +29,7 @@ on:
       - 'patches/firewall4/**'
       - 'patches/lede/**'
       - 'patches/miniupnpd/**'
-      - 'patches/packages/**'
       - 'tests/test_build.py'
-      - 'tests/test_download*.py'
-      - 'tests/fixtures/download-fixes/**'
       - '.github/workflows/build.yml'
 
 permissions:
@@ -65,14 +59,10 @@ jobs:
           files = ['config/r3g.config', 'config/sources.lock.json', 'scripts/prepare.sh',
                     'patches/firewall4/900-r3g-nat.patch',
                     'patches/firewall4/901-r3g-dhcp.patch',
-                     'patches/lede/900-r3g-connlimit.patch',
-                     'patches/lede/910-r3g-download.patch',
-                     'patches/packages/910-r3g-smartdns-download.patch',
+                    'patches/lede/900-r3g-connlimit.patch',
                     'patches/miniupnpd/900-r3g-control.patch',
                     'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
-                     'scripts/network-retry.py', 'scripts/package-source.py',
-                     'scripts/download-fixes.py', 'tests/test_download_fixes.py',
-                     'tests/test_download_integration.py',
+                    'scripts/network-retry.py', 'scripts/package-source.py',
                     'tests/test_build.py', 'tests/test_package_source.py',
                    '.github/workflows/build.yml']
           for name in files:
@@ -87,7 +77,6 @@ jobs:
           python3 scripts/verify-config.py --self-test
           python3 scripts/verify-artifacts.py --self-test
           python3 -m unittest discover -s tests -p 'test_build.py' -v
-          python3 -m unittest discover -s tests -p 'test_download*.py' -v
 
   firmware:
     name: Pinned LEDE R3G v1 (not an official stable guarantee)

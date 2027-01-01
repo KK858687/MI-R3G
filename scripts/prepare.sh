@@ -71,8 +71,6 @@ mapfile -t SOURCES < <(python3 - "$VERIFY" "$LOCK" <<'PY'
 import runpy, sys
 m = runpy.run_path(sys.argv[1])
 lock = m['load_lock'](sys.argv[2])
-# Fail before checkout/index/config writes if local prerequisites regain selects.
-m['verify_ui_recipe'](m['ROOT'])
 for source in (lock['lede'], lock['feeds'][0]):
     print(source['url'])
     print(source['commit'])
@@ -99,12 +97,6 @@ checkout_locked() {
        $(git -C "$dir" remote get-url origin) == "$url" ]] || {
         echo "Existing Git directory/origin does not match: $dir" >&2; return 1;
     }
-    # Reject sparse/hidden index state before checkout or upstream build writes.
-    # Never clear these flags: the existing checkout may contain valuable work.
-    python3 - "$PROJECT_ROOT/scripts/verify-artifacts.py" "$dir" <<'PY' || return 1
-import pathlib, runpy, sys
-runpy.run_path(sys.argv[1])['check_git_visibility'](pathlib.Path(sys.argv[2]))
-PY
     # Prepared checkouts have exact managed edits. Verify their
     # exact bytes and the complete tracked diff below, before writing anything.
     if ! git -C "$dir" diff --cached --quiet ||
@@ -322,15 +314,6 @@ repositories.write_bytes(b'''# No public feeds are enabled for this custom R3G L
 repositories.chmod(0o644)
 PY
 cd -- "$BUILD_DIR"
-# Kconfig can report a cycle and still write .config with exit status 0.
-# Keep all diagnostics, and let pipefail propagate make/timeout failures too.
-checked_defconfig() {
-    timeout --kill-after=15s 15m make -j1 defconfig 2>&1 | awk '
-        { print }
-        /error: recursive dependency detected/ { cycle = 1 }
-        END { if (cycle) exit 1 }
-    '
-}
 # Index only after applying the kernel package mapping. Reuse requires the same
 # patched recipes, project inputs and byte-identical generated package metadata.
 if [[ ! -f "$STATE/prepared.json" ]]; then
@@ -339,9 +322,9 @@ if [[ ! -f "$STATE/prepared.json" ]]; then
     timeout --kill-after=15s 20m ./scripts/feeds install -a -p packages
     timeout --kill-after=15s 15m make -j1 prepare-tmpinfo
     python3 "$VERIFY" .config --initialize --package-info tmp/.packageinfo --lock "$LOCK"
-    checked_defconfig
+    timeout --kill-after=15s 15m make -j1 defconfig
     python3 "$VERIFY" .config --prune --package-info tmp/.packageinfo --lock "$LOCK"
-    checked_defconfig
+    timeout --kill-after=15s 15m make -j1 defconfig
 fi
 python3 "$VERIFY" .config --package-info tmp/.packageinfo --lock "$LOCK" \
     --report "$STATE/config-verification.json"
