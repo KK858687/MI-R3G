@@ -4,7 +4,7 @@
 
 > **当前为开发版本，不能当作已经实机验证的可刷固件。** 本仓库包含界面、C 后端、OpenWrt 包、固定源码配置及 GitHub Actions。完整固件需要在 Linux/Actions 构建，并按测试清单通过真机验收。**不支持 R3G v2**。
 
-> **2027-01-01 当前边界：** 最新完整 Tests71 和手动 Build235 均失败。按用户最新确认，本轮保持上一轮**仅 WireGuard 禁用并排除打包**的基线，不打包 `wireguard-tools`／`kmod-wireguard`，WG 接口与启动入口拒绝使用，页面仅告知不可用；不彻底删除 WG 源码，不加入 PPTP 禁用，其他协议与共享组件保留。Build235 的实际 fatal 是独立 UPnP 辅助目标链接缺符号；现已补充测试专用 WAN 输入及真实后端辅助链接依赖，保留原 13 个目标与四个原测试，源码审核和有界静态回归通过，但真实完整链接及固件仍待 CI 验证。Tests71 的仅 WG 合同修正保留，旧含 PPTP 禁用候选仅归档、不发布。Build235 未成功，彻底移除 WG 的条件尚未触发。其他 VPN／路由研发、实现审阅和采用仍暂停。历史源供给问题、校验值与 pins 不变，没有完整固件或安全可刷证明；最新状态以 [PROGRESS.md](docs/PROGRESS.md) 为准。
+> **2027-01-01 当前边界：** 最新完整 Tests70 和手动 Build224 均失败，维修及远端跟进已恢复。应用户要求，本轮构建候选**临时禁用 WireGuard**，不打包 `wireguard-tools`／`kmod-wireguard`，接口与启动入口拒绝使用，页面仅告知不可用；保留原材料不等于该功能可用。其他 VPN／路由研发、实现审阅和采用仍暂停。另有 fortify-headers／libbpf 源供给失败，禁用 WireGuard 不代表已解决这些问题；校验值与 pins 不变。没有完整固件或安全可刷证明；最新状态以 [PROGRESS.md](docs/PROGRESS.md) 为准。
 
 **上网设置共用「保存」。** 多 WAN 改口和策略先提交，回读匹配后再写 WAN1、LAN 或重拨计划。只有 `multiwan` 这一步带四包恢复记录，后续失败可能只保存了第一步。没有设备侧确认倒计时。结果不明确时先重读，保持 WAN2 外线拔除。见[功能与取舍](docs/MULTIWAN-AUDIT.zh-CN.md)、[显式选包及首启状态](docs/PACKAGES.zh-CN.md)、[验证记录](docs/VALIDATION.md)。
 

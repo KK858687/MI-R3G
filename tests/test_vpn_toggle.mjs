@@ -46,15 +46,6 @@ const pairs = {
 };
 const cText = value => JSON.stringify(typeof value === 'string' ? value : JSON.stringify(value));
 
-function wgUnavailableMaterial(material) {
-  // Preserve every old WG input and lifecycle/tool/rollback assertion as
-  // explicitly unexecuted material. No enabled-protocol operation enters here.
-  const requests = [...material.matchAll(/\bsubmit\(("(?:[^"\\]|\\.)*"), \d+, "[^"\n]*"\);|\b(begin_case|inspect_view)\(/g)];
-  assert(requests.length, 'WG material must retain explicit API probes');
-  const probes = requests.map(match => `wg_unavailable_cases(${match[1] || 'NULL'});`);
-  return `\n#if 0 /* Superseded WG-only material, not executed coverage. */\n${material}\n#endif\n    ${probes.join('\n    ')}`;
-}
-
 test('VPN full saves accept the requested enabled state and retain two-field toggle compatibility', () => {
   const set = definitions('vpn.inc', 'set_vpn');
   assert.match(set, /state_only = json_object_object_length\(body\) == 2/);
@@ -76,7 +67,6 @@ function scenarios() {
   const submit = (body, code = '', status = code ? 409 : 0) =>
     add(`submit(${cText(body)}, ${status}, "${code}");`);
   for (const [name, profiles] of Object.entries(pairs)) {
-    const begin = lines.length;
     const legacy = { ...profiles[0], allow_wan: false };
     const saveServer = (change = {}) => ({ ...legacy, role: 'server', secret: undefined, ...change });
     reset(name, 0);
@@ -213,8 +203,6 @@ function scenarios() {
           submit(full({ secret: bad }), 'invalid_config', 400);
       }
     }
-    if (name === 'wireguard') lines.splice(begin, lines.length - begin,
-      wgUnavailableMaterial(lines.slice(begin).join('\n    ')));
   }
   // Both roles of both IKE modes share charon and may not start concurrently.
   for (const [name, shared] of [['ikev2', 'ipsec'], ['ipsec', 'ikev2']]) {
@@ -230,17 +218,13 @@ function scenarios() {
     ['frp', { ...pairs.frp[0], port: 1723, allow_wan: false }, 'pptp', 0],
     ['wireguard', { ...pairs.wireguard[0], port: 4500, allow_wan: false }, 'ikev2', 1],
   ]) {
-    const begin = lines.length;
     reset(name, 0, profile);
     add(`seed("${other}", ${otherRole}, ${cText({ ...pairs[other][otherRole], enabled: true })});`);
     submit({ role: 'server', enabled: true }, 'vpn_port_conflict');
     submit({ role: 'server', enabled: false });
-    if (name === 'wireguard') lines.splice(begin, lines.length - begin,
-      wgUnavailableMaterial(lines.slice(begin).join('\n    ')));
   }
   // Each server's exposed listener must traverse saved firewall/NAT checks.
   for (const [name, profiles] of Object.entries(pairs)) {
-    const begin = lines.length;
     reset(name, 0, profiles[0]);
     add('firewall_error = true;');
     submit({ role: 'server', enabled: true }, 'uci_load_failed', 500);
@@ -253,8 +237,6 @@ function scenarios() {
     add('saved_dnat = false; policy_error = true;');
     submit({ role: 'server', enabled: true }, 'nat_policy_invalid_file', 500);
     submit({ role: 'server', enabled: false });
-    if (name === 'wireguard') lines.splice(begin, lines.length - begin,
-      wgUnavailableMaterial(lines.slice(begin).join('\n    ')));
   }
   reset('frp', 0, { ...pairs.frp[0], inlet: 'wan' });
   add('upnp_on = true;');
@@ -302,8 +284,6 @@ static bool runtime_ok, fail_stage, reject_check, fail_write, fail_restore, wg_e
 static bool firewall_error, saved_dnat, policy_error, upnp_on, upnp_excluded, upnp_native_excluded;
 static unsigned current, writes, checks, reloads, candidate_writes, listener_checks, wg_calls;
 static unsigned submissions, fail_reloads, wan2_queries, lan_queries;
-static bool wg_refusal_active;
-#define WG_NO_EFFECT() assert(!wg_refusal_active)
 static const struct vpn_protocol *active_protocol;
 struct uci_element { struct uci_element *next; };
 struct uci_context { int fixture; };
@@ -314,10 +294,9 @@ static struct uci_package network_config, firewall_config;
 static struct uci_section wan2_section, redirect;
 #define uci_foreach_element(head, el) for ((el) = *(head); (el); (el) = (el)->next)
 #define uci_to_section(el) ((struct uci_section *)(el))
-static struct uci_context *uci_alloc_context(void) { WG_NO_EFFECT(); return &context; }
-static void uci_free_context(struct uci_context *ctx) { WG_NO_EFFECT(); assert(ctx == &context); }
+static struct uci_context *uci_alloc_context(void) { return &context; }
+static void uci_free_context(struct uci_context *ctx) { assert(ctx == &context); }
 static struct uci_package *load_package(struct uci_context *ctx, const char *name, struct api_error *e) {
-    WG_NO_EFFECT();
     assert(ctx == &context);
     if (!strcmp(name, "network")) { wan2_queries++; return &network_config; }
     assert(!strcmp(name, "firewall"));
@@ -326,60 +305,49 @@ static struct uci_package *load_package(struct uci_context *ctx, const char *nam
 }
 static struct uci_section *named_section(struct uci_context *ctx, struct uci_package *pkg,
                                          const char *name, const char *type) {
-    WG_NO_EFFECT();
     assert(ctx == &context && pkg == &network_config && !strcmp(name, "wan2") && !strcmp(type, "interface"));
     return wan2_up ? &wan2_section : NULL;
 }
 static const char *option(struct uci_context *ctx, struct uci_section *section, const char *name, const char *fallback) {
-    WG_NO_EFFECT();
     assert(ctx == &context && section);
     if (section == &wan2_section) { assert(!strcmp(name, "r3g_wan2")); return "1"; }
     assert(!strcmp(name, "src_dport")); return section->ports ? section->ports : fallback;
 }
 static bool nat_bool_option(struct uci_context *ctx, struct uci_section *section, const char *name,
                             bool fallback, bool *out) {
-    WG_NO_EFFECT();
     assert(ctx == &context && section && name);
     *out = section == &wan2_section ? false : fallback; return true;
 }
 static bool nat_managed_dmz(struct uci_context *ctx, struct uci_section *section) {
-    WG_NO_EFFECT();
     assert(ctx == &context); return section->kind && !strcmp(section->kind, "dmz");
 }
 static bool nat_managed_rule(struct uci_context *ctx, struct uci_section *section) {
-    WG_NO_EFFECT();
     assert(ctx == &context); return section->kind && !strcmp(section->kind, "nat");
 }
 static bool nat_optional_string(struct uci_context *ctx, struct uci_section *section, const char *name,
                                 const char *fallback, const char **out) {
-    WG_NO_EFFECT();
     assert(ctx == &context && !strcmp(name, "r3g_inlet")); *out = section->inlet ? section->inlet : fallback; return true;
 }
 static bool nat_inlet_valid(const char *inlet, bool secondary) {
     return !strcmp(inlet, "wan") || (secondary && !strcmp(inlet, "wan2"));
 }
 static bool nat_protocol_option(struct uci_context *ctx, struct uci_section *section, char out[8]) {
-    WG_NO_EFFECT();
     assert(ctx == &context && section->protocol && strlen(section->protocol) < 8);
     strcpy(out, section->protocol); return true;
 }
 static json_object *read_nat_policies(struct api_error *e) {
-    WG_NO_EFFECT();
     if (policy_error) { fail(e, 500, "nat_policy_invalid_file", "fixture"); return NULL; }
     if (!saved_dnat) return json_tokener_parse("{\"rules\":[]}");
     return json_tokener_parse("{\"rules\":[{\"enabled\":true,\"action\":\"dnat\",\"ingress\":\"wan\"},{\"enabled\":true,\"action\":\"dnat\",\"ingress\":\"wan2\"}]}");
 }
-static bool upnp_installed(void) { WG_NO_EFFECT(); return upnp_on; }
+static bool upnp_installed(void) { return upnp_on; }
 static json_object *upnp_read_settings(struct uci_context *ctx, struct api_error *e) {
-    WG_NO_EFFECT();
     assert(ctx == &context && e && upnp_on); return json_tokener_parse("{\"enabled\":true}");
 }
 static bool upnp_port_excluded(json_object *settings, unsigned port) {
-    WG_NO_EFFECT();
     assert(settings && port); return upnp_excluded;
 }
 static bool upnp_native_ports_excluded(struct uci_context *ctx, unsigned low, unsigned high) {
-    WG_NO_EFFECT();
     assert(ctx == &context && low == high && low); return upnp_native_excluded;
 }
 static unsigned index_of(const char *name) {
@@ -389,7 +357,6 @@ static unsigned index_of(const char *name) {
 }
 struct fixture_stat { unsigned st_mode, st_uid, st_nlink; };
 static int fixture_lstat(const char *name, struct fixture_stat *st) {
-    WG_NO_EFFECT();
     unsigned i = index_of(name);
     if (!*saved[i]) { errno = ENOENT; return -1; }
     *st = (struct fixture_stat){bad_file[i] ? 0644 : 0600, 0, 1}; return 0;
@@ -398,25 +365,22 @@ static int fixture_lstat(const char *name, struct fixture_stat *st) {
 #define lstat fixture_lstat
 #define geteuid() 0
 #define S_ISREG(mode) ((mode) == 0600 || (mode) == 0644)
-static bool safe_fixed_directory(const char *name) { WG_NO_EFFECT(); assert(!strcmp(name, "/etc/r3g-ui")); return true; }
+static bool safe_fixed_directory(const char *name) { assert(!strcmp(name, "/etc/r3g-ui")); return true; }
 static bool private_directory(const char *name, const char *parent) {
     assert(!strcmp(parent, "/etc")); return safe_fixed_directory(name);
 }
 static bool sync_directory(const char *name) { return safe_fixed_directory(name); }
-static bool runtime_directory(void) { WG_NO_EFFECT(); return runtime_ok; }
+static bool runtime_directory(void) { return runtime_ok; }
 static bool ntp_fixed_executable(const char *name) {
-    WG_NO_EFFECT();
     if (!strcmp(name, VPN_INIT)) return init_up;
     if (!strcmp(name, "/usr/bin/wg")) return wg_up;
     if (!strcmp(name, "/usr/bin/jsonfilter")) return jsonfilter_up;
     assert(!strcmp(name, active_protocol->helper)); return helper_up;
 }
 bool read_text(const char *name, char *out, size_t capacity) {
-    WG_NO_EFFECT();
     const char *text = saved[index_of(name)]; assert(strlen(text) < capacity); strcpy(out, text); return true;
 }
 bool write_atomic(const char *name, const char *text, size_t length, unsigned mode) {
-    WG_NO_EFFECT();
     assert(mode == 0600 && length == strlen(text) && length <= R3G_MAX_BODY);
     if (!strcmp(name, VPN_CANDIDATE)) {
         assert(!*candidate && !writes && !reloads); candidate_writes++; strcpy(candidate, text); return !fail_stage;
@@ -427,19 +391,16 @@ bool write_atomic(const char *name, const char *text, size_t length, unsigned mo
     strcpy(saved[i], text); return !(writes == 1 && fail_write);
 }
 static bool unlink_known(const char *name) {
-    WG_NO_EFFECT();
     if (!strcmp(name, VPN_CANDIDATE)) { *candidate = 0; return true; }
     unsigned i = index_of(name); assert(i == current); *saved[i] = 0; return true;
 }
 json_object *ubus_call(const char *object, const char *method) {
-    WG_NO_EFFECT();
     assert(!strcmp(method, "status")); lan_queries++;
     if (!strcmp(object, "network.interface.r3g_lan2")) return NULL;
     assert(!strcmp(object, "network.interface.lan"));
     return lan_up ? json_tokener_parse("{\"up\":true,\"ipv4-address\":[{\"address\":\"192.168.1.1\",\"mask\":24}]}") : NULL;
 }
 int run_command(const char *const argv[], char *out, size_t capacity, unsigned timeout) {
-    WG_NO_EFFECT();
     assert(timeout > 0);
     for (unsigned i = 0; argv[i]; i++) {
         assert(!strstr(argv[i], "${secret}") && !strstr(argv[i], "${wgSecret}"));
@@ -538,47 +499,6 @@ static void submit(const char *text, int status, const char *code) {
     if (!status && json_object_object_length(body) == 2 && *before[current]) expect_only_state(jbool(body, "enabled", false));
     json_object_put(body); json_object_put(out);
 }
-static void wg_unavailable(const char *text) {
-    struct api_error error = {0};
-    char old_saved[sizeof(saved)], old_candidate[sizeof(candidate)];
-    bool old_bad_file[sizeof(bad_file) / sizeof(bad_file[0])];
-    memcpy(old_saved, saved, sizeof(saved)); memcpy(old_candidate, candidate, sizeof(candidate));
-    memcpy(old_bad_file, bad_file, sizeof(bad_file));
-    unsigned old_writes = writes, old_checks = checks, old_reloads = reloads, old_candidates = candidate_writes;
-    unsigned old_listeners = listener_checks, old_wg_calls = wg_calls, old_wan2 = wan2_queries, old_lan = lan_queries;
-    json_object *body = text ? parse_json_request(text, strlen(text)) : NULL;
-    assert(!text || body);
-    wg_refusal_active = true;
-    json_object *out = text ? set_vpn("vpn.wireguard", body, &error) : get_vpn("vpn.wireguard", &error);
-    wg_refusal_active = false;
-    assert(!out && error.status == 501 && !strcmp(error.code, "UNSUPPORTED"));
-    assert(!strcmp(error.message, "WireGuard is temporarily unavailable in this build."));
-    assert(!memcmp(old_saved, saved, sizeof(saved)) && !memcmp(old_candidate, candidate, sizeof(candidate)));
-    assert(!memcmp(old_bad_file, bad_file, sizeof(bad_file)));
-    assert(writes == old_writes && checks == old_checks && reloads == old_reloads && candidate_writes == old_candidates);
-    assert(listener_checks == old_listeners && wg_calls == old_wg_calls && wan2_queries == old_wan2 && lan_queries == old_lan);
-    json_object_put(body);
-}
-static void wg_unavailable_cases(const char *text) {
-    char old_saved[sizeof(saved)], old_candidate[sizeof(candidate)];
-    memcpy(old_saved, saved, sizeof(saved)); memcpy(old_candidate, candidate, sizeof(candidate));
-    const unsigned server = index_of("/etc/r3g-ui/vpn-wireguard-server.json");
-    const unsigned client = index_of("/etc/r3g-ui/vpn-wireguard-client.json");
-    for (unsigned state = 0; state < 3; state++) {
-        memset(saved, 0, sizeof(saved)); memset(candidate, 0, sizeof(candidate));
-        if (state == 1) {
-            strcpy(saved[server], ${cText(pairs.wireguard[0])});
-            strcpy(saved[client], ${cText(pairs.wireguard[1])});
-        }
-        if (state == 2) {
-            strcpy(saved[server], "{bad"); strcpy(saved[client], "{bad");
-            strcpy(saved[0], "unrelated-profile-must-not-be-read");
-            strcpy(candidate, "existing-candidate-must-not-be-touched");
-        }
-        wg_unavailable(text);
-    }
-    memcpy(saved, old_saved, sizeof(saved)); memcpy(candidate, old_candidate, sizeof(candidate));
-}
 int main(void) {
     ${scenarios()}
     printf("%u VPN save/start/stop submissions; all effects were memory-only\n", submissions);
@@ -586,7 +506,7 @@ int main(void) {
 }`;
 }
 
-test('VPN committed-profile toggles: five enabled protocols plus WG refusals, both roles, conflicts, prerequisites and rollback', t => {
+test('VPN committed-profile toggles: six protocols, both roles, conflicts, prerequisites and rollback', t => {
   const win = process.platform === 'win32';
   const tools = path.join(process.env.LOCALAPPDATA || '', 'Temp/opencode/r3g-tools');
   const prefix = path.join(tools, 'staging-win');
