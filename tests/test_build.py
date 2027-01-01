@@ -343,7 +343,7 @@ class BuildPolicyTests(unittest.TestCase):
                               policy.verify({**policy.REQUIRED_FLAGS, **config, key: "m"}, packages)["errors"])
         for name in ("wireguard-tools", "kmod-wireguard"):
             self.assertTrue(policy.FORBIDDEN.match(name))
-            self.assertFalse(policy.forbidden_package(name))
+            self.assertTrue(policy.forbidden_package(name))
         for name in ("wireguard", "wireguard-tools-extra", "kmod-wireguard-extra", "strongswan-full",
                      "strongswan-mod-stroke", "strongswan-ipsec", "strongswan-mod-updown", "openvpn",
                      "ip-tiny", "strongswan-mod-attr", "ppp-multilink", "node", "python3"):
@@ -359,7 +359,8 @@ class BuildPolicyTests(unittest.TestCase):
         config["CONFIG_IPV6"] = "y"
         packages["strongswan"]["Depends"] = ("+libpthread +!TARGET_airoha_an7581:ip +TARGET_airoha_an7581:ip-full "
                                              "+kmod-ipsec +kmod-ipsec4 +IPV6:kmod-ipsec6")
-        packages["wireguard-tools"]["Depends"] = "+!BUSYBOX_CONFIG_IP:ip +!BUSYBOX_CONFIG_FEATURE_IP_LINK:ip +kmod-wireguard"
+        # Disabled recipes may still occur in scanner metadata, never selections.
+        packages["wireguard-tools"] = {"Depends": "+!BUSYBOX_CONFIG_IP:ip +!BUSYBOX_CONFIG_FEATURE_IP_LINK:ip +kmod-wireguard"}
         packages["strongswan-mod-openssl"]["Depends"] = "strongswan +PACKAGE_strongswan-mod-openssl:libopenssl"
         self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
         packages["ip-full"].pop("Provides")
@@ -467,6 +468,181 @@ class BuildPolicyTests(unittest.TestCase):
                 self.assertIn("unexpected miniupnpd provider selected: other", errors)
         self.assertIn("unexpected miniupnpd provider selected: other", policy.audit_package_origins(
             {**config, "CONFIG_PACKAGE_other": "m"}, {**packages, "other": {"Provides": "miniupnpd"}}))
+
+
+class WireGuardDisabledTests(unittest.TestCase):
+    """Pure-memory package policy and bounded rootfs-name absence checks."""
+    @classmethod
+    def setUpClass(cls):
+        cls.policy = load_script("verify-config")
+        cls.artifacts = load_script("verify-artifacts")
+
+    def good_config(self):
+        return {**self.policy.REQUIRED_FLAGS,
+                **dict.fromkeys(("CONFIG_PACKAGE_" + name for name in self.policy.REQUIRED_CONFIG_PACKAGES), "y")}
+
+    def test_wireguard_y_m_and_dependency_reselection_are_rejected(self):
+        good = self.good_config()
+        self.assertTrue(self.policy.verify(good)["ok"])
+        for name in self.policy.WIREGUARD_PACKAGES:
+            key = "CONFIG_PACKAGE_" + name
+            self.assertNotIn(name, self.policy.REQUIRED_PACKAGES)
+            for value in ("y", "m"):
+                with self.subTest(name=name, value=value):
+                    errors = self.policy.verify({**good, key: value}, seed={key: "n"})["errors"]
+                    self.assertIn("forbidden package selected: " + name, errors)
+                    self.assertIn("seed exclusion reselected: " + key, errors)
+            for token in (name, "+" + name, "+IPV6:" + name):
+                with self.subTest(dependency=token):
+                    config = {**good, "CONFIG_PACKAGE_consumer": "y", "CONFIG_PACKAGE_alias": "y"}
+                    packages = {"consumer": {"Depends": token}, "alias": {"Provides": name}}
+                    errors = self.policy.audit_dependencies(config, packages)[1]
+                    self.assertIn(f"disabled WireGuard dependency: consumer requires {name}", errors)
+                    self.assertIn("disabled WireGuard provider selected: alias",
+                                  self.policy.audit_package_origins(config, packages))
+
+    def test_shared_crypto_and_tunnel_dependencies_remain_legal(self):
+        good = self.good_config()
+        for name in self.policy.WIREGUARD_DEPS:
+            with self.subTest(name=name):
+                self.assertNotIn(name, self.policy.REQUIRED_PACKAGES)
+                self.assertFalse(self.policy.forbidden_package(name))
+                config = {**good, "CONFIG_PACKAGE_consumer": "y", "CONFIG_PACKAGE_" + name: "y"}
+                self.assertTrue(self.policy.verify(config)["ok"])
+                self.assertEqual(self.policy.audit_dependencies(config, {"consumer": {"Depends": "+" + name}}), (1, []))
+        self.assertTrue({"ip-full", "libbpf"} <= self.policy.REQUIRED_PACKAGES)
+
+    def test_wireguard_normalization_refuses_seed_requests_and_prunes_stale_selections(self):
+        metadata = {name: {} for name in self.policy.WIREGUARD_PACKAGES | self.policy.WIREGUARD_DEPS}
+        for initialize in (False, True):
+            for name in self.policy.WIREGUARD_PACKAGES:
+                for value in ('y', 'm'):
+                    with self.subTest(initialize=initialize, name=name, value=value):
+                        with mock.patch.object(self.policy, 'parse_config', return_value={'CONFIG_PACKAGE_' + name: value}), \
+                                mock.patch.object(self.policy, 'parse_packageinfo', return_value=metadata), \
+                                mock.patch.object(Path, 'write_bytes') as write:
+                            with self.assertRaisesRegex(ValueError, 'seed selects forbidden package'):
+                                self.policy.normalize('config', 'seed', 'metadata', initialize)
+                            write.assert_not_called()
+            seed = {'CONFIG_PACKAGE_' + name: 'n' for name in self.policy.WIREGUARD_PACKAGES}
+            seed.update({'CONFIG_PACKAGE_ip-full': 'y', 'CONFIG_PACKAGE_libbpf': 'y'})
+            stale = {'CONFIG_PACKAGE_' + name: 'y' for name in metadata}
+            with mock.patch.object(self.policy, 'parse_config', side_effect=lambda path: seed if str(path) == 'seed' else stale), \
+                    mock.patch.object(self.policy, 'parse_packageinfo', return_value=metadata), \
+                    mock.patch.object(Path, 'is_file', return_value=False), \
+                    mock.patch.object(Path, 'write_bytes') as write:
+                self.policy.normalize('config', 'seed', 'metadata', initialize)
+                data = write.call_args.args[0]
+                for name in self.policy.WIREGUARD_PACKAGES:
+                    self.assertIn(('# CONFIG_PACKAGE_' + name + ' is not set\n').encode(), data)
+                for name in ('ip-full', 'libbpf'):
+                    self.assertIn(('CONFIG_PACKAGE_' + name + '=y\n').encode(), data)
+                if not initialize:
+                    for name in self.policy.WIREGUARD_DEPS:
+                        self.assertIn(('CONFIG_PACKAGE_' + name + '=y\n').encode(), data)
+
+    def test_wireguard_installed_packages_aliases_and_dependencies_are_rejected(self):
+        case = ArtifactGateTests()
+        case.artifacts = self.artifacts
+        status, _ = case.reviewed_status()
+
+        def check(packages):
+            return self.artifacts.check_installed({name: fields["Version"] for name, fields in packages.items()}, packages)
+
+        self.assertTrue(check(status))
+        for name in sorted(self.policy.WIREGUARD_PACKAGES | {"wireguard-tools-extra", "kmod-wireguard-extra"}):
+            for suffix in ("", "123"):
+                with self.subTest(package=name, suffix=suffix), self.assertRaisesRegex(ValueError, "forbidden installed package"):
+                    check({**status, name + suffix: {"Version": "1", "ABIVersion": suffix}})
+        for name in self.policy.WIREGUARD_PACKAGES:
+            with self.subTest(provider=name), self.assertRaisesRegex(ValueError, "disabled WireGuard installed provider"):
+                check({**status, "alias": {"Version": "1", "Provides": name}})
+            with self.subTest(dependency=name), self.assertRaisesRegex(ValueError, "disabled WireGuard installed dependency"):
+                check({**status, "consumer": {"Version": "1", "Depends": name + " | libc"}})
+
+    def absence_fixture(self, entries=None, symbols=b"# CONFIG_WIREGUARD is not set\n"):
+        """Mock only the Path surface consumed by check_wireguard_disabled."""
+        from pathlib import PurePosixPath
+        entries = dict(entries or {})
+        directories = {"", "usr/lib/opkg/info", "lib/modules/6.18.68"}
+        for relative in entries:
+            directories.update(str(parent) for parent in PurePosixPath(relative).parents if str(parent) != ".")
+        reads = []
+
+        class MemoryPath:
+            def __init__(self, value):
+                self.value = PurePosixPath(value)
+            def __truediv__(self, value):
+                return MemoryPath(self.value / value)
+            @property
+            def parent(self):
+                return MemoryPath(self.value.parent)
+            @property
+            def name(self):
+                return self.value.name
+            def __eq__(self, other):
+                return isinstance(other, MemoryPath) and self.value == other.value
+            def __str__(self):
+                return str(self.value)
+            def as_posix(self):
+                return self.value.as_posix()
+            def relative_to(self, other):
+                return MemoryPath(self.value.relative_to(other.value))
+            def relative(self):
+                return self.value.relative_to('/fixture/root').as_posix()
+            def is_symlink(self):
+                return entries.get(self.relative()) == 'symlink'
+            def exists(self):
+                return self.relative() in directories or entries.get(self.relative()) == 'file'
+            def is_dir(self):
+                return self.relative() in directories and not self.is_symlink()
+            def resolve(self):
+                parts = self.relative().split('/')
+                if any(entries.get('/'.join(parts[:i])) == 'symlink' for i in range(1, len(parts) + 1)):
+                    return MemoryPath('/escaped')
+                return self
+            def iterdir(self):
+                prefix = self.relative().rstrip('/') + '/'
+                for relative in sorted(directories | entries.keys()):
+                    if relative.startswith(prefix) and '/' not in relative[len(prefix):]:
+                        yield MemoryPath('/fixture/root/' + relative)
+            def read_bytes(self):
+                reads.append(self.as_posix())
+                return symbols
+
+        root = MemoryPath('/fixture/root')
+        with mock.patch.object(self.artifacts, 'regular', side_effect=lambda path, maximum=None: path):
+            self.artifacts.check_wireguard_disabled(root, '6.18.68')
+        self.assertEqual(reads, ['/fixture/linux-ramips_mt7621/linux-6.18.68/.config'])
+
+    def test_wireguard_absence_accepts_only_non_wg_names(self):
+        self.absence_fixture({'usr/libexec/r3g-vpn/wireguard': 'file',
+                              'usr/bin/ip': 'file', 'lib/modules/6.18.68/udp_tunnel.ko': 'file',
+                              'usr/lib/opkg/info/ip-full.list': 'file'})
+        self.assertNotIn('wireguard-tools', self.artifacts.VPN_PROGRAMS)
+        self.assertNotIn('kmod-wireguard', self.artifacts.VPN_MODULES)
+
+    def test_wireguard_executable_module_package_files_and_symlinks_are_rejected(self):
+        paths = [f'{directory}/{name}' for directory in ('bin', 'sbin', 'usr/bin', 'usr/sbin', 'usr/libexec')
+                 for name in ('wg', 'wg-quick')]
+        paths += [f'lib/modules/6.18.68/kernel/net/wireguard/{name}' for name in
+                  ('wireguard.ko', 'wireguard.ko.gz', 'wireguard.ko.xz', 'wireguard.ko.zst')]
+        paths += [f'usr/lib/opkg/info/{name}.{extension}' for name in ('wireguard-tools', 'kmod-wireguard')
+                  for extension in ('list', 'control', 'postinst')]
+        for relative in paths:
+            for kind in ('file', 'symlink'):
+                with self.subTest(path=relative, kind=kind), self.assertRaisesRegex(ValueError, 'WireGuard'):
+                    self.absence_fixture({relative: kind})
+
+    def test_wireguard_kernel_selection_unsafe_ancestors_and_audit_limit_are_rejected(self):
+        for value in (b'y', b'm'):
+            with self.subTest(symbol=value), self.assertRaisesRegex(ValueError, 'kernel configuration'):
+                self.absence_fixture(symbols=b'CONFIG_WIREGUARD=' + value + b'\n')
+        for relative in ('usr', 'usr/bin', 'usr/lib/opkg', 'lib/modules', 'lib/modules/6.18.68/kernel'):
+            with self.subTest(ancestor=relative), self.assertRaisesRegex(ValueError, 'WireGuard'):
+                self.absence_fixture({relative: 'symlink'})
+        with self.assertRaisesRegex(ValueError, 'exceeds 8192'):
+            self.absence_fixture({f'lib/modules/6.18.68/filler{i}.ko': 'file' for i in range(8193)})
 
 
 class NetworkRetryTests(unittest.TestCase):
@@ -624,6 +800,110 @@ class NetworkRetryTests(unittest.TestCase):
             self.assertEqual((rc, timed_out), (0, False))
             self.assertEqual(log.read_bytes(), console.getvalue())
             self.assertIn(b"safe fixture output", log.read_bytes())
+
+    @staticmethod
+    def build224_integrity_diagnostics():
+        return (
+            "Hash of the downloaded file does not match (file: "
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855, requested: "
+            "b6f2628b85b1b23cc06517ec9c74f82d52c4cdbd020f3dd2f00c972a1782950e) - deleting download.",
+            "fortify-headers-1.1.tar.xz: Wrong hash (probably caused by .gitattributes), expecting "
+            "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad, got "
+            "ceab7f3bc13170445f79bb68caced109ca2f93378156fa580d4a4e4204e6cd3c",
+            "libbpf-1.7.0.tar.xz: Wrong hash (probably caused by .gitattributes), expecting "
+            "c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5, got "
+            "3bab9c817f936286a2ce0d1bb218ec96631d352c9d0d9247658c1a6b14b58500",
+        )
+
+    def diagnostic_output(self, text):
+        calls, delays = [], []
+
+        def runner(command, log, timeout):
+            calls.append(tuple(command))
+            log.write_bytes(text.encode("utf-8"))
+            return 0, False
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            rc = self.retry.run_retry(["read-only-fixture"], "download", runner=runner,
+                                      sleeper=delays.append)
+        return rc, calls, delays, stderr.getvalue()
+
+    def test_build224_real_integrity_diagnostics_reject_zero_exit(self):
+        for diagnostic in self.build224_integrity_diagnostics():
+            with self.subTest(diagnostic=diagnostic):
+                rc, calls, delays = self.exercise([(0, diagnostic + "\nlater mirror success\n")])
+                self.assertEqual((rc, len(calls), delays), (1, 1, []))
+
+    def test_build224_real_integrity_diagnostics_win_over_parallel_timeout(self):
+        for diagnostic in self.build224_integrity_diagnostics():
+            for text in ("Connection timed out\n" + diagnostic, diagnostic + "\nConnection timed out"):
+                with self.subTest(diagnostic=diagnostic, text=text):
+                    for mode in ("download", "fetch"):
+                        self.assertFalse(self.retry.retryable(text.splitlines(), mode, timed_out=True))
+                    rc, calls, delays = self.exercise([(2, text), (0, "must not run")])
+                    self.assertEqual((rc, len(calls), delays), (2, 1, []))
+
+    def test_integrity_output_preserves_exact_lines_and_all_diagnostics(self):
+        first, second, third = self.build224_integrity_diagnostics()
+        text = "unrelated parallel package\n  " + first + "  \n\n" + second + "\nother output\n" + third + "\n"
+        rc, calls, delays, output = self.diagnostic_output(text)
+        self.assertEqual((rc, len(calls), delays), (1, 1, []))
+        for number, diagnostic in ((2, "  " + first + "  "), (4, second), (6, third)):
+            self.assertIn(f"Source checksum diagnostic at log line {number}: {diagnostic}\n", output)
+        self.assertEqual(output.count("Source checksum diagnostic at log line "), 3)
+        self.assertEqual(output.count(
+            "Source checksum failure was reported; refusing apparent download success.\n"), 1)
+        self.assertNotIn("unrelated parallel package", output)
+
+    def test_integrity_scan_keeps_early_failure_and_reads_a_long_tail(self):
+        early, late, _ = self.build224_integrity_diagnostics()
+        text = "preamble\n" + early + "\n" + "later mirror success\n" * 20000 + late + "\n"
+        rc, calls, delays, output = self.diagnostic_output(text)
+        self.assertEqual((rc, len(calls), delays), (1, 1, []))
+        self.assertIn("Source checksum diagnostic at log line 2: " + early + "\n", output)
+        self.assertIn("Source checksum diagnostic at log line 20003: " + late + "\n", output)
+        self.assertEqual(output.count("Source checksum diagnostic at log line "), 2)
+
+    def test_integrity_line_numbers_follow_universal_newline_log_reading(self):
+        first, second, third = self.build224_integrity_diagnostics()
+        text = "progress\r" + first + "\r\nnext progress\r" + second + "\n\n" + third + "\r\n"
+        rc, calls, delays, output = self.diagnostic_output(text)
+        self.assertEqual((rc, len(calls), delays), (1, 1, []))
+        for number, diagnostic in ((2, first), (4, second), (6, third)):
+            self.assertIn(f"Source checksum diagnostic at log line {number}: {diagnostic}\n", output)
+
+    def test_wrong_hash_requires_the_complete_upstream_diagnostic(self):
+        diagnostic = self.build224_integrity_diagnostics()[1]
+        expected, actual = "a" * 32, "b" * 32
+        md5 = f"archive.tar.xz: Wrong hash (probably caused by .gitattributes), expecting {expected}, got {actual}"
+        self.assertIsNotNone(self.retry.INTEGRITY.search(md5))
+        self.assertIsNotNone(self.retry.INTEGRITY.search(diagnostic.upper()))
+        for text in ("Wrong hash", "Wrong hash (probably caused by .gitattributes)",
+                     diagnostic.split(", got ")[0], diagnostic[:-1], diagnostic + "0",
+                     diagnostic + " not an upstream diagnostic", "command --hash=" + "a" * 64):
+            with self.subTest(text=text):
+                self.assertIsNone(self.retry.INTEGRITY.search(text))
+
+    def test_404_fallback_success_is_distinct_from_failed_attempt(self):
+        error = "curl: (22) The requested URL returned error: 404"
+        rc, calls, delays, output = self.diagnostic_output(error + "\nlater mirror success\n")
+        self.assertEqual((rc, len(calls), delays, output), (0, 1, [], ""))
+        rc, calls, delays = self.exercise([(2, error + "\nConnection timed out"), (0, "must not run")])
+        self.assertEqual((rc, len(calls), delays), (2, 1, []))
+
+    def test_timeout_only_backoff_and_cancellation_remain_separate_from_hash_failures(self):
+        rc, calls, delays = self.exercise([(2, "Connection timed out")] * 2 + [(0, "mirror success")])
+        self.assertEqual((rc, len(calls), delays), (0, 3, [5, 10]))
+        slept = []
+
+        def cancel(delay):
+            slept.append(delay)
+            raise self.retry.Cancelled()
+
+        with self.assertRaises(self.retry.Cancelled):
+            self.exercise([(2, "Connection timed out"), (0, "must not run")], sleeper=cancel)
+        self.assertEqual(slept, [5])
 
 
 class ArtifactGateTests(unittest.TestCase):

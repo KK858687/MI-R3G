@@ -36,6 +36,12 @@ static const struct vpn_protocol vpn_protocols[] = {
 
 static const struct vpn_protocol *vpn_protocol_for(const char *action, struct api_error *e)
 {
+    /* Temporary build trial: preserve WG material, but reject reads and writes
+     * before profile access, service queries, staging or configuration changes. */
+    if (action && !strcmp(action, "vpn.wireguard")) {
+        fail(e, 501, "UNSUPPORTED", "WireGuard is temporarily unavailable in this build.");
+        return NULL;
+    }
     for (size_t i = 0; i < sizeof(vpn_protocols) / sizeof(vpn_protocols[0]); i++)
         if (action && !strcmp(action, vpn_protocols[i].action)) return &vpn_protocols[i];
     fail(e, 404, "unknown_config", "Unknown VPN protocol.");

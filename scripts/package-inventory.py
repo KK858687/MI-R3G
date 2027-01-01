@@ -232,7 +232,8 @@ DEFAULTS = """## 首次开机：哪些功能默认打开？
 | UPnP 自动映射 | 关 | `miniupnpd-nftables` 的 `enabled=0`。即使存在启动链接或空规则链，也不能据此认定在映射端口。[upnpd.config][upnp] |
 | 手动端口映射、DMZ、连接数限制 | 无预设规则 | 需另行配置。连接数限制没有规则文件时按空规则处理。[fw4 基础规则][fw4]、[管理端检查][cgi]、[限制模板][limits] |
 | 软件 / 硬件流量卸载 | 均关 | `flow_offloading=0`、`flow_offloading_hw=0`。fw4 走 `kmod-nft-offload`；`kmod-ipt-offload` 仅保留旧 xtables 接口。未选厂商 `kmod-mediatek-hnat`。[首启配置][ui]、[构建脚本][prepare]、[版本锁定][lock] |
-| VPN 与 FRP | 实例均关 | `r3g-vpn` 开机检查已启用的配置文件；全新配置不启动 FRP、PPTP、L2TP、WireGuard、IKEv2 或 IPsec 实例。构建和首启脚本禁用原包的独立自启。[构建脚本][prepare]、[99-r3g-vpn][vpn]、[实例检查][vpnboot] |
+| VPN 与 FRP | 实例均关 | `r3g-vpn` 开机检查已启用的配置文件；全新配置不启动 FRP、PPTP、L2TP、IKEv2 或 IPsec 实例。构建和首启脚本禁用原包的独立自启。[构建脚本][prepare]、[99-r3g-vpn][vpn]、[实例检查][vpnboot] |
+| WireGuard | 构建禁用 | 本轮构建试验不安装 `wireguard-tools` 或 `kmod-wireguard`，不提供可启用的 WG 功能；来源版本锁与校验保持原样。[选包配置][seed]、[版本锁定][lock] |
 
 [seed]: ../config/r3g.config
 [lock]: ../config/sources.lock.json

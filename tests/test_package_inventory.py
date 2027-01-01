@@ -122,6 +122,20 @@ class PackageInventory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'future-package'):
             INVENTORY['render'](self.seed)
 
+    def test_wireguard_disabled_inventory_matches_seed_without_hiding_shared_packages(self):
+        names = INVENTORY['selected'](ROOT / 'config/r3g.config')
+        self.assertTrue({'ip-full', 'libbpf'} <= names)
+        self.assertFalse({'wireguard-tools', 'kmod-wireguard'} & names)
+        report = INVENTORY['render']()
+        self.assertIn('| WireGuard | 构建禁用 |', report)
+        rows = re.findall(r'^\| `([^`]+)` \|', report, re.M)
+        self.assertNotIn('wireguard-tools', rows)
+        self.assertNotIn('kmod-wireguard', rows)
+        self.seed.write_bytes(b'CONFIG_PACKAGE_kmod-udptunnel4=y\nCONFIG_PACKAGE_ip-full=y\n')
+        shared = INVENTORY['render'](self.seed)
+        self.assertIn('| `kmod-udptunnel4` |', shared)
+        self.assertIn('| `ip-full` |', shared)
+
     def test_manifest_separates_known_and_unknown_extras(self):
         self.manifest.write_bytes(b'kernel - 6.18.68~fixture-r1\ndnsmasq - 2.9-1\nfuture-package - 0.1\n')
         result = self.cli('--manifest', self.manifest)

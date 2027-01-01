@@ -871,7 +871,7 @@ int reboot_schedule_tick(void)
     struct rs_clock clock, after;
     json_object *record = NULL;
     char civil[17];
-    time_t due;
+    time_t due = 0;
     int result = 0, lock = global_lock();
     if (lock < 0) { rs_watch.valid = false; return 1; }
     rs_store_init(&store);
@@ -879,6 +879,9 @@ int reboot_schedule_tick(void)
     if (!config.enabled) { rs_watch.valid = false; goto done; }
     rs_clock_read(&clock);
     if (!rs_observe(&rs_watch, &config, &state, &clock, &due, civil)) goto done;
+    if ((int64_t)due < RS_MIN_SLOT || (int64_t)due > RS_MAX_EPOCH) {
+        result = 1; goto done;
+    }
     if (rs_busy()) goto done; /* The observed minute is skipped, never retried. */
     state.consumed_at = (int64_t)due; memcpy(state.consumed_civil, civil, sizeof(civil));
     record = rs_state_json(&config, &state);

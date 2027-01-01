@@ -1,6 +1,6 @@
 # 小米 R3G v1 软件包与默认功能清单
 
-**显式选入 121 个包**，适用于 MT7621、128 MiB NAND、256 MiB 内存的 R3G v1。
+**显式选入 115 个包**，适用于 MT7621、128 MiB NAND、256 MiB 内存的 R3G v1。
 
 统计[构建配置][seed]中的 `CONFIG_PACKAGE_*=y`，不含未选项、BusyBox 子功能和自动补入的依赖。包名表示构建选择；实际安装数量和版本要查同一次构建的固件清单。本文没有提供固件构建、开机或真机测试结果。
 
@@ -29,7 +29,8 @@
 | UPnP 自动映射 | 关 | `miniupnpd-nftables` 的 `enabled=0`。即使存在启动链接或空规则链，也不能据此认定在映射端口。[upnpd.config][upnp] |
 | 手动端口映射、DMZ、连接数限制 | 无预设规则 | 需另行配置。连接数限制没有规则文件时按空规则处理。[fw4 基础规则][fw4]、[管理端检查][cgi]、[限制模板][limits] |
 | 软件 / 硬件流量卸载 | 均关 | `flow_offloading=0`、`flow_offloading_hw=0`。fw4 走 `kmod-nft-offload`；`kmod-ipt-offload` 仅保留旧 xtables 接口。未选厂商 `kmod-mediatek-hnat`。[首启配置][ui]、[构建脚本][prepare]、[版本锁定][lock] |
-| VPN 与 FRP | 实例均关 | `r3g-vpn` 开机检查已启用的配置文件；全新配置不启动 FRP、PPTP、L2TP、WireGuard、IKEv2 或 IPsec 实例。构建和首启脚本禁用原包的独立自启。[构建脚本][prepare]、[99-r3g-vpn][vpn]、[实例检查][vpnboot] |
+| VPN 与 FRP | 实例均关 | `r3g-vpn` 开机检查已启用的配置文件；全新配置不启动 FRP、PPTP、L2TP、IKEv2 或 IPsec 实例。构建和首启脚本禁用原包的独立自启。[构建脚本][prepare]、[99-r3g-vpn][vpn]、[实例检查][vpnboot] |
+| WireGuard | 构建禁用 | 本轮构建试验不安装 `wireguard-tools` 或 `kmod-wireguard`，不提供可启用的 WG 功能；来源版本锁与校验保持原样。[选包配置][seed]、[版本锁定][lock] |
 
 [seed]: ../config/r3g.config
 [lock]: ../config/sources.lock.json
@@ -156,12 +157,6 @@
 | `coreutils-stat` | VPN 管理与穿透 | VPN 启动前：用 stat -c 核对配置文件属主、权限和硬链接数。 |
 | `frpc` | VPN 管理与穿透 | FRP 客户端：主动连接中转服务器，转发内网服务。 |
 | `frps` | VPN 管理与穿透 | FRP 服务端：接收客户端连接并中转代理流量。 |
-| `wireguard-tools` | WireGuard | 隧道管理：用 wg 配置对端、密钥和允许的地址。 |
-| `kmod-wireguard` | WireGuard | 内核网络层：创建 WireGuard 接口并收发加密报文。 |
-| `kmod-crypto-lib-chacha20poly1305` | WireGuard | WireGuard 数据通道：提供带认证的加密算法。 |
-| `kmod-crypto-lib-curve25519` | WireGuard | WireGuard 握手：提供密钥协商所需的曲线运算。 |
-| `kmod-udptunnel4` | WireGuard | WireGuard 等隧道：支持通过 IPv4 收发 UDP 封装报文。 |
-| `kmod-udptunnel6` | WireGuard | WireGuard 等隧道：支持通过 IPv6 收发 UDP 封装报文。 |
 | `strongswan` | IKEv2 与 IPsec | IPsec 套件：提供公共库、基础配置与插件框架。 |
 | `strongswan-charon` | IKEv2 与 IPsec | IKEv2 守护进程：协商密钥，建立和维护安全关联。 |
 | `strongswan-swanctl` | IKEv2 与 IPsec | IPsec 管理脚本：加载连接和凭据，控制隧道。 |

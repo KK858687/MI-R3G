@@ -4,6 +4,8 @@
 
 > **状态：开发原型，更新于 2026-12-31。** 本文描述当前源码合同，保留并明确标注必要的旧版兼容约定。维护、账号及名称字段另见[维护与账号说明](MAINTENANCE-ACCOUNTS.zh-CN.md)，WAN2 DNS 现状见 [WAN2-DNS.zh-CN.md](WAN2-DNS.zh-CN.md)，既有多 WAN 联动和取舍见[全功能审查](MULTIWAN-AUDIT.zh-CN.md)。本轮不扩展双 WAN 策略；各层证据与未验证范围见 [VALIDATION.md](VALIDATION.md)，本文不作固件、硬件、刷写或安全验收结论。
 
+> **2027-01-01 构建试验覆盖约定：WireGuard 暂时禁用。** 本候选不打包 `wireguard-tools`／`kmod-wireguard`，WireGuard API 与启动入口必须明确拒绝，页面只显示不可用。下文 WireGuard 字段／数据面描述仅保留为未启用的历史设计，不能作为本候选可用功能。此禁用不恢复其他 VPN／路由研发、实现审阅或采用，也不改变固定源码与校验门槛；Tests、固件及硬件结果分别见 [PROGRESS.md](PROGRESS.md)。
+
 ## 1. 定位、源码和范围
 
 R3G Lite 是面向小米 R3G v1（MT7621、256 MiB RAM、128 MiB NAND）的原创轻量管理界面。原创代码与本文使用 **GPL-2.0-only**，见 [LICENSE](../LICENSE)。它不是 FreshTomato 固件移植，也不是 FreshTomato 官方产品。

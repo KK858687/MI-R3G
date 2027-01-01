@@ -131,7 +131,7 @@
             <button class="nav-item" type="button" data-view="vpn-pptp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="12" r="3"/><path d="M8 12h8M5 6h14M5 18h14"/></svg><span>PPTP</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="vpn-l2tp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>L2TP</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="vpn-ikev2"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="7" cy="12" r="4"/><path d="M11 12h10v4m-4-4v3"/></svg><span>IKEv2/IPsec</span><span class="nav-chevron">›</span></button>
-            <button class="nav-item" type="button" data-view="vpn-wireguard"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5l8-3 8 3v7c0 5-5 8-8 10-3-2-8-5-8-10zM8 9l2 6 2-5 2 5 2-6"/></svg><span>WireGuard</span><span class="nav-chevron">›</span></button>
+            <button class="nav-item" type="button" data-view="vpn-wireguard"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5l8-3 8 3v7c0 5-5 8-8 10-3-2-8-5-8-10zM8 9l2 6 2-5 2 5 2-6"/></svg><span>WireGuard（暂未提供）</span><span class="nav-chevron">›</span></button>
             <button class="nav-item" type="button" data-view="vpn-ipsec"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4m-5-10h10m-3-3 3 3-3 3"/></svg><span>IPsec VPN</span><span class="nav-chevron">›</span></button>
           </div>
         </div>
@@ -440,10 +440,11 @@
       </section>
 
       <section id="view-vpn-wireguard" class="view" aria-label="WireGuard" hidden>
+        <div class="notice notice-warning" role="status">本构建暂未提供 WireGuard，无法读取、保存或启用配置。原有配置不作修改，旧配置也不会启动；恢复支持须另行验证。</div>
         <div class="notice notice-info">仅支持一个对端，不设置默认路由，也不开放局域网访问。请在两端分别用 <code>wg genkey</code> 生成私钥，用 <code>wg pubkey</code> 导出公钥，再手动填写本端私钥和对端公钥。只交换公钥，切勿共享私钥。</div>
         <div class="tabs vpn-tabs" role="tablist" aria-label="WireGuard 角色" aria-orientation="horizontal">
-          <button id="vpn-wireguard-tab-server" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="vpn-wireguard-server" data-vpn-tab="server">服务端</button>
-          <button id="vpn-wireguard-tab-client" class="tab" type="button" role="tab" aria-selected="false" aria-controls="vpn-wireguard-client" data-vpn-tab="client" tabindex="-1">客户端</button>
+          <button id="vpn-wireguard-tab-server" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="vpn-wireguard-server" data-vpn-tab="server" disabled>服务端</button>
+          <button id="vpn-wireguard-tab-client" class="tab" type="button" role="tab" aria-selected="false" aria-controls="vpn-wireguard-client" data-vpn-tab="client" tabindex="-1" disabled>客户端</button>
         </div>
         <section id="vpn-wireguard-server" role="tabpanel" aria-labelledby="vpn-wireguard-tab-server"></section>
         <section id="vpn-wireguard-client" role="tabpanel" aria-labelledby="vpn-wireguard-tab-client" hidden></section>

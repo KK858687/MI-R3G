@@ -3265,63 +3265,6 @@ static json_object *get_dns(struct uci_context *ctx, struct api_error *e)
 
 static json_object *get_multiwan(struct uci_context *ctx, struct api_error *e);
 
-/* GET-only snapshot. Keep the DNS configuration usable when tracking is
- * unavailable and never copy WAN credentials or proxy URLs into DNS. */
-static void dns_routing_snapshot(struct uci_context *ctx, json_object *root)
-{
-    static const char *const fields[] = {
-        "available", "enabled", "mode", "primary", "weight1", "weight2", "status",
-        "failover_wan", "failover_wan2", NULL
-    };
-    struct api_error ignored = {0};
-    struct uci_package *network, *smartdns, *mwan3;
-    struct uci_section *wan2, *main;
-    struct uci_element *el;
-    bool marked = true, classified = false;
-    json_object *mw, *routing;
-    if (!path_exists("/etc/config/mwan3")) return;
-    mw = get_multiwan(ctx, &ignored);
-    routing = json_object_new_object();
-    if (!mw || !routing) {
-        json_object_put(mw);
-        json_object_put(routing);
-        return;
-    }
-    for (size_t i = 0; fields[i]; i++)
-        json_object_object_add(routing, fields[i], json_object_get(jget(mw, fields[i])));
-    network = uci_lookup_package(ctx, "network");
-    wan2 = network ? named_section(ctx, network, "wan2", "interface") : NULL;
-    add_bool(routing, "wan2_peer_dns", wan2 && strcmp(option(ctx, wan2, "proto", ""), "static") &&
-             option_bool(ctx, wan2, "peerdns", true));
-    mwan3 = uci_lookup_package(ctx, "mwan3");
-    if (mwan3) {
-        uci_foreach_element(&mwan3->sections, el) {
-            struct uci_section *rule = uci_to_section(el);
-            const char *mark = option(ctx, rule, "fwmark", "");
-            const char *mask = option(ctx, rule, "fwmask", "");
-            if (!strcmp(rule->type, "rule") && !strcmp(option(ctx, rule, "use_policy", ""), "r3g_both") &&
-                !strcmp(option(ctx, rule, "family", ""), "ipv4") && option_bool(ctx, rule, "enabled", true) &&
-                (!strcmp(mark, DNS_UPSTREAM_MARK) || !strcmp(mark, "0x10000000")) &&
-                (!strcmp(mask, DNS_UPSTREAM_MARK) || !strcmp(mask, "0x10000000"))) classified = true;
-        }
-    }
-    add_bool(routing, "smartdns_policy", classified);
-    /* get_dns loads this package only after checking the installed contract. */
-    smartdns = uci_lookup_package(ctx, "smartdns");
-    main = smartdns ? first_section(smartdns, "smartdns") : NULL;
-    if (main && option_bool(ctx, main, "enabled", false)) {
-        uci_foreach_element(&smartdns->sections, el) {
-            struct uci_section *server = uci_to_section(el);
-            if (!strcmp(server->type, "server") && option_bool(ctx, server, "enabled", true) &&
-                strcmp(option(ctx, server, "set_mark", ""), DNS_UPSTREAM_MARK)) marked = false;
-        }
-    }
-    add_bool(routing, "smartdns_marked", marked);
-    add_bool(routing, "smartdns_available", main && (!wan2 || smartdns_installed(true)));
-    add_bool(routing, "proxy_configured", main && *option(ctx, main, "proxy_server", ""));
-    json_object_object_add(root, "routing", routing);
-    json_object_put(mw);
-}
 
 static bool wan_networks(struct uci_context *ctx, struct uci_section *s)
 {

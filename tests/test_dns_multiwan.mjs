@@ -80,10 +80,21 @@ test('Managed SmartDNS sockets have a distinct decimal mark and no physical upli
   assert.match(prepare, /"127\.0\.0\.1#%d"[\s\S]*?"noresolv", "1"[\s\S]*?"bind_device_name", "lo"/);
   assert.match(prepare, /"noresolv", enabled && \*wan2_port\(ctx, network\) \? "1" : "0"/);
   assert.doesNotMatch(prepare, /"routing"/);
-  const snapshot = config.match(/static void dns_routing_snapshot\([\s\S]*?\n\}/)?.[0];
-  assert.match(snapshot, /get_multiwan\(ctx, &ignored\)/);
-  assert.match(snapshot, /"failover_wan", "failover_wan2"/);
-  assert.doesNotMatch(snapshot, /"username"|"password"|"password_set"|"reason"/);
+  assert(!/\bdns_routing_snapshot\b/.test(config), 'The retired DNS snapshot must have no definition or caller.');
+  const dispatches = [...config.matchAll(/else if \(action && !strcmp\(action, "dns"\)\) \{([\s\S]*?)\n        \}/g)];
+  assert.equal(dispatches.length, 1, 'Exactly one active DNS GET branch is required.');
+  const dispatch = dispatches[0][1].replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  assert.equal(dispatch, 'o = dns_page_get(ctx, e);', 'DNS GET must only use the fixed53 saved-data getter.');
+  const page = read('src/dns_page.inc');
+  const getters = [...page.matchAll(/static json_object \*dns_page_get\([^]*?\n\}/g)];
+  assert.equal(getters.length, 1, 'Exactly one complete current DNS getter is required.');
+  const get = getters[0][0];
+  assert.doesNotMatch(get, /\b(?:dns_routing_snapshot|get_dns|get_multiwan|smartdns_installed)\s*\(|"(?:routing|username|password|password_set|reason)"/);
+  assert.match(get, /add_string\(out, "contract", "fixed53-page-v2"\)/);
+  assert.match(get, /add_bool\(out, "runtime_verified", false\)/);
+  assert.equal([...get.matchAll(/"runtime_verified"/g)].length, 1);
+  assert.match(get, /dns_page_integer\(ctx, main, "port", out, "listen_port", 65535, e\)/);
+  assert.match(get, /add_bool\(out, "service_configured", !strcmp\(option\(ctx, main, "enabled", ""\), "1"\) &&\s*!strcmp\(option\(ctx, main, "port", ""\), "53"\) &&\s*!strcmp\(option\(ctx, main, "auto_set_dnsmasq", ""\), "0"\) &&\s*dns_page_dhcp_ready\(ctx, dnsmasq\)\)/);
 });
 
 test('mwan3 classifies SmartDNS by its socket mark on IPv4 regardless of proxy or DoH port', () => {

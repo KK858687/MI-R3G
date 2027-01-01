@@ -233,3 +233,105 @@ static const char *const rs_names[] = {RS_CONFIG, RS_STATE};
 ${definitions('rs_fail rs_keys rs_string rs_number rs_digits rs_month_days rs_date_valid rs_date_parse rs_minute rs_config_parse rs_config_json rs_config_equal rs_civil rs_civil_valid rs_state_parse rs_state_json rs_inode rs_same rs_directory rs_regular rs_store_init rs_store_close rs_store_current rs_store_open rs_store_available rs_destination rs_read_file rs_load rs_create_dirs rs_suffix rs_write_file rs_execution_available rs_queue')}
 ${cases}`);
 });
+
+test('tick initializes an invalid due sentinel and rejects it before busy or durable consumption', () => {
+  const tick = definition('reboot_schedule_tick');
+  assert.match(tick, /time_t due = 0;/);
+  const observe = 'if (!rs_observe(&rs_watch, &config, &state, &clock, &due, civil)) goto done;';
+  const guard = 'if ((int64_t)due < RS_MIN_SLOT || (int64_t)due > RS_MAX_EPOCH) {\n        result = 1; goto done;\n    }';
+  assert(tick.includes(observe)); assert(tick.includes(guard));
+  assert(tick.indexOf(observe) < tick.indexOf(guard));
+  assert(tick.indexOf(guard) < tick.indexOf('rs_busy()'));
+  assert(tick.indexOf(guard) < tick.indexOf('state.consumed_at ='));
+});
+
+// Separate strict fixture: only transitively used production helpers, no new
+// warning suppression. The old fixture compiler and all old assertions remain.
+function strictDueRun(t, body, rejection = '') {
+  const win = process.platform === 'win32';
+  const base = win ? join(process.env.LOCALAPPDATA || '', 'Temp', 'opencode') : tmpdir();
+  const tools = join(base, 'r3g-tools'), prefix = join(tools, 'staging-win');
+  const compiler = win ? join(tools, 'zig-x86_64-windows-0.14.1', 'zig.exe') : process.env.CC || 'cc';
+  const library = join(prefix, 'lib', 'libjson-c.a');
+  const pkg = !win && spawnSync('pkg-config', ['--cflags', '--libs', 'json-c'], { encoding: 'utf8' });
+  if (win ? !existsSync(compiler) || !existsSync(library) : pkg.status !== 0) {
+    t.skip('Existing compiler and real json-c required; no downloads or replacement libraries.'); return;
+  }
+  const cwd = mkdtempSync(join(base, 'r3g-reboot-due-'));
+  const file = join(cwd, 'fixture.c'), binary = join(cwd, win ? 'fixture.exe' : 'fixture');
+  try {
+    writeFileSync(file, body);
+    const built = spawnSync(compiler, [
+      ...(win ? ['cc', '-target', 'x86_64-windows-gnu'] : []),
+      '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-I', src,
+      ...(win ? ['-I', join(prefix, 'include')] : []),
+      file, join(src, 'json_util.c'), join(src, 'request.c'), '-o', binary,
+      ...(win ? [library, '-lm'] : pkg.stdout.trim().split(/\s+/)),
+    ], { cwd, encoding: 'utf8', timeout: 120000 });
+    assert.equal(built.status, 0, built.error?.message || built.stderr || built.stdout);
+    const ran = spawnSync(binary, [], { cwd, encoding: 'utf8', timeout: 20000 });
+    assert.ifError(ran.error);
+    if (rejection) {
+      assert.equal(ran.status, 2, ran.stderr || ran.stdout);
+      assert.match(ran.stderr, new RegExp(rejection));
+      t.diagnostic(`strict due mutation rejected: ${rejection}`);
+    } else {
+      assert.equal(ran.status, 0, ran.stderr || ran.stdout);
+      assert.match(ran.stdout, /reboot schedule strict due passed/);
+      t.diagnostic(ran.stdout.trim());
+    }
+  } finally {
+    for (const name of ['fixture.c', 'fixture.exe', 'fixture.pdb', 'fixture']) {
+      const path = join(cwd, name); if (existsSync(path)) unlinkSync(path);
+    }
+    if (!readdirSync(cwd).length) rmdirSync(cwd);
+  }
+}
+
+function strictDueBody(observer, tick) {
+  const helpers = definitions('rs_month_days rs_date_valid rs_civil rs_weekday rs_resolve rs_unused rs_config_json rs_state_json');
+  const fixture = readFileSync(new URL('./fixtures/reboot_schedule_due.c', import.meta.url), 'utf8');
+  return `#include "r3g.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <time.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#define localtime_r(t, out) (localtime_s(out, t) == 0 ? (out) : NULL)
+#endif
+${constants}
+${structs}
+static struct rs_observation rs_watch;
+${helpers}
+${observer}
+${fixture.replace('/* PRODUCTION_TICK */', tick)}
+`;
+}
+
+test('strict optimized memory-only due contract, exact slot, no-due and final durability deadline', t => {
+  const observer = definition('rs_observe').replace('static bool rs_observe(', 'static bool rs_observe_real(');
+  strictDueRun(t, strictDueBody(observer, definition('reboot_schedule_tick')));
+});
+
+test('strict due regression rejects missing guard, missing observation gate, wrong slot and late queue mutations', t => {
+  const observer = definition('rs_observe').replace('static bool rs_observe(', 'static bool rs_observe_real(');
+  const tick = definition('reboot_schedule_tick');
+  const replace = (text, before, after) => {
+    assert.equal(text.split(before).length, 2, `mutation anchor must occur once: ${before}`);
+    return text.replace(before, after);
+  };
+  const guard = '    if ((int64_t)due < RS_MIN_SLOT || (int64_t)due > RS_MAX_EPOCH) {\n        result = 1; goto done;\n    }\n';
+  const variants = [
+    [observer, replace(tick, guard, ''), 'due:true-no-output:'],
+    [observer, replace(tick, 'if (!rs_observe(&rs_watch, &config, &state, &clock, &due, civil)) goto done;',
+      '(void)rs_observe(&rs_watch, &config, &state, &clock, &due, civil);'), 'due:exact-slot:'],
+    [replace(observer, '*due = slot; fire = true;', '*due = clock->now; fire = true;'), tick, 'due:exact-slot:'],
+    [observer, replace(tick, '(int64_t)after.now >= (int64_t)due + RS_WINDOW',
+      '(int64_t)after.now > (int64_t)due + RS_WINDOW'), 'due:after-due-plus-five:'],
+  ];
+  for (const [observation, execution, rejection] of variants) {
+    strictDueRun(t, strictDueBody(observation, execution), rejection);
+  }
+});

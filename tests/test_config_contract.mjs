@@ -1358,7 +1358,7 @@ int main(void)
   t.diagnostic(output.trim());
 });
 
-test('UI runtime dependency metadata preserves all 47 prerequisites, reviewed directions, pins and fixed53 files', () => {
+test('UI runtime dependency metadata preserves 45 prerequisites, disables WireGuard, and keeps pins and fixed53 files', () => {
   const pkg = path.join(ROOT, 'package/r3g-ui');
   const recipe = fs.readFileSync(path.join(pkg, 'Makefile'), 'utf8').replace(/\\\r?\n/g, ' ');
   const dependencies = /^\s*DEPENDS:=([^\r\n]+)$/m.exec(recipe)?.[1].trim().split(/\s+/);
@@ -1366,21 +1366,27 @@ test('UI runtime dependency metadata preserves all 47 prerequisites, reviewed di
     'netifd', 'swconfig', 'dnsmasq', 'firewall4', 'odhcpd-ipv6only', 'procd', 'ddns-scripts',
     'ddns-scripts-services', 'ddns-scripts-cloudflare', 'ddns-scripts-dnspod', 'smartdns', 'curl',
     'ca-bundle', 'miniupnpd-nftables', 'jsonfilter', 'resolveip', 'ip-full', 'coreutils-stat', 'r3g-mwan3',
-    'frpc', 'frps', 'pptpd', 'xl2tpd', 'ppp', 'ppp-mod-pptp', 'ppp-mod-pppol2tp', 'wireguard-tools',
-    'kmod-wireguard', 'kmod-nft-xfrm', 'kmod-crypto-gcm', 'kmod-crypto-seqiv', 'strongswan',
+    'frpc', 'frps', 'pptpd', 'xl2tpd', 'ppp', 'ppp-mod-pptp', 'ppp-mod-pppol2tp',
+    'kmod-nft-xfrm', 'kmod-crypto-gcm', 'kmod-crypto-seqiv', 'strongswan',
     'strongswan-charon', 'strongswan-swanctl', 'strongswan-mod-openssl', 'strongswan-mod-vici',
     'strongswan-mod-kdf', 'strongswan-mod-random', 'strongswan-mod-kernel-netlink', 'strongswan-mod-socket-default'];
-  assert.equal(expected.length, 47);
+  assert.equal(expected.length, 45);
   const declared = expected.map(name => [
     'ppp', 'pptpd', 'miniupnpd-nftables', 'strongswan',
     'curl', 'ddns-scripts', 'ddns-scripts-cloudflare', 'ddns-scripts-dnspod', 'firewall4',
     'libustream-openssl', 'openssl-util', 'smartdns', 'strongswan-mod-openssl', 'strongswan-swanctl',
   ].includes(name) ? name : '+' + name);
   assert.deepEqual(dependencies?.slice().sort(), declared.slice().sort(),
-    'Keep all 47 runtime dependencies; only the 14 exactly reviewed prerequisites omit Kconfig select (+); all remain explicitly seeded.');
+    'Keep all 45 non-WireGuard runtime dependencies; only the 14 exactly reviewed prerequisites omit Kconfig select (+); all remain explicitly seeded.');
   const seed = fs.readFileSync(path.join(ROOT, 'config/r3g.config'), 'utf8');
   for (const dependency of expected) assert(seed.split(/\r?\n/).includes(`CONFIG_PACKAGE_${dependency}=y`),
     `Ordinary runtime dependency ${dependency} must remain explicitly enabled in the seed.`);
+  for (const dependency of ['wireguard-tools', 'kmod-wireguard']) {
+    assert(seed.split(/\r?\n/).includes(`# CONFIG_PACKAGE_${dependency} is not set`),
+      `WireGuard build experiment must explicitly disable ${dependency}.`);
+    assert(!new RegExp(`^CONFIG_PACKAGE_${dependency}=[ym]$`, 'm').test(seed),
+      `WireGuard must not be selected for the image or as a module: ${dependency}.`);
+  }
   const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'config/sources.lock.json'), 'utf8'));
   assert.equal(lock.lede.url, 'https://github.com/coolsnowwolf/lede.git');
   assert.equal(lock.lede.commit, '02072f4752abbdcea6276c79f284fc016b529fc6');
