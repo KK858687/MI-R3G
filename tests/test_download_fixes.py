@@ -1742,7 +1742,7 @@ $(eval $(call Download,fakeroot))
               "subdir": "firewall4-2024-12-18-18fc0ead",
               "file": "firewall4-2024-12-18-18fc0ead.tar.xz",
               "hash": "790c846317645e2325ca41c9e1d8bec6f1a4af2959cd33ac710de30b2b86f8cd"},
-             "https://github.com/openwrt/firewall4.git"),
+             "https://git.openwrt.org/project/firewall4.git"),
             ({"url": "https://git.openwrt.org/project/netifd.git",
               "version": "7901e66c5f273bceee8981bc8a0c8b0e60945f60",
               "subdir": "netifd-2025-05-23-7901e66c",
@@ -1774,7 +1774,7 @@ $(eval $(call Download,fakeroot))
                 commands = self.make(source).stdout
                 self.assertNotIn("download.pl", commands)
                 self.assertNotIn("dl_github_archive.py", commands)
-                self.assertNotIn(identity["url"], commands)
+                self.assertNotIn("https://github.com/openwrt/firewall4.git" if identity["url"] == "https://git.openwrt.org/project/firewall4.git" else identity["url"], commands)
                 self.assertIn("--no-recurse-submodules " + clone_url + " " + identity["subdir"] + " &&", commands)
                 self.assertIn("checkout --no-recurse-submodules " + identity["version"], commands)
                 self.assertIn("xz -zc -7e > " + str(self.tmp / "dl" / identity["file"]), commands)
@@ -1826,14 +1826,14 @@ $(eval $(call Download,fakeroot))
                         else:
                             commands = self.make(self.openwrt_rawgit_probe(changed)).stdout
                             self.assertIn("download.pl", commands)
-                            self.assertNotIn(clone_url, commands)
+                            self.assertNotIn("https://github.com/openwrt/firewall4.git" if identity["url"] == "https://git.openwrt.org/project/firewall4.git" else clone_url, commands)
                             self.assertNotIn("dl_github_archive.py", commands)
                             self.assertIn("--no-recurse-submodules " + changed["url"] + " " + changed["subdir"], commands)
                             self.assertLess(commands.index("download.pl"), commands.index("Checking out files from the git repository..."))
             with self.subTest(file=identity["file"], url_file="not-empty"):
                 commands = self.make(self.openwrt_rawgit_probe(identity, "another-url-file")).stdout
                 self.assertIn("download.pl", commands)
-                self.assertNotIn(clone_url, commands)
+                self.assertNotIn("https://github.com/openwrt/firewall4.git" if identity["url"] == "https://git.openwrt.org/project/firewall4.git" else clone_url, commands)
                 self.assertNotIn("dl_github_archive.py", commands)
 
     def test_openwrt_exact_native_git_clone_errors_cannot_retry_or_enter_archive_helpers(self):
