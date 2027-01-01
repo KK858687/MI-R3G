@@ -1067,7 +1067,7 @@ def self_test():
         selected = {key[len("CONFIG_PACKAGE_"):] for key, value in config.items()
                     if key.startswith("CONFIG_PACKAGE_") and value == "y"}
         fixture_dependencies = {
-            name: " ".join(dep if name == "r3g-ui" and dep in {"ppp", "pptpd", "miniupnpd-nftables", "strongswan"} else "+" + dep
+            name: " ".join(dep if name == "r3g-ui" and dep in {"ppp", "pptpd", "miniupnpd-nftables", "strongswan", "curl", "ddns-scripts", "ddns-scripts-cloudflare", "ddns-scripts-dnspod", "firewall4", "libustream-openssl", "openssl-util", "smartdns", "strongswan-mod-openssl", "strongswan-swanctl"} else "+" + dep
                            for dep in sorted(dependencies))
             for name, dependencies in POLICY.REQUIRED_RUNTIME_DEPENDENCIES.items()
         }
