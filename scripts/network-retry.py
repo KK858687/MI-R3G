@@ -24,7 +24,9 @@ from pathlib import Path
 # configuration/compiler error. These match diagnostics of the pinned tree.
 INTEGRITY = re.compile(
     r"(?:hash|checksum|sha256)[^\n]*(?:mismatch|(?:does|did) not match|invalid|failed)|"
-    r"(?:failed to|cannot|could not) generate (?:file )?hash",
+    r"(?:failed to|cannot|could not) generate (?:file )?hash"
+    r"|wrong hash \(probably caused by \.gitattributes\), "
+    r"expecting (?:[0-9a-f]{32}|[0-9a-f]{64}), got (?:[0-9a-f]{32}|[0-9a-f]{64})(?=\s*$)",
     re.I,
 )
 PERMANENT = re.compile(
@@ -168,8 +170,13 @@ def run_retry(command, mode, attempts=0, timeout=300, log=None,
             if rc == 0:
                 # Upstream's mirror loop can itself recover and exit zero after
                 # reporting a bad checksum. Do not let that hide integrity faults.
+                integrity_failure = False
                 with log.open(encoding="utf-8", errors="replace") as stream:
-                    integrity_failure = any(INTEGRITY.search(line) for line in stream)
+                    for line_number, line in enumerate(stream, 1):
+                        if INTEGRITY.search(line):
+                            integrity_failure = True
+                            diagnostic = line.rstrip("\r\n")
+                            print(f"Source checksum diagnostic at log line {line_number}: {diagnostic}", file=sys.stderr)
                 if integrity_failure:
                     print("Source checksum failure was reported; refusing apparent download success.", file=sys.stderr)
                     return 1

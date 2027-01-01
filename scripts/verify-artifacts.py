@@ -450,6 +450,8 @@ def check_installed(manifest, status):
                         f"unexpected installed miniupnpd provider: {name}")
                 require(match[1] not in {"mwan3", POLICY.MWAN_PACKAGE},
                         f"unexpected installed mwan3 provider: {name}")
+                require(not match[1].startswith(("wireguard", "kmod-wireguard")),
+                        f"disabled WireGuard installed provider: {name}")
     required = POLICY.REQUIRED_PACKAGES | POLICY.MINIUPNPD_DEPS
     require(required <= sources,
             "required packages absent from manifest/rootfs: " + ", ".join(sorted(required - sources)))
@@ -478,6 +480,8 @@ def check_installed(manifest, status):
             for alternative in dependency.split("|"):
                 match = re.match(r"\s*([A-Za-z0-9_+.-]+)(?:\s|$)", alternative)
                 require(match is not None, f"unsupported installed dependency: {name}: {dependency}")
+                require(not match[1].startswith(("wireguard", "kmod-wireguard")),
+                        f"disabled WireGuard installed dependency: {name}: {match[1]}")
                 alternatives.append(match[1])
             require(any(dep in provides for dep in alternatives), f"installed dependency missing: {name}: {dependency}")
             if len(alternatives) == 1:
@@ -698,13 +702,11 @@ VPN_MODULES = {
     "kmod-ipsec6": ("CONFIG_INET6_ESP", "esp6.ko"),
     "kmod-crypto-gcm": ("CONFIG_CRYPTO_GCM", "gcm.ko"),
     "kmod-crypto-seqiv": ("CONFIG_CRYPTO_SEQIV", "seqiv.ko"),
-    "kmod-wireguard": ("CONFIG_WIREGUARD", "wireguard.ko"),
     "kmod-nft-xfrm": ("CONFIG_NFT_XFRM", "nft_xfrm.ko"),
 }
 VPN_PROGRAMS = {
     "ppp": "usr/sbin/pppd", "pptpd": "usr/sbin/pptpd", "xl2tpd": "usr/sbin/xl2tpd",
     "frpc": "usr/bin/frpc", "frps": "usr/bin/frps", "jsonfilter": "usr/bin/jsonfilter",
-    "wireguard-tools": "usr/bin/wg",
     "ip-full": "usr/libexec/ip-full", "resolveip": "usr/bin/resolveip",
     "coreutils-stat": "usr/libexec/stat-coreutils",
     "strongswan-charon": "usr/lib/ipsec/charon", "strongswan-swanctl": "usr/sbin/swanctl",
@@ -761,6 +763,47 @@ def check_vpn_init(root, project):
 def check_vpn_binaries(root):
     for package, relative in [*VPN_PROGRAMS.items(), ("pptpd", "usr/sbin/pptpctrl"), *VPN_PLUGINS.items()]:
         check_owned_file(root, package, relative, "VPN", shared=package in VPN_PLUGINS)
+
+
+def check_wireguard_disabled(root, version):
+    """Bounded absence checks; inspect names only and never follow symlinks.
+
+    Check the standard executable locations, the installed OPKG info directory,
+    the module tree (including nested/compressed modules), and final Kconfig.
+    The project WG helper is a separate denial entry point, not the wg utility.
+    """
+    for relative in ("bin", "sbin", "usr/bin", "usr/sbin", "usr/libexec"):
+        directory = root / relative
+        require(not directory.is_symlink() and
+                (not directory.exists() or directory.resolve() == directory),
+                f"unsafe WireGuard executable directory: {relative}")
+        for name in ("wg", "wg-quick"):
+            path = directory / name
+            require(not path.exists() and not path.is_symlink(),
+                    f"disabled WireGuard executable present: {relative}/{name}")
+    for relative in ("usr/lib/opkg/info", "lib/modules"):
+        directory = root / relative
+        require(not directory.is_symlink() and
+                (not directory.exists() or directory.resolve() == directory),
+                f"unsafe WireGuard audit directory: {relative}")
+        pending, count = [directory] if directory.exists() else [], 0
+        while pending:
+            for path in pending.pop().iterdir():
+                count += 1
+                require(count <= 8192, f"WireGuard absence audit exceeds 8192 entries: {relative}")
+                name = path.name
+                blocked = (name.startswith(("wireguard", "kmod-wireguard")) if relative.endswith("info")
+                           else name in {"wireguard.ko", "wireguard.ko.gz", "wireguard.ko.xz", "wireguard.ko.zst"})
+                require(not blocked, f"disabled WireGuard artifact present: {path.relative_to(root).as_posix()}")
+                # Module subdirectories must not conceal an unchecked tree.
+                if relative == "lib/modules":
+                    require(not path.is_symlink(), f"symlink in WireGuard module audit: {path}")
+                    if path.is_dir():
+                        pending.append(path)
+    linux = root.parent / "linux-ramips_mt7621" / ("linux-" + version)
+    symbols = regular(linux / ".config", 4 * 1024 * 1024).read_bytes().splitlines()
+    require(not any(line in {b"CONFIG_WIREGUARD=y", b"CONFIG_WIREGUARD=m"} for line in symbols),
+            "disabled WireGuard kernel configuration selected")
 
 
 def check_owned_file(root, package, relative, feature, *, shared=None):
@@ -899,6 +942,7 @@ def verify_build(build, project, lock_path):
     sources = check_installed(installed, parse_status(statuses[0]))
     modules = check_connlimit_modules(statuses[0].parents[3], lock["lede"]["kernel_version"])
     root = statuses[0].parents[3]
+    check_wireguard_disabled(root, lock["lede"]["kernel_version"])
     check_vpn_init(root, project)
     check_vpn_binaries(root)
     check_mwan3_rootfs(root, project)
@@ -1352,7 +1396,7 @@ def self_test():
                     raise AssertionError(f"multi-WAN drift accepted: {path.name}")
                 path.write_bytes(original_bytes)
             for path in (rootfs / "usr/sbin/pptpctrl", rootfs / VPN_PLUGINS["strongswan-mod-openssl"],
-                         rootfs / "usr/lib/opkg/info/wireguard-tools.list"):
+                         rootfs / "usr/lib/opkg/info/ppp.list"):
                 original_bytes = path.read_bytes()
                 path.write_bytes(b"drift")
                 try:
@@ -1362,6 +1406,17 @@ def self_test():
                 else:
                     raise AssertionError(f"VPN rootfs drift accepted: {path.name}")
                 path.write_bytes(original_bytes)
+            for relative in ("usr/bin/wg", "lib/modules/6.18.68/wireguard.ko",
+                             "usr/lib/opkg/info/wireguard-tools.list"):
+                path = rootfs / relative
+                path.write_bytes(b"disabled WG leakage fixture")
+                try:
+                    verify_build(build, project, project / "config/sources.lock.json")
+                except ValueError as exc:
+                    assert "WireGuard" in str(exc)
+                else:
+                    raise AssertionError(f"disabled WG artifact accepted: {relative}")
+                path.unlink()
             for bad_status in ("", "M  net/other/Makefile", git_status + "\n?? net/extra",
                                git_status + "\n!! net/ignored"):
                 expected_status, git_status = git_status, bad_status

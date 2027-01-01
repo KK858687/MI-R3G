@@ -124,17 +124,16 @@ VPN_FEED_PACKAGES = STRONGSWAN_PACKAGES | {"frpc", "frps", "pptpd", "xl2tpd"}
 VPN_PPP_PACKAGES = {"ppp", "ppp-mod-pptp", "ppp-mod-pppol2tp"}
 WIREGUARD_PACKAGES = {"wireguard-tools", "kmod-wireguard"}
 WIREGUARD_DEPS = {"kmod-crypto-lib-chacha20poly1305", "kmod-crypto-lib-curve25519", "kmod-udptunnel4", "kmod-udptunnel6"}
-VPN_UI_DEPS = VPN_FEED_PACKAGES | VPN_PPP_PACKAGES | WIREGUARD_PACKAGES | {
+VPN_UI_DEPS = VPN_FEED_PACKAGES | VPN_PPP_PACKAGES | {
     "jsonfilter", "resolveip", "ip-full", "coreutils-stat", "kmod-crypto-gcm", "kmod-crypto-seqiv", "kmod-nft-xfrm"}
 VPN_KMODS = set("""
 kmod-ppp kmod-pppox kmod-mppe kmod-gre kmod-pptp kmod-l2tp kmod-pppol2tp
-kmod-ipsec kmod-ipsec4 kmod-ipsec6 kmod-crypto-gcm kmod-crypto-seqiv kmod-nft-xfrm kmod-wireguard
+kmod-ipsec kmod-ipsec4 kmod-ipsec6 kmod-crypto-gcm kmod-crypto-seqiv kmod-nft-xfrm
 """.split())
-VPN_PACKAGES = VPN_UI_DEPS | VPN_KMODS | WIREGUARD_DEPS | {"libpthread", "shellsync", "coreutils", "coreutils-stat"}
+VPN_PACKAGES = VPN_UI_DEPS | VPN_KMODS | {"libpthread", "shellsync", "coreutils", "coreutils-stat"}
 VPN_PACKAGE_SOURCES = {
     **dict.fromkeys(VPN_PPP_PACKAGES, "ppp"), **dict.fromkeys(STRONGSWAN_PACKAGES, "strongswan"),
     "ip-full": "iproute2", "frpc": "frp", "frps": "frp", "pptpd": "pptpd", "xl2tpd": "xl2tpd",
-    "wireguard-tools": "wireguard-tools",
     "coreutils": "coreutils", "coreutils-stat": "coreutils",
 }
 VPN_PACKAGE_VERSIONS = {name: VPN_VERSIONS[source] for name, source in VPN_PACKAGE_SOURCES.items()}
@@ -142,8 +141,7 @@ VPN_PACKAGE_RECIPES = {
     **{name: f"package/feeds/packages/{VPN_PACKAGE_SOURCES[name]}/Makefile"
        for name in VPN_FEED_PACKAGES | {"coreutils", "coreutils-stat"}},
     **dict.fromkeys(VPN_PPP_PACKAGES, "package/network/services/ppp/Makefile"),
-    **dict.fromkeys(VPN_KMODS | WIREGUARD_DEPS, KERNEL_RECIPE),
-    "wireguard-tools": "package/network/utils/wireguard-tools/Makefile",
+    **dict.fromkeys(VPN_KMODS, KERNEL_RECIPE),
     "jsonfilter": "package/utils/jsonfilter/Makefile",
     "ip-full": "package/network/utils/iproute2/Makefile",
     "shellsync": "package/network/services/shellsync/Makefile",
@@ -160,8 +158,6 @@ VPN_DEPS = {
     "kmod-pptp": {"kmod-ppp", "kmod-pppox", "kmod-gre"},
     "kmod-pppol2tp": {"kmod-ppp", "kmod-pppox", "kmod-l2tp"},
     "kmod-nft-xfrm": {"kmod-nft-core"},
-    "wireguard-tools": {"kmod-wireguard"},
-    "kmod-wireguard": WIREGUARD_DEPS,
     "strongswan": {"libpthread", "ip", "kmod-ipsec", "kmod-ipsec4", "kmod-ipsec6"},
     **{name: {"strongswan"} for name in STRONGSWAN_PACKAGES - {"strongswan"}},
     "strongswan-swanctl": {"strongswan", "strongswan-mod-vici"},
@@ -239,7 +235,7 @@ REQUIRED_RUNTIME_DEPENDENCIES = {
 # Selecting strongswan closes Build212's alternate return through updown.
 # Build218's supplied generated metadata adds ten reviewed return roots through
 # NSS/KTLS/OpenSSL (including DDNS siblings and conditional swanctl). Keep the
-# exact set ordinary, all 47 seed requests and runtime dependencies mandatory.
+# exact set ordinary, all 45 non-WG seed requests and runtime dependencies mandatory.
 # These reviewed directions do not establish complete native graph acceptance.
 UI_ORDINARY_DEPENDENCIES = frozenset({
     "ppp", "pptpd", "miniupnpd-nftables", "strongswan",
@@ -302,8 +298,6 @@ UNSET = re.compile(r"^# (CONFIG_[A-Za-z0-9_+.-]+) is not set$")
 
 def forbidden_package(name):
     """Shared package family allowlist and blocked-package policy."""
-    if name in WIREGUARD_PACKAGES:
-        return False
     if name.startswith("strongswan-"):
         return name not in STRONGSWAN_PACKAGES
     if name in {"ip-tiny", "ppp-multilink", "node", "node-npm", "python3", "golang"}:
@@ -597,6 +591,8 @@ def audit_dependencies(config, packages):
                 raise ValueError(f"unsupported runtime dependency {name}: {token}")
             declared.add(token)
             checked += 1
+            if token.startswith(("wireguard", "kmod-wireguard")):
+                errors.append(f"disabled WireGuard dependency: {name} requires {token}")
             if token not in available:
                 errors.append(f"dependency closure: {name} requires {token}=y (or a selected provider)")
         for dependency in sorted(REQUIRED_RUNTIME_DEPENDENCIES.get(name, set()) - declared):
@@ -629,6 +625,9 @@ def audit_package_origins(config, packages):
             errors.append(f"unexpected miniupnpd provider selected: {name}")
         if {"mwan3", MWAN_PACKAGE} & {item.lstrip("@") for item in packages.get(name, {}).get("Provides", "").split()}:
             errors.append(f"unexpected mwan3 provider selected: {name}")
+        if any(item.lstrip("@").startswith(("wireguard", "kmod-wireguard"))
+               for item in packages.get(name, {}).get("Provides", "").split()):
+            errors.append(f"disabled WireGuard provider selected: {name}")
     for name, (repository, recipe) in MINIUPNPD_PACKAGE_ORIGINS.items():
         if config.get("CONFIG_PACKAGE_" + name) != "y":
             errors.append(f"miniupnpd requires the concrete package {name}=y")
@@ -741,6 +740,12 @@ def normalize(path, seed_path, packageinfo, initialize):
 def self_test():
     good = {**REQUIRED_FLAGS, **{"CONFIG_PACKAGE_" + p: "y" for p in REQUIRED_CONFIG_PACKAGES}}
     assert verify(good)["ok"]
+    for name in WIREGUARD_PACKAGES:
+        for value in ("y", "m"):
+            assert not verify({**good, "CONFIG_PACKAGE_" + name: value})["ok"]
+    for name in WIREGUARD_DEPS:
+        assert not forbidden_package(name)  # Shared crypto/UDP dependencies remain legal.
+        assert verify({**good, "CONFIG_PACKAGE_" + name: "y"})["ok"]
     for key, value in [("CONFIG_BUSYBOX_CUSTOM", "y"),
                        ("CONFIG_BUSYBOX_DEFAULT_NTPD", "n"),
                        ("CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER", "n"),
@@ -774,6 +779,8 @@ def self_test():
     assert seed.get("CONFIG_BUSYBOX_CUSTOM", "n") == "n"
     assert all(seed.get("CONFIG_PACKAGE_" + name) == "y" for name in CONNLIMIT_PACKAGES)
     assert all(seed.get("CONFIG_PACKAGE_" + name) == "y" for name in VPN_PACKAGES)
+    assert all(seed.get("CONFIG_PACKAGE_" + name) == "n" for name in WIREGUARD_PACKAGES)
+    assert all("CONFIG_PACKAGE_" + name not in seed for name in WIREGUARD_DEPS)
     assert all(seed.get("CONFIG_PACKAGE_" + name) == "y" for name in MWAN_PACKAGES)
     verify_mwan3_recipe(ROOT)
     ui_depends = REQUIRED_RUNTIME_DEPENDENCIES["r3g-ui"]
