@@ -7,6 +7,7 @@ struct mw_profile {
     bool enabled, legacy_probes, legacy_policy;
     bool failover_wan, failover_wan2, legacy_failover;
     bool peerdns, peerdns_provided;
+    bool password_clear; /* Request-only: never persisted or returned by GET. */
     const char *port, *proto, *mode, *primary;
     const char *username, *password, *ip, *mask, *gateway;
     const char *mtu, *macaddr;
@@ -216,8 +217,10 @@ static bool mw_read(struct uci_context *ctx, struct uci_package *network, struct
         if (!strcmp(m->proto, "pppoe")) {
             m->username = option(ctx, second, "username", "");
             m->password = option(ctx, second, "password", "");
+            /* Explicit clear deletes the option. Retain ownership of that
+             * incomplete profile, but do not adopt a present empty/invalid one. */
             if (!v_clean_string(m->username, 1, 128) || !m->username[strspn(m->username, " ")] ||
-                !v_clean_string(m->password, 1, 128)) return mw_conflict(e);
+                (uci_lookup_option(ctx, second, "password") && !v_clean_string(m->password, 1, 128))) return mw_conflict(e);
         }
         if (!strcmp(m->proto, "static")) {
             m->ip = option(ctx, second, "ipaddr", "");
@@ -333,11 +336,14 @@ static json_object *get_multiwan(struct uci_context *ctx, struct api_error *e)
     add_string(out, "proto", m.proto);
     add_string(out, "username", m.username);
     add_bool(out, "password_set", !!*m.password);
+    add_bool(out, "password_clear_supported", true);
     add_string(out, "ipaddr", m.ip);
     add_string(out, "netmask", m.mask);
     add_string(out, "gateway", m.gateway);
     add_string(out, "mtu", m.mtu);
     add_string(out, "macaddr", m.macaddr);
+    json_object_object_add(out, "mac_observation",
+        wan_mac_observation(ctx, network, true, network && pkg && !check.status));
     add_string(out, "mode", m.mode);
     add_string(out, "primary", m.primary);
     add_bool(out, "failover_wan", m.failover_wan);
@@ -372,7 +378,7 @@ static bool mw_request(json_object *body, struct mw_profile *m, struct api_error
 {
 #define MW_COMMON "enabled", "port", "proto", "mode", "primary", "weight1", "weight2", "mtu", "macaddr", "dns", "peerdns", "failover_wan", "failover_wan2"
     static const char *const dhcp[] = {MW_COMMON, NULL};
-    static const char *const ppp[] = {MW_COMMON, "username", "password", NULL};
+    static const char *const ppp[] = {MW_COMMON, "username", "password", "password_clear", NULL};
     static const char *const fixed[] = {MW_COMMON, "ipaddr", "netmask", "gateway", NULL};
 #undef MW_COMMON
     static const char *const off[] = {"enabled", NULL};
@@ -413,7 +419,10 @@ static bool mw_request(json_object *body, struct mw_profile *m, struct api_error
     }
     if (!strcmp(m->proto, "pppoe")) {
         if (!object_keys(body, ppp, e) || !string_value(jget(body, "username"), &m->username, e) ||
-            !string_field(body, "password", NULL, &m->password, e)) return false;
+            !string_field(body, "password", NULL, &m->password, e) ||
+            !bool_field(body, "password_clear", false, &m->password_clear, e)) return false;
+        if (m->password_clear && m->password)
+            return invalid(e, "Do not set and clear the PPPoE password in the same request.");
         if (!v_clean_string(m->username, 1, 128) || !m->username[strspn(m->username, " ")] ||
             (m->password && !v_clean_string(m->password, 1, 128)))
             return invalid(e, "Use 1 to 128 bytes without control characters for PPPoE credentials. Omit an unchanged password.");
@@ -589,7 +598,8 @@ static bool mw_network_set(struct uci_context *ctx, struct uci_package *network,
                !delete_option(ctx, second, "gateway", e)) return false;
     if (!strcmp(m->proto, "pppoe"))
         return set_option(ctx, second, "username", m->username, e) &&
-               (!m->password || set_option(ctx, second, "password", m->password, e));
+               (m->password_clear ? delete_option(ctx, second, "password", e) :
+                !m->password || set_option(ctx, second, "password", m->password, e));
     return delete_option(ctx, second, "username", e) && delete_option(ctx, second, "password", e);
 }
 
@@ -632,7 +642,11 @@ static bool prepare_multiwan(struct uci_context *ctx, json_object *body, struct 
             return fail(e, 409, "wan2_mac_conflict", "WAN2 must use a different MAC address from primary WAN and LAN.");
         if (current.enabled && strcmp(next.port, current.port))
             return fail(e, 409, "wan2_port_conflict", "Disable Multi-WAN before changing the WAN2 port.");
-        if (!strcmp(next.proto, "pppoe") && !next.password && !*current.password)
+        /* An explicitly cleared managed PPPoE profile stays editable, including
+         * policy-only saves. A new/protocol-switched profile must supply a
+         * password or explicitly request clearing; omission is never clearing. */
+        if (!strcmp(next.proto, "pppoe") && !next.password && !next.password_clear &&
+            (!current.enabled || strcmp(current.proto, "pppoe")))
             return invalid(e, "Supply a password for a new WAN2 PPPoE profile.");
         if (!mw_installed()) return fail(e, 409, "multiwan_unavailable", "The mwan3-nft service or tracking tools are missing.");
         if (!mw_network_safe(ctx, network, &next, e)) return false;

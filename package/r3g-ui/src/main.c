@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "r3g.h"
 #include "maintenance.h"
+#include "reboot_schedule.h"
 #include "vpn_accounts.h"
 #include <sys/stat.h>
 #include <unistd.h>
@@ -174,27 +175,39 @@ static json_object *queue_reboot(struct api_error *e)
 static volatile sig_atomic_t stopping;
 static void stop_watchdog(int signo) { (void)signo; stopping = 1; }
 
+static void watchdog_cycle(long long *reboot_at)
+{
+    /* Health checks acquire/release their own global lock and retain the POSIX
+     * watchdog lease. Maintenance may have taken time: recheck before either
+     * timer publication or the old manual-reboot marker can be consumed. */
+    if (apply_watchdog() != 0) { *reboot_at = 0; return; }
+    maintenance_watchdog();
+    if (apply_watchdog() != 0) { *reboot_at = 0; return; }
+    reboot_schedule_tick(); /* Internal lock; only queues, never reboots. */
+    if (apply_watchdog() != 0) { *reboot_at = 0; return; }
+    if (access(R3G_RUNTIME "/reboot", F_OK) != 0) { *reboot_at = 0; return; }
+    if (apply_is_pending() || maintenance_is_pending()) { *reboot_at = 0; return; }
+    long long now = monotime();
+    if (now <= 0) { *reboot_at = 0; return; }
+    if (!*reboot_at) *reboot_at = now + 3;
+    if (now >= *reboot_at) {
+        const char *args[] = { "/sbin/reboot", NULL };
+        if (run_command(args, NULL, 0, 5)) {
+            const char *log[] = { "/usr/bin/logger", "-t", "r3g-ui", "Reboot request failed", NULL };
+            run_command(log, NULL, 0, 2);
+        }
+        unlink(R3G_RUNTIME "/reboot");
+        *reboot_at = 0;
+    }
+}
+
 static int watchdog_loop(void)
 {
     signal(SIGTERM, stop_watchdog);
     signal(SIGINT, stop_watchdog);
     long long reboot_at = 0;
     while (!stopping) {
-        /* Only the healthy lease-owning watchdog may consume maintenance.
-         * A second daemon must not proceed after apply_watchdog rejects it. */
-        if (apply_watchdog() == 0) maintenance_watchdog();
-        if (access(R3G_RUNTIME "/reboot", F_OK) == 0) {
-            if (!reboot_at) reboot_at = monotime() + 3;
-            if (monotime() >= reboot_at) {
-                const char *args[] = { "/sbin/reboot", NULL };
-                if (run_command(args, NULL, 0, 5)) {
-                    const char *log[] = { "/usr/bin/logger", "-t", "r3g-ui", "Reboot request failed", NULL };
-                    run_command(log, NULL, 0, 2);
-                }
-                unlink(R3G_RUNTIME "/reboot");
-                reboot_at = 0;
-            }
-        }
+        watchdog_cycle(&reboot_at);
         struct timespec wait = {1, 0};
         nanosleep(&wait, NULL);
     }
@@ -229,9 +242,10 @@ int main(int argc, char **argv)
     }
     bool upload = post && !strcmp(action, "maintenance.upload");
     bool accounts = !strcmp(action, "vpn.accounts") || !strcmp(action, "vpn.accounts.reveal");
+    bool reboot_schedule = !strcmp(action, "reboot.schedule");
     bool maintenance = !strncmp(action, "maintenance", 11);
     if (post && !upload && !(body = read_body(action, &error))) goto done;
-    if (post && !config_action(action) && strcmp(action, "dns.refresh") && !accounts && !maintenance) {
+    if (post && !config_action(action) && strcmp(action, "dns.refresh") && !accounts && !maintenance && !reboot_schedule) {
         const char *const *allowed;
         const char *none[] = {NULL};
         const char *login[] = {"password", NULL};
@@ -299,6 +313,7 @@ int main(int argc, char **argv)
         if (data) cookie = 1;
     }
     else if (post && !strcmp(action, "reboot")) data = queue_reboot(&error);
+    else if (reboot_schedule) data = post ? reboot_schedule_set(body, &error) : reboot_schedule_get(&error);
     else if (!post && !strcmp(action, "wol")) data = wol_get(&error);
     else if (post && !strcmp(action, "wol")) data = wol_wake(body, &error);
     else if (post && !strcmp(action, "dns.refresh")) {

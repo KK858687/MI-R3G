@@ -17,6 +17,9 @@
 #define R3G_WATCHDOG_MAX_AGE_MS 3000
 #define R3G_WATCHDOG_PROBE_MS 2500
 #define R3G_ROLLBACK "/etc/r3g-ui/rollback"
+#define R3G_REBOOT_SCHEDULE_DIR "/etc/r3g-ui/reboot-schedule"
+#define R3G_REBOOT_SCHEDULE_CONFIG R3G_REBOOT_SCHEDULE_DIR "/config.json"
+#define R3G_REBOOT_SCHEDULE_STATE R3G_REBOOT_SCHEDULE_DIR "/state.json"
 #define R3G_LOCK "/var/lock/r3g-ui.lock"
 #define R3G_SMARTDNS_CONFIG "/etc/config/smartdns"
 #define R3G_SMARTDNS_RULES "/etc/smartdns/conf.d/r3g-ui.conf"

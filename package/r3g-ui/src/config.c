@@ -1664,6 +1664,8 @@ static json_object *get_routes(struct uci_context *ctx, struct api_error *e)
 #define WAN2_REDIAL_DEFAULT "05:00"
 
 static bool wan2_redial_available(struct uci_context *ctx, struct uci_package *network);
+static json_object *wan_mac_observation(struct uci_context *ctx, struct uci_package *network,
+                                         bool second, bool permitted);
 
 static bool redial_time_valid(const char *time)
 {
@@ -1712,6 +1714,7 @@ static json_object *get_network(struct uci_context *ctx, struct api_error *e)
     if (device_name(ctx, p, wan, wan_device, sizeof(wan_device), 0))
         add_string(w, "macaddr", device_mac(ctx, p, wan_device));
     else add_string(w, "macaddr", "");
+    json_object_object_add(w, "mac_observation", wan_mac_observation(ctx, p, false, true));
     dns = uci_lookup_option(ctx, wan, "dns");
     if (dns && dns->type == UCI_TYPE_STRING) dns_array_string(a, dns->v.string);
     else if (dns) uci_foreach_element(&dns->v.list, el) { dns_array_string(a, el->name); }
@@ -11744,6 +11747,7 @@ bool apply_is_pending(void)
 }
 
 #include "wan2_switch.inc"
+#include "wan_mac.inc"
 #include "multiwan.inc"
 #include "multiwan_apply.inc"
 
