@@ -1,178 +1,99 @@
 --- a/Makefile.linux_nft
 +++ b/Makefile.linux_nft
-@@ -65,7 +65,11 @@
+@@ -65,7 +65,14 @@
  include $(SRCDIR)/objects.mk
  
  # sources in the netfilter_nft/ directory
 -NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o r3g_control.o r3g_acl.o
 +NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o r3g_control.o r3g_acl.o r3g_wan28.o
- 
-+# Auxiliary-only support: inventory for dependency generation and clean, not daemon linkage.
-+OTHEROBJS += r3g_wan_test_env.o r3g_nft_test_env.o \
-+	testr3g_wan_test_env.o
 +
++# Existing nft exercises need the real redirect/ACL/WAN/event closure.
++# The fixture object supplies only data absent from their original sources.
++R3G_NFT_AUX_OBJS = upnpredirect.o r3g_acl.o r3g_wan28.o \
++	upnppermissions.o upnpevents.o upnpdescgen.o getconnstatus.o \
++	r3g_nft_fixture.o
++OTHEROBJS += r3g_wan_fixture.o r3g_nft_fixture.o
+ 
  ALLOBJS = $(BASEOBJS) $(LNXOBJS) $(NETFILTEROBJS) $(OTHEROBJS)
  
-@@ -93,7 +97,8 @@
- 	$(RM) -r $(DEPDIR)
- 	$(RM) $(EXECUTABLES)
- 	$(RM) validateupnppermissions validategetifaddr validatessdppktgen
- 	$(RM) validateversion
-+	$(RM) testr3g_wan_test_env
- 	$(RM) -r dox/
+@@ -124,11 +131,15 @@
  
- install:	miniupnpd $(SRCDIR)/miniupnpd.8 $(SRCDIR)/miniupnpd.conf \
-@@ -127,10 +132,17 @@
+ include $(SRCDIR)/common.mk
+ 
++# WAN inputs belong only to the descriptor and SSDP exercises, never nft/daemon.
++testupnpdescgen testminissdp: r3g_wan_fixture.o
++testportinuse teststun: $(R3G_NFT_AUX_OBJS)
++
  testportinuse:	testportinuse.o portinuse.o getifaddr.o \
  	upnputils.o getroute.o \
--	nftnlrdr.o nftnlrdr_misc.o
-+	nftnlrdr.o nftnlrdr_misc.o \
-+	upnpredirect.o r3g_acl.o r3g_wan28.o upnppermissions.o \
-+	upnpevents.o upnpdescgen.o getconnstatus.o r3g_nft_test_env.o
+ 	nftnlrdr.o nftnlrdr_misc.o
  
- teststun: teststun.o upnpstun.o \
+-teststun: teststun.o upnpstun.o \
++teststun: teststun.o upnpstun.o portinuse.o getifaddr.o \
  	upnputils.o getroute.o \
--	nftnlrdr.o nftnlrdr_misc.o
-+	nftnlrdr.o nftnlrdr_misc.o portinuse.o getifaddr.o \
-+	upnpredirect.o r3g_acl.o r3g_wan28.o upnppermissions.o \
-+	upnpevents.o upnpdescgen.o getconnstatus.o r3g_nft_test_env.o
- 
-+# Optional fixture-input self-check; the original all/TESTS=1 list stays intact.
-+testr3g_wan_test_env: testr3g_wan_test_env.o r3g_wan_test_env.o
-+
- config.mk config.h:	$(SRCDIR)/configure $(SRCDIR)/VERSION
- 	$(SHELL) $< $(CONFIG_OPTIONS)
---- a/common.mk
-+++ b/common.mk
-@@ -2,7 +2,7 @@
- 
- miniupnpd:	$(BASEOBJS) $(LNXOBJS) $(NETFILTEROBJS)
- 
--testupnpdescgen:	testupnpdescgen.o upnpdescgen.o
-+testupnpdescgen:	testupnpdescgen.o upnpdescgen.o r3g_wan_test_env.o
- 
- testgetifstats:	testgetifstats.o getifstats.o
- 
-@@ -18,7 +18,7 @@
- 	getroute.o
- 
- testminissdp:	testminissdp.o minissdp.o upnputils.o upnpglobalvars.o \
--	asyncsendto.o getroute.o
-+	asyncsendto.o getroute.o r3g_wan_test_env.o
- 
- testifacewatcher:	testifacewatcher.o ifacewatcher.o
+ 	nftnlrdr.o nftnlrdr_misc.o
  
 --- /dev/null
-+++ b/r3g_wan_test_env.h
-@@ -0,0 +1,17 @@
++++ b/r3g_wan_fixture.c
+@@ -0,0 +1,47 @@
 +/* SPDX-License-Identifier: BSD-3-Clause
-+ * Test input controls, never included by the daemon or real nft backend tests. */
-+#ifndef R3G_WAN_TEST_ENV_H
-+#define R3G_WAN_TEST_ENV_H
-+
-+enum r3g_wan_test_mode {
-+    R3G_WAN_TEST_ON = 0,
-+    R3G_WAN_TEST_OFF,
-+    R3G_WAN_TEST_STALE,
-+    R3G_WAN_TEST_NEGATIVE_COUNT
-+};
-+
-+/* Default ON preserves WAN1's upstream 42 / 1.2.3.4 exercise while adding
-+ * distinct WAN2 inputs. Invalid modes fail without changing the old mode. */
-+int r3g_wan_test_env_set(enum r3g_wan_test_mode mode);
-+
-+#endif
---- /dev/null
-+++ b/r3g_wan_test_env.c
-@@ -0,0 +1,77 @@
-+/* SPDX-License-Identifier: BSD-3-Clause
-+ * WAN-only inputs for testupnpdescgen and testminissdp, NOT a mapping backend.
-+ * In particular do not link this object with r3g_wan28.o or into miniupnpd.
-+ * The old fixtures continue to own all their original globals and callbacks. */
++ * Immutable WAN inputs for the existing description/SSDP exercises ONLY.
++ * No policy, mapping or nft backend. Never link with r3g_wan28.o. */
++#include "r3g_wan28.h"
 +#include <arpa/inet.h>
 +#include <string.h>
-+#include "r3g_wan28.h"
-+#include "r3g_wan_test_env.h"
 +
-+char r3g_wan28_uuid_wan[42] = "uuid:87654321-0000-0000-0000-000000abcd02";
-+char r3g_wan28_uuid_wcd[42] = "uuid:87654321-0000-0000-0000-000000abcd03";
-+static enum r3g_wan_test_mode test_mode = R3G_WAN_TEST_ON;
-+static struct r3g_wan28 bindings[2] = {
-+    { "eth0", 0, 1, 0x100, 0x3f00, 1 },
-+    { "eth1", 0, 2, 0x200, 0x3f00, 2 }
++char r3g_wan28_uuid_wan[42] = "uuid:12345678-0000-0000-0000-000000abcd12";
++char r3g_wan28_uuid_wcd[42] = "uuid:12345678-0000-0000-0000-000000abcd13";
++/* Only descriptor/SSDP input fields; these are not kernel interface bindings. */
++static const struct r3g_wan28 fixture_wans[2] = {
++    { .ifname = "eth0", .ifindex = 1 },
++    { .ifname = "eth1", .ifindex = 2 }
 +};
-+static int prepared;
-+
-+int r3g_wan_test_env_set(enum r3g_wan_test_mode mode)
-+{
-+    if (mode != R3G_WAN_TEST_ON && mode != R3G_WAN_TEST_OFF &&
-+        mode != R3G_WAN_TEST_STALE && mode != R3G_WAN_TEST_NEGATIVE_COUNT)
-+        return -1;
-+    test_mode = mode;
-+    return 0;
-+}
 +
 +const struct r3g_wan28 *r3g_wan28_get(unsigned int line)
 +{
-+    if (!prepared) {
-+        bindings[0].ipv4 = htonl(0x01020304U);
-+        bindings[1].ipv4 = htonl(0x05060708U);
-+        prepared = 1;
-+    }
 +    if (!line) line = 1;
-+    if (line > 2 || (line == 2 && test_mode == R3G_WAN_TEST_OFF))
-+        return NULL;
-+    return &bindings[line - 1];
++    return line <= 2 ? &fixture_wans[line - 1] : NULL;
 +}
-+
 +const char *r3g_wan28_ifname(unsigned int line)
 +{
-+    const struct r3g_wan28 *b = r3g_wan28_get(line);
-+    return b ? b->ifname : NULL;
++    const struct r3g_wan28 *wan = r3g_wan28_get(line);
++    return wan ? wan->ifname : NULL;
 +}
-+
 +int r3g_wan28_current(void)
 +{
-+    return test_mode != R3G_WAN_TEST_STALE;
++    return 1; /* The fixture snapshot is immutable, not a live WAN probe. */
 +}
-+
 +int r3g_wan28_count(unsigned int line)
 +{
-+    if (!line) line = 1;
-+    if (!r3g_wan28_get(line) || !r3g_wan28_current() ||
-+        (line == 2 && test_mode == R3G_WAN_TEST_NEGATIVE_COUNT))
-+        return -1;
-+    return line == 1 ? 42 : 7;
++    if (!r3g_wan28_get(line)) return -1;
++    return line == 2 ? 0 : 42; /* Preserve the original WAN1 exercise datum. */
 +}
-+
 +int r3g_wan28_external(unsigned int line, char *text, size_t size)
 +{
-+    const char *address;
++    const char *address = line == 2 ? "5.6.7.8" : "1.2.3.4";
 +    if (text && size) text[0] = '\0';
-+    if (!text || size < INET_ADDRSTRLEN || !r3g_wan28_get(line) ||
-+        !r3g_wan28_current())
-+        return -1;
-+    address = line == 2 ? "5.6.7.8" : "1.2.3.4";
++    if (!text || size < INET_ADDRSTRLEN || !r3g_wan28_get(line)) return -1;
 +    memcpy(text, address, strlen(address) + 1);
 +    return 0;
 +}
-+
 +int r3g_wan28_ssdp_skip(const char *uuid)
 +{
 +    return (uuid == r3g_wan28_uuid_wan || uuid == r3g_wan28_uuid_wcd) &&
 +        !r3g_wan28_get(2);
 +}
 --- /dev/null
-+++ b/r3g_nft_test_env.c
-@@ -0,0 +1,34 @@
++++ b/r3g_nft_fixture.c
+@@ -0,0 +1,32 @@
 +/* SPDX-License-Identifier: BSD-3-Clause
-+ * Missing DATA ONLY for testportinuse/teststun's real production closure.
-+ * No backend function, constructor, initialization or I/O belongs here.
-+ * Do not add upnpglobalvars.o: the old fixtures already own lan_addrs,
-+ * runtime_flags/startup_time (and STUN's original extra data). */
-+#include <stddef.h>
++ * Missing DATA ONLY for the unchanged port-in-use/STUN exercises.
++ * Their original globals stay in their original translation units.
++ * All backend/ACL/WAN/permission/event functions are production objects. */
 +#include "config.h"
 +#include "upnpglobalvars.h"
++#include "upnpdescstrings.h"
++#include <stddef.h>
 +
 +const char *ext_if_name = "eth0";
 +#ifdef ENABLE_LEASEFILE
@@ -182,102 +103,21 @@
 +struct upnpperm *upnppermlist = NULL;
 +unsigned int num_upnpperm = 0;
 +unsigned int nextruletoclean_timestamp = 0;
-+
-+char uuidvalue_igd[] = "uuid:13572468-0000-0000-0000-000000abcd01";
-+char uuidvalue_wan[] = "uuid:13572468-0000-0000-0000-000000abcd02";
-+char uuidvalue_wcd[] = "uuid:13572468-0000-0000-0000-000000abcd03";
++char uuidvalue_igd[] = "uuid:12345678-0000-0000-0000-000000abcd01";
++char uuidvalue_wan[] = "uuid:12345678-0000-0000-0000-000000abcd02";
++char uuidvalue_wcd[] = "uuid:12345678-0000-0000-0000-000000abcd03";
 +char serialnumber[SERIALNUMBER_MAX_LEN] = "12345678";
 +char modelnumber[MODELNUMBER_MAX_LEN] = "1";
-+char presentationurl[PRESENTATIONURL_MAX_LEN] = "http://192.0.2.1/";
++char presentationurl[PRESENTATIONURL_MAX_LEN] = "http://192.168.0.1:8080/";
 +unsigned int upnp_configid = 666;
-+
 +#ifdef ENABLE_MANUFACTURER_INFO_CONFIGURATION
-+char friendly_name[FRIENDLY_NAME_MAX_LEN] = "R3G nft auxiliary test";
-+char manufacturer_name[MANUFACTURER_NAME_MAX_LEN] = "R3G test fixture";
-+char manufacturer_url[MANUFACTURER_URL_MAX_LEN] = "http://192.0.2.1/";
-+char model_name[MODEL_NAME_MAX_LEN] = "R3G v1 test";
-+char model_description[MODEL_DESCRIPTION_MAX_LEN] = "Real backend link fixture";
-+char model_url[MODEL_URL_MAX_LEN] = "http://192.0.2.1/";
++char friendly_name[FRIENDLY_NAME_MAX_LEN] = OS_NAME " router";
++char manufacturer_name[MANUFACTURER_NAME_MAX_LEN] = ROOTDEV_MANUFACTURER;
++char manufacturer_url[MANUFACTURER_URL_MAX_LEN] = ROOTDEV_MANUFACTURERURL;
++char model_name[MODEL_NAME_MAX_LEN] = ROOTDEV_MODELNAME;
++char model_description[MODEL_DESCRIPTION_MAX_LEN] = ROOTDEV_MODELDESCRIPTION;
++char model_url[MODEL_URL_MAX_LEN] = ROOTDEV_MODELURL;
 +#endif
---- /dev/null
-+++ b/testr3g_wan_test_env.c
-@@ -0,0 +1,76 @@
-+/* SPDX-License-Identifier: BSD-3-Clause
-+ * Optional isolated test-INPUT self-check, not a backend/kernel/link result.
-+ * Does not replace any upstream fixture's output-generating main/exercise. */
-+#include <assert.h>
-+#include <limits.h>
-+#include <stdio.h>
-+#include <string.h>
-+#include <arpa/inet.h>
-+#include "r3g_wan28.h"
-+#include "r3g_wan_test_env.h"
-+
-+int main(void)
-+{
-+    char address[INET_ADDRSTRLEN];
-+    char tiny[3] = { 'a', 'b', 'c' };
-+    const struct r3g_wan28 *wan1, *wan2;
-+
-+    assert(r3g_wan_test_env_set(R3G_WAN_TEST_ON) == 0);
-+    wan1 = r3g_wan28_get(1);
-+    wan2 = r3g_wan28_get(2);
-+    assert(wan1 && wan2 && wan1 != wan2);
-+    assert(r3g_wan28_get(0) == wan1);
-+    assert(wan1->ipv4 == htonl(0x01020304U));
-+    assert(wan2->ipv4 == htonl(0x05060708U));
-+    assert(wan1->ifindex != wan2->ifindex && wan1->table != wan2->table);
-+    assert(strcmp(r3g_wan28_ifname(1), "eth0") == 0);
-+    assert(strcmp(r3g_wan28_ifname(2), "eth1") == 0);
-+    assert(strcmp(r3g_wan28_uuid_wan, r3g_wan28_uuid_wcd) != 0);
-+    assert(r3g_wan28_count(0) == 42 && r3g_wan28_count(1) == 42);
-+    assert(r3g_wan28_count(2) == 7 && r3g_wan28_current());
-+    assert(r3g_wan28_external(0, address, sizeof(address)) == 0);
-+    assert(strcmp(address, "1.2.3.4") == 0);
-+    assert(r3g_wan28_external(2, address, sizeof(address)) == 0);
-+    assert(strcmp(address, "5.6.7.8") == 0);
-+    assert(r3g_wan28_external(1, tiny + 1, 1) == -1);
-+    assert(tiny[0] == 'a' && tiny[1] == '\0' && tiny[2] == 'c');
-+    assert(r3g_wan28_external(1, tiny + 1, 0) == -1 && tiny[2] == 'c');
-+    assert(r3g_wan28_external(1, NULL, sizeof(address)) == -1);
-+    assert(r3g_wan28_get(3) == NULL && r3g_wan28_get(UINT_MAX) == NULL);
-+    assert(r3g_wan28_ifname(3) == NULL && r3g_wan28_count(3) == -1);
-+    assert(r3g_wan28_external(3, address, sizeof(address)) == -1);
-+    assert(address[0] == '\0');
-+    assert(!r3g_wan28_ssdp_skip(r3g_wan28_uuid_wan));
-+
-+    assert(r3g_wan_test_env_set(R3G_WAN_TEST_OFF) == 0);
-+    assert(r3g_wan28_get(1) == wan1 && r3g_wan28_get(2) == NULL);
-+    assert(r3g_wan28_ifname(2) == NULL && r3g_wan28_count(2) == -1);
-+    assert(r3g_wan28_count(1) == 42 && r3g_wan28_current());
-+    assert(r3g_wan28_external(2, address, sizeof(address)) == -1);
-+    assert(address[0] == '\0');
-+    assert(r3g_wan28_ssdp_skip(r3g_wan28_uuid_wan));
-+    assert(r3g_wan28_ssdp_skip(r3g_wan28_uuid_wcd));
-+    assert(!r3g_wan28_ssdp_skip("WAN1") && !r3g_wan28_ssdp_skip(NULL));
-+
-+    assert(r3g_wan_test_env_set(R3G_WAN_TEST_STALE) == 0);
-+    assert(r3g_wan28_get(2) == wan2 && !r3g_wan28_current());
-+    assert(r3g_wan28_count(1) == -1 && r3g_wan28_count(2) == -1);
-+    assert(r3g_wan28_external(1, address, sizeof(address)) == -1);
-+    assert(address[0] == '\0');
-+    assert(r3g_wan28_external(2, address, sizeof(address)) == -1);
-+    assert(address[0] == '\0');
-+
-+    assert(r3g_wan_test_env_set(R3G_WAN_TEST_NEGATIVE_COUNT) == 0);
-+    assert(r3g_wan28_get(2) == wan2 && r3g_wan28_current());
-+    assert(r3g_wan28_count(1) == 42 && r3g_wan28_count(2) == -1);
-+    assert(r3g_wan28_external(2, address, sizeof(address)) == 0);
-+    assert(strcmp(address, "5.6.7.8") == 0);
-+    assert(r3g_wan_test_env_set((enum r3g_wan_test_mode)-1) == -1);
-+    assert(r3g_wan28_count(2) == -1);
-+    assert(r3g_wan_test_env_set((enum r3g_wan_test_mode)99) == -1);
-+    assert(r3g_wan28_count(2) == -1);
-+    assert(r3g_wan_test_env_set(R3G_WAN_TEST_ON) == 0);
-+    assert(r3g_wan28_count(1) == 42 && r3g_wan28_count(2) == 7);
-+    puts("WAN fixture-input checks only (no production backend executed)");
-+    return 0;
-+}
 --- a/minissdp.c
 +++ b/minissdp.c
 @@ -33,6 +33,7 @@
