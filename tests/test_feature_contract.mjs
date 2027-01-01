@@ -1389,6 +1389,18 @@ test('feature implementation keeps its complete dispatched API inventories and C
   assert.deepEqual([...vpn.matchAll(/VPN_PROTOCOL\("(\w+)"/g)].map(m => 'vpn.' + m[1]).sort(), [...VPN_ACTIONS].sort());
   assert.match(get, /!strncmp\(action, "vpn\.", 4\)\) o = get_vpn\(action, e\);/);
   assert.match(set, /!strncmp\(action, "vpn\.", 4\)\) \{\s*out = set_vpn\(action, body, e\);\s*goto done;/);
+});
+
+// Keep the complete advertised/VPN contract above intact, while allowing this
+// source-only dispatch/field contract to run without executing the VPN case.
+test('non-VPN configuration dispatch inventories and C field contracts stay synchronized', () => {
+  const actionBlock = cFunction(main, 'config_action');
+  const comparisons = source => [...source.matchAll(/!strcmp\(\s*s,\s*"([^"]+)"\s*\)/g)].map(match => match[1]);
+  const mappingActions = comparisons(cFunction(main, 'upnp_mapping_action'));
+  assert.deepEqual(mappingActions.sort(), [...MAPPING_ACTIONS].sort());
+  assert.match(actionBlock, /\|\|\s*upnp_mapping_action\(s\)\s*\|\|/);
+  const get = cFunction(config, 'config_get');
+  const set = cFunction(config, 'config_set');
   const dispatch = cFunction(main, 'main');
   assert.match(dispatch, /else if \(config_action\(action\)\)\s*\{\s*bool upnp_status = !strcmp\(action, "upnp\.status"\);\s*bool upnp_mapping = upnp_mapping_action\(action\);\s*if \(\(post && upnp_status\) \|\| \(!post && upnp_mapping\)\)\s*\{\s*set_error\(&error, 405, "METHOD", [^;]+;\s*goto done;\s*\}[\s\S]*?data = post \? config_set\(action, body, &session, &error\) : config_get\(action, &error\);/,
     'Reject POST status and GET mapping mutations before calling the configuration handlers.');
@@ -1400,15 +1412,21 @@ test('feature implementation keeps its complete dispatched API inventories and C
     `GET ${action} handler mismatch.`);
   const preparers = [...set.matchAll(/!strcmp\(\s*action,\s*"([^"]+)"\s*\)\)\s*prepared\s*=\s*prepare_(\w+)\(ctx,\s*body,\s*&ch,\s*e\)/g)];
   const independent = [...set.matchAll(/!strcmp\(action, "([^"]+)"\)\)\s*\{\s*out = (set_\w+)\((?:ctx, )?body, e\);\s*goto done;/g)];
-  const independentActions = ['multiwan', 'nat.policies', ...Object.values(GROUP_ACTIONS), ...Object.values(SECURITY_ACTIONS), 'upnp'];
+  const independentActions = ['dns', 'multiwan', 'nat.policies', ...Object.values(GROUP_ACTIONS), ...Object.values(SECURITY_ACTIONS), 'upnp'];
   assert.deepEqual(independent.map(match => match[1]).sort(), [...independentActions].sort());
-  for (const [, action, handler] of independent) assert.equal(handler, `set_${action.replace('.', '_')}`,
+  for (const [, action, handler] of independent) assert.equal(handler, action === 'dns' ? 'set_dns_lists' : `set_${action.replace('.', '_')}`,
     `POST ${action} writer mismatch.`);
   const mapping = /if \(!strcmp\(action, "([^"]+)"\) \|\| !strcmp\(action, "([^"]+)"\)\)\s*\{\s*out = change_upnp_mapping\(action, body, e\);\s*goto done;/.exec(set);
   assert(mapping, 'Mapping mutations must delegate to their dedicated writer.');
   assert.deepEqual(mapping.slice(1).sort(), [...MAPPING_ACTIONS].sort());
-  assert.deepEqual(preparers.map(match => match[1]).sort(), CONFIG_READ_WRITE_ACTIONS.filter(action => !independentActions.includes(action)).sort(),
-    'Each remaining POST action must prepare exactly once for a direct configuration commit.');
+  // The source retains one legacy prepare_dns branch, but fixed53 DNS must
+  // exit through its dedicated writer before entering the generic chain.
+  const dnsDispatch = [...set.matchAll(/if \(!strcmp\(action, "dns"\)\) \{\s*out = set_dns_lists\(ctx, body, e\);\s*goto done;\s*\}/g)];
+  assert.equal(dnsDispatch.length, 1, 'DNS must have exactly one dedicated writer followed immediately by goto done.');
+  assert(preparers.length > 0 && dnsDispatch[0].index < preparers[0].index,
+    'DNS must exit through its dedicated writer before the first generic preparer.');
+  assert.deepEqual(preparers.map(match => match[1]).sort(), [...CONFIG_READ_WRITE_ACTIONS.filter(action => !independentActions.includes(action)), 'dns'].sort(),
+    'Each remaining POST action and the one shadowed legacy DNS branch must appear exactly once in the preparer text.');
   for (const [, action, handler] of preparers) assert.equal(handler, action, `POST ${action} preparer mismatch.`);
 
   const getNetwork = cFunction(config, 'get_network');

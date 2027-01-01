@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Offline regressions for current Build #197's PPP selection cycle.
+"""Offline reduced-graph regressions for legacy PPP and Build206 NSS/UPnP cycles.
 
-The reduced graph covers only the current diagnostic and pinned PPP/PPTPD
-selection constraints, not the complete LEDE package graph. It deliberately
-does not evaluate .config values: disabled symbols still participate in Kconfig
-recursion checks. It does not run the pinned Perl generator or a firmware build.
+The reduced graphs cover legacy pinned PPP/PPTPD constraints and the nine edges
+reported by Build206, not the complete LEDE package graph. They deliberately
+do not evaluate .config values: disabled symbols still participate in Kconfig
+recursion checks. These tests do not run the pinned Perl generator or a firmware build.
 
 Optionally set R3G_KCONFIG_CONF to the pinned LEDE scripts/config/conf executable
 to check the same reduced Kconfig fixture with the real parser. No downloads or
@@ -23,9 +23,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 POLICY = runpy.run_path(str(ROOT / "scripts/verify-config.py"))
 UI_DEPS = sorted(POLICY["REQUIRED_RUNTIME_DEPENDENCIES"]["r3g-ui"])
-UI_TOKENS = sorted(name if name in {"ppp", "pptpd"} else "+" + name for name in UI_DEPS)
+REVIEWED_ORDINARY = {"ppp", "pptpd", "miniupnpd-nftables"}
+UI_TOKENS = sorted(name if name in REVIEWED_ORDINARY else "+" + name for name in UI_DEPS)
+MAIN18291B4_TOKENS = sorted("+miniupnpd-nftables" if name == "miniupnpd-nftables" else name
+                           for name in UI_TOKENS)
 
-# Current log: r3g-ui depends on ppp, while ppp is selected by r3g-ui.
+# Legacy PPP diagnostic: r3g-ui depends on ppp, while ppp is selected by r3g-ui.
 # The pinned PPP plugins constrain ppp||ppp-multilink. Selecting them imports
 # that constraint into r3g-ui; pinned pptpd itself selects ppp.
 PINNED_CYCLE_KCONFIG = """mainmenu "Reduced R3G dependency fixture"
@@ -47,6 +50,51 @@ config PACKAGE_ppp-mod-pptp
 config PACKAGE_ppp-mod-pppol2tp
     tristate "ppp-mod-pppol2tp"
     depends on PACKAGE_ppp || PACKAGE_ppp-multilink
+
+"""
+
+
+# Source: Build206/run53089043364 at main18291b4e8d7b9ed17c820ad58fb5edc95741ff10,
+# complete raw log, tmp/.config-package.in lines 82644,82587,83467,83486,2179,
+# 29969,28397,28303,30089. These are graph-equivalent reduced symbol references,
+# NOT the full generated expressions or a reproduction of the pinned package graph.
+# The UI's imported kmod-ppp prerequisite is supplied separately below, exactly
+# as reported; this fixture does not claim which selected package imported it.
+BUILD206_CYCLE_EDGES = (
+    ("iptables", "ip6tables"),
+    ("ip6tables", "miniupnpd-iptables"),
+    ("miniupnpd-iptables", "miniupnpd-nftables"),
+    ("miniupnpd-nftables", "r3g-ui"),
+    ("r3g-ui", "kmod-ppp"),
+    ("kmod-ppp", "kmod-qca-nss-drv-l2tpv2"),
+    ("kmod-qca-nss-drv-l2tpv2", "kmod-qca-nss-drv"),
+    ("kmod-qca-nss-drv", "kmod-qca-nss-ecm"),
+    ("kmod-qca-nss-ecm", "iptables"),
+)
+BUILD206_NSS_UPNP_KCONFIG = """config PACKAGE_iptables
+    tristate "iptables"
+
+config PACKAGE_ip6tables
+    tristate "ip6tables"
+    select PACKAGE_iptables
+
+config PACKAGE_miniupnpd-iptables
+    tristate "miniupnpd-iptables"
+    select PACKAGE_ip6tables
+    depends on PACKAGE_miniupnpd-nftables
+
+config PACKAGE_kmod-qca-nss-drv-l2tpv2
+    tristate "QCA NSS L2TPv2"
+    select PACKAGE_kmod-ppp
+    depends on PACKAGE_kmod-qca-nss-drv
+
+config PACKAGE_kmod-qca-nss-drv
+    tristate "QCA NSS driver"
+
+config PACKAGE_kmod-qca-nss-ecm
+    tristate "QCA NSS ECM"
+    select PACKAGE_kmod-qca-nss-drv
+    depends on PACKAGE_iptables
 
 """
 
@@ -116,7 +164,7 @@ def recipe_tokens(root):
     return sorted(tokens)
 
 
-def ui_kconfig(tokens):
+def ui_kconfig(tokens, imported_prerequisites=()):
     # Only model relevant directionality. Unmodeled prerequisite closures are
     # synthetic leaves; this does not claim full native Kconfig acceptance.
     text = "config PACKAGE_r3g-ui\n    tristate \"r3g-ui\"\n    select PACKAGE_libc\n"
@@ -124,6 +172,8 @@ def ui_kconfig(tokens):
         text += ("    select PACKAGE_" + token[1:] if token.startswith("+") else
                  "    depends on PACKAGE_" + token) + "\n"
     text += "    depends on PACKAGE_ppp || PACKAGE_ppp-multilink\n"
+    for name in imported_prerequisites:
+        text += "    depends on PACKAGE_" + name + "\n"
     return text + "\n"
 
 
@@ -140,6 +190,10 @@ def complete_fixture(ui):
     return text
 
 
+def latest206_fixture(tokens):
+    return complete_fixture(ui_kconfig(tokens, ("kmod-ppp",)) + BUILD206_NSS_UPNP_KCONFIG)
+
+
 class KconfigCycleTests(unittest.TestCase):
     def write_recipe(self, root, declaration):
         path = Path(root) / "package/r3g-ui/Makefile"
@@ -147,9 +201,9 @@ class KconfigCycleTests(unittest.TestCase):
         path.write_text("define Package/r3g-ui\n  " + declaration + "\nendef\n", encoding="utf-8")
         return path
 
-    def test_repository_uses_only_ppp_and_pptpd_as_ordinary_prerequisites(self):
+    def test_repository_uses_exact_reviewed_ppp_and_upnp_ordinary_prerequisites(self):
         self.assertEqual(recipe_tokens(ROOT), UI_TOKENS)
-        self.assertEqual(set(POLICY["UI_ORDINARY_DEPENDENCIES"]), {"ppp", "pptpd"})
+        self.assertEqual(set(POLICY["UI_ORDINARY_DEPENDENCIES"]), REVIEWED_ORDINARY)
 
     def test_all_ui_prerequisites_still_have_explicit_seed_selections(self):
         seed = POLICY["parse_config"](ROOT / "config/r3g.config")
@@ -221,6 +275,26 @@ class KconfigCycleTests(unittest.TestCase):
                     for name in ["r3g-ui", *UI_DEPS]:
                         self.assertEqual(normalized["CONFIG_PACKAGE_" + name], "y")
 
+    def test_losing_an_ordinary_seed_selection_is_still_rejected_after_normalization(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config, seed, metadata = (root / name for name in (".config", "seed", ".packageinfo"))
+            metadata.write_bytes("".join(
+                "Package: " + name + "\nDepends: " +
+                (" ".join(UI_TOKENS) if name == "r3g-ui" else "") + "\n@@\n"
+                for name in ["r3g-ui", *UI_DEPS]).encode("ascii"))
+            for missing in sorted(REVIEWED_ORDINARY):
+                seed.write_bytes("".join("CONFIG_PACKAGE_" + name + "=y\n"
+                    for name in ["r3g-ui", *UI_DEPS] if name != missing).encode("ascii"))
+                for initialize in (False, True):
+                    with self.subTest(missing=missing, initialize=initialize):
+                        config.write_bytes(b"# empty normalization fixture\n")
+                        POLICY["normalize"](config, seed, metadata, initialize)
+                        normalized = POLICY["parse_config"](config)
+                        self.assertNotEqual(normalized.get("CONFIG_PACKAGE_" + missing), "y")
+                        self.assertIn(f"required package {missing} must be y, not m/n/absent",
+                                      POLICY["verify"](normalized)["errors"])
+
     def test_mixed_dependencies_keep_runtime_closure_enforcement(self):
         selected = {"CONFIG_PACKAGE_" + name: "y" for name in ["r3g-ui", "libc", *UI_DEPS]}
         packages = {"r3g-ui": {"Depends": "+libc " + " ".join(UI_TOKENS)}}
@@ -232,7 +306,7 @@ class KconfigCycleTests(unittest.TestCase):
                 _, errors = POLICY["audit_dependencies"]({**selected, "CONFIG_PACKAGE_" + name: "n"}, packages)
                 self.assertIn("dependency closure: r3g-ui requires " + name + "=y (or a selected provider)", errors)
 
-    def test_current_direct_ppp_selection_cycle_is_detected(self):
+    def test_legacy_direct_ppp_selection_cycle_is_detected(self):
         graph = package_graph(complete_fixture(ui_kconfig(["+" + name for name in UI_DEPS])))
         cycle = cycle_path(graph)
         self.assertIn("PACKAGE_ppp", graph["PACKAGE_r3g-ui"])
@@ -246,15 +320,59 @@ class KconfigCycleTests(unittest.TestCase):
         graph = package_graph(complete_fixture(ui_kconfig(tokens)))
         self.assertEqual(set(cycle_path(graph)), {"PACKAGE_r3g-ui", "PACKAGE_ppp", "PACKAGE_pptpd"})
 
-    def test_mixed_ui_edges_break_reduced_ppp_cycle_without_hiding_packages(self):
+    def test_reviewed_ui_edges_break_legacy_reduced_ppp_cycle_without_hiding_packages(self):
         old = package_graph(complete_fixture(ui_kconfig(["+" + name for name in UI_DEPS])))
         fixed = package_graph(complete_fixture(fixed_ui_kconfig()))
         self.assertTrue(set(old) <= set(fixed))
         self.assertEqual(cycle_path(fixed), [])
-        self.assertEqual(fixed["PACKAGE_r3g-ui"], {"PACKAGE_ppp", "PACKAGE_pptpd", "PACKAGE_ppp-multilink"})
+        self.assertEqual(fixed["PACKAGE_r3g-ui"], {"PACKAGE_ppp", "PACKAGE_pptpd", "PACKAGE_ppp-multilink",
+                                                "PACKAGE_miniupnpd-nftables"})
         for token in UI_TOKENS:
             if token.startswith("+"):
                 self.assertIn("PACKAGE_r3g-ui", fixed["PACKAGE_" + token[1:]])
+
+    def test_main18291b4_passed_legacy_model_but_build206_nine_edges_still_cycle(self):
+        self.assertEqual(cycle_path(package_graph(complete_fixture(ui_kconfig(MAIN18291B4_TOKENS)))), [])
+        graph = package_graph(latest206_fixture(MAIN18291B4_TOKENS))
+        for source, dependency in BUILD206_CYCLE_EDGES:
+            with self.subTest(source=source, dependency=dependency):
+                self.assertIn("PACKAGE_" + dependency, graph["PACKAGE_" + source])
+        self.assertEqual(set(cycle_path(graph)), {"PACKAGE_" + source for source, _ in BUILD206_CYCLE_EDGES})
+
+    def test_candidate_breaks_known_build206_cycle_without_dropping_symbols_or_other_selects(self):
+        old = package_graph(latest206_fixture(MAIN18291B4_TOKENS))
+        fixed = package_graph(latest206_fixture(recipe_tokens(ROOT)))
+        self.assertTrue(cycle_path(old))
+        self.assertEqual(cycle_path(fixed), [])
+        self.assertEqual(set(old), set(fixed))
+        # Preserve the imported prerequisite; do not hide the symptom or QCA nodes.
+        self.assertIn("PACKAGE_kmod-ppp", fixed["PACKAGE_r3g-ui"])
+        for symbol in old:
+            before, after = set(old[symbol]), set(fixed[symbol])
+            if symbol == "PACKAGE_miniupnpd-nftables":
+                before.remove("PACKAGE_r3g-ui")
+            if symbol == "PACKAGE_r3g-ui":
+                after.remove("PACKAGE_miniupnpd-nftables")
+            self.assertEqual(before, after, symbol)
+        self.assertEqual({t.lstrip("+") for t in MAIN18291B4_TOKENS},
+                         {t.lstrip("+") for t in UI_TOKENS})
+
+    def test_build206_recursion_is_structural_even_with_all_defaults_disabled(self):
+        for value in ("n", "m", "y"):
+            for tokens, cyclic in ((MAIN18291B4_TOKENS, True), (UI_TOKENS, False)):
+                with self.subTest(default=value, cyclic=cyclic):
+                    text = re.sub(r'(?m)^(    tristate "[^"]+")$', r'\1\n    default ' + value,
+                                  latest206_fixture(tokens))
+                    self.assertEqual(bool(cycle_path(package_graph(text))), cyclic)
+
+    def test_flipping_only_upnp_back_to_select_restores_known_build206_cycle_and_fails_recipe_contract(self):
+        tokens = ["+miniupnpd-nftables" if t == "miniupnpd-nftables" else t for t in UI_TOKENS]
+        self.assertEqual(sorted(tokens), MAIN18291B4_TOKENS)
+        self.assertTrue(cycle_path(package_graph(latest206_fixture(tokens))))
+        with tempfile.TemporaryDirectory() as temporary:
+            self.write_recipe(temporary, "DEPENDS:=" + " ".join(tokens))
+            with self.assertRaisesRegex(ValueError, "mixed UI dependency contract"):
+                recipe_tokens(temporary)
 
     def test_prepare_keeps_both_fatal_cycle_gates(self):
         source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
@@ -263,18 +381,25 @@ class KconfigCycleTests(unittest.TestCase):
         self.assertIn("END { if (cycle) exit 1 }", source)
 
     @unittest.skipUnless(os.environ.get("R3G_KCONFIG_CONF"), "set R3G_KCONFIG_CONF for the pinned native Kconfig parser")
-    def test_reduced_fixture_with_supplied_native_kconfig(self):
+    def test_legacy_and_build206_reduced_fixtures_with_supplied_native_kconfig(self):
         executable = str(Path(os.environ["R3G_KCONFIG_CONF"]).resolve(strict=True))
         with tempfile.TemporaryDirectory() as temporary:
-            for label, ui in (("all-selected", ui_kconfig(["+" + name for name in UI_DEPS])),
-                              ("fixed", fixed_ui_kconfig())):
+            cases = (
+                ("legacy-all-selected", complete_fixture(ui_kconfig(["+" + name for name in UI_DEPS])), True, False),
+                ("legacy-ppp-only-ordinary", complete_fixture(ui_kconfig([
+                    "+pptpd" if t == "pptpd" else t for t in UI_TOKENS])), True, False),
+                ("legacy-candidate", complete_fixture(fixed_ui_kconfig()), False, True),
+                ("build206-main18291b4-all-n", latest206_fixture(MAIN18291B4_TOKENS), True, False),
+                ("build206-main18291b4-seeded", latest206_fixture(MAIN18291B4_TOKENS), True, True),
+                ("build206-candidate", latest206_fixture(recipe_tokens(ROOT)), False, True),
+            )
+            for label, text, cyclic, selected in cases:
                 root = Path(temporary) / label
                 root.mkdir()
-                text = complete_fixture(ui)
                 (root / "Kconfig").write_bytes(text.encode("ascii"))
                 symbols = set(re.findall(r"^config (PACKAGE_[A-Za-z0-9_+.-]+)$", text, re.M))
                 seed = {symbol: "n" for symbol in symbols}
-                if label == "fixed":
+                if selected:
                     seed.update({"PACKAGE_" + name: "y" for name in ["r3g-ui", "libc", *UI_DEPS]})
                 (root / "seed").write_bytes("".join(
                     f"# CONFIG_{symbol} is not set\n" if value == "n" else f"CONFIG_{symbol}=y\n"
@@ -283,7 +408,7 @@ class KconfigCycleTests(unittest.TestCase):
                                          env={**os.environ, "KCONFIG_CONFIG": ".config"},
                                          capture_output=True, text=True, timeout=30)
                 output = process.stdout + process.stderr
-                if label == "all-selected":
+                if cyclic:
                     self.assertIn("recursive dependency detected", output)
                 else:
                     self.assertEqual(process.returncode, 0, output)
