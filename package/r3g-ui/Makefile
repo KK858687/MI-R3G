@@ -20,7 +20,7 @@ define Package/r3g-ui
            ddns-scripts +ddns-scripts-services ddns-scripts-cloudflare ddns-scripts-dnspod \
            smartdns curl +ca-bundle miniupnpd-nftables \
            +jsonfilter +resolveip +ip-full +coreutils-stat +r3g-mwan3 +frpc +frps pptpd +xl2tpd \
-           ppp +ppp-mod-pptp +ppp-mod-pppol2tp +wireguard-tools +kmod-wireguard \
+           ppp +ppp-mod-pptp +ppp-mod-pppol2tp \
            +kmod-nft-xfrm +kmod-crypto-gcm +kmod-crypto-seqiv \
            strongswan +strongswan-charon strongswan-swanctl strongswan-mod-openssl \
            +strongswan-mod-vici +strongswan-mod-kdf +strongswan-mod-random \
