@@ -224,7 +224,7 @@ test('inline security editors constrain fields, preserve native switches and exp
     assert(parseFloat(style['min-height']) >= 32);
   }
   const actions = sourceStyle(['.config-row-actions', '.security-rules .security-row-editor .config-row-actions'], 390);
-  assert.equal(actions['flex-wrap'], 'wrap');
+  assert.equal(actions['flex-wrap'], 'nowrap');
   const invalid = sourceStyle(['.security-rules .security-row-editor textarea[aria-invalid=true]'], 390);
   assert(invalid['border-color']);
   const focus = sourceStyle(['.security-rules .security-row-editor textarea:focus-visible'], 390);
