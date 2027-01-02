@@ -1,0 +1,30 @@
+Subject: [PATCH] mac80211: register firmware downloads only for their consumers
+
+b43 always installs its selected firmware; brcmsmac extracts proprietary
+firmware only with BRCMSMAC_USE_FW_FROM_WL=y. Keep both consumers, including
+their shared 5.100.138 source, independently enabled. No source pins change.
+
+--- a/package/kernel/mac80211/broadcom.mk
++++ b/package/kernel/mac80211/broadcom.mk
+@@ -92,7 +92,9 @@
+   URL:=$(PKG_B43_FWV4_SOURCE_URL)
+   HASH:=$(PKG_B43_FWV4_HASH)
+ endef
++ifneq ($(filter y m,$(CONFIG_PACKAGE_kmod-b43)),)
+ $(eval $(call Download,b43))
++endif
+ 
+ define KernelPackage/b43
+   $(call KernelPackage/mac80211/Default)
+@@ -375,7 +377,11 @@
+   URL:=$(PKG_BRCMSMAC_FW_SOURCE_URL)
+   HASH:=$(PKG_BRCMSMAC_FW_HASH)
+ endef
++ifneq ($(filter y m,$(CONFIG_PACKAGE_kmod-brcmsmac)),)
++ifeq ($(CONFIG_BRCMSMAC_USE_FW_FROM_WL),y)
+ $(eval $(call Download,brcmsmac))
++endif
++endif
+ 
+ define KernelPackage/brcmsmac
+   $(call KernelPackage/mac80211/Default)
