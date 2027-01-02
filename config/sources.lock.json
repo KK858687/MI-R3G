@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "checked_at_utc": "2026-12-25",
+  "schema_version": 2,
+  "checked_at_utc": "2027-01-02",
   "device": {
     "profile": "xiaomi_mi-router-3g",
     "compatible": "xiaomi,mi-router-3g",
@@ -13,16 +13,15 @@
     "kernel_offset": "0x600000",
     "ubi_offset": "0xa00000"
   },
-  "lede": {
-    "url": "https://github.com/coolsnowwolf/lede.git",
-    "commit": "02072f4752abbdcea6276c79f284fc016b529fc6",
-    "release_tag": "ramips-mt7621-2026.12.19-4.1",
-    "release_url": "https://github.com/coolsnowwolf/lede/releases/tag/ramips-mt7621-2026.12.19-4.1",
-    "source_revision_url": "https://github.com/coolsnowwolf/lede/releases/download/ramips-mt7621-2026.12.19-4.1/source-revision.txt",
-    "feeds_buildinfo_url": "https://github.com/coolsnowwolf/lede/releases/download/ramips-mt7621-2026.12.19-4.1/feeds.buildinfo",
-    "profiles_url": "https://github.com/coolsnowwolf/lede/releases/download/ramips-mt7621-2026.12.19-4.1/profiles.json",
-    "kernel_version": "6.18.68"
+  "upstream": {
+    "url": "https://github.com/openwrt/openwrt.git",
+    "commit": "9b2171e9c4934faed2e074f9075c26686b55b505",
+    "release_tag": "v25.12.7",
+    "tag_object": "518da4126f057300c676aa27d5f722af57475eab",
+    "kernel_version": "6.12.122"
   },
+  "network": {"model": "dsa", "lan_devices": ["lan1", "lan2"], "wan_device": "wan"},
+  "package_manager": {"name": "opkg", "use_apk": false},
   "feeds": [
     {
       "name": "packages",
@@ -71,18 +70,18 @@
   "vpn": {
     "checked_at_utc": "2026-12-29",
     "recipes_sha256": {
-      "package/network/services/ppp/Makefile": "802cc2b59bafe9575365ceeb8fd448153a243e7fb774e678eb26e2f50618c38f",
-      "package/network/utils/iproute2/Makefile": "80b38534820d5f0b071da05d5eecb2c5c3dc62a0a27a2a224105ec264d547d3f",
-      "package/network/utils/wireguard-tools/Makefile": "662a92730562fdbdd9feae147ec8c9b5dddd689f766eea0fb6e7034e71a21e95",
-      "package/kernel/linux/modules/netsupport.mk": "e5bc51b2f6376818d7605fcf0f6dff252b0a3ca8ef954992d47b979866426712",
-      "package/kernel/linux/modules/crypto.mk": "3f9117c17c63539cba970f3b5ee10c3a0dfdd31e8dd79e84eab6c9a4650b0912",
+      "package/network/services/ppp/Makefile": "47adcb31c210d0af80484e8fb53e29ce35d2ff1de75077a153d22c45a35504cd",
+      "package/network/utils/iproute2/Makefile": "15249b0f9e14584c7961b7ca8104285f87969789df53f1697f874d9b22844f6f",
+      "package/network/utils/wireguard-tools/Makefile": "37e49c8adfe08cb0dccee73c8872decaeb0fe7b9338cdb96d434784466890da3",
+      "package/kernel/linux/modules/netsupport.mk": "aefad35856c76bd021589fe6d909c1ab4dbe7ad40c370d4202e3041338abe5cb",
+      "package/kernel/linux/modules/crypto.mk": "be3a744d1acc14b3ee0eb0f6202744e667604eff4351207a830b0c8d2fab54d0",
       "feeds/packages/utils/coreutils/Makefile": "28f3d4f09ed80173619fa4ddbc1446482744237c65bee178df70e57b5dc39d33",
       "feeds/packages/net/frp/Makefile": "f38dff3008fd0993d9aa6a108ea2036e14b78b1c98a034b39a0818204ee3499b",
       "feeds/packages/net/pptpd/Makefile": "fa001e7e47b228d4b904a669d473ba37b7b1a391b3ef9a8117694b6817d1019c",
       "feeds/packages/net/xl2tpd/Makefile": "d3f7c7caf2b33d38656993e3a9b7faa55b3f6dfabc1921b06a09fea2c4049fb3",
       "feeds/packages/net/strongswan/Makefile": "0f9310440832f2c745d72c5f70ffe7be58ff769a522c51aace955a85f4ba6711"
     },
-    "versions": {"ppp": "2.5.3-2", "iproute2": "6.18.0-2", "frp": "0.70.1-2", "pptpd": "1.5.0-4", "xl2tpd": "1.3.18-1", "strongswan": "6.0.7-9", "wireguard-tools": "1.0.20250521-1", "coreutils": "9.3-1"},
+    "versions": {"ppp": "2.5.2-5", "iproute2": "6.18.0-2", "frp": "0.70.1-2", "pptpd": "1.5.0-4", "xl2tpd": "1.3.18-1", "strongswan": "6.0.7-9", "wireguard-tools": "1.0.20260223-1", "coreutils": "9.3-1"},
     "stock_init_disabled": ["frpc", "frps", "pptpd", "swanctl", "xl2tpd"],
     "frp_build": "The fixed recipe uses golang/host and node/host and runs npm install during compilation. The source hashes do not attest to those network downloads.",
     "ikev2": "PSK, AES-GCM, PRF HMAC-SHA256, DH19 via OpenSSL; nonce ships in strongswan. MT7621 uses ip-full to provide ip. Both address families need ESP; nftables reqid checks use kmod-nft-xfrm.",
@@ -105,10 +104,10 @@
   "odhcpd": {
     "checked_at_utc": "2026-12-26",
     "recipe": "package/network/services/odhcpd/Makefile",
-    "source_date": "2026-06-28",
-    "source_revision": "68f382690bfaec56d5b1f31c3c31c48bcb642e3a",
-    "recipe_sha256": "3ff02d1591f355ee23064a2f78c8242ab14245d21e9e98bc98425940f7859cbe",
-    "source_mirror_hash": "a9b94e0214226e5d9a4870df72e0a5ee4686c2738622f3aa9b8730af8e6fb89e",
+    "source_date": "2026-12-14",
+    "source_revision": "f2d9ebda9e0c3c4d6c725157ea8f09587103a7c5",
+    "recipe_sha256": "7a12a0e5f62d2109624d96232e2467a58023fd669518cb2960bd74ef0d64d215",
+    "source_mirror_hash": "b4a6f6754ac36696f3488781c061db1832385186cc60e54a0ee07d817a2cae23",
     "selected_variant": "odhcpd-ipv6only",
     "static_pd": {
       "status": "deferred",
@@ -119,17 +118,18 @@
   "connlimit": {
     "feature": "nft ct count connection limit",
     "status": "selected",
-    "patch": "patches/lede/900-r3g-connlimit.patch",
-    "patch_sha256": "d3eb147b7532cd3e8a7a1cbff430e6e2328fa81cd8cf636988d495205cdd4191",
+    "implementation": "upstream",
     "files": {
       "include/netfilter.mk": {
-        "before_sha256": "a9dcbd7c1023b3290ffc5ada1e0ce7b1cad9aa6bea5743a9f89fdb04032d7e2a",
-        "after_sha256": "1c550e3395c7cf98e09b4be0c03f70fea3d5024ae509df26232690986fe05516"
+        "sha256": "d5f65fb518b7db5aa2260eb48bd2a8a13834660c1fbe901278540b509f046497"
       },
       "package/kernel/linux/modules/netfilter.mk": {
-        "before_sha256": "42c51228f68a0e9d23022cb3e64d3e492984de0b60b42c89f43f2a4f4a5e1420",
-        "after_sha256": "81b6e26afe270ecbcd6baed754b145e67734c76aebe095e8788025139fe3a876"
+        "sha256": "48715a10f3fb3945a1bc9262f0b4297240669719ee19bb651df268d821988700"
       }
+    },
+    "dependencies": {
+      "kmod-nf-conncount": ["kmod-nf-conntrack"],
+      "kmod-nft-connlimit": ["kmod-nf-conncount", "kmod-nft-core"]
     },
     "modules": {
       "kmod-nf-conncount": {"kconfig": "CONFIG_NETFILTER_CONNCOUNT", "file": "nf_conncount.ko"},
@@ -137,37 +137,23 @@
     }
   },
   "release_semantics": {
-    "selection": "Latest observed published MT7621-specific release on the check date; immutable commit is the build input, not a floating latest alias.",
+    "selection": "Official OpenWrt v25.12.7 source at an immutable commit with one retained coolsnowwolf packages feed; a mixed custom build, NOT a stock official image.",
     "not_official_stable": true,
-    "warning": "A LEDE release and prerelease=false do not provide an official OpenWrt stable guarantee, a security-support promise, or R3G runtime test evidence. This is a fixed historical snapshot, not an automatic security updater.",
-    "latest_endpoint_warning": "GitHub /releases/latest was ZTE-specific on the check date and must not select R3G source.",
-    "stable_ref_observation": "No latest* or stable* tag aliases and only master branch were observed. Real dated tags and platform releases do exist.",
-    "observed_master_commit": "daf8010c3274ad52bd1e83b51cf9d16ed0860451",
-    "observed_official_openwrt_stable": "v25.12.7",
-    "observed_official_openwrt_commit": "9b2171e9c4934faed2e074f9075c26686b55b505"
+    "warning": "Official base source does not make this mixed custom image an official OpenWrt release, security-support guarantee or hardware-tested firmware. Package/build compatibility is not runtime acceptance.",
+    "package_build_versions": "The official include/package-defaults.mk uses VERSION=PKG_VERSION-rPKG_RELEASE for base, retained feed and local recipes. Recipe source versions/releases are not rewritten.",
+    "tag_verification_boundary": "Annotated tag identity and peeled commit were checked by the integrating owner; this metadata does not claim local GPG or hardware verification."
   },
   "verification_boundary": "Source/package/configuration and image-structure checks only. No local complete firmware build, flash test, radio stress test, or bootloader-layout validation is claimed.",
-  "runtime_package_repository_warning": "OPKG is retained with signature checks, but generated etc/opkg/distfeeds.conf deliberately enables no public repositories: this pinned tree otherwise defaults to an unrelated ImmortalWrt release feed. Supply only a signed repository from the exact matching build/ABI. Do not install official OpenWrt, ImmortalWrt or unrelated LEDE kernel modules; the firmware upload is not a complete IPK repository.",
+  "runtime_package_repository_warning": "OPKG is explicitly selected with USE_APK=n and signature checks. Generated etc/opkg/distfeeds.conf enables no public repositories for this mixed custom build. Supply only a signed repository from this exact matching build/ABI; the firmware upload is not a complete IPK repository.",
   "references": [
-    "https://api.github.com/repos/coolsnowwolf/lede/releases/tags/ramips-mt7621-2026.12.19-4.1",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/scripts/feeds",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/target/linux/ramips/image/mt7621.mk",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/target/linux/ramips/dts/mt7621_xiaomi_nand_128m.dtsi",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/target/linux/ramips/mt7621/target.mk",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/config/firewall4/Makefile",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/config/netifd/Makefile",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/config/netifd/files/etc/init.d/network",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/dnsmasq/Makefile",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/odhcpd/Makefile",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/kernel/linux/modules/netfilter.mk",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/include/netfilter.mk",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/system/procd/Makefile",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/libs/ustream-ssl/Makefile",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/network/services/uhttpd/files/uhttpd.init",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/package/libs/openssl/Makefile",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/scripts/getver.sh",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/include/version.mk",
-    "https://github.com/coolsnowwolf/lede/blob/02072f4752abbdcea6276c79f284fc016b529fc6/include/image-commands.mk",
+    "https://github.com/openwrt/openwrt/tree/9b2171e9c4934faed2e074f9075c26686b55b505",
+    "https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/target/linux/ramips/image/mt7621.mk",
+    "https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/target/linux/ramips/dts/mt7621_xiaomi_nand_128m.dtsi",
+    "https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/package/network/services/odhcpd/Makefile",
+    "https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/package/kernel/linux/modules/netfilter.mk",
+    "https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/include/netfilter.mk",
+    "https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/include/package-defaults.mk",
+    "https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/package/system/opkg/Makefile",
     "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/Makefile",
     "https://github.com/coolsnowwolf/packages/tree/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files",
     "https://github.com/coolsnowwolf/packages/blob/96f770111db45309b676bfb672a780ec95ef7091/net/ddns-scripts/files/services",
