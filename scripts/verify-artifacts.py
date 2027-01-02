@@ -32,6 +32,10 @@ DOWNLOAD_SPEC = importlib.util.spec_from_file_location(
     "r3g_download_fixes", Path(__file__).with_name("download-fixes.py"))
 DOWNLOAD_FIXES = importlib.util.module_from_spec(DOWNLOAD_SPEC)
 DOWNLOAD_SPEC.loader.exec_module(DOWNLOAD_FIXES)
+NODE_HOST_SPEC = importlib.util.spec_from_file_location(
+    "r3g_node_host", Path(__file__).with_name("node-host.py"))
+NODE_HOST = importlib.util.module_from_spec(NODE_HOST_SPEC)
+NODE_HOST_SPEC.loader.exec_module(NODE_HOST)
 PROFILE = POLICY.PROFILE
 LIMIT = 4 * 1024 * 1024
 ODHCPD_RECIPE_FIELDS = (
@@ -63,6 +67,8 @@ INPUT_NAMES = {
     "scripts/network-retry.py", ".github/workflows/build.yml",
     "scripts/vendor-sources.py", "vendor/sources/fortify-headers-1.1.tar.zst",
     "scripts/download-fixes.py", "patches/openwrt/910-r3g-dnsmasq-fortify.patch",
+    "patches/openwrt/911-r3g-selected-downloads.patch",
+    "scripts/node-host.py", "patches/packages/920-r3g-node-host.patch",
     "patches/packages/910-r3g-smartdns-download.patch",
 }
 
@@ -115,6 +121,10 @@ def git(root, *args):
 def download_fixes_provenance(build, project, *, installed=True):
     return {scope: DOWNLOAD_FIXES.provenance(build, project, scope, installed=installed)
             for scope in ("base", "packages")}
+
+
+def node_host_provenance(build, project, *, installed=True):
+    return NODE_HOST.provenance(build, project, installed=installed)
 
 
 def connlimit_provenance(build, project, *, installed=True, with_download_fixes=False):
@@ -189,7 +199,7 @@ def firewall4_provenance(build, project):
             for key, target in firewall4_patches(build, project).items()}
 
 
-def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False):
+def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False, with_node_host=False):
     """Check the exact pinned feed plus explicitly verified project changes."""
     POLICY.verify_miniupnpd_source(build)
     source = project / MINIUPNPD_PATCH
@@ -211,6 +221,11 @@ def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False
         DOWNLOAD_FIXES.provenance(build, project, "packages", installed=installed)
         if installed:
             expected_status.update(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)
+    if with_node_host:
+        node_host_provenance(build, project, installed=installed)
+        if installed:
+            expected_status.update(" M " + PurePosixPath(name).relative_to("feeds/packages").as_posix()
+                                   for name in NODE_HOST.FEED_FILES)
     actual_status = git(feed, "-c", "core.quotePath=false", "status", "--porcelain=v1",
                         "--untracked-files=all", "--ignored=matching")
     require(set(actual_status.splitlines()) == expected_status,
@@ -275,8 +290,9 @@ def vpn_provenance(build, lock):
     return lock["vpn"]
 
 
-def miniupnpd_provenance(build, project, *, with_download_fixes=False):
-    target = miniupnpd_patch(build, project, with_download_fixes=with_download_fixes)
+def miniupnpd_provenance(build, project, *, with_download_fixes=False, with_node_host=False):
+    target = miniupnpd_patch(build, project, with_download_fixes=with_download_fixes,
+                           with_node_host=with_node_host)
     overlays = {}
     for destination, source in UPNP25_OVERLAYS.items():
         a, b = regular(build / "files" / destination), regular(project / source)
@@ -334,6 +350,8 @@ def check_provenance(build, project, lock):
             "OpenWrt origin does not match lock")
     require(state.get("download_fixes") == download_fixes_provenance(build, project),
             "download fixes preparation record mismatch")
+    require(state.get("node_host") == node_host_provenance(build, project),
+            "host Node preparation record mismatch")
     require(state.get("connlimit") == connlimit_provenance(build, project, with_download_fixes=True) == lock["connlimit"],
             "ct count patch preparation record mismatch")
     require(len(state["feeds"]) == 1, "unexpected recorded feeds")
@@ -342,7 +360,7 @@ def check_provenance(build, project, lock):
     require(feed["name"] == "packages" and feed["commit"] == expected["commit"] == git(feed_dir, "rev-parse", "HEAD"),
             "packages feed commit mismatch")
     require(feed["url"] == expected["url"] == git(feed_dir, "remote", "get-url", "origin"), "feed origin mismatch")
-    require(state.get("miniupnpd") == miniupnpd_provenance(build, project, with_download_fixes=True),
+    require(state.get("miniupnpd") == miniupnpd_provenance(build, project, with_download_fixes=True, with_node_host=True),
             "miniupnpd source and patch preparation record mismatch")
     require(state.get("vpn") == vpn_provenance(build, lock), "VPN source or overlay preparation record mismatch")
     require(state["config_sha256"] == POLICY.sha256(build / ".config"), "configuration changed since preparation")
@@ -992,6 +1010,7 @@ def verify_build(build, project, lock_path):
         **{key: provenance[key] for key in FW4_PATCHES},
         "odhcpd": provenance["odhcpd"],
         "download_fixes": provenance["download_fixes"],
+        "node_host": provenance["node_host"],
         "miniupnpd": provenance["miniupnpd"],
         "connlimit": provenance["connlimit"], "connlimit_rootfs_modules": modules,
         "vpn": provenance["vpn"], "vpn_rootfs_modules": vpn_modules,
@@ -1279,6 +1298,7 @@ $(eval $(call BuildPackage,odhcpd-ipv6only))
             "connlimit": lock["connlimit"],
             "download_fixes": {scope: {"fixture": "synthetic provenance"}
                                for scope in ("base", "packages")},
+            "node_host": {"fixture": "synthetic host Node provenance"},
             "vpn": lock["vpn"],
             "mwan3": mwan3_provenance(project),
             **{key: {"path": patch.relative_to(build).as_posix(), "sha256": POLICY.sha256(patch)}
@@ -1433,12 +1453,15 @@ $(eval $(call BuildPackage,odhcpd-ipv6only))
         original_connlimit = connlimit_provenance
         original_download_fixes = download_fixes_provenance
         original_download_leaf = DOWNLOAD_FIXES.provenance
+        original_node_host = node_host_provenance
         original_vpn = vpn_provenance
         original_mwan_archive = check_mwan3_archive
         original_check_links = check_miniupnpd_feed_links
         git_status = "\n".join(sorted({*("?? " + (miniupnpd_patch_dir / Path(name).name).relative_to(feed).as_posix()
                                         for name in MINIUPNPD_PATCHES),
-                                     *(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)}))
+                                     *(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES),
+                                     *(" M " + PurePosixPath(name).relative_to("feeds/packages").as_posix()
+                                       for name in NODE_HOST.FEED_FILES)}))
 
         def fixture_git(directory, *args):
             if directory == build and args == ("ls-tree", "--name-only", "HEAD", "--", FW4_PATCH_DIR):
@@ -1461,6 +1484,8 @@ $(eval $(call BuildPackage,odhcpd-ipv6only))
         globals()["connlimit_provenance"] = lambda directory, project, **options: lock["connlimit"]
         globals()["download_fixes_provenance"] = lambda directory, project: state["download_fixes"]
         DOWNLOAD_FIXES.provenance = lambda directory, project, scope, **options: state["download_fixes"][scope]
+        fixture_node_host = dict(state["node_host"])
+        globals()["node_host_provenance"] = lambda directory, project, **options: fixture_node_host
         globals()["vpn_provenance"] = lambda directory, metadata: lock["vpn"]
         globals()["check_mwan3_archive"] = lambda directory: None  # Offline; no upstream tarball in this fixture.
         # The Windows test runner may lack permission to create symlinks. Link
@@ -1476,6 +1501,16 @@ $(eval $(call BuildPackage,odhcpd-ipv6only))
             assert report["miniupnpd"] == state["miniupnpd"]
             assert report["connlimit"] == state["connlimit"]
             assert report["download_fixes"] == state["download_fixes"]
+            assert report["node_host"] == state["node_host"]
+            for bad in (None, {}, {"fixture": "changed host Node provenance"}):
+                (state_dir / "prepared.json").write_text(json.dumps({**state, "node_host": bad}))
+                try:
+                    check_provenance(build, project, lock)
+                except ValueError as exc:
+                    assert "host Node" in str(exc)
+                else:
+                    raise AssertionError("host Node preparation record drift accepted")
+            (state_dir / "prepared.json").write_text(json.dumps(state))
             assert report["connlimit_rootfs_modules"].keys() == POLICY.CONNLIMIT_MODULES.keys()
             assert report["vpn_rootfs_modules"].keys() == POLICY.VPN_KMODS
             assert report["vpn"] == state["vpn"]
@@ -1624,6 +1659,7 @@ $(eval $(call BuildPackage,odhcpd-ipv6only))
             globals()["connlimit_provenance"] = original_connlimit
             globals()["download_fixes_provenance"] = original_download_fixes
             DOWNLOAD_FIXES.provenance = original_download_leaf
+            globals()["node_host_provenance"] = original_node_host
             globals()["vpn_provenance"] = original_vpn
             globals()["check_mwan3_archive"] = original_mwan_archive
             globals()["check_miniupnpd_feed_links"] = original_check_links

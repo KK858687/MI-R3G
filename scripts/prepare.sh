@@ -59,6 +59,9 @@ PROJECT_INPUTS=(
     vendor/sources/fortify-headers-1.1.tar.zst
     scripts/download-fixes.py
     patches/openwrt/910-r3g-dnsmasq-fortify.patch
+    patches/openwrt/911-r3g-selected-downloads.patch
+    scripts/node-host.py
+    patches/packages/920-r3g-node-host.patch
     patches/packages/910-r3g-smartdns-download.patch
     .github/workflows/build.yml
 )
@@ -241,7 +244,9 @@ if state.is_file():
     previous = json.loads(state.read_text())
     if previous.get('download_fixes') != artifacts['download_fixes_provenance'](build, project):
         raise SystemExit('Prepared download fixes changed; use a new build directory.')
-    if previous.get('miniupnpd') != artifacts['miniupnpd_provenance'](build, project, with_download_fixes=True):
+    if previous.get('node_host') != artifacts['node_host_provenance'](build, project):
+        raise SystemExit('Prepared host Node changed; use a new build directory.')
+    if previous.get('miniupnpd') != artifacts['miniupnpd_provenance'](build, project, with_download_fixes=True, with_node_host=True):
         raise SystemExit('Prepared miniupnpd source or patch record changed; use a new build directory.')
     artifacts['check_miniupnpd_feed_links'](build)
     if previous.get('vpn') != artifacts['vpn_provenance'](build, policy.load_lock(project / 'config/sources.lock.json')):
@@ -251,11 +256,12 @@ if state.is_file():
         raise SystemExit('Prepared package metadata changed; use a new build directory.')
 else:
     patches = artifacts['firewall4_patches'](build, project, installed=False)
-    miniupnpd = artifacts['miniupnpd_patch'](build, project, installed=False)
+    miniupnpd = artifacts['miniupnpd_patch'](build, project, installed=False, with_node_host=True)
     artifacts['download_fixes_provenance'](build, project, installed=False)
     artifacts['apply_connlimit_patch'](build, project)
     for scope in ('base', 'packages'):
         artifacts['DOWNLOAD_FIXES'].apply(build, project, scope)
+    artifacts['NODE_HOST'].apply(build, project)
     # This pinned official tree has no firewall4 patches directory. The
     # read-only preflight above already rejects symlinks/unexpected contents.
     (build / artifacts['FW4_PATCH_DIR']).mkdir(exist_ok=True)
@@ -266,7 +272,7 @@ else:
         destination = miniupnpd.parent / pathlib.Path(name).name
         with destination.open('xb') as output:
             output.write((project / name).read_bytes())
-    artifacts['miniupnpd_patch'](build, project, with_download_fixes=True)
+    artifacts['miniupnpd_patch'](build, project, with_download_fixes=True, with_node_host=True)
 artifacts['firewall4_patches'](build, project)
 artifacts['connlimit_provenance'](build, project, with_download_fixes=True)
 PY
@@ -382,8 +388,9 @@ record = {
     'mwan3': mwan3,
     **artifacts['firewall4_provenance'](build, project),
     'download_fixes': artifacts['download_fixes_provenance'](build, project),
+    'node_host': artifacts['node_host_provenance'](build, project),
     'connlimit': artifacts['connlimit_provenance'](build, project, with_download_fixes=True),
-    'miniupnpd': artifacts['miniupnpd_provenance'](build, project, with_download_fixes=True),
+    'miniupnpd': artifacts['miniupnpd_provenance'](build, project, with_download_fixes=True, with_node_host=True),
     'vpn': artifacts['vpn_provenance'](build, lock),
     'odhcpd': {
         **odhcpd,
