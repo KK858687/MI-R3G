@@ -32,7 +32,7 @@ unset MAKEFLAGS MFLAGS
 [[ $# -le 2 ]] || { echo 'Usage: build.sh [build-directory] [jobs=2]' >&2; exit 2; }
 [[ $EUID -ne 0 ]] || { echo 'Run as a normal Ubuntu user, not root.' >&2; exit 1; }
 PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-BUILD_DIR=$(realpath -m -- "${1:-$PROJECT_ROOT/build/lede}")
+BUILD_DIR=$(realpath -m -- "${1:-$PROJECT_ROOT/build/openwrt-25.12.7}")
 REQUESTED_JOBS=${2:-2}
 [[ $REQUESTED_JOBS =~ ^[1-4]$ ]] || { echo 'jobs must be an integer from 1 to 4.' >&2; exit 2; }
 DOWNLOAD_ATTEMPTS=${R3G_DOWNLOAD_ATTEMPTS:-0}
@@ -42,7 +42,7 @@ DOWNLOAD_ATTEMPTS=${R3G_DOWNLOAD_ATTEMPTS:-0}
 OUTPUT_DIR=$(realpath -m -- "${R3G_OUTPUT_DIR:-$PROJECT_ROOT/artifacts/$(date -u +%Y%m%dT%H%M%SZ)-$$}")
 case "$OUTPUT_DIR/" in
     "$BUILD_DIR/"*|"$PROJECT_ROOT/package/"*|"$PROJECT_ROOT/config/"*|"$PROJECT_ROOT/scripts/"*|"$PROJECT_ROOT/.github/"*)
-        echo 'Output must be outside the LEDE tree and project source directories.' >&2; exit 1 ;;
+        echo 'Output must be outside the OpenWrt tree and project source directories.' >&2; exit 1 ;;
 esac
 [[ ! -e $OUTPUT_DIR && ! -L $OUTPUT_DIR ]] || {
     echo "Output exists: $OUTPUT_DIR. Choose a new output path; nothing was deleted." >&2; exit 1;
@@ -207,7 +207,7 @@ for directory, label in [('logs', 'openwrt-logs'), ('.r3g-build/logs', 'prepare-
         except Exception as exc:
             problem(relative, exc)
 
-# Fixed LEDE graph/generator inputs only: no source glob, Config source chasing,
+# Fixed build graph/generator inputs only: no source glob, Config source chasing,
 # package/feed trees, rootfs, keys or raw bin images. Sum of limits = 96 MiB.
 # Build #218 measured config-target at 28,156,980 bytes; reallocate the same
 # fixed 96 MiB budget (24/24/32/4 MiB plus twelve 1 MiB entries).
@@ -313,7 +313,7 @@ for raw in sys.argv[1:4]:
 PY
 }
 disk_budget 25
-echo 'This builds a pinned LEDE snapshot, NOT a promise of official stable/security support.'
+echo 'This builds custom OpenWrt 25.12.7 with a pinned LEDE packages feed, NOT an official image or hardware-test guarantee.'
 bash "$PROJECT_ROOT/scripts/prepare.sh" "$BUILD_DIR"
 # Keep preparation and compilation mutually exclusive. prepare.sh releases its
 # lock on return; recheck source/config provenance before accepting artifacts.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Prepare the reviewed LEDE snapshot on Ubuntu 22.04/24.04 as a NORMAL user.
+# Prepare the reviewed OpenWrt 25.12.7 custom baseline as a NORMAL user.
+# The sole pinned packages feed is retained from LEDE; this is not a stock image.
 # Usage: bash scripts/prepare.sh [build-directory]
 # No reset, clean, forced checkout, directory deletion, or floating feed update.
 # Reuse is intentionally conservative: edited inputs/configuration require a new
@@ -20,7 +21,7 @@ PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 for tool in git make python3 timeout flock gcc g++ perl rsync sha256sum realpath zstd; do
     command -v "$tool" >/dev/null || { echo "Missing host dependency: $tool" >&2; exit 1; }
 done
-BUILD_DIR=$(realpath -m -- "${1:-$PROJECT_ROOT/build/lede}")
+BUILD_DIR=$(realpath -m -- "${1:-$PROJECT_ROOT/build/openwrt-25.12.7}")
 [[ $BUILD_DIR != / && $BUILD_DIR != "$PROJECT_ROOT" && $BUILD_DIR != "$HOME" ]] || {
     echo 'Choose a dedicated build directory.' >&2; exit 1;
 }
@@ -44,7 +45,6 @@ PROJECT_INPUTS=(
     config/sources.lock.json
     patches/firewall4/900-r3g-nat.patch
     patches/firewall4/901-r3g-dhcp.patch
-    patches/lede/900-r3g-connlimit.patch
     patches/miniupnpd/900-r3g-control.patch
     patches/miniupnpd/925-r3g-mapping-wan.patch
     package/r3g-ui/files/etc/r3g-ui/miniupnpd25.init
@@ -57,9 +57,8 @@ PROJECT_INPUTS=(
     scripts/network-retry.py
     scripts/vendor-sources.py
     vendor/sources/fortify-headers-1.1.tar.zst
-    vendor/sources/libbpf-1.7.0.tar.xz
     scripts/download-fixes.py
-    patches/lede/910-r3g-download.patch
+    patches/openwrt/910-r3g-dnsmasq-fortify.patch
     patches/packages/910-r3g-smartdns-download.patch
     .github/workflows/build.yml
 )
@@ -74,7 +73,7 @@ mapfile -t SOURCES < <(python3 - "$VERIFY" "$LOCK" <<'PY'
 import runpy, sys
 m = runpy.run_path(sys.argv[1])
 lock = m['load_lock'](sys.argv[2])
-for source in (lock['lede'], lock['feeds'][0]):
+for source in (lock['upstream'], lock['feeds'][0]):
     print(source['url'])
     print(source['commit'])
 PY
@@ -141,6 +140,11 @@ state = build / '.r3g-build/prepared.json'
 if state.is_symlink() or (state.exists() and not state.is_file()):
     raise SystemExit(f'Refusing unsafe preparation record: {state}')
 previous = json.loads(state.read_text()) if state.is_file() else None
+if previous is not None:
+    lock = json.loads((project / 'config/sources.lock.json').read_text())
+    expected_upstream = {key: lock['upstream'][key] for key in ('url', 'commit')}
+    if previous.get('schema_version') != 2 or previous.get('upstream') != expected_upstream or 'lede' in previous:
+        raise SystemExit('Old or mismatched preparation baseline; preserve it and choose a NEW build directory.')
 if any(not (project / name).is_file() or (project / name).is_symlink()
        for name in expected_inputs):
     raise SystemExit('A required project build input is missing or a symlink.')
@@ -169,14 +173,14 @@ if config.exists() and (config.is_symlink() or not previous or digest(config) !=
     raise SystemExit('Existing .config is not the recorded configuration; no overwrite performed.')
 ui = build / 'package/r3g-ui'
 if ui.exists() and (ui.is_symlink() or inventory(ui) != inventory(project / 'package/r3g-ui')):
-    raise SystemExit('Existing LEDE package/r3g-ui differs; no overwrite performed.')
+    raise SystemExit('Existing OpenWrt package/r3g-ui differs; no overwrite performed.')
 artifacts = runpy.run_path(str(project / 'scripts/verify-artifacts.py'))
 mwan3 = artifacts['mwan3_provenance'](project)
 dest = build / 'package/r3g-mwan3'
 if previous and (previous.get('mwan3') != mwan3 or not dest.is_dir()):
     raise SystemExit('Prepared r3g-mwan3 inputs changed or missing; use a new build directory.')
 if dest.is_symlink() or (dest.exists() and artifacts['mwan3_provenance'](build) != mwan3):
-    raise SystemExit('Existing LEDE package/r3g-mwan3 differs; no overwrite performed.')
+    raise SystemExit('Existing OpenWrt package/r3g-mwan3 differs; no overwrite performed.')
 if previous:
     for path in (build / 'package/feeds/packages').glob('*'):
         if not path.is_symlink() or not path.resolve().is_relative_to((build / 'feeds/packages').resolve()):
@@ -202,7 +206,7 @@ allowed = ('package/r3g-ui/', 'package/r3g-mwan3/', '.r3g-build/', 'files/')
 connlimit = artifacts['connlimit_provenance'](build, project, installed=bool(previous),
                                             with_download_fixes=bool(previous))
 if previous and previous.get('connlimit') != connlimit:
-    raise SystemExit('Prepared ct count patch record changed; use a new build directory.')
+    raise SystemExit('Prepared upstream ct count provenance changed; use a new build directory.')
 allowed_exact = {'feeds.conf'}
 if previous:
     for key, record in artifacts['firewall4_provenance'](build, project).items():
@@ -221,7 +225,7 @@ mkdir -p -- "$STATE/logs"
 # tee must not inherit fd 9: otherwise its asynchronous shutdown can briefly
 # retain the lock after prepare.sh returns to build.sh.
 exec > >(exec 9>&-; tee -a "$STATE/logs/prepare.log") 2>&1
-echo 'Preparing a fixed LEDE release snapshot, not an official stable guarantee.'
+echo 'Preparing OpenWrt 25.12.7 with a retained pinned packages feed: custom image, not an official build.'
 checkout_locked "$BUILD_DIR/feeds/packages" "${SOURCES[2]}" "${SOURCES[3]}"
 python3 - "$VERIFY" "$BUILD_DIR/package/network/services/odhcpd" <<'PY'
 import runpy, sys
@@ -250,8 +254,11 @@ else:
     miniupnpd = artifacts['miniupnpd_patch'](build, project, installed=False)
     artifacts['download_fixes_provenance'](build, project, installed=False)
     artifacts['apply_connlimit_patch'](build, project)
-    for scope in ('lede', 'packages'):
+    for scope in ('base', 'packages'):
         artifacts['DOWNLOAD_FIXES'].apply(build, project, scope)
+    # This pinned official tree has no firewall4 patches directory. The
+    # read-only preflight above already rejects symlinks/unexpected contents.
+    (build / artifacts['FW4_PATCH_DIR']).mkdir(exist_ok=True)
     for key, destination in patches.items():
         with destination.open('xb') as output:
             output.write((project / artifacts['FW4_PATCHES'][key]).read_bytes())
@@ -305,7 +312,7 @@ uci -q commit firewall || exit 1
 exit 0
 ''')
 overlay.chmod(0o755)
-# The pinned LEDE tree defaults OPKG to an unrelated public release repository.
+# Even official public OPKG repositories do not attest to this custom build ABI.
 # Keep OPKG and signature checks, but do not offer ABI-incompatible packages for
 # this custom kernel/image. Users must supply their exact matching signed repo.
 repositories = build / 'files/etc/opkg/distfeeds.conf'
@@ -363,8 +370,8 @@ if artifacts['mwan3_provenance'](build) != mwan3:
     raise SystemExit('r3g-mwan3 inputs changed during preparation.')
 state = build / '.r3g-build'
 record = {
-    'schema_version': 1, 'prepared_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    'lede': {'url': git(build, 'remote', 'get-url', 'origin'), 'commit': git(build, 'rev-parse', 'HEAD')},
+    'schema_version': 2, 'prepared_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    'upstream': {'url': git(build, 'remote', 'get-url', 'origin'), 'commit': git(build, 'rev-parse', 'HEAD')},
     'feeds': [{'name': 'packages', 'url': git(build / 'feeds/packages', 'remote', 'get-url', 'origin'),
                'commit': git(build / 'feeds/packages', 'rev-parse', 'HEAD')}],
     'source_date_epoch': int(git(build, 'show', '-s', '--format=%ct', 'HEAD')),
@@ -385,10 +392,10 @@ record = {
     },
     'static_pd': locked_odhcpd['static_pd'],
     'vendor_hnat_selected': False, 'runtime_tested': False,
-    'warning': 'Pinned LEDE release snapshot; not an official OpenWrt stable or hardware-test guarantee.'
+    'warning': 'Custom OpenWrt 25.12.7 base with a retained pinned LEDE packages feed; not an official image or hardware-test guarantee.'
 }
 (state / 'prepared.json').write_text(json.dumps(record, indent=2) + '\n')
-(state / 'source-revision.txt').write_text(record['lede']['commit'] + '\n')
+(state / 'source-revision.txt').write_text(record['upstream']['commit'] + '\n')
 (state / 'feeds.actual.buildinfo').write_text(
     f"src-git packages {record['feeds'][0]['url']}^{record['feeds'][0]['commit']}\n")
 print('Prepared verified configuration at', build)

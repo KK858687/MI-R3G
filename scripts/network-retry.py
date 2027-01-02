@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cancellable retries ONLY for fixed Git fetches and LEDE's download target.
+"""Cancellable retries ONLY for fixed Git fetches and OpenWrt's download target.
 
 0 attempts means unlimited transient-network retries, not unlimited retries of
 arbitrary failures. TLS verification is never disabled. Unknown failures stop.
@@ -31,8 +31,8 @@ INTEGRITY = re.compile(
     r"expecting (?:[0-9a-f]{32}|[0-9a-f]{64}), got (?:[0-9a-f]{32}|[0-9a-f]{64})(?=\s*$)",
     re.I,
 )
-# Recovery is deliberately bounded to the two reviewed recipes in the pinned
-# LEDE tree. Never infer a lock from a log, URL, mutable mirror, or computed hash.
+# Recovery is deliberately bounded to reviewed recipes in the pinned official
+# OpenWrt tree. Never infer a lock from a log, URL, mirror, or computed hash.
 # Unknown/unnamed diagnostics still fail closed until their mapping is reviewed.
 RECOVERY_RECIPES = {
     # Explicit archive-format correction; original source SHA256 is unchanged.
@@ -40,16 +40,12 @@ RECOVERY_RECIPES = {
         "toolchain/fortify-headers/Makefile",
         "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
         "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1"),
-    # recipe, original source SHA256, complete original recipe SHA256 at
-    # LEDE 02072f4752abbdcea6276c79f284fc016b529fc6. These are not replacement pins.
-    "fortify-headers-1.1.tar.xz": (
-        "toolchain/fortify-headers/Makefile",
-        "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
-        "f4570532953b687d21d53fd0a68cc542e9b0e578b47f30350c19f2f3aa0894cc"),
-    "libbpf-1.7.0.tar.xz": (
+    # Official 9b2171e9c4934faed2e074f9075c26686b55b505 uses tar.zst by
+    # default. This is its own original recipe/hash, not the LEDE 1.7.0 archive.
+    "libbpf-1.6.2.tar.zst": (
         "package/libs/libbpf/Makefile",
-        "c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5",
-        "6fa89f08242cb5bc1662647265606a954a2e5453d1211be3183e33c3eb7aedf9"),
+        "9620f45b4fc0ee5e0f43502634fe48fbcb34ab49d2553b7275fa92f7e02d3dc7",
+        "d43646eef1fee4701e85f91111f68879ac9f33c19fbe22e52263fb942fb4c738"),
 }
 RECOVERABLE_HASH = re.compile(
     r"^\s*(?P<file>[A-Za-z0-9][A-Za-z0-9._+-]*): "

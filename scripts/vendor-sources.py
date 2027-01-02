@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Seed exactly two pinned sources into LEDE dl, without network or overwrite.
+"""Seed only the pinned fortify source into build dl, offline and no-overwrite.
+
+Mixed custom baseline: official OpenWrt v25.12.7 base and the fixed coolsnowwolf
+packages feed, not an official OpenWrt image. The old libbpf-1.7.0 archive remains
+historical material; official base selects libbpf 1.6.2 and is not seeded here.
 
 The caller must already hold build.sh's build-directory lock. All vendor files,
 installed recipes and existing destinations are checked before any dl write.
@@ -24,17 +28,13 @@ import sys
 
 
 # filename -> (installed recipe, original source SHA256, installed recipe SHA256)
-# Fortify differs from the original pinned recipe ONLY by its explicit .tar.zst
-# PKG_SOURCE line. Neither original source SHA256 has been changed.
+# Fortify differs from the complete official v25.12.7 recipe ONLY by its explicit
+# .tar.zst PKG_SOURCE line. The original source SHA256 has not been changed.
 SOURCES = {
     "fortify-headers-1.1.tar.zst": (
         "toolchain/fortify-headers/Makefile",
         "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
         "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1"),
-    "libbpf-1.7.0.tar.xz": (
-        "package/libs/libbpf/Makefile",
-        "c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5",
-        "6fa89f08242cb5bc1662647265606a954a2e5453d1211be3183e33c3eb7aedf9"),
 }
 MAX_BYTES = 16 * 1024 * 1024
 BLOCK_BYTES = 1024 * 1024
@@ -278,7 +278,7 @@ class _Temporary:
 
 
 def seed(build, project):
-    """Verify both fixed inputs; return the tuple of newly published filenames.
+    """Verify the fixed source/recipe; return newly published filenames.
 
     Imports are offline. This function never changes recipes or existing dl
     files, invokes commands, retries failures, or removes published archives.
@@ -381,7 +381,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("Vendor source seeding cancelled; no retry.", file=sys.stderr)
         return 130
-    print("Vendor source SHA256 checks passed for both pinned archives; published " +
+    print("Vendor source SHA256 checks passed for the pinned fortify archive; published " +
           str(len(published)) + ".")
     return 0
 

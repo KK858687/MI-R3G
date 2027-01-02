@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Carry the approved DNS patches and pinned fortify format correction.
+"""Carry the fixed DNS patches and explicit fortify archive-format selection.
 
-The legacy filename and caller API remain to apply the DHCP-only dnsmasq guard
-and the fixed SmartDNS Piku core. The fortify mirror hash identifies a zstd
-archive, not LEDE's default xz file; select the original matching archive.
-No source hash, upstream download implementation, transfer budget, Broadcom
-recipe or yafut recipe is changed here.
+This is a mixed custom firmware baseline, not an official OpenWrt image:
+official OpenWrt v25.12.7 base plus the fixed coolsnowwolf packages feed.
+Scopes are 'base' and 'packages'. The base patch preserves dnsmasq's normal
+resolver behavior but prevents DHCP-only port=0 instances from owning the local
+resolver. The unchanged packages patch retains the fixed SmartDNS Piku core.
+The fortify mirror hash identifies a zstd archive; explicitly pin that format
+even though official OpenWrt already defaults to zstd. This is not an upstream
+format bug fix.
+No source SHA256, upstream download implementation or transfer budget changes.
 Checkout, project and firmware validation remain the integrating caller's job.
 """
 
@@ -17,24 +21,24 @@ from pathlib import Path
 import subprocess
 import sys
 
-LEDE_COMMIT = "02072f4752abbdcea6276c79f284fc016b529fc6"
+BASE_COMMIT = "9b2171e9c4934faed2e074f9075c26686b55b505"
 PACKAGES_COMMIT = "96f770111db45309b676bfb672a780ec95ef7091"
 PATCHES = {
-    "lede": "patches/lede/910-r3g-download.patch",
+    "base": "patches/openwrt/910-r3g-dnsmasq-fortify.patch",
     "packages": "patches/packages/910-r3g-smartdns-download.patch",
 }
 PATCH_SHA256 = {
-    "lede": "843b75f196c1d08f7e6168e8a0c4b7bc0f68d5e10d10d539e200219512dcd438",
+    "base": "29b5648ec17783c5c0e01d1ca3cd91a0be180d22ddf8ebb0927376933a911e47",
     "packages": "763ea2179b32f65aac5a8c3868941c7930a2c3e4527f7f9f0efb61dcc743ebea",
 }
-LEDE_FILES = {
+BASE_FILES = {
     "toolchain/fortify-headers/Makefile": {
         "before_sha256": "f4570532953b687d21d53fd0a68cc542e9b0e578b47f30350c19f2f3aa0894cc",
         "after_sha256": "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1",
     },
     "package/network/services/dnsmasq/files/dnsmasq.init": {
-        "before_sha256": "0a5b5719fa7a176b0754aadeac30e4e7859d4f6082ac5362ebaa6a35cb06cf6c",
-        "after_sha256": "c7cfa647aa3192dd11858c1235b6a45d296e651ab2f1321803c5fa13c27bccb6",
+        "before_sha256": "610f043921f86083ef8e28f34acc2f853145469c6ae4f2994670916bb4062a7f",
+        "after_sha256": "491f4460f878d88fcc0c40c7a6b3c8358f5b88aa61fc9fc432bb8988f577fa1f",
     },
 }
 FEED_FILES = {
@@ -54,7 +58,7 @@ def require(condition, message):
 def roots(build, project, scope):
     require(scope in PATCHES, f"unsupported task-patch scope: {scope}")
     build, project = Path(build).absolute(), Path(project).absolute()
-    return (build if scope == "lede" else build / "feeds/packages"), project
+    return (build if scope == "base" else build / "feeds/packages"), project
 
 
 def provenance(build, project, scope, installed=True):
@@ -64,7 +68,7 @@ def provenance(build, project, scope, installed=True):
     patch = (project / PATCHES[scope]).read_bytes()
     digest = hashlib.sha256(patch).hexdigest()
     require(digest == PATCH_SHA256[scope], f"task-patch SHA-256 mismatch: {PATCHES[scope]}")
-    files = LEDE_FILES if scope == "lede" else FEED_FILES
+    files = BASE_FILES if scope == "base" else FEED_FILES
     state = "after_sha256" if installed else "before_sha256"
     records = {}
     for name, hashes in files.items():
@@ -72,7 +76,7 @@ def provenance(build, project, scope, installed=True):
         require(actual == hashes[state], f"task-patch {state} mismatch: {name}")
         records[name] = {**hashes, "sha256": actual}
     return {"scope": scope, "installed": installed,
-            "revision": LEDE_COMMIT if scope == "lede" else PACKAGES_COMMIT,
+            "revision": BASE_COMMIT if scope == "base" else PACKAGES_COMMIT,
             "patch": PATCHES[scope], "patch_sha256": digest,
             "files": records, "source_recipes": {}}
 

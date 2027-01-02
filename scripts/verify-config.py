@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Normalize and audit LEDE Kconfig without third-party Python modules.
+"""Normalize and audit the pinned custom OpenWrt Kconfig without third-party modules.
 
 --initialize disables *all* discovered package defaults before importing the
 seed. --prune is a second pass after defconfig, not a substitute for defconfig.
-The default mode never edits the configuration. Dependency auditing uses LEDE's
+The default mode never edits the configuration. Dependency auditing uses OpenWrt's
 generated .packageinfo, including virtual providers and conditional Depends.
 The pinned BusyBox baseline supplies sysntpd; its DEFAULT_NTPD and
 DEFAULT_FEATURE_NTPD_SERVER symbols are required, while a separate ntpd
@@ -21,17 +21,26 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE = "xiaomi_mi-router-3g"
-COMMIT = "02072f4752abbdcea6276c79f284fc016b529fc6"
+COMMIT = "9b2171e9c4934faed2e074f9075c26686b55b505"
+UPSTREAM = {
+    "url": "https://github.com/openwrt/openwrt.git", "commit": COMMIT,
+    "release_tag": "v25.12.7", "tag_object": "518da4126f057300c676aa27d5f722af57475eab",
+    "kernel_version": "6.12.122",
+}
 FEED_COMMIT = "96f770111db45309b676bfb672a780ec95ef7091"
-ODHCPD_COMMIT = "68f382690bfaec56d5b1f31c3c31c48bcb642e3a"
-ODHCPD_RECIPE_SHA256 = "3ff02d1591f355ee23064a2f78c8242ab14245d21e9e98bc98425940f7859cbe"
-ODHCPD_MIRROR_HASH = "a9b94e0214226e5d9a4870df72e0a5ee4686c2738622f3aa9b8730af8e6fb89e"
+ODHCPD_COMMIT = "f2d9ebda9e0c3c4d6c725157ea8f09587103a7c5"
+ODHCPD_RECIPE_SHA256 = "7a12a0e5f62d2109624d96232e2467a58023fd669518cb2960bd74ef0d64d215"
+ODHCPD_MIRROR_HASH = "b4a6f6754ac36696f3488781c061db1832385186cc60e54a0ee07d817a2cae23"
+ODHCPD_SOURCE_DATE = "2026-12-14"
+NETWORK = {"model": "dsa", "lan_devices": ["lan1", "lan2"], "wan_device": "wan"}
+DSA_KERNEL_FLAGS = ("CONFIG_NET_DSA", "CONFIG_NET_DSA_MT7530",
+                    "CONFIG_NET_DSA_MT7530_MDIO", "CONFIG_NET_DSA_TAG_MTK")
 MINIUPNPD_PACKAGE = "miniupnpd-nftables"
-MINIUPNPD_VERSION = "2.3.11-1"
+MINIUPNPD_VERSION = "2.3.11-r1"
 MINIUPNPD_FEED_DIR = "feeds/packages/net/miniupnpd-nftables"
 MINIUPNPD_RECIPE_SHA256 = "6a14560845929e263a95f0495c665931ece46ce0e2862763bcc368e30cad6511"
 MINIUPNPD_SOURCE_SHA256 = "91994b127da735b2c97f19992e34420648c0e8c4ace8a4bcb0596e7685c48678"
-# Canonical package definitions seen by the LEDE package scanner after feeds install.
+# Canonical definitions seen by the pinned OpenWrt scanner after feeds install.
 MINIUPNPD_PACKAGE_ORIGINS = {
     MINIUPNPD_PACKAGE: ("packages", "package/feeds/packages/miniupnpd-nftables/Makefile"),
     "flock": ("base", "package/utils/util-linux/Makefile"),
@@ -45,15 +54,14 @@ STATIC_PD_REASON = (
     "No verified path prevents reserved-prefix collisions or skips reserved subnet slots "
     "in dynamic IA_PD allocation."
 )
-CONNLIMIT_PATCH = "patches/lede/900-r3g-connlimit.patch"
+# These mappings are already in the official tree. Never apply the historical
+# LEDE patch to them; both files must remain byte-identical to this commit.
 CONNLIMIT_FILES = {
     "include/netfilter.mk": {
-        "before_sha256": "a9dcbd7c1023b3290ffc5ada1e0ce7b1cad9aa6bea5743a9f89fdb04032d7e2a",
-        "after_sha256": "1c550e3395c7cf98e09b4be0c03f70fea3d5024ae509df26232690986fe05516",
+        "sha256": "d5f65fb518b7db5aa2260eb48bd2a8a13834660c1fbe901278540b509f046497",
     },
     "package/kernel/linux/modules/netfilter.mk": {
-        "before_sha256": "42c51228f68a0e9d23022cb3e64d3e492984de0b60b42c89f43f2a4f4a5e1420",
-        "after_sha256": "81b6e26afe270ecbcd6baed754b145e67734c76aebe095e8788025139fe3a876",
+        "sha256": "48715a10f3fb3945a1bc9262f0b4297240669719ee19bb651df268d821988700",
     },
 }
 CONNLIMIT_MODULES = {
@@ -74,6 +82,7 @@ MWAN_SOURCE = {
     "source_sha256": "e0367e077ae3160974d48131b0e5a2586fcf1ed8c5135b314c01972e52d61a96",
 }
 MWAN_ARCHIVE = "mwan3-" + MWAN_SOURCE["commit"] + ".tar.gz"
+MWAN_PACKAGE_VERSION = "3.6.12-r1"
 MWAN_UCODE = {"ucode-mod-" + name for name in "rtnl uloop uci ubus fs socket log".split()}
 MWAN_DEPS = set("""
 ip-full libnetfilter-conntrack libmnl libnfnetlink kmod-nft-core kmod-nft-fib kmod-nft-nat
@@ -104,9 +113,21 @@ MWAN_RUNTIME_DEPS = {
     "ucode-mod-uloop": {"ucode", "libubox"},
     "ucode-mod-log": {"ucode", "libubox"},
 }
-VPN_VERSIONS = {"ppp": "2.5.3-2", "iproute2": "6.18.0-2", "frp": "0.70.1-2",
+VPN_VERSIONS = {"ppp": "2.5.2-5", "iproute2": "6.18.0-2", "frp": "0.70.1-2",
                 "pptpd": "1.5.0-4", "xl2tpd": "1.3.18-1", "strongswan": "6.0.7-9",
-                "wireguard-tools": "1.0.20250521-1", "coreutils": "9.3-1"}
+                "wireguard-tools": "1.0.20260223-1", "coreutils": "9.3-1"}
+VPN_RECIPE_SHA256 = {
+    "package/network/services/ppp/Makefile": "47adcb31c210d0af80484e8fb53e29ce35d2ff1de75077a153d22c45a35504cd",
+    "package/network/utils/iproute2/Makefile": "15249b0f9e14584c7961b7ca8104285f87969789df53f1697f874d9b22844f6f",
+    "package/network/utils/wireguard-tools/Makefile": "37e49c8adfe08cb0dccee73c8872decaeb0fe7b9338cdb96d434784466890da3",
+    "package/kernel/linux/modules/netsupport.mk": "aefad35856c76bd021589fe6d909c1ab4dbe7ad40c370d4202e3041338abe5cb",
+    "package/kernel/linux/modules/crypto.mk": "be3a744d1acc14b3ee0eb0f6202744e667604eff4351207a830b0c8d2fab54d0",
+    "feeds/packages/utils/coreutils/Makefile": "28f3d4f09ed80173619fa4ddbc1446482744237c65bee178df70e57b5dc39d33",
+    "feeds/packages/net/frp/Makefile": "f38dff3008fd0993d9aa6a108ea2036e14b78b1c98a034b39a0818204ee3499b",
+    "feeds/packages/net/pptpd/Makefile": "fa001e7e47b228d4b904a669d473ba37b7b1a391b3ef9a8117694b6817d1019c",
+    "feeds/packages/net/xl2tpd/Makefile": "d3f7c7caf2b33d38656993e3a9b7faa55b3f6dfabc1921b06a09fea2c4049fb3",
+    "feeds/packages/net/strongswan/Makefile": "0f9310440832f2c745d72c5f70ffe7be58ff769a522c51aace955a85f4ba6711",
+}
 VPN_STOCK_INIT = ("frpc", "frps", "pptpd", "swanctl", "xl2tpd")
 VPN_FEED_DIRS = ("net/frp", "net/pptpd", "net/strongswan", "net/xl2tpd", "utils/coreutils")
 VPN_RECIPES = {
@@ -130,13 +151,14 @@ VPN_KMODS = set("""
 kmod-ppp kmod-pppox kmod-mppe kmod-gre kmod-pptp kmod-l2tp kmod-pppol2tp
 kmod-ipsec kmod-ipsec4 kmod-ipsec6 kmod-crypto-gcm kmod-crypto-seqiv kmod-nft-xfrm
 """.split())
-VPN_PACKAGES = VPN_UI_DEPS | VPN_KMODS | {"libpthread", "shellsync", "coreutils", "coreutils-stat"}
+VPN_PACKAGES = VPN_UI_DEPS | VPN_KMODS | {"libpthread", "coreutils", "coreutils-stat"}
 VPN_PACKAGE_SOURCES = {
     **dict.fromkeys(VPN_PPP_PACKAGES, "ppp"), **dict.fromkeys(STRONGSWAN_PACKAGES, "strongswan"),
     "ip-full": "iproute2", "frpc": "frp", "frps": "frp", "pptpd": "pptpd", "xl2tpd": "xl2tpd",
     "coreutils": "coreutils", "coreutils-stat": "coreutils",
 }
-VPN_PACKAGE_VERSIONS = {name: VPN_VERSIONS[source] for name, source in VPN_PACKAGE_SOURCES.items()}
+VPN_PACKAGE_VERSIONS = {name: "-r".join(VPN_VERSIONS[source].rsplit("-", 1))
+                        for name, source in VPN_PACKAGE_SOURCES.items()}
 VPN_PACKAGE_RECIPES = {
     **{name: f"package/feeds/packages/{VPN_PACKAGE_SOURCES[name]}/Makefile"
        for name in VPN_FEED_PACKAGES | {"coreutils", "coreutils-stat"}},
@@ -144,12 +166,11 @@ VPN_PACKAGE_RECIPES = {
     **dict.fromkeys(VPN_KMODS, KERNEL_RECIPE),
     "jsonfilter": "package/utils/jsonfilter/Makefile",
     "ip-full": "package/network/utils/iproute2/Makefile",
-    "shellsync": "package/network/services/shellsync/Makefile",
     "resolveip": "package/network/utils/resolveip/Makefile",
 }
 VPN_DEPS = {
     "coreutils-stat": {"coreutils"},
-    "ppp": {"kmod-ppp", "shellsync", "kmod-mppe"},
+    "ppp": {"kmod-ppp"},
     "ppp-mod-pptp": {"kmod-pptp", "kmod-mppe", "resolveip"},
     "ppp-mod-pppol2tp": {"kmod-pppol2tp"},
     "pptpd": {"kmod-ppp", "kmod-gre", "kmod-mppe", "ppp"},
@@ -172,7 +193,7 @@ curl libcurl
 USER_PACKAGES.add(MINIUPNPD_PACKAGE)
 PLATFORM_PACKAGES = set("""
 procd ubus ubusd libubus libubox libuci libjson-c logd jsonfilter
-fwtool ubi-utils uboot-envtools swconfig kmod-mt753x-switch kmod-mt7603
+fwtool ubi-utils uboot-envtools kmod-mt7603
 kmod-mt76x2 kmod-mt76-core kmod-mac80211 kmod-cfg80211 iw wireless-regdb
 hostapd-common wpad-openssl kmod-usb3 kmod-usb-ledtrig-usbport
 kmod-leds-gpio kmod-gpio-button-hotplug kmod-nft-offload nftables-json
@@ -184,20 +205,12 @@ uclient-fetch urandom-seed urngd
 IMPLICIT_PACKAGES = {"kernel"}
 REQUIRED_CONFIG_PACKAGES = USER_PACKAGES | PLATFORM_PACKAGES | CONNLIMIT_PACKAGES | VPN_PACKAGES | MWAN_PACKAGES
 REQUIRED_PACKAGES = REQUIRED_CONFIG_PACKAGES | IMPLICIT_PACKAGES
-# The full package scan of the locked LEDE tree/installed packages feed emits
-# these four duplicate names. R3G v1 uses neither this Qualcomm firmware nor
-# these Realtek switch drivers. Keep the symbols disabled and require the exact
-# reviewed pair of source paths whenever any of these names occurs.
-ATH11K_FIRMWARE_SOURCES = frozenset({
-    "package/firmware/ath11k-firmware/Makefile", "package/firmware/linux-firmware/Makefile",
-})
-DUPLICATE_PACKAGE_SOURCES = {
-    "ath11k-firmware-ipq5018": ATH11K_FIRMWARE_SOURCES,
-    "ath11k-firmware-ipq8074": ATH11K_FIRMWARE_SOURCES,
-    "ath11k-firmware-qcn9074": ATH11K_FIRMWARE_SOURCES,
-    "kmod-dsa-rtl837x": frozenset({
-        "package/kernel/rtl837x/Makefile", "package/kernel/rtl837x-dsa/Makefile",
-    }),
+# No duplicate-source exceptions from the old LEDE tree carry into this
+# baseline. Unknown duplicate metadata must stop the scan, even if unselected.
+DUPLICATE_PACKAGE_SOURCES = {}
+DISABLED_FOREIGN_PACKAGES = {
+    "ath11k-firmware-ipq5018", "ath11k-firmware-ipq8074", "ath11k-firmware-qcn9074",
+    "kmod-dsa-rtl837x", "swconfig", "kmod-mt753x-switch", "shellsync",
 }
 PACKAGE_NAME = re.compile(r"[A-Za-z0-9_+.-]+")
 FEED_PACKAGES = {
@@ -209,13 +222,13 @@ ALLOWED_PINNED_DDNS_PACKAGES = {
     "ddns-scripts", "ddns-scripts-services",
     "ddns-scripts-cloudflare", "ddns-scripts-dnspod",
 }
-# Exact declarations reviewed in the fixed LEDE tree, packages feed's
+# Exact declarations reviewed in the fixed OpenWrt tree, retained packages feed's
 # DDNS, curl, VPN and miniupnpd-nftables recipes, and this project's CGI/init package.
 # Generated metadata must include these edges, not merely select both packages.
 REQUIRED_RUNTIME_DEPENDENCIES = {
     "r3g-ui": set("""
         uhttpd libustream-openssl openssl-util libuci libjson-c ubus uci
-        netifd swconfig dnsmasq firewall4 odhcpd-ipv6only procd ddns-scripts
+        netifd dnsmasq firewall4 odhcpd-ipv6only procd ddns-scripts
         ddns-scripts-services ddns-scripts-cloudflare ddns-scripts-dnspod
         smartdns curl ca-bundle
     """.split()) | {MINIUPNPD_PACKAGE, MWAN_PACKAGE} | VPN_UI_DEPS,
@@ -253,7 +266,7 @@ REQUIRED_FLAGS = {
     "CONFIG_TARGET_ramips": "y",
     "CONFIG_TARGET_ramips_mt7621": "y",
     "CONFIG_TARGET_ramips_mt7621_DEVICE_" + PROFILE: "y",
-    # The fixed LEDE package maps these DEFAULT symbols to BusyBox's
+    # The pinned OpenWrt package maps these DEFAULT symbols to BusyBox's
     # CONFIG_NTPD and CONFIG_FEATURE_NTPD_SERVER when CUSTOM is disabled.
     "CONFIG_BUSYBOX_DEFAULT_NTPD": "y",
     "CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER": "y",
@@ -302,7 +315,7 @@ def forbidden_package(name):
         return name not in STRONGSWAN_PACKAGES
     if name in {"ip-tiny", "ppp-multilink", "node", "node-npm", "python3", "golang"}:
         return True
-    return name in DUPLICATE_PACKAGE_SOURCES or name == "firewall" or (
+    return name in DISABLED_FOREIGN_PACKAGES or name == "firewall" or (
         name not in ALLOWED_PINNED_DDNS_PACKAGES and name != MINIUPNPD_PACKAGE and bool(FORBIDDEN.match(name)))
 
 
@@ -340,7 +353,7 @@ def verify_odhcpd_source(package_dir):
     if (package_dir.is_symlink() or not package_dir.is_dir() or
             recipe.is_symlink() or not recipe.is_file() or
             sha256(recipe) != ODHCPD_RECIPE_SHA256):
-        raise ValueError("odhcpd source recipe differs from the exact pinned LEDE Makefile")
+        raise ValueError("odhcpd source recipe differs from the exact pinned OpenWrt Makefile")
     return {
         "source_revision": ODHCPD_COMMIT,
         "recipe_sha256": ODHCPD_RECIPE_SHA256,
@@ -398,7 +411,7 @@ def load_lock(path):
     lock = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(lock, dict):
         raise ValueError("source lock must be a JSON object")
-    for name in ("device", "lede", "tls", "release_semantics"):
+    for name in ("device", "upstream", "tls", "release_semantics"):
         if not isinstance(lock.get(name), dict):
             raise ValueError("source lock section must be an object: " + name)
     device = {
@@ -407,13 +420,14 @@ def load_lock(path):
         "kernel_partition_bytes": 4194304, "ubi_partition_bytes": 0x7580000,
         "kernel_offset": "0x600000", "ubi_offset": "0xa00000",
     }
-    if (lock.get("schema_version") != 1 or
-            lock.get("lede", {}).get("commit") != COMMIT or
-            lock.get("lede", {}).get("url") != "https://github.com/coolsnowwolf/lede.git" or
-            lock.get("lede", {}).get("release_tag") != "ramips-mt7621-2026.12.19-4.1" or
-            lock.get("lede", {}).get("kernel_version") != "6.18.68" or
+    if (type(lock.get("schema_version")) is not int or lock["schema_version"] != 2 or "lede" in lock or
+            lock["upstream"] != UPSTREAM or
             any(lock.get("device", {}).get(key) != value for key, value in device.items())):
         raise ValueError("source lock does not describe the reviewed R3G v1 baseline")
+    if (lock.get("network") != NETWORK or
+            lock.get("package_manager") != {"name": "opkg", "use_apk": False} or
+            lock["package_manager"]["use_apk"] is not False):
+        raise ValueError("source lock must select the reviewed DSA and explicit OPKG baseline")
     feeds = lock.get("feeds", [])
     expected_feed = {
         "name": "packages", "type": "src-git", "enabled": True,
@@ -432,7 +446,7 @@ def load_lock(path):
     odhcpd = lock.get("odhcpd")
     if (not isinstance(odhcpd, dict) or
             odhcpd.get("recipe") != "package/network/services/odhcpd/Makefile" or
-            odhcpd.get("source_date") != "2026-06-28" or
+            odhcpd.get("source_date") != ODHCPD_SOURCE_DATE or
             odhcpd.get("source_revision") != ODHCPD_COMMIT or
             odhcpd.get("recipe_sha256") != ODHCPD_RECIPE_SHA256 or
             odhcpd.get("source_mirror_hash") != ODHCPD_MIRROR_HASH or
@@ -447,16 +461,13 @@ def load_lock(path):
         raise ValueError("static-PD metadata must contain only deferred status and a nonempty reason")
     if lock.get("connlimit") != {
             "feature": "nft ct count connection limit", "status": "selected",
-            "patch": CONNLIMIT_PATCH,
-            "patch_sha256": "d3eb147b7532cd3e8a7a1cbff430e6e2328fa81cd8cf636988d495205cdd4191",
-            "files": CONNLIMIT_FILES, "modules": CONNLIMIT_MODULES}:
-        raise ValueError("ct count must match the pinned LEDE package patch and module mappings")
+            "implementation": "upstream", "files": CONNLIMIT_FILES, "modules": CONNLIMIT_MODULES,
+            "dependencies": {name: sorted(deps) for name, deps in CONNLIMIT_DEPS.items()}}:
+        raise ValueError("ct count must match the pinned upstream files and module mappings")
     vpn = lock.get("vpn")
     if (not isinstance(vpn, dict) or vpn.get("versions") != VPN_VERSIONS or
             vpn.get("stock_init_disabled") != list(VPN_STOCK_INIT) or
-            not isinstance(vpn.get("recipes_sha256"), dict) or vpn["recipes_sha256"].keys() != VPN_RECIPES or
-            not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
-                    for value in vpn["recipes_sha256"].values())):
+            vpn.get("recipes_sha256") != VPN_RECIPE_SHA256 or set(VPN_RECIPE_SHA256) != VPN_RECIPES):
         raise ValueError("VPN recipe set, versions or disabled service list differs from the reviewed baseline")
     if lock.get("mwan3") != MWAN_SOURCE:
         raise ValueError("r3g-mwan3 must use the reviewed dl12345/mwan3 archive")
@@ -465,7 +476,7 @@ def load_lock(path):
 
 
 def parse_packageinfo(path):
-    """Read ASCII machine fields; LEDE dumps untranslated recipe prose as bytes."""
+    """Read ASCII machine fields; untranslated recipe prose may contain raw bytes."""
     packages, seen, current, source = {}, {}, None, ""
     in_prose = False
     fields = {field.encode("ascii"): field for field in
@@ -646,7 +657,7 @@ def audit_package_origins(config, packages):
     for name, recipe in MWAN_RECIPES.items():
         if packages.get(name, {}).get("Source-Makefile") != recipe:
             errors.append(f"multi-WAN package origin mismatch: {name}: expected {recipe}")
-    if packages.get(MWAN_PACKAGE, {}).get("Version") != MWAN_SOURCE["version"]:
+    if packages.get(MWAN_PACKAGE, {}).get("Version") != MWAN_PACKAGE_VERSION:
         errors.append("r3g-mwan3 version mismatch")
     if packages.get("kmod-nft-xfrm", {}).get("Kernel-Config", "").split() != ["CONFIG_NFT_XFRM"]:
         errors.append("VPN Kernel-Config mismatch: kmod-nft-xfrm")
@@ -805,7 +816,7 @@ def self_test():
         packages[name]["Source-Makefile"] = recipe
     for name, version in VPN_PACKAGE_VERSIONS.items():
         packages[name]["Version"] = version
-    packages[MWAN_PACKAGE]["Version"] = MWAN_SOURCE["version"]
+    packages[MWAN_PACKAGE]["Version"] = MWAN_PACKAGE_VERSION
     packages["ip-full"]["Provides"] = "@ip-full-any ip"
     packages["kmod-nft-xfrm"]["Kernel-Config"] = "CONFIG_NFT_XFRM"
     for name in CONNLIMIT_PACKAGES:
@@ -895,11 +906,11 @@ def self_test():
             raise AssertionError("CRLF accepted")
     lock = load_lock(ROOT / "config/sources.lock.json")
     assert lock["odhcpd"]["source_revision"] == ODHCPD_COMMIT
-    assert sha256(ROOT / CONNLIMIT_PATCH) == lock["connlimit"]["patch_sha256"]
+    assert lock["connlimit"]["implementation"] == "upstream"
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "sources.lock.json"
         for section, key, value in [
-                ("odhcpd", "source_date", "2026-06-29"),
+                ("odhcpd", "source_date", "2026-12-15"),
                 ("odhcpd", "source_revision", "0" * 40),
                 ("odhcpd", "recipe_sha256", "0" * 64),
                 ("odhcpd", "source_mirror_hash", "0" * 64),
@@ -910,7 +921,7 @@ def self_test():
                 ("connlimit", "status", "supported"),
                 ("vpn", "stock_init_disabled", []), ("vpn", "recipes_sha256", {}), ("vpn", "versions", {}),
                 ("mwan3", "commit", "0" * 40), ("mwan3", "source_sha256", "0" * 64),
-                ("connlimit", "patch_sha256", "0" * 64),
+                ("connlimit", "implementation", "patch"),
                 ("connlimit", "files", {}), ("connlimit", "modules", {})]:
             changed = json.loads(json.dumps(lock))
             target = changed

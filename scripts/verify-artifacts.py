@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed R3G v1 image checks and allowlisted publication staging.
 
-This verifies a local LEDE build, NOT an arbitrary firmware downloaded elsewhere.
+This verifies the pinned mixed custom OpenWrt build, NOT downloaded firmware.
 The full .config, installed opkg status, manifest, profile hashes, separate NAND
 kernel and sysupgrade's embedded kernel must agree before anything is staged.
 No archives are extracted and no unverified bin/ directory is uploaded.
@@ -57,13 +57,12 @@ MINIUPNPD_PINNED_PATCHES = {
     "020-fix-reenable-port-forwarding-private-ipv4.patch",
 }
 INPUT_NAMES = {
-    *FW4_PATCHES.values(), *MINIUPNPD_PATCHES, *UPNP25_OVERLAYS.values(), POLICY.CONNLIMIT_PATCH,
+    *FW4_PATCHES.values(), *MINIUPNPD_PATCHES, *UPNP25_OVERLAYS.values(),
     "config/r3g.config", "config/sources.lock.json", "scripts/prepare.sh",
     "scripts/build.sh", "scripts/verify-config.py", "scripts/verify-artifacts.py",
     "scripts/network-retry.py", ".github/workflows/build.yml",
     "scripts/vendor-sources.py", "vendor/sources/fortify-headers-1.1.tar.zst",
-    "vendor/sources/libbpf-1.7.0.tar.xz",
-    "scripts/download-fixes.py", "patches/lede/910-r3g-download.patch",
+    "scripts/download-fixes.py", "patches/openwrt/910-r3g-dnsmasq-fortify.patch",
     "patches/packages/910-r3g-smartdns-download.patch",
 }
 
@@ -115,44 +114,44 @@ def git(root, *args):
 
 def download_fixes_provenance(build, project, *, installed=True):
     return {scope: DOWNLOAD_FIXES.provenance(build, project, scope, installed=installed)
-            for scope in ("lede", "packages")}
+            for scope in ("base", "packages")}
 
 
 def connlimit_provenance(build, project, *, installed=True, with_download_fixes=False):
-    """Allow only exact reviewed unstaged edits, never arbitrary dirty files."""
+    """Read-only upstream mapping check plus the exact approved base diff audit.
+
+    installed refers only to the download patch phase: connlimit itself is
+    upstream in both phases and must NEVER become a tracked modification.
+    """
+    require(type(installed) is bool and type(with_download_fixes) is bool,
+            "invalid provenance phase")
     record = POLICY.load_lock(project / "config/sources.lock.json")["connlimit"]
-    patch = regular(project / record["patch"], 65536)
-    require(patch.resolve() == patch and POLICY.sha256(patch) == record["patch_sha256"],
-            "ct count patch changed or symlinked")
+    require(record.get("implementation") == "upstream", "ct count must remain upstream")
     changed = git(build, "diff", "--name-only", "-z").removesuffix("\0")
-    expected = set(record["files"]) if installed else set()
+    expected = set()
     if with_download_fixes:
-        DOWNLOAD_FIXES.provenance(build, project, "lede", installed=installed)
+        DOWNLOAD_FIXES.provenance(build, project, "base", installed=installed)
         if installed:
-            expected.update(DOWNLOAD_FIXES.LEDE_FILES)
+            expected.update(DOWNLOAD_FIXES.BASE_FILES)
     require(not git(build, "diff", "--cached", "--name-only") and not git(build, "diff", "--summary") and
             (set(changed.split("\0")) if changed else set()) == expected,
-            "unexpected tracked LEDE changes outside the reviewed patches")
+            "unexpected tracked OpenWrt changes outside the reviewed base download patch")
     for name, hashes in record["files"].items():
         path = regular(build / name)
-        require(path.resolve() == path and POLICY.sha256(path) == hashes["after_sha256" if installed else "before_sha256"],
+        require(path.resolve() == path and POLICY.sha256(path) == hashes["sha256"],
                 f"ct count Makefile changed or symlinked: {name}")
     return record
 
 
 def apply_connlimit_patch(build, project):
-    record = connlimit_provenance(build, project, installed=False)
-    patch = (project / record["patch"]).read_bytes()
-    require(hashlib.sha256(patch).hexdigest() == record["patch_sha256"], "ct count patch changed before apply")
-    subprocess.run(["git", "-C", str(build), "apply", "--whitespace=error-all", "-"],
-                   input=patch, check=True, timeout=30)
-    return connlimit_provenance(build, project)
+    """Legacy caller API: verify the upstream implementation without any write."""
+    return connlimit_provenance(build, project, installed=False)
 
 
 def firewall4_patches(build, project, *, installed=True):
     """Allow the pinned Git series followed by the exact ordered project patches."""
     for base, relative in ((project, PurePosixPath("patches/firewall4")),
-                           (build, PurePosixPath(FW4_PATCH_DIR))):
+                           (build, PurePosixPath(FW4_PATCH_DIR).parent)):
         directory = base
         for part in relative.parts:
             directory /= part
@@ -161,12 +160,18 @@ def firewall4_patches(build, project, *, installed=True):
     sources = {key: regular(project / name, 65536) for key, name in FW4_PATCHES.items()}
     names = [source.name for source in sources.values()]
     directory = build / FW4_PATCH_DIR
-    # The tracked LEDE patch exception covers only two netfilter Makefiles.
-    tracked = set(git(build, "ls-tree", "--name-only", "HEAD:" + FW4_PATCH_DIR).splitlines())
-    require(names == sorted(set(names)) and tracked and
-            all(name.endswith(".patch") and name < names[0] for name in tracked),
+    # This exact official commit has no firewall4 patches directory or series.
+    # ls-tree on the parent works even when that child is absent; do not swallow
+    # Git errors or accept an arbitrary new upstream patch sequence.
+    tracked = git(build, "ls-tree", "--name-only", "HEAD", "--", FW4_PATCH_DIR)
+    require(names == sorted(set(names)) and not tracked,
             "unexpected pinned firewall4 patch order")
-    expected = tracked | (set(names) if installed else set())
+    expected = set(names) if installed else set()
+    require(not directory.is_symlink(), "symlink firewall4 patch directory")
+    if not directory.exists():
+        require(not installed, "missing installed firewall4 patch directory")
+        return {key: directory / source.name for key, source in sources.items()}
+    require(directory.is_dir(), "non-directory firewall4 patches")
     require({p.name for p in directory.iterdir()} == expected,
             "missing or unexpected firewall4 patches; preserve this tree and use a new directory")
     for name in expected:
@@ -322,11 +327,11 @@ def check_odhcpd_provenance(build, lock, state):
 
 def check_provenance(build, project, lock):
     state = json.loads(regular(build / ".r3g-build/prepared.json").read_text())
-    require(state.get("schema_version") == 1, "unrecognized preparation record")
-    require(state["lede"]["commit"] == lock["lede"]["commit"] == git(build, "rev-parse", "HEAD"),
-            "actual LEDE commit does not match lock/preparation")
-    require(state["lede"]["url"] == lock["lede"]["url"] == git(build, "remote", "get-url", "origin"),
-            "LEDE origin does not match lock")
+    require(state.get("schema_version") == 2 and "lede" not in state, "unrecognized preparation record")
+    require(state["upstream"]["commit"] == lock["upstream"]["commit"] == git(build, "rev-parse", "HEAD"),
+            "actual OpenWrt commit does not match lock/preparation")
+    require(state["upstream"]["url"] == lock["upstream"]["url"] == git(build, "remote", "get-url", "origin"),
+            "OpenWrt origin does not match lock")
     require(state.get("download_fixes") == download_fixes_provenance(build, project),
             "download fixes preparation record mismatch")
     require(state.get("connlimit") == connlimit_provenance(build, project, with_download_fixes=True) == lock["connlimit"],
@@ -467,7 +472,7 @@ def check_installed(manifest, status):
     require("ip" in {value.strip() for value in status["ip-full"].get("Provides", "").split(",")},
             "strongswan requires the installed ip-full provider of ip")
     require(source_names[POLICY.MWAN_PACKAGE] == {POLICY.MWAN_PACKAGE} and
-            manifest.get(POLICY.MWAN_PACKAGE) == POLICY.MWAN_SOURCE["version"],
+            manifest.get(POLICY.MWAN_PACKAGE) == POLICY.MWAN_PACKAGE_VERSION,
             "unexpected r3g-mwan3 installed version or ABI name")
     network_deps = {**POLICY.VPN_DEPS, **POLICY.MWAN_RUNTIME_DEPS,
                     "r3g-ui": POLICY.VPN_UI_DEPS | {POLICY.MWAN_PACKAGE}}
@@ -681,7 +686,7 @@ def check_runtime_repositories(root):
 
 
 def check_miniupnpd_default(build, root):
-    # LEDE may register the init links during image assembly. The pinned init
+    # OpenWrt may register the init links during image assembly. The pinned init
     # gates process startup on UCI; compare the rootfs UCI file to the feed.
     shipped = regular(root / "etc/config/upnpd", 65536).read_bytes()
     pinned = regular(build / POLICY.MINIUPNPD_FEED_DIR / "files/upnpd.config", 65536).read_bytes()
@@ -692,8 +697,8 @@ def check_miniupnpd_default(build, root):
 
 VPN_MODULES = {
     "kmod-ppp": ("CONFIG_PPP", "ppp_generic.ko"),
-    # There is no separate PPPOX Kconfig switch in the pinned kernel.
-    "kmod-pppox": ("CONFIG_PPTP", "pppox.ko"),
+    # Official kmod-pppox uses CONFIG_PPPOE; the owner is still kmod-pppox.
+    "kmod-pppox": ("CONFIG_PPPOE", "pppox.ko"),
     "kmod-mppe": ("CONFIG_PPP_MPPE", "ppp_mppe.ko"),
     "kmod-pptp": ("CONFIG_PPTP", "pptp.ko"),
     "kmod-gre": ("CONFIG_NET_IPGRE_DEMUX", "gre.ko"),
@@ -714,8 +719,8 @@ VPN_PROGRAMS = {
     "strongswan-charon": "usr/lib/ipsec/charon", "strongswan-swanctl": "usr/sbin/swanctl",
 }
 VPN_PLUGINS = {
-    "ppp-mod-pptp": "usr/lib/pppd/2.5.3/pptp.so",
-    "ppp-mod-pppol2tp": "usr/lib/pppd/2.5.3/pppol2tp.so",
+    "ppp-mod-pptp": "usr/lib/pppd/2.5.2/pptp.so",
+    "ppp-mod-pppol2tp": "usr/lib/pppd/2.5.2/pppol2tp.so",
     "strongswan": "usr/lib/ipsec/plugins/libstrongswan-nonce.so",
     **{"strongswan-mod-" + name: f"usr/lib/ipsec/plugins/libstrongswan-{name}.so"
        for name in POLICY.STRONGSWAN_PLUGINS},
@@ -842,7 +847,7 @@ MWAN_FILES = {
                      "lib/mwan3/mwan3-list-routes.uc", "lib/mwan3/mwan3-manage-rules.uc")),
 }
 
-# LEDE registers rc.common services during image assembly. Stock upstream
+# OpenWrt registers rc.common services during image assembly. Stock upstream
 # scripts must not replace the local opt-in boot and interface-event guards.
 MWAN_GUARDS = {
     "etc/init.d/mwan3": (b"boot() {\n\tmwan3_enabled || return 0", b"if ! mwan3_should_start; then\n\t\tstop_service"),
@@ -942,21 +947,24 @@ def verify_build(build, project, lock_path):
     check_miniupnpd_default(build, statuses[0].parents[3])
     installed = parse_manifest(manifest)
     sources = check_installed(installed, parse_status(statuses[0]))
-    modules = check_connlimit_modules(statuses[0].parents[3], lock["lede"]["kernel_version"])
+    modules = check_connlimit_modules(statuses[0].parents[3], lock["upstream"]["kernel_version"])
     root = statuses[0].parents[3]
-    check_wireguard_disabled(root, lock["lede"]["kernel_version"])
+    check_wireguard_disabled(root, lock["upstream"]["kernel_version"])
     check_vpn_init(root, project)
     check_vpn_binaries(root)
     check_mwan3_rootfs(root, project)
-    mwan_modules = check_modules(root, lock["lede"]["kernel_version"], "multi-WAN", MWAN_MODULES)
-    mwan_modules.update(check_modules(root, lock["lede"]["kernel_version"], "multi-WAN", MWAN_CORE_MODULES,
+    mwan_modules = check_modules(root, lock["upstream"]["kernel_version"], "multi-WAN", MWAN_MODULES)
+    mwan_modules.update(check_modules(root, lock["upstream"]["kernel_version"], "multi-WAN", MWAN_CORE_MODULES,
                                       dict.fromkeys(MWAN_CORE_MODULES, "kmod-nft-core")))
-    mwan_kconfig = root.parent / "linux-ramips_mt7621" / ("linux-" + lock["lede"]["kernel_version"]) / ".config"
+    mwan_kconfig = root.parent / "linux-ramips_mt7621" / ("linux-" + lock["upstream"]["kernel_version"]) / ".config"
     require(b"CONFIG_IP_MULTIPLE_TABLES=y" in regular(mwan_kconfig, 4 * 1024 * 1024).read_bytes().splitlines(),
             "multi-WAN requires IPv4 policy routing in the final kernel configuration")
-    vpn_modules = check_modules(root, lock["lede"]["kernel_version"], "VPN", VPN_MODULES)
-    require(installed.get("kernel", "").startswith(lock["lede"]["kernel_version"] + "~") or
-            installed.get("kernel", "").startswith(lock["lede"]["kernel_version"] + "-"), "unexpected kernel package version")
+    symbols = regular(mwan_kconfig, 4 * 1024 * 1024).read_bytes().splitlines()
+    require(all((flag + "=y").encode() in symbols for flag in POLICY.DSA_KERNEL_FLAGS),
+            "R3G v1 requires the built-in official MT7530 DSA kernel configuration")
+    vpn_modules = check_modules(root, lock["upstream"]["kernel_version"], "VPN", VPN_MODULES)
+    require(installed.get("kernel", "").startswith(lock["upstream"]["kernel_version"] + "~") or
+            installed.get("kernel", "").startswith(lock["upstream"]["kernel_version"] + "-"), "unexpected kernel package version")
     files = {p.name: p for p in [profiles, manifest, *images]}
     for name in ("config.buildinfo", "feeds.buildinfo", "version.buildinfo"):
         files[name] = regular(directory / name, 4 * 1024 * 1024)
@@ -979,7 +987,8 @@ def verify_build(build, project, lock_path):
         files[name] = regular(path)
     report = {
         "ok": True, "profile": PROFILE, "target": "ramips/mt7621",
-        "lede_commit": provenance["lede"]["commit"], "feeds": provenance["feeds"],
+        "upstream_commit": provenance["upstream"]["commit"], "feeds": provenance["feeds"],
+        "network": lock["network"], "package_manager": lock["package_manager"],
         **{key: provenance[key] for key in FW4_PATCHES},
         "odhcpd": provenance["odhcpd"],
         "download_fixes": provenance["download_fixes"],
@@ -1043,7 +1052,7 @@ def self_test():
                 "metadata_version": "1.1", "compat_version": "1.1",
                 "new_supported_devices": ["xiaomi,mi-router-3g"],
                 "supported_devices": ["legacy migration warning"],
-                "version": {"target": "ramips/mt7621", "board": board, "revision": "r8441-02072f475"},
+                "version": {"target": "ramips/mt7621", "board": board, "revision": "r0-9b2171e9"},
             }
             content = image.read_bytes() + b"\0" * 8 + json.dumps(metadata).encode()
             trailer = struct.pack(">IIB3xI", 0x46577830, zlib.crc32(content) ^ 0xFFFFFFFF, 1,
@@ -1068,7 +1077,7 @@ def self_test():
         else:
             raise AssertionError("duplicate manifest accepted")
         # Exercise the complete publication gate with synthetic fixture files.
-        # Git and the external LEDE checkout are simulated. This also tests
+        # Git and the external OpenWrt checkout are simulated. This also tests
         # OPKG's retained ABI fields, package lists and the rootfs kmod gate.
         project, build = root / "project", root / "build"
         project.mkdir()
@@ -1131,7 +1140,7 @@ def self_test():
             if name in POLICY.MWAN_RECIPES:
                 source = POLICY.MWAN_RECIPES[name]
             if name == POLICY.MWAN_PACKAGE:
-                origin += f"Version: {POLICY.MWAN_SOURCE['version']}\n"
+                origin += f"Version: {POLICY.MWAN_PACKAGE_VERSION}\n"
             if name in POLICY.VPN_PACKAGE_VERSIONS:
                 origin += f"Version: {POLICY.VPN_PACKAGE_VERSIONS[name]}\n"
             if name == "kmod-nft-xfrm":
@@ -1153,12 +1162,100 @@ def self_test():
         (build / "feeds.conf").write_text(lock["feed_syntax"] + "\n")
         odhcpd_dir = build / PurePosixPath(lock["odhcpd"]["recipe"]).parent
         odhcpd_dir.mkdir(parents=True)
-        shutil.copyfile(ROOT / "tests/fixtures/odhcpd-pinned.Makefile",
-                        odhcpd_dir / "Makefile")
+        # The inline bytes are a fixed official recipe fixture, not generated
+        # expected hashes or a weakened production source check.
+        odhcpd_fixture = '''#
+# Copyright (C) 2013-2025 OpenWrt.org
+#
+# This is free software, licensed under the GNU General Public License v2.
+# See /LICENSE for more information.
+#
+
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=odhcpd
+PKG_RELEASE:=1
+
+PKG_SOURCE_PROTO:=git
+PKG_SOURCE_URL=$(PROJECT_GIT)/project/odhcpd.git
+PKG_MIRROR_HASH:=b4a6f6754ac36696f3488781c061db1832385186cc60e54a0ee07d817a2cae23
+PKG_SOURCE_DATE:=2026-12-14
+PKG_SOURCE_VERSION:=f2d9ebda9e0c3c4d6c725157ea8f09587103a7c5
+
+PKG_MAINTAINER:=Álvaro Fernández Rojas <noltari@gmail.com>
+PKG_LICENSE:=GPL-2.0
+
+PKG_ASLR_PIE_REGULAR:=1
+
+include $(INCLUDE_DIR)/package.mk
+include $(INCLUDE_DIR)/cmake.mk
+
+define Package/odhcpd/default
+  SECTION:=net
+  CATEGORY:=Network
+  DEPENDS:=+libjson-c +libubox +libuci +libubus +libnl-tiny
+endef
+
+define Package/odhcpd/default/description
+ odhcpd is a daemon for serving and relaying IP management protocols to
+ configure clients and downstream routers. It tries to follow the RFC 6204
+ requirements for IPv6 home routers.
+endef
+
+define Package/odhcpd
+  $(Package/odhcpd/default)
+  TITLE:=OpenWrt DHCPv4/DHCPv6/NDP/RA server
+  VARIANT:=full
+endef
+
+define Package/odhcpd/description
+ $(Package/odhcpd/default/description)
+
+ This is a variant with support for RA, DHCPv4 and DHCPv6. It can also be used
+ to relay RA, DHCPv6 and NDP messages between routed (non-bridged) interfaces
+ in case no delegated prefixes are available.
+endef
+
+define Package/odhcpd-ipv6only
+  $(Package/odhcpd/default)
+  TITLE:=OpenWrt DHCPv6/NDP/RA server (without DHCPv4)
+  VARIANT:=ipv6only
+  DEPENDS+=@IPV6
+endef
+
+define Package/odhcpd-ipv6only/description
+ $(Package/odhcpd/default/description)
+
+ This is a variant with support for RA and DHCPv6. It can also be used to
+ relay RA, DHCPv6 and NDP messages between routed (non-bridged) interfaces
+ in case no delegated prefixes are available.
+endef
+
+CMAKE_OPTIONS += -DUBUS=1
+
+ifeq ($(BUILD_VARIANT),full)
+  CMAKE_OPTIONS += -DDHCPV4_SUPPORT=1
+endif
+
+define Package/odhcpd/install
+\t$(INSTALL_DIR) $(1)/usr/sbin/
+\t$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/odhcpd $(1)/usr/sbin/
+\t$(INSTALL_BIN) ./files/odhcpd-update $(1)/usr/sbin/
+\t$(INSTALL_DIR) $(1)/etc/init.d
+\t$(INSTALL_BIN) ./files/odhcpd.init $(1)/etc/init.d/odhcpd
+\t$(INSTALL_DIR) $(1)/etc/uci-defaults
+\t$(INSTALL_BIN) ./files/odhcpd.defaults $(1)/etc/uci-defaults/15_odhcpd
+endef
+
+Package/odhcpd-ipv6only/install = $(Package/odhcpd/install)
+
+$(eval $(call BuildPackage,odhcpd))
+$(eval $(call BuildPackage,odhcpd-ipv6only))
+'''
+        (odhcpd_dir / "Makefile").write_bytes(odhcpd_fixture.encode("utf-8"))
         odhcpd_source = POLICY.verify_odhcpd_source(odhcpd_dir)
         patch_dir = build / FW4_PATCH_DIR
         patch_dir.mkdir(parents=True)
-        (patch_dir / "001-pinned.patch").write_bytes(b"synthetic upstream patch")
         patches = {key: patch_dir / Path(name).name for key, name in FW4_PATCHES.items()}
         for key, patch in patches.items():
             shutil.copyfile(project / FW4_PATCHES[key], patch)
@@ -1178,15 +1275,15 @@ def self_test():
         default_config.parent.mkdir()
         default_config.write_bytes(b"config upnpd config\n\toption enabled 0\n")
         state = {
-            "schema_version": 1,
+            "schema_version": 2,
             "connlimit": lock["connlimit"],
             "download_fixes": {scope: {"fixture": "synthetic provenance"}
-                               for scope in ("lede", "packages")},
+                               for scope in ("base", "packages")},
             "vpn": lock["vpn"],
             "mwan3": mwan3_provenance(project),
             **{key: {"path": patch.relative_to(build).as_posix(), "sha256": POLICY.sha256(patch)}
                for key, patch in patches.items()},
-            "lede": {"url": lock["lede"]["url"], "commit": POLICY.COMMIT},
+            "upstream": {"url": lock["upstream"]["url"], "commit": POLICY.COMMIT},
             "feeds": [{key: lock["feeds"][0][key] for key in ("name", "url", "commit")}],
             "config_sha256": POLICY.sha256(build / ".config"),
             "packageinfo_sha256": POLICY.sha256(build / "tmp/.packageinfo"),
@@ -1228,7 +1325,7 @@ def self_test():
         (target / initramfs_name).write_bytes(kernel.read_bytes())
         image_entries.append({"type": "kernel", "filesystem": "initramfs", "name": initramfs_name,
                               "sha256": POLICY.sha256(target / initramfs_name)})
-        profiles = {"target": "ramips/mt7621", "arch_packages": "mipsel_24kc", "version_code": "r8441-02072f475",
+        profiles = {"target": "ramips/mt7621", "arch_packages": "mipsel_24kc", "version_code": "r0-9b2171e9",
                     "source_date_epoch": 1,
                     "default_packages": ["luci", "default-settings"],
                     "profiles": {PROFILE: {"image_prefix": image_prefix,
@@ -1242,15 +1339,15 @@ def self_test():
                         "r3g-ui": POLICY.VPN_UI_DEPS | {POLICY.MWAN_PACKAGE}}
         for name in sorted(selected | POLICY.IMPLICIT_PACKAGES):
             abi_name = name + abi_names.get(name, "")
-            version = {"kernel": "6.18.68-1-test", daemon: POLICY.MINIUPNPD_VERSION}.get(name, "1-test")
+            version = {"kernel": "6.12.122-1-test", daemon: POLICY.MINIUPNPD_VERSION}.get(name, "1-test")
             version = POLICY.VPN_PACKAGE_VERSIONS.get(name, version)
             if name == POLICY.MWAN_PACKAGE:
-                version = POLICY.MWAN_SOURCE["version"]
+                version = POLICY.MWAN_PACKAGE_VERSION
             abi_field = f"ABIVersion: {abi_names[name]}\n" if name in abi_names else ""
             daemon_fields = ("Provides: miniupnpd\nDepends: " + ", ".join(
                 dep + abi_names.get(dep, "") for dep in sorted(POLICY.MINIUPNPD_DEPS)) + "\n") if name == daemon else ""
             if name in POLICY.CONNLIMIT_DEPS:
-                daemon_fields = "Depends: kernel (= 6.18.68-1-test), " + ", ".join(sorted(POLICY.CONNLIMIT_DEPS[name])) + "\n"
+                daemon_fields = "Depends: kernel (= 6.12.122-1-test), " + ", ".join(sorted(POLICY.CONNLIMIT_DEPS[name])) + "\n"
             if name in network_deps:
                 daemon_fields = "Depends: " + ", ".join(
                     dep + abi_names.get(dep, "") for dep in sorted(network_deps[name])) + "\n"
@@ -1263,15 +1360,16 @@ def self_test():
         status_path.parent.mkdir(parents=True)
         status_path.write_text("".join(status_lines))
         rootfs = status_path.parents[3]
-        config_file = rootfs.parent / "linux-ramips_mt7621/linux-6.18.68/.config"
+        config_file = rootfs.parent / "linux-ramips_mt7621/linux-6.12.122/.config"
         config_file.parent.mkdir(parents=True)
         modules = {**VPN_MODULES, **MWAN_MODULES, **MWAN_CORE_MODULES}
         config_file.write_bytes(b"CONFIG_NETFILTER_CONNCOUNT=m\nCONFIG_NFT_CONNLIMIT=m\nCONFIG_CRYPTO_AES=y\nCONFIG_IP_MULTIPLE_TABLES=y\n" +
+                                b"".join((flag + "=y\n").encode() for flag in POLICY.DSA_KERNEL_FLAGS) +
                                 b"".join((symbol + "=m\n").encode() for symbol in sorted({s for s, _ in modules.values()})))
         (status_path.parent / "info").mkdir()
         for package, filename in {**{name: m["file"] for name, m in POLICY.CONNLIMIT_MODULES.items()},
                                   **{name: m[1] for name, m in modules.items()}}.items():
-            module = rootfs / "lib/modules/6.18.68" / filename
+            module = rootfs / "lib/modules/6.12.122" / filename
             module.parent.mkdir(parents=True, exist_ok=True)
             module.write_bytes(struct.pack("<16sHH32x", b"\x7fELF\x01\x01\x01", 1, 8))
             owner = "kmod-nft-core" if package in MWAN_CORE_MODULES else package
@@ -1330,7 +1428,7 @@ def self_test():
         (target / "openwrt-ramips-mt7621.manifest").write_text("".join(manifest_lines))
         (target / "config.buildinfo").write_bytes((build / ".config").read_bytes())
         (target / "feeds.buildinfo").write_text("src-git packages " + lock["feeds"][0]["url"] + "^96f7701\n")
-        (target / "version.buildinfo").write_text("r8441-02072f475\n")
+        (target / "version.buildinfo").write_text("r0-9b2171e9\n")
         original_git = git
         original_connlimit = connlimit_provenance
         original_download_fixes = download_fixes_provenance
@@ -1343,8 +1441,8 @@ def self_test():
                                      *(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)}))
 
         def fixture_git(directory, *args):
-            if directory == build and args == ("ls-tree", "--name-only", "HEAD:" + FW4_PATCH_DIR):
-                return "001-pinned.patch"
+            if directory == build and args == ("ls-tree", "--name-only", "HEAD", "--", FW4_PATCH_DIR):
+                return ""
             if directory == feed and args[:2] == ("ls-tree", "--name-only"):
                 return "\n".join(sorted(MINIUPNPD_PINNED_PATCHES))
             if directory == feed and args[:3] == ("-c", "core.quotePath=false", "status"):
@@ -1352,7 +1450,7 @@ def self_test():
             if args == ("rev-parse", "HEAD"):
                 return POLICY.COMMIT if directory == build else POLICY.FEED_COMMIT
             if args == ("remote", "get-url", "origin"):
-                return lock["lede"]["url"] if directory == build else lock["feeds"][0]["url"]
+                return lock["upstream"]["url"] if directory == build else lock["feeds"][0]["url"]
             if args == ("show", "-s", "--format=%ct", "HEAD"):
                 return "1"
             if args[0] in {"diff", "status"}:
@@ -1385,9 +1483,9 @@ def self_test():
             assert report["mwan3_rootfs_modules"].keys() == (MWAN_MODULES | MWAN_CORE_MODULES).keys()
             for path in (rootfs / "etc/config/mwan3", rootfs / "usr/lib/ucode/rtnl.so",
                          *(rootfs / name for name in MWAN_GUARDS),
-                         rootfs / "lib/modules/6.18.68/nft_fib_inet.ko", rootfs / "usr/lib/opkg/info/r3g-mwan3.list",
+                         rootfs / "lib/modules/6.12.122/nft_fib_inet.ko", rootfs / "usr/lib/opkg/info/r3g-mwan3.list",
                          rootfs / "usr/sbin/mwan3ct", rootfs / "usr/sbin/r3g-ddns-update",
-                         rootfs / "lib/modules/6.18.68/nft_numgen.ko", next((build / "package/r3g-mwan3/patches").glob("*.patch"))):
+                         rootfs / "lib/modules/6.12.122/nft_numgen.ko", next((build / "package/r3g-mwan3/patches").glob("*.patch"))):
                 original_bytes = path.read_bytes()
                 path.write_bytes(b"drift")
                 try:
@@ -1408,7 +1506,7 @@ def self_test():
                 else:
                     raise AssertionError(f"VPN rootfs drift accepted: {path.name}")
                 path.write_bytes(original_bytes)
-            for relative in ("usr/bin/wg", "lib/modules/6.18.68/wireguard.ko",
+            for relative in ("usr/bin/wg", "lib/modules/6.12.122/wireguard.ko",
                              "usr/lib/opkg/info/wireguard-tools.list"):
                 path = rootfs / relative
                 path.write_bytes(b"disabled WG leakage fixture")
@@ -1534,7 +1632,7 @@ def self_test():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("build_dir", nargs="?", type=Path, default=ROOT / "build/lede")
+    parser.add_argument("build_dir", nargs="?", type=Path, default=ROOT / "build/openwrt-25.12.7")
     parser.add_argument("--project", type=Path, default=ROOT)
     parser.add_argument("--lock", type=Path, default=ROOT / "config/sources.lock.json")
     parser.add_argument("--output", type=Path, help="New directory for verified, allowlisted publishable files")
