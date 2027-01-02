@@ -16,7 +16,7 @@ define Package/r3g-ui
   CATEGORY:=Administration
   TITLE:=R3G Lite native management interface (without LuCI)
   DEPENDS:=+uhttpd libustream-openssl openssl-util +libuci +libjson-c +ubus +uci \
-           +netifd +swconfig +dnsmasq firewall4 +odhcpd-ipv6only +procd \
+           +netifd +dnsmasq firewall4 +odhcpd-ipv6only +procd \
            ddns-scripts +ddns-scripts-services ddns-scripts-cloudflare ddns-scripts-dnspod \
            smartdns curl +ca-bundle miniupnpd-nftables \
            +jsonfilter +resolveip +ip-full +coreutils-stat +r3g-mwan3 +frpc +frps pptpd +xl2tpd \
