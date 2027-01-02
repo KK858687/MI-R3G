@@ -1,14 +1,123 @@
 --- a/Makefile.linux_nft
 +++ b/Makefile.linux_nft
-@@ -65,7 +65,7 @@
+@@ -65,7 +65,8 @@
  include $(SRCDIR)/objects.mk
  
  # sources in the netfilter_nft/ directory
 -NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o r3g_control.o r3g_acl.o
 +NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o r3g_control.o r3g_acl.o r3g_wan28.o
++OTHEROBJS += test_r3g_wan28.o test_r3g_nft.o
  
  ALLOBJS = $(BASEOBJS) $(LNXOBJS) $(NETFILTEROBJS) $(OTHEROBJS)
  
+@@ -152 +153,6 @@
+ -include $(wildcard $(DEPFILES))
++
++# Only standalone tests need fixture bindings. The daemon uses r3g_wan28.o.
++testupnpdescgen testminissdp: test_r3g_wan28.o
++testportinuse teststun: test_r3g_wan28.o test_r3g_nft.o upnppermissions.o
++teststun: getifaddr.o
+--- /dev/null
++++ b/test_r3g_wan28.c
+@@ -0,0 +1,59 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++#include "r3g_wan28.h"
++
++#include <string.h>
++
++/* Match the existing description test's WAN1 interface, address and count.
++ * Standalone tests have no second binding or access to daemon policy. */
++static const struct r3g_wan28 wan1 = { .ifname = "eth0", .ifindex = 1 };
++char r3g_wan28_uuid_wan[42];
++char r3g_wan28_uuid_wcd[42];
++
++const struct r3g_wan28 *
++r3g_wan28_get(unsigned int line)
++{
++	return line <= 1 ? &wan1 : NULL;
++}
++
++const char *
++r3g_wan28_ifname(unsigned int line)
++{
++	const struct r3g_wan28 *binding = r3g_wan28_get(line);
++
++	return binding ? binding->ifname : NULL;
++}
++
++unsigned int
++r3g_wan28_line(const char *name)
++{
++	return name && !strcmp(name, wan1.ifname) ? 1 : 0;
++}
++
++int
++r3g_wan28_current(void)
++{
++	return 1;
++}
++
++int
++r3g_wan28_count(unsigned int line)
++{
++	return r3g_wan28_get(line) ? 42 : -1;
++}
++
++int
++r3g_wan28_external(unsigned int line, char *text, size_t size)
++{
++	if (size)
++		text[0] = '\0';
++	if (!r3g_wan28_get(line) || size < INET_ADDRSTRLEN)
++		return -1;
++	memcpy(text, "1.2.3.4", sizeof("1.2.3.4"));
++	return 0;
++}
++
++int
++r3g_wan28_ssdp_skip(const char *uuid)
++{
++	return uuid == r3g_wan28_uuid_wan || uuid == r3g_wan28_uuid_wcd;
++}
+--- /dev/null
++++ b/test_r3g_nft.c
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++#include "config.h"
++#include "r3g_mapping.h"
++#include "r3g_wan28.h"
++#include "upnpglobalvars.h"
++#include "upnpevents.h"
++#include "macros.h"
++#include <stdlib.h>
++
++/* The port and STUN tests use explicit arguments and the real nft backend.
++ * They must never enter daemon startup, mapping deletion or notification. */
++const char *ext_if_name = NULL;
++
++int
++r3g_wan28_init(const char *wan, in_addr_t ip, unsigned int mark,
++               unsigned int mask, unsigned int table)
++{
++	UNUSED(wan); UNUSED(ip); UNUSED(mark); UNUSED(mask); UNUSED(table);
++	abort();
++}
++
++int
++r3g_delete_mapping(const struct r3g_mapping *mapping)
++{
++	UNUSED(mapping);
++	abort();
++}
++
++#ifdef ENABLE_EVENTS
++void
++upnp_event_var_change_notify(enum subscriber_service_enum service)
++{
++	UNUSED(service);
++	abort();
++}
++#endif
 --- a/minissdp.c
 +++ b/minissdp.c
 @@ -33,6 +33,7 @@
