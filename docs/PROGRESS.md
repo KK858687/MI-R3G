@@ -1,5 +1,16 @@
 # 继续开发检查点
 
+## 2027-01-02：Build #266 全新诊断与 main-fix1 修复（待云端构建）
+
+- 本轮按用户要求不参考旧维修记录，只使用重新取得的 #266 原始日志、原始诊断 artifact 与对应固定源码。修复目录基于提交 `02fce1327d8906119c5909d055ca1f6419cdeede`，本地分支 `main-fix1`；不得修改远端 `main`。用户授权后续若有编译错误，继续在 `main-fix1` 修复并重新编译，不必中途询问。
+- 原始 run `53228980432` / job `164837367262`：完整日志 47,080,057 字节，SHA256 `571d2f2d2d76080eae219f531f4d6c2e2d2735c7a31897e266fe573f0cff49c0`；诊断 artifact `18441982335` 为 7,766,042 字节，SHA256 `51ec3bce79d23a54714d2f6f28b098a48d26a5a27b99ab58a12dcc3d80eb1eb0`，与 fresh API 和原日志声明精确一致。原始证据保存在外层工作区 `build/validation/20270102-build266-firstlook/`，不作为固件内容。
+- 本轮证据链：原始配置 `frpc/frps=y`、目标 Node/SmartDNS 额外 UI/filebrowser 均关闭；FRP 构建依赖 `node/host`，该配方将 MIPS 默认 Node 12 复用于主机。Node 12 的 `configure` 要求 Python 2.7 并退出，随后 make/world exit 2；实际约 101 分钟，不是 240 分钟超时。固定 FRP 前端 Vite 7 声明需要 Node `^20.19.0 || >=22.12.0`，所以只补 Python 2.7 不能构成完整修复。
+- 已实施独立的固定 Node `v24.20.0` host 工具路径及严格补丁来源校验，复用固定 feed 原有官方 Linux x64/arm64 归档 hash，保持目标版本规则、FRP 两个包及两个前端工作区不变，不移动 LEDE/feeds pin。下载在配方解析时注册，host 使用独立 build/stamp；原始 Node12 源码仍可能被框架下载，但不再编译为 host。Release 已增加精确 `refs/heads/main` 门禁，`main-fix1` 只编译、校验和上传 artifact；原有固件结构验证和 artifact 门槛不变。
+- 主独立 Windows 回归：Node host/集成 29 项全通过；既有 build 回归 125 项中 112 通过、13 项因缺 Linux/POSIX 工具跳过；配置 self-test、固件 verifier 合成 self-test、workflow 原样 Python LF/AST/JSON 检查通过。首次整体验证发现测试 fixture 未复制新增 helper，已补齐后重跑通过，未放宽生产检查。两个官方归档已实际下载并核原 hash，但未执行 Linux 二进制。
+- 当前尚无新的完整固件构建或硬件成功。以上静态/Windows host/合成测试不能冒充 GNU make 展开、Linux 原生、目标链接、固件或可安全刷写证据。云端构建仍需确认实际 Node/npm、FRP 两个前端 workspace 和完整固件 verifier。
+- 后续排队：用户要求本轮 main-fix1 修编完成后才全新诊断 #277；届时使用新的 `op-fix1`，不改其原分支、不参考旧维修记录，两个修复分支轮流处理后续失败。现尚未开展该诊断。
+- 四冻结线的既有材料和验收缺口全部保留：fixed-53 SmartDNS（DNS23/8a3bfc1）、WAN2 DNS（final02/delivery01/event01）、PPTP/L2TP/IKEv2（PPP13/IKE23/review）、单进程 UPnP（UPnP15/098716d + tuple01）。VPN 功能研发/审阅/采用仍暂停；不得恢复退役 DNS outlet 或旧 UPnP 引擎。
+
 ## 2027-01-01 当前新任务：仅修最新 Tests #70 / Build #224（本节优先）
 
 - **用户补充“ipsec也要，说漏了”：覆盖上一四项范围，条件失败后的累计禁用顺序为PPTP→L2TP→IKEv2→FRP→IPsec**。本次先仅禁WG；后续每多禁一项审核/回归后构建一次，成功即停，不提前禁用。IKEv2/IPsec共用包必须按剩余功能保留至适当轮次，不随先禁IKEv2误伤尚未轮到的IPsec。原材料及四冻结线全部缺口保留；只授权对应有界禁用，不恢复功能研发/一般实现审阅/采用，不改pin/hash/校验门槛、不盲重跑同输入。主完整第六轮审核已写main-owner/ROUND6-REVIEW.md，25路径/0删/11目录候选扫描通过，尚未冻结/上传/合并/新Run，无活动作者或未知写。
