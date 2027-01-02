@@ -32,6 +32,10 @@ DOWNLOAD_SPEC = importlib.util.spec_from_file_location(
     "r3g_download_fixes", Path(__file__).with_name("download-fixes.py"))
 DOWNLOAD_FIXES = importlib.util.module_from_spec(DOWNLOAD_SPEC)
 DOWNLOAD_SPEC.loader.exec_module(DOWNLOAD_FIXES)
+NODE_HOST_SPEC = importlib.util.spec_from_file_location(
+    "r3g_node_host_fix", Path(__file__).with_name("node-host-fix.py"))
+NODE_HOST_FIX = importlib.util.module_from_spec(NODE_HOST_SPEC)
+NODE_HOST_SPEC.loader.exec_module(NODE_HOST_FIX)
 PROFILE = POLICY.PROFILE
 LIMIT = 4 * 1024 * 1024
 ODHCPD_RECIPE_FIELDS = (
@@ -65,6 +69,7 @@ INPUT_NAMES = {
     "vendor/sources/libbpf-1.7.0.tar.xz",
     "scripts/download-fixes.py", "patches/lede/910-r3g-download.patch",
     "patches/packages/910-r3g-smartdns-download.patch",
+    "scripts/node-host-fix.py", "patches/packages/920-r3g-node-host.patch",
 }
 
 
@@ -116,6 +121,10 @@ def git(root, *args):
 def download_fixes_provenance(build, project, *, installed=True):
     return {scope: DOWNLOAD_FIXES.provenance(build, project, scope, installed=installed)
             for scope in ("lede", "packages")}
+
+
+def node_host_provenance(build, project, *, installed=True):
+    return NODE_HOST_FIX.provenance(build, project, installed=installed)
 
 
 def connlimit_provenance(build, project, *, installed=True, with_download_fixes=False):
@@ -204,8 +213,10 @@ def miniupnpd_patch(build, project, *, installed=True, with_download_fixes=False
     expected_status = {"?? " + p.relative_to(feed).as_posix() for p in targets.values()} if installed else set()
     if with_download_fixes:
         DOWNLOAD_FIXES.provenance(build, project, "packages", installed=installed)
+        node_host_provenance(build, project, installed=installed)
         if installed:
             expected_status.update(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)
+            expected_status.add(" M lang/node/Makefile")
     actual_status = git(feed, "-c", "core.quotePath=false", "status", "--porcelain=v1",
                         "--untracked-files=all", "--ignored=matching")
     require(set(actual_status.splitlines()) == expected_status,
@@ -329,6 +340,8 @@ def check_provenance(build, project, lock):
             "LEDE origin does not match lock")
     require(state.get("download_fixes") == download_fixes_provenance(build, project),
             "download fixes preparation record mismatch")
+    require(state.get("node_host") == node_host_provenance(build, project),
+            "Node host preparation record mismatch")
     require(state.get("connlimit") == connlimit_provenance(build, project, with_download_fixes=True) == lock["connlimit"],
             "ct count patch preparation record mismatch")
     require(len(state["feeds"]) == 1, "unexpected recorded feeds")
@@ -983,6 +996,7 @@ def verify_build(build, project, lock_path):
         **{key: provenance[key] for key in FW4_PATCHES},
         "odhcpd": provenance["odhcpd"],
         "download_fixes": provenance["download_fixes"],
+        "node_host": provenance["node_host"],
         "miniupnpd": provenance["miniupnpd"],
         "connlimit": provenance["connlimit"], "connlimit_rootfs_modules": modules,
         "vpn": provenance["vpn"], "vpn_rootfs_modules": vpn_modules,
@@ -1182,6 +1196,7 @@ def self_test():
             "connlimit": lock["connlimit"],
             "download_fixes": {scope: {"fixture": "synthetic provenance"}
                                for scope in ("lede", "packages")},
+            "node_host": {"fixture": "synthetic Node host provenance"},
             "vpn": lock["vpn"],
             "mwan3": mwan3_provenance(project),
             **{key: {"path": patch.relative_to(build).as_posix(), "sha256": POLICY.sha256(patch)}
@@ -1335,12 +1350,14 @@ def self_test():
         original_connlimit = connlimit_provenance
         original_download_fixes = download_fixes_provenance
         original_download_leaf = DOWNLOAD_FIXES.provenance
+        original_node_host = node_host_provenance
         original_vpn = vpn_provenance
         original_mwan_archive = check_mwan3_archive
         original_check_links = check_miniupnpd_feed_links
         git_status = "\n".join(sorted({*("?? " + (miniupnpd_patch_dir / Path(name).name).relative_to(feed).as_posix()
                                         for name in MINIUPNPD_PATCHES),
-                                     *(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES)}))
+                                     *(" M " + name for name in DOWNLOAD_FIXES.FEED_FILES),
+                                     " M lang/node/Makefile"}))
 
         def fixture_git(directory, *args):
             if directory == build and args == ("ls-tree", "--name-only", "HEAD:" + FW4_PATCH_DIR):
@@ -1363,6 +1380,7 @@ def self_test():
         globals()["connlimit_provenance"] = lambda directory, project, **options: lock["connlimit"]
         globals()["download_fixes_provenance"] = lambda directory, project: state["download_fixes"]
         DOWNLOAD_FIXES.provenance = lambda directory, project, scope, **options: state["download_fixes"][scope]
+        globals()["node_host_provenance"] = lambda directory, project, **options: state["node_host"]
         globals()["vpn_provenance"] = lambda directory, metadata: lock["vpn"]
         globals()["check_mwan3_archive"] = lambda directory: None  # Offline; no upstream tarball in this fixture.
         # The Windows test runner may lack permission to create symlinks. Link
@@ -1378,6 +1396,38 @@ def self_test():
             assert report["miniupnpd"] == state["miniupnpd"]
             assert report["connlimit"] == state["connlimit"]
             assert report["download_fixes"] == state["download_fixes"]
+            assert report["node_host"] == state["node_host"]
+            for change in ("missing", "null", "changed"):
+                altered = dict(state)
+                if change == "missing":
+                    altered.pop("node_host")
+                else:
+                    altered["node_host"] = None if change == "null" else {"changed": True}
+                (state_dir / "prepared.json").write_text(json.dumps(altered))
+                try:
+                    check_provenance(build, project, lock)
+                except ValueError as exc:
+                    assert "Node host preparation record mismatch" in str(exc)
+                else:
+                    raise AssertionError("Node host record drift accepted: " + change)
+                finally:
+                    (state_dir / "prepared.json").write_text(json.dumps(state))
+            for name in ("scripts/node-host-fix.py", "patches/packages/920-r3g-node-host.patch"):
+                path = project / name
+                saved = path.read_bytes()
+                for change in ("missing", "changed"):
+                    if change == "missing":
+                        path.unlink()
+                    else:
+                        path.write_bytes(b"synthetic input drift\n")
+                    try:
+                        check_provenance(build, project, lock)
+                    except ValueError as exc:
+                        assert "missing/nonregular file" in str(exc) or "project input changed" in str(exc)
+                    else:
+                        raise AssertionError("Node host input drift accepted: " + name)
+                    finally:
+                        path.write_bytes(saved)
             assert report["connlimit_rootfs_modules"].keys() == POLICY.CONNLIMIT_MODULES.keys()
             assert report["vpn_rootfs_modules"].keys() == POLICY.VPN_KMODS
             assert report["vpn"] == state["vpn"]
@@ -1420,7 +1470,10 @@ def self_test():
                     raise AssertionError(f"disabled WG artifact accepted: {relative}")
                 path.unlink()
             for bad_status in ("", "M  net/other/Makefile", git_status + "\n?? net/extra",
-                               git_status + "\n!! net/ignored"):
+                               git_status + "\n!! net/ignored",
+                               "\n".join(line for line in git_status.splitlines()
+                                         if line != " M lang/node/Makefile"),
+                               git_status.replace(" M lang/node/Makefile", "M  lang/node/Makefile")):
                 expected_status, git_status = git_status, bad_status
                 try:
                     check_provenance(build, project, lock)
@@ -1526,6 +1579,7 @@ def self_test():
             globals()["connlimit_provenance"] = original_connlimit
             globals()["download_fixes_provenance"] = original_download_fixes
             DOWNLOAD_FIXES.provenance = original_download_leaf
+            globals()["node_host_provenance"] = original_node_host
             globals()["vpn_provenance"] = original_vpn
             globals()["check_mwan3_archive"] = original_mwan_archive
             globals()["check_miniupnpd_feed_links"] = original_check_links

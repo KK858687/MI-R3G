@@ -61,6 +61,8 @@ PROJECT_INPUTS=(
     scripts/download-fixes.py
     patches/lede/910-r3g-download.patch
     patches/packages/910-r3g-smartdns-download.patch
+    scripts/node-host-fix.py
+    patches/packages/920-r3g-node-host.patch
     .github/workflows/build.yml
 )
 LOCK="$PROJECT_ROOT/config/sources.lock.json"
@@ -237,6 +239,8 @@ if state.is_file():
     previous = json.loads(state.read_text())
     if previous.get('download_fixes') != artifacts['download_fixes_provenance'](build, project):
         raise SystemExit('Prepared download fixes changed; use a new build directory.')
+    if previous.get('node_host') != artifacts['node_host_provenance'](build, project):
+        raise SystemExit('Prepared Node host inputs changed; use a new build directory.')
     if previous.get('miniupnpd') != artifacts['miniupnpd_provenance'](build, project, with_download_fixes=True):
         raise SystemExit('Prepared miniupnpd source or patch record changed; use a new build directory.')
     artifacts['check_miniupnpd_feed_links'](build)
@@ -249,9 +253,11 @@ else:
     patches = artifacts['firewall4_patches'](build, project, installed=False)
     miniupnpd = artifacts['miniupnpd_patch'](build, project, installed=False)
     artifacts['download_fixes_provenance'](build, project, installed=False)
+    artifacts['node_host_provenance'](build, project, installed=False)
     artifacts['apply_connlimit_patch'](build, project)
     for scope in ('lede', 'packages'):
         artifacts['DOWNLOAD_FIXES'].apply(build, project, scope)
+    artifacts['NODE_HOST_FIX'].apply(build, project)
     for key, destination in patches.items():
         with destination.open('xb') as output:
             output.write((project / artifacts['FW4_PATCHES'][key]).read_bytes())
@@ -375,6 +381,7 @@ record = {
     'mwan3': mwan3,
     **artifacts['firewall4_provenance'](build, project),
     'download_fixes': artifacts['download_fixes_provenance'](build, project),
+    'node_host': artifacts['node_host_provenance'](build, project),
     'connlimit': artifacts['connlimit_provenance'](build, project, with_download_fixes=True),
     'miniupnpd': artifacts['miniupnpd_provenance'](build, project, with_download_fixes=True),
     'vpn': artifacts['vpn_provenance'](build, lock),
