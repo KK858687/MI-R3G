@@ -49,7 +49,11 @@ FW4_PATCHES = {
 }
 FW4_PATCH_DIR = "package/network/config/firewall4/patches"
 MINIUPNPD_PATCH = "patches/miniupnpd/900-r3g-control.patch"
-MINIUPNPD_PATCHES = (MINIUPNPD_PATCH, "patches/miniupnpd/925-r3g-mapping-wan.patch")
+MINIUPNPD_PATCHES = (
+    MINIUPNPD_PATCH,
+    "patches/miniupnpd/925-r3g-mapping-wan.patch",
+    "patches/miniupnpd/930-r3g-test-wan-bindings.patch",
+)
 UPNP25_OVERLAYS = {
     "etc/init.d/miniupnpd": "package/r3g-ui/files/etc/r3g-ui/miniupnpd25.init",
     "etc/hotplug.d/iface/50-miniupnpd": "package/r3g-ui/files/etc/r3g-ui/miniupnpd25.hotplug",

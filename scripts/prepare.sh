@@ -47,6 +47,7 @@ PROJECT_INPUTS=(
     patches/lede/900-r3g-connlimit.patch
     patches/miniupnpd/900-r3g-control.patch
     patches/miniupnpd/925-r3g-mapping-wan.patch
+    patches/miniupnpd/930-r3g-test-wan-bindings.patch
     package/r3g-ui/files/etc/r3g-ui/miniupnpd25.init
     package/r3g-ui/files/etc/r3g-ui/miniupnpd25.hotplug
     package/r3g-ui/files/etc/r3g-ui/miniupnpd25.firewall
