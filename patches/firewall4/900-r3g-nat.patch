@@ -347,21 +347,23 @@
  	} 1000>$LOCK
  }
  
-@@ -47,11 +70,11 @@
+@@ -47,9 +70,12 @@
  
  stop() {
  	{
 -		flock -x 1000
 +		flock -x 1000 || return 1
  
- 		if nft list tables inet | grep -sq "table inet fw4"; then
--			nft delete table inet fw4
--			rm -f $STATE
+-		nft delete table inet fw4
+-		rm -f $STATE
++		if nft list tables inet | grep -sq "table inet fw4"; then
 +			nft delete table inet fw4 || return 1
 +			rm -f $STATE && rm -f "$SCHEDULE"
- 		else
- 			return 1
- 		fi
++		else
++			return 1
++		fi
+-
+ 	} 1000>$LOCK
 @@ -64,8 +87,8 @@
  
  		local dummy family table
