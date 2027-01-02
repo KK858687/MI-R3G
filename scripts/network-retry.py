@@ -27,8 +27,7 @@ from pathlib import Path
 INTEGRITY = re.compile(
     r"(?:hash|checksum|sha256)[^\n]*(?:mismatch|(?:does|did) not match|invalid|failed)|"
     r"(?:failed to|cannot|could not) generate (?:file )?hash"
-    r"|wrong hash \(probably caused by \.gitattributes\), "
-    r"expecting (?:[0-9a-f]{32}|[0-9a-f]{64}), got (?:[0-9a-f]{32}|[0-9a-f]{64})(?=\s*$)",
+    r"|\bwrong hash\b",
     re.I,
 )
 # Recovery is deliberately bounded to reviewed recipes in the pinned official
@@ -53,7 +52,6 @@ RECOVERABLE_HASH = re.compile(
     r"expecting (?P<expected>[0-9a-f]{64}), got [0-9a-f]{64}\s*$", re.I,
 )
 PERMANENT = re.compile(
-    INTEGRITY.pattern + r"|"
     r"not our ref|couldn't find remote ref|invalid refspec|bad object|"
     r"reference is not a tree|unable to read tree|did not match any file|"
     r"repository [^\n]*not found|authentication failed|permission denied|"
@@ -71,6 +69,34 @@ PERMANENT = re.compile(
     r"command not found|no such file or directory|cannot create|cannot open",
     re.I,
 )
+# make V=s prints this unexecuted guard from the pinned include/download.mk
+# wrap_mirror. Match the ENTIRE guard, including repeated resolved path/file/hash
+# and the still-unexpanded shell variable. Never skip a line merely because it
+# contains echo, download.pl or $file_hash. Keep prefix/suffix diagnostics visible
+# and keep the original log intact for final archive verification and reporting.
+MIRROR_GUARD_ECHO = re.compile(
+    r'&&[ \t]+\([ \t]+file_hash="\$\((?P<root>/[A-Za-z0-9_./+-]+)'
+    r'/staging_dir/host/bin/mkhash sha256 "(?P=root)/dl/'
+    r'(?P<file>[A-Za-z0-9][A-Za-z0-9._+~-]*)"\)";[ \t]+'
+    r'\[ "\$file_hash" = "(?P<hash>[0-9a-f]{64})" \] \|\| '
+    r'\[ "(?P=hash)" = "skip" \] \|\| \{[ \t]+'
+    r'echo "Hash mismatch for file (?P=file): expected (?P=hash), got \$file_hash";[ \t]+'
+    r'false;[ \t]+\};[ \t]+\)'
+)
+
+
+def checksum_diagnostic_text(line):
+    """Mask only a reviewed literal shell guard, never a whole output line."""
+    text, guards = MIRROR_GUARD_ECHO.subn("<literal mirror guard>", line)
+    if guards:
+        # The same V=s command can contain github_archive.py --hash=... and
+        # tar --ignore-failed-read. The latter is a literal option, not a failed
+        # checksum status. Mask only that complete token in known guard echoes;
+        # every other prefix/suffix byte and all actual failure words survive.
+        text = re.sub(r"(?<!\S)--ignore-failed-read(?=[ \t]|$)", "<tar read option>", text)
+    return text
+
+
 # Git prefixes transient messages with "fatal:" and sometimes "error:". Strip
 # ONLY those transport prefixes before applying the compiler/configuration gate.
 TRANSPORT_PREFIX = re.compile(r"^(?:fatal|error): (?=unable to access|rpc failed|unable to connect)", re.I)
@@ -96,8 +122,8 @@ def retryable(lines, mode, timed_out=False):
     """Inspect the whole attempt (not only a tail that may lose hash errors)."""
     transient = False
     for line in lines:
-        text = TRANSPORT_PREFIX.sub("", line)
-        if PERMANENT.search(text):
+        text = TRANSPORT_PREFIX.sub("", checksum_diagnostic_text(line))
+        if INTEGRITY.search(text) or PERMANENT.search(text):
             return False
         transient = transient or bool(TRANSIENT.search(text))
     # A fixed Git fetch is transport-only. make download can also build host
@@ -316,7 +342,7 @@ def run_retry(command, mode, attempts=0, timeout=300, log=None,
                 diagnostics = []
                 with log.open(encoding="utf-8", errors="replace") as stream:
                     for line_number, line in enumerate(stream, 1):
-                        if INTEGRITY.search(line):
+                        if INTEGRITY.search(checksum_diagnostic_text(line)):
                             diagnostic = line.rstrip("\r\n")
                             diagnostics.append(diagnostic)
                             print(f"Source checksum diagnostic at log line {line_number}: {diagnostic}", file=sys.stderr)
