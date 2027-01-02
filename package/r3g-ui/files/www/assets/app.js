@@ -2279,7 +2279,7 @@
     CONFIG_VIEWS.forEach(key => {
       const form = configForm(key);
       if (!form) return;
-      const unavailable = blocked || !state.ready.has(key) || (key === 'vlan' && state.vlanRows.some(row => row.wan2));
+      const unavailable = blocked || !state.ready.has(key) || (key === 'vlan' && (state.vlanReadOnly || state.vlanRows.some(row => row.wan2)));
       all('input,select,textarea,button', form).forEach(control => { control.disabled = unavailable; });
       form.setAttribute('aria-busy', state.writing ? 'true' : 'false');
     });
@@ -5035,6 +5035,11 @@
         data.upnp.status === (data.upnp.installed ? 'installed' : 'unsupported') &&
         (data.upnp.reason === undefined || typeof data.upnp.reason === 'string');
     }
+    if (key === 'vlan' && data.model === 'dsa-default-v1') return data.editable === false &&
+      typeof data.reason === 'string' && data.reason.length > 0 && Array.isArray(data.ports) && data.ports.length === 3 &&
+      ['lan1', 'lan2', 'wan'].every(id => data.ports.filter(p => p && p.id === id && p.device === id &&
+        p.role === (id === 'wan' ? 'wan' : 'lan') && p.vid === null && typeof p.enabled === 'boolean' &&
+        ['ipaddr', 'netmask', 'macaddr'].every(key => typeof p[key] === 'string')).length === 1);
     if (key === 'vlan') return Array.isArray(data.ports) && data.ports.length === 3 &&
       data.ports.filter(p => p?.wan2).length <= 1 &&
       data.ports.every(p => p && (p.wan2 === undefined || (p.wan2 === true && p.id !== 'wan' && !p.enabled && !p.ipaddr && !p.netmask))) &&
@@ -5839,6 +5844,9 @@
   function updateWANControls(blocked = Boolean(writeBlocked())) {
     syncWanMacObservation('wan');
     const proto = $('wan-proto').value;
+    const mtuReadOnly = state.config.network?.wan?.mtu_writable === false;
+    $('wan-mtu').disabled = blocked || mtuReadOnly;
+    $('wan-mtu').title = mtuReadOnly ? 'DSA 首版仅支持自动 MTU；自定义 MTU 尚待验证，不会提交设备。' : '';
     all('.wan-pppoe').forEach(row => { row.hidden = proto !== 'pppoe'; all('input', row).forEach(input => { input.disabled = blocked || proto !== 'pppoe'; }); });
     all('.wan-static').forEach(row => { row.hidden = proto !== 'static'; all('input', row).forEach(input => { input.disabled = blocked || proto !== 'static'; }); });
     if ($('wan-password-clear').checked) $('wan-password').value = '';
@@ -6347,7 +6355,7 @@
   function setVlanTab(id, focus = false) {
     if (!['wan', 'lan1', 'lan2'].includes(id)) return;
     state.vlanTab = id;
-    const blocked = Boolean(writeBlocked()) || !state.ready.has('vlan') || state.vlanRows.some(row => row.wan2);
+    const blocked = Boolean(writeBlocked()) || !state.ready.has('vlan') || state.vlanReadOnly || state.vlanRows.some(row => row.wan2);
     state.vlanRows.forEach(row => {
       const active = row.id === id;
       row.tab.setAttribute('role', 'tab');
@@ -6365,6 +6373,7 @@
     updateVlanSharedState(blocked);
   }
   function updateVlanSharedState(blocked = Boolean(writeBlocked()) || !state.ready.has('vlan')) {
+    if (state.vlanReadOnly) return;
     const lan1 = state.vlanRows.find(row => row.id === 'lan1');
     const lan2 = state.vlanRows.find(row => row.id === 'lan2');
     if (!lan1 || !lan2 || lan1.wan2 || lan2.wan2) return;
@@ -6377,6 +6386,7 @@
   }
 
   function renderVlan(data) {
+    state.vlanReadOnly = data.model === 'dsa-default-v1' && data.editable === false;
     const container = $('vlan-ports');
     container.replaceChildren();
     const tabs = $('vlan-port-tabs');
@@ -6387,6 +6397,7 @@
     if (uplink) labels[uplink.id] += '（WAN2）';
     $('vlan-notice').textContent = uplink ? '多WAN 已接管 ' + labels[uplink.id] + '。本页只读，另一个 LAN 口保留管理功能。更改 VLAN 前请先拔掉 WAN2 网线并在多WAN页停用。' :
       '更改端口 VLAN 可能中断上网或管理连接。LAN 1 必须保持启用；如要合并、停用或更改独立 LAN 2 的网段，请先停用其 DHCP 服务。';
+    if (state.vlanReadOnly) $('vlan-notice').textContent = 'DSA 默认端口用途（只读）：LAN 1 / LAN 2 共享 br-lan，WAN 使用独立 wan。当前不支持 VLAN ID 编辑或 LAN 转 WAN2；本页不显示虚构的 VLAN ID。';
     ['wan', 'lan1', 'lan2'].forEach(id => {
       const port = data.ports.find(item => item.id === id);
       const panel = element('article', 'panel');
@@ -6399,7 +6410,10 @@
       const enabled = makeCheck(prefix + '-enabled', port.enabled || port.wan2, port.wan2 ? 'WAN2 外线' : '启用此端口配置');
       addFormRow(panel, '端口状态', enabled.wrapper, uplink ? '当前端口用途由多WAN管理。' : 'LAN 1 必须保持启用；关闭其他端口并保存会断开该口的连接。', enabled.input.id);
       const vid = makeInput(prefix + '-vid', 'number', port.vid); vid.min = '1'; vid.max = '4094'; vid.step = '1';
-      addFormRow(panel, 'VLAN ID', vid, '填写 1–4094。只有 LAN 1 与 LAN 2 可以共用同一个 VLAN ID。', vid.id);
+      if (state.vlanReadOnly) {
+        vid.type = 'text'; vid.value = '不适用（无 802.1Q 配置）';
+        addFormRow(panel, '端口用途', vid, port.role === 'wan' ? '独立上联设备 wan；不是 VLAN 2。' : '管理桥 br-lan；不是 VLAN 1。', vid.id);
+      } else addFormRow(panel, 'VLAN ID', vid, '填写 1–4094。只有 LAN 1 与 LAN 2 可以共用同一个 VLAN ID。', vid.id);
       const ipaddr = makeInput(prefix + '-ipaddr', 'text', port.ipaddr); ipaddr.inputMode = 'decimal'; ipaddr.maxLength = 15;
       addFormRow(panel, 'IPv4 地址', ipaddr, port.wan2 ? '此端口已用作 WAN2，请在“多WAN”中设置上网方式。' :
         '主 LAN（lan）和独立启用的 LAN 2 必填。WAN 地址、掩码都留空时保留现有上网配置；填写两栏会切换为固定 IP。', ipaddr.id);
@@ -6437,6 +6451,7 @@
     setVlanTab(state.vlanTab);
   }
   function collectVlan() {
+    fail(!state.vlanReadOnly, 'DSA 端口用途页只读：当前不支持 VLAN ID 编辑。');
     fail(!state.vlanRows.some(row => row.wan2), '请先停用多WAN，再修改端口 VLAN。');
     fail(state.vlanRows.length === 3, '端口 VLAN 配置不完整，请重新读取。');
     const ports = ['lan1', 'lan2', 'wan'].map(id => {
