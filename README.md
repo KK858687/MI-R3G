@@ -1,10 +1,10 @@
 # R3G Lite
 
-面向**小米路由器 3G 第一代（MT7621 / 128 MiB NAND / 256 MiB RAM）**的精简 LEDE 固件工程，使用原创 Tomato 风格管理界面 **VENCI（闻西）**。
+面向**小米路由器 3G 第一代（MT7621 / 128 MiB NAND / 256 MiB RAM）**的 OpenWrt 25.12.7 自定义固件迁移分支，使用原创 Tomato 风格管理界面 **VENCI（闻西）**。
 
 > **当前为开发版本，不能当作已经实机验证的可刷固件。** 本仓库包含界面、C 后端、OpenWrt 包、固定源码配置及 GitHub Actions。完整固件需要在 Linux/Actions 构建，并按测试清单通过真机验收。**不支持 R3G v2**。
 
-> **2027-01-01 当前边界：** 最新完整 Tests70 和手动 Build224 均失败，维修及远端跟进已恢复。应用户要求，本轮构建候选**临时禁用 WireGuard**，不打包 `wireguard-tools`／`kmod-wireguard`，接口与启动入口拒绝使用，页面仅告知不可用；保留原材料不等于该功能可用。其他 VPN／路由研发、实现审阅和采用仍暂停。另有 fortify-headers／libbpf 源供给失败，禁用 WireGuard 不代表已解决这些问题；校验值与 pins 不变。没有完整固件或安全可刷证明；最新状态以 [PROGRESS.md](docs/PROGRESS.md) 为准。
+> **迁移边界：** 官方 OpenWrt 基础源码与原固定 coolsnowwolf/packages feed 组合，**不是官方发行镜像**。尚无本迁移基线的完整固件或硬件通过证据。WireGuard 继续禁用；其余 VPN 仅核对包版本、依赖和构建兼容，不恢复功能研发或采用待审实现。DSA 任意 VID 编辑不在首轮实现内；WAN2 改口未经隔离、运行回读和恢复证明不得写入。详见[迁移说明](docs/OPENWRT-25.12.7-MIGRATION.zh-CN.md)，下文历史功能清单不等于新基线已全部可用。
 
 **上网设置共用「保存」。** 多 WAN 改口和策略先提交，回读匹配后再写 WAN1、LAN 或重拨计划。只有 `multiwan` 这一步带四包恢复记录，后续失败可能只保存了第一步。没有设备侧确认倒计时。结果不明确时先重读，保持 WAN2 外线拔除。见[功能与取舍](docs/MULTIWAN-AUDIT.zh-CN.md)、[显式选包及首启状态](docs/PACKAGES.zh-CN.md)、[验证记录](docs/VALIDATION.md)。
 
@@ -38,7 +38,7 @@
 
 | 层级 | 实现 |
 | --- | --- |
-| 固件基础 | coolsnowwolf/lede，固定 MT7621 已发布构建对应 commit |
+| 固件基础 | 官方 OpenWrt v25.12.7 固定提交＋原固定 coolsnowwolf/packages feed（混合自定义镜像） |
 | 管理界面 | 原生 HTML / CSS / JavaScript，无前端框架、CDN、字体包或打包器 |
 | 管理后端 | C99 + libuci + json-c，单一 CGI；不运行 Node/Python/PHP |
 | HTTP 服务 | uhttpd，HTTPS-only，仅绑定管理 LAN IPv4 地址，CGI 并发上限 2 |
@@ -47,12 +47,12 @@
 
 界面参考 FreshTomato 的经典顶栏、左侧分组导航、紧凑状态表和表单，**不是 FreshTomato 固件移植或官方关联项目**；未复制其带额外限制的 GUI 文件、Logo 或图片。见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
-### 固定的 LEDE 构建基线
+### 固定的 OpenWrt 25.12.7 迁移基线
 
-核查日期：2026-12-23。LEDE 当前没有可直接等同于官方 OpenWrt stable 的稳定分支。本工程选择最近的 **MT7621 已发布构建**：
+本分支单独迁移，原 LEDE `main` 不随之更换基线：
 
-- 发布：`ramips-mt7621-2026.12.19-4.1`
-- 主仓库：`02072f4752abbdcea6276c79f284fc016b529fc6`
+- 官方基础：`v25.12.7`，提交 `9b2171e9c4934faed2e074f9075c26686b55b505`，内核 `6.12.122`。
+- 唯一 packages feed：`coolsnowwolf/packages`，提交 `96f770111db45309b676bfb672a780ec95ef7091`；保留 SmartDNS 47.1/Piku、miniupnpd 2.3.11 的现有实现。
 - 使用的 feeds 同样锁定，详见 [`config/sources.lock.json`](config/sources.lock.json)。
 
 固定源码提高可复现性，不代表本次自定义配置已经稳定。不要把浮动 `master` 或 GitHub 全平台 `/releases/latest` 当成 R3G 稳定版。
@@ -87,13 +87,13 @@ DNS 正在按固定后台架构整合：**dnsmasq `port=0` 仅负责 DHCP，Piku
 
 ## 保留包与依赖边界
 
-保留用户指定的基础包和 dnsmasq、firewall4、odhcpd-ipv6only、odhcp6c、ppp、ppp-mod-pppoe、kmod-ipt-offload；显式使用 **OPKG 而不是当前 LEDE 默认 APK**。
+保留用户指定的基础包和 dnsmasq、firewall4、odhcpd-ipv6only、odhcp6c、ppp、ppp-mod-pppoe、kmod-ipt-offload；显式选择 **OPKG 而不是 OpenWrt 25.12.7 默认 APK**，仍须通过实际 defconfig 与 rootfs 检查。
 
 此外必须保留内核、procd/ubus、libuci/libubox、NAND/UBI、MT753x 交换机、MT7603/MT76x2、wpad 等必要依赖，以及本界面的 uhttpd/TLS/json-c。不能把功能清单误当成可启动固件的完整包白名单。
 
 OPKG 和包签名校验保留，但禁用该源码基线默认指向无关发行版的公共软件源；只可使用**完全相同构建/内核 ABI 的签名仓库**。固件下载包不是完整 IPK 仓库，不能混装官方 OpenWrt、ImmortalWrt 或其它 LEDE 的内核模块。
 
-**fw4 使用 `kmod-nft-offload`，不是 `kmod-ipt-offload`。** 两者按要求保留，但不运行旧 firewall3 或重复 NAT 规则。软件/硬件 offload 默认关闭；LEDE 厂商 HNAT、PPPoE 和 IPv6 加速效果需要实测，不承诺开关等同于硬件加速生效。
+**fw4 使用 `kmod-nft-offload`，不是 `kmod-ipt-offload`。** 两者按要求保留，但不运行旧 firewall3 或重复 NAT 规则。软件/硬件 offload 默认关闭；不能把原 LEDE 厂商 HNAT 的行为直接套用到官方内核，PPPoE 和 IPv6 加速效果需另行实测。
 
 ## 本地查看界面
 
@@ -109,9 +109,9 @@ node scripts/preview.mjs
 
 1. 将本目录内容上传为仓库根目录，包括 `.github/`、`package/`、`config/`、`scripts/`、`tests/`。
 2. 在 Actions 手动运行 **Tests**，检查 Node/Python 回归、完整原生 C 链接、核心 sanitizer 及固定 chroot 集成结果；也检查固件工作流的静态 checks job。
-3. 在 Actions 中手动运行 **R3G v1 checks and manual firmware build** 工作流；push/PR 的静态检查不会编译固件。
-4. 构建及产物校验成功后，工作流自动发布到 **Releases**，标签为 `r3g-v1-dev-运行编号-尝试次数`，标记 **Pre-release**，不替换 Latest 或旧版附件。只发布白名单固件、构建元数据、`verification.json` 和 `SHA256SUMS`；诊断日志仍在 Actions Artifacts，校验后的固件也保留一份 Artifact。
-5. 从 Releases 下载固件及对应校验信息；先阅读 [`docs/FLASHING.md`](docs/FLASHING.md)，**结构校验成功不等于实机验收，不要仅凭文件名就刷写**。
+3. 在 Actions 中手动运行 **R3G v1 OpenWrt 25.12.7 custom build**，明确选择本迁移分支；push/PR 的静态检查不会编译固件。
+4. **`publish` 默认 false，本轮保持 false**。校验成功的固件及元数据上传到 Actions Artifact；失败只提供诊断。仅另获发布授权并显式选择 true 后，原全部校验门槛仍通过才可创建 Pre-release，不替换 Latest 或旧版附件。
+5. 下载对应 Artifact 和校验信息；先阅读 [`docs/FLASHING.md`](docs/FLASHING.md)，**结构校验成功不等于实机验收，不要仅凭文件名就刷写**。
 
 发布使用 Actions 自带的 `GITHUB_TOKEN`，无需额外 PAT；仅独立发布 job 请求 `contents: write`，构建与静态检查仍只读。建议先将更新合入默认分支再手动运行；组织策略、标签规则或 GitHub 对非默认分支工作流提交的权限限制都可能阻止发布，失败时不会自动换用更高权限令牌。
 
