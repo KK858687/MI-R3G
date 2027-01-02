@@ -2,6 +2,7 @@
 #include "r3g.h"
 #include "maintenance.h"
 #include <uci.h>
+#include "dsa_topology.h"
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -1697,6 +1698,8 @@ static json_object *get_network(struct uci_context *ctx, struct api_error *e)
     v6 = json_object_new_object();
     a = json_object_new_array();
     add_string(w, "proto", option(ctx, wan, "proto", "dhcp"));
+    add_bool(w, "mtu_writable", false);
+    add_string(w, "mtu_reason", "DSA custom MTU changes await verification of explicit-device PPPoE carrier semantics; automatic MTU remains available.");
     if (uci_lookup_option(ctx, wan, "mtu")) add_int(w, "mtu", option_integer(ctx, wan, "mtu", -1));
     else json_object_object_add(w, "mtu", NULL);
     add_bool(w, "redial_enabled", !strcmp(option(ctx, wan, "r3g_redial", "0"), "1"));
@@ -1863,6 +1866,36 @@ static bool vlan_layout_unique(struct uci_context *ctx, struct uci_package *p,
 
 static json_object *get_vlan(struct uci_context *ctx, struct api_error *e)
 {
+    /* Migration tier 1: truthful role view, NOT synthetic VLAN IDs. The old
+     * swconfig implementation below is retained as historical material only. */
+    {
+        struct uci_package *network = load_package(ctx, "network", e);
+        struct r3g_dsa_topology topology;
+        if (!network) return NULL;
+        if (!r3g_dsa_default(ctx, network, &topology)) {
+            fail(e, 409, "unsupported_dsa", "Only the unfiltered R3G v1 DSA LAN bridge and dedicated WAN are supported; external or legacy topology is read-only.");
+            return NULL;
+        }
+        json_object *view = json_object_new_object(), *items = json_object_new_array();
+        add_string(view, "model", "dsa-default-v1");
+        add_bool(view, "editable", false);
+        add_string(view, "reason", "DSA port roles only. Arbitrary VLAN ID editing is not supported by this migration tier.");
+        for (size_t i = 0; i < 3; i++) {
+            struct uci_section *logical = i == 2 ? topology.wan : topology.lan;
+            json_object *item = json_object_new_object();
+            add_string(item, "id", physical_name(i));
+            add_string(item, "device", physical_name(i));
+            add_string(item, "role", i == 2 ? "wan" : "lan");
+            add_bool(item, "enabled", !option_bool(ctx, logical, "disabled", false));
+            json_object_object_add(item, "vid", NULL);
+            add_string(item, "ipaddr", option(ctx, logical, "ipaddr", ""));
+            add_string(item, "netmask", option(ctx, logical, "netmask", ""));
+            add_string(item, "macaddr", device_mac(ctx, network, i == 2 ? "wan" : "br-lan"));
+            json_object_array_add(items, item);
+        }
+        json_object_object_add(view, "ports", items);
+        return view;
+    }
     struct uci_package *p = load_package(ctx, "network", e);
     json_object *root, *ports;
     struct uci_section *lan1_vlan, *lan2_vlan;
@@ -5399,6 +5432,12 @@ static bool wan6_sync(struct uci_context *ctx, struct uci_package *p,
 static bool wan_mtu_sync(struct uci_context *ctx, struct uci_package *p,
                          struct uci_section *wan, struct api_error *e)
 {
+    /* Automatic MTU only in tier 1. Never infer or migrate ownership of an
+     * old eth0.VID device, nor let PPP MTU shrink the Ethernet conduit. */
+    if (!r3g_dsa_default(ctx, p, NULL) || uci_lookup_option(ctx, wan, "mtu") ||
+        uci_lookup_option(ctx, wan, "r3g_mtu_device"))
+        return fail(e, 409, "dsa_mtu_unverified", "Custom DSA MTU changes are unavailable pending explicit-device and PPPoE carrier validation.");
+    return true;
     struct uci_section *vlan, *dev;
     struct uci_element *el;
     const char *mtu = option(ctx, wan, "mtu", NULL);
@@ -5533,6 +5572,8 @@ static bool prepare_network(struct uci_context *ctx, json_object *body,
     if (!object_keys(body, topkeys, e) || !json_object_object_length(body))
         return invalid(e, "No network fields were supplied.");
     if (!(p = load_package(ctx, "network", e))) return false;
+    if (!r3g_dsa_default(ctx, p, NULL))
+        return fail(e, 409, "unsupported_dsa", "Network writes require the verified default R3G v1 DSA topology.");
     wan = named_section(ctx, p, "wan", "interface");
     lan = named_section(ctx, p, "lan", "interface");
     if (!wan || !lan)
@@ -6291,6 +6332,8 @@ static bool vlan_dhcp_binding_safe(struct uci_context *ctx, struct uci_package *
 static bool prepare_vlan(struct uci_context *ctx, json_object *body,
                          struct changes *ch, struct api_error *e)
 {
+    /* No mutation, load, service call or swconfig fallback before this gate. */
+    return fail(e, 409, "dsa_vlan_read_only", "DSA VLAN ID editing is not supported. The port-role page is read-only.");
     static const char *const topkeys[] = { "ports", NULL };
     static const char *const keys[] = { "id", "enabled", "vid", "ipaddr", "netmask", "macaddr", NULL };
     struct vlan_entry {
@@ -7114,6 +7157,15 @@ struct route_vlan_state {
 static bool route_vlan_state_get(struct uci_context *ctx, struct uci_package *network,
                                  struct route_vlan_state *state, struct api_error *e)
 {
+    {
+        struct r3g_dsa_topology topology;
+        if (!state || !r3g_dsa_default(ctx, network, &topology))
+            return fail(e, 409, "unsupported_dsa", "The default DSA logical LAN/WAN bindings cannot be verified.");
+        memset(state, 0, sizeof(*state));
+        state->lan1 = true; /* Logical management LAN, not a synthetic VID. */
+        state->wan = !option_bool(ctx, topology.wan, "disabled", false);
+        return true;
+    }
     json_object *vlan, *ports;
     const char *const ids[] = { "wan", "lan1", "lan2" };
     bool found[3] = { false, false, false };
@@ -8410,6 +8462,8 @@ static bool prepare_dhcp(struct uci_context *ctx, json_object *body,
     if (!(p = load_package(ctx, "dhcp", e)) || !(network = load_package(ctx, "network", e)) ||
         !dhcp_servers_topology(ctx, network, servers, e) ||
         !lan_address(ctx, network, &lan_ip, &mask, e)) return false;
+    if (!r3g_dsa_default(ctx, network, NULL))
+        return fail(e, 409, "unsupported_dsa", "DHCP writes require the verified default DSA management bridge.");
     snprintf(original_lan_ip, sizeof(original_lan_ip), "%s", lan_ip);
     snprintf(original_lan_mask, sizeof(original_lan_mask), "%s", mask);
     snprintf(ch->lan_ip, sizeof(ch->lan_ip), "%s", lan_ip);
@@ -10763,6 +10817,19 @@ static bool arp_vlan_interfaces(struct uci_context *ctx, struct uci_package *net
                                 struct arp_interface_value interfaces[MAX_ARP_INTERFACES],
                                 size_t *count, struct api_error *e)
 {
+    {
+        struct r3g_dsa_topology topology;
+        *count = 0;
+        if (!r3g_dsa_default(ctx, network, &topology) ||
+            !v_lan_pair(option(ctx, topology.lan, "ipaddr", ""), option(ctx, topology.lan, "netmask", "")))
+            return fail(e, 409, "arp_unavailable", "ARP requires the verified default DSA management LAN.");
+        snprintf(interfaces[0].id, sizeof(interfaces[0].id), "%s", "lan");
+        snprintf(interfaces[0].ip, sizeof(interfaces[0].ip), "%s", option(ctx, topology.lan, "ipaddr", ""));
+        snprintf(interfaces[0].mask, sizeof(interfaces[0].mask), "%s", option(ctx, topology.lan, "netmask", ""));
+        interfaces[0].vid = 0; /* No 802.1Q VID in the default unfiltered bridge. */
+        *count = 1;
+        return true;
+    }
     struct api_error local = {0};
     json_object *vlan = NULL, *ports, *lan1, *lan2;
     struct uci_section *lan2_section;
@@ -11403,6 +11470,17 @@ static bool restore_snapshot(void)
     /* Validate the WHOLE set before changing any of the live files. */
     if (!load_marker(&snap) || snap.confirmed) return false;
     if (!dns_fixed_snapshot_compatible(&snap)) return false;
+    if (snapshot_included(snap.kind, 0)) {
+        /* A legacy journal must not restore a swconfig or unverified WAN2
+         * topology before network START=20. Retain the marker on failure. */
+        struct uci_context *check = uci_alloc_context();
+        struct uci_package *saved = NULL;
+        bool safe = check && snap.present[0] &&
+            uci_load(check, snapshot_files[0].saved, &saved) == UCI_OK &&
+            r3g_dsa_default(check, saved, NULL);
+        if (check) uci_free_context(check);
+        if (!safe) return false;
+    }
     for (size_t i = 0; i < sizeof(snapshot_files) / sizeof(snapshot_files[0]); i++) {
         if (!snapshot_included(snap.kind, i)) continue;
         /* Older v5 dns-page markers predate DHCP writes. A false flag means

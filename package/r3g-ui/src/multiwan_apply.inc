@@ -29,6 +29,8 @@ static bool mw_pvid_match(const char *port, char vid)
 
 static bool mw_readback(void)
 {
+    /* Do not call swconfig, infer a master, or manufacture target success. */
+    return false;
     struct uci_context *ctx = uci_alloc_context();
     if (!ctx) return false;
     struct uci_package *network = load_optional_package(ctx, "network");
@@ -45,6 +47,7 @@ static bool mw_readback(void)
 
 static bool mw_port_is_disconnected(struct uci_context *ctx, struct api_error *e)
 {
+    return fail(e, 409, "dsa_wan2_unverified", R3G_DSA_WAN2_REASON);
     struct uci_package *network = load_package(ctx, "network", e);
     if (!network) return false;
     const char *port = wan2_port(ctx, network);
@@ -91,6 +94,8 @@ static bool mw_service_readback(void)
 
 static bool reload_multiwan(void)
 {
+    /* Boot/legacy recovery is not authority to restart a swconfig engine. */
+    return false;
     const char *const net[] = {"/etc/init.d/network", "reload", NULL};
     const char *const dhcp[] = {"/etc/init.d/dnsmasq", "reload", NULL};
     const char *const fw[] = {"/sbin/fw4", "reload", NULL};
@@ -149,6 +154,8 @@ static bool mw_backup(struct snapshot *snap)
 
 static json_object *set_multiwan(struct uci_context *ctx, json_object *body, struct api_error *e)
 {
+    fail(e, 409, "dsa_wan2_unverified", R3G_DSA_WAN2_REASON);
+    return NULL;
     struct changes ch = {0};
     struct snapshot snap = {.kind = "multiwan", .created = monotime()};
     const char *const enabled[] = {"/etc/init.d/firewall", "enabled", NULL};

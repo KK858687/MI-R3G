@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "r3g.h"
 #include <uci.h>
+#include "dsa_topology.h"
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -393,6 +394,14 @@ static bool client_ipv6_interface_active(struct uci_context *ctx,
                                          const char *name, unsigned vlan,
                                          bool check_ipv6_disabled)
 {
+    {
+        struct r3g_dsa_topology topology;
+        bool disabled;
+        if (strcmp(name, "lan") || !r3g_dsa_default(ctx, network, &topology) ||
+            !v_lan_pair(client_option(ctx, topology.lan, "ipaddr", ""), client_option(ctx, topology.lan, "netmask", ""))) return false;
+        return !check_ipv6_disabled ||
+            (client_option_bool(ctx, topology.lan, "r3g_ipv6_lan_disabled", false, &disabled) && !disabled);
+    }
     struct uci_section *interface = uci_lookup_section(ctx, network, name);
     char device[32];
     bool disabled;
@@ -452,11 +461,17 @@ static bool client_ipv6_servers(struct client_config *config,
     struct uci_section *lan1_vlan, *lan2_vlan;
     struct uci_section *wan2_vlan = uci_lookup_section(ctx, network, "r3g_wan2_vlan");
     const char *lan_port = "3";
-    unsigned lan1_vid, lan2_vid;
+    unsigned lan1_vid = 0, lan2_vid = 0;
     bool lan2_topology = false, ports_valid, has_cpu;
 
     config->ipv6_server_count = 0;
     config->ipv6_server_config_valid = false;
+    /* Shared pure parser consumes the same fixed committed snapshot as leases.
+     * No arbitrary DSA WAN2 or swconfig membership can become a local server. */
+    if (managed_wan2 || !r3g_dsa_default(ctx, network, NULL) ||
+        !client_ipv6_interface_active(ctx, network, "lan", 0, false)) return false;
+    arp_lan_candidate(ctx, network, "lan", 0, &arp_lans[0]);
+    goto dsa_local_servers;
     /* The logical LAN stays on VLAN 1 when either jack is reassigned. A
      * managed WAN2 VLAN must never be considered a second local DHCP server. */
     if (managed_wan2 || wan2_vlan) {
@@ -503,6 +518,7 @@ static bool client_ipv6_servers(struct client_config *config,
             arp_lan_candidate(ctx, network, "r3g_lan2", lan2_vid, &arp_lans[1]);
     }
 
+dsa_local_servers:
     uci_foreach_element(&dhcp->sections, element) {
         struct uci_section *pool = uci_to_section(element), *interface;
         const char *binding, *mode, *managed;
@@ -637,6 +653,9 @@ static const char *wan_parent_protocol(const char *proto)
 
 static const char *managed_wan2_protocol(struct uci_context *ctx, struct uci_package *network)
 {
+    /* Tier 1 has no verified DSA WAN2 writer/ownership schema. A marker or a
+     * legacy eth0.3 match is not sufficient to expose WAN2 observations. */
+    return NULL;
     struct uci_section *iface = uci_lookup_section(ctx, network, "wan2");
     const char *owner, *device, *proto;
     bool disabled;

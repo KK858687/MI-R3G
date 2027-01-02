@@ -20,7 +20,7 @@ static bool wan_mac_binding_read(struct uci_context *ctx, struct uci_package *p,
     struct uci_section *iface;
     const char *proto, *mac;
     memset(b, 0, sizeof(*b));
-    if (!p) return false;
+    if (!p || !r3g_dsa_default(ctx, p, NULL)) return false;
     iface = named_section(ctx, p, second ? "wan2" : "wan", "interface");
     if (!iface) return second && !uci_lookup_section(ctx, p, "wan2") &&
         !uci_lookup_section(ctx, p, "r3g_wan2_vlan") && !uci_lookup_section(ctx, p, w2_device_section);

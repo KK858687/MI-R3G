@@ -341,6 +341,12 @@ static unsigned w2_disabled_lan2_vid(struct uci_context *ctx, struct uci_section
 
 static bool w2_network(struct uci_context *ctx, struct uci_package *p, struct w2_layout *w)
 {
+    /* Historical swconfig validator retained below, never a migration fallback.
+     * No DSA WAN2 state is adopted before reboot-safe quarantine is verified. */
+    (void)ctx; (void)p;
+    memset(w, 0, sizeof(*w));
+    w->port = "";
+    return false;
     static const char *const sw_keys[] = { "name", "reset", "enable_vlan", NULL };
     static const char *const vlan_keys[] = { "device", "vlan", "vid", "ports", NULL };
     struct uci_section *lan = uci_lookup_section(ctx, p, "lan");
@@ -544,6 +550,9 @@ static bool wan2_switch(struct uci_context *ctx, struct uci_package *network,
                         struct uci_package *firewall, struct uci_package *dhcp,
                         const char *port, struct api_error *e)
 {
+    /* Includes disable: returning an attached WAN cable to LAN is not safe
+     * merely because netifd reports the logical uplink down. No mutation. */
+    return fail(e, 409, "dsa_wan2_unverified", R3G_DSA_WAN2_REASON);
     struct w2_layout w = {0};
     struct uci_package *wireless = uci_lookup_package(ctx, "wireless");
     struct uci_element *el;

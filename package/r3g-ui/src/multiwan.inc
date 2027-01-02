@@ -300,7 +300,8 @@ static json_object *get_multiwan(struct uci_context *ctx, struct api_error *e)
     json_object *services = NULL, *instances;
     const char *reason = "";
     if (!out || !status || !dns) goto oom;
-    if (!network || !pkg) reason = "The network or mwan3 configuration is unavailable.";
+    if (network) reason = R3G_DSA_WAN2_REASON;
+    else if (!network || !pkg) reason = "The network or mwan3 configuration is unavailable.";
     else if (!mw_read(ctx, network, pkg, &m, &check)) {
         m = mw_defaults;
         reason = check.message;
@@ -605,6 +606,7 @@ static bool mw_network_set(struct uci_context *ctx, struct uci_package *network,
 
 static bool prepare_multiwan(struct uci_context *ctx, json_object *body, struct changes *ch, struct api_error *e)
 {
+    return fail(e, 409, "dsa_wan2_unverified", R3G_DSA_WAN2_REASON);
     struct mw_profile current, next = mw_defaults;
     struct uci_package *network, *firewall, *dhcp, *pkg;
     if (!mw_request(body, &next, e)) return false;
