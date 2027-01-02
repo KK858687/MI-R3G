@@ -63,11 +63,27 @@ service, configuration command, or live `/etc` configuration write is performed.
 
 Firmware preparation/download uses the same `attempts=0` default locally and in
 CI (`R3G_FETCH_ATTEMPTS` / `R3G_DOWNLOAD_ATTEMPTS`; positive values impose a cap).
-Each `make download` attempt is limited to 1,200 seconds; a timeout alone does not
+Each `make download` attempt is limited to 2,400 seconds; a timeout alone does not
 make its host-prerequisite compiler errors retryable. Unlimited transient retry
 does not remove outer limits: Tests / host has a 20-minute job deadline, and the
 firmware build script has a 240-minute CI deadline inside finite step/job limits.
 Local builds can set `R3G_BUILD_TIMEOUT_MINUTES`. No compilation retry is added.
+
+### OpenWrt 25.12.7 migration contracts
+
+The build workflow also runs `test_openwrt_baseline.py`,
+`test_openwrt_source_patches.py`, `test_openwrt_fw4_patch.py`, and
+`test_migration_release.py`. They cover the exact official base plus retained
+custom feed, DSA/OPKG policy, complete pinned source fixtures, actual Git patch
+application, first-prepare firewall4 directory creation, and explicit opt-in
+publication. The prepare-copy cases execute only extracted mkdir/exclusive-copy
+statements in temporary directories; they never execute preparation or CGI.
+
+These are host/static contracts, not actual package metadata generation,
+defconfig, target linking, a firmware build, or hardware acceptance. MSYS Bash
+`-n` on Windows proves shell parsing only, not native Linux execution. The full
+Linux/CGI integration still needs its own result; no Windows pass substitutes
+for it.
 
 ## Optional Windows core runner
 

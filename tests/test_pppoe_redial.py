@@ -191,22 +191,26 @@ class Redial(unittest.TestCase):
                      {'OWNED2': '0'}, {'DEVICE2': 'eth0.2'}, {'VLAN_OWNED': '0'}, {'VID': '2'},
                      {'MANAGED': '0'}, {'MULTIWAN': '0'}):
             self.assertEqual(self.invoke(**edit), [], edit)
-        for edit in ({'LIVE': 'dhcp'}, {'AUTO': 'false'}, {'UP': 'false'}, {'FAIL': 'status'}, {'L3': 'pppoe-wan'}):
-            self.assertEqual(self.invoke(**edit), ['status.wan2'], edit)
-        self.assertEqual(self.invoke(FAIL='down', rc=1), ['status.wan2', 'down.wan2', 'up.wan2', 'log'])
+        # Tier 1 cannot prove physical DSA ownership/quarantine. Even a copied
+        # legacy marker and plausible PPP L3 must not authorize any RPC/write.
+        for edit in ({'LIVE': 'dhcp'}, {'AUTO': 'false'}, {'UP': 'false'}, {'FAIL': 'status'}, {'L3': 'pppoe-wan'},
+                     {'DEVICE2': 'lan1'}, {'DEVICE2': 'lan2'}, {'L3': 'pppoe-wan2'}):
+            self.assertEqual(self.invoke(**edit), [], edit)
+        self.assertEqual(self.invoke(FAIL='down'), [])
         self.assertEqual(self.invoke(), [])
-        self.assertEqual((self.root / 'stamp.wan2').read_text(), '2026-11-01\n')
+        self.assertFalse((self.root / 'stamp.wan2').exists())
         self.assertFalse((self.root / 'stamp').exists())
 
     def test_two_clocks_skip_unrecovered_peer_and_have_separate_daily_stamps(self):
         self.env.update(ENABLED2='1', WHEN2='01:31')
-        self.assertEqual(self.invoke(PEER_UP='false'), ['status.wan2'])
-        self.assertEqual(self.invoke(), ['status.wan2', 'status', 'down', 'up', 'log'])
+        self.assertEqual(self.invoke(PEER_UP='false'), [])
+        self.assertEqual(self.invoke(), [])
         # A second cron run with manually colliding times cannot cycle WAN2.
         self.assertEqual(self.invoke(WHEN2='01:30'), [])
         self.env.update(NOW='2026-11-01 01:31')
-        self.assertEqual(self.invoke(PEER_UP='false'), ['status'])
-        self.assertEqual(self.invoke(FAIL='status'), ['status'])
-        self.assertEqual(self.invoke(), ['status', 'status.wan2', 'down.wan2', 'up.wan2', 'log'])
+        self.assertEqual(self.invoke(PEER_UP='false'), [])
+        self.assertEqual(self.invoke(FAIL='status'), [])
         self.assertEqual(self.invoke(), [])
-        self.assertEqual((self.root / 'stamp').read_text(), (self.root / 'stamp.wan2').read_text())
+        self.assertEqual(self.invoke(), [])
+        self.assertFalse((self.root / 'stamp').exists())
+        self.assertFalse((self.root / 'stamp.wan2').exists())

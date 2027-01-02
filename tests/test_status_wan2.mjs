@@ -20,7 +20,8 @@ function cfn(name) {
   return match[0];
 }
 
-test('status gates WAN2 on committed managed network config and an independent netifd observation', () => {
+test('DSA tier 1 never adopts copied legacy WAN2 metadata or fabricates WAN2 observations', () => {
+  assert.match(cfn('managed_wan2_protocol'), /\{\s*\/\*[\s\S]*?\*\/\s*return NULL;/);
   const managed = status.slice(status.indexOf('static const char *managed_wan2_protocol'), status.indexOf('static bool client_pair_present'));
   assert.match(managed, /uci_lookup_section\(ctx, network, "wan2"\)/);
   assert.match(managed, /"disabled", false, &disabled\) \|\| disabled/);
@@ -36,8 +37,12 @@ test('status gates WAN2 on committed managed network config and an independent n
   assert.doesNotMatch(info, /wan6|ipv6-address|password|username|online/);
 });
 
-test('IPv6 client observations follow the remaining LAN jack and exclude the managed WAN2 VLAN', () => {
+test('DSA local observations require the shared committed topology parser and exclude all unverified WAN2', () => {
   const filter = status.slice(status.indexOf('static bool client_ipv6_servers'), status.indexOf('static const char *client_interface'));
+  assert.match(filter, /if \(managed_wan2 \|\| !r3g_dsa_default\(ctx, network, NULL\)/);
+  assert.match(filter, /arp_lan_candidate\(ctx, network, "lan", 0,[\s\S]*goto dsa_local_servers;/);
+  assert.match(filter, /dsa_local_servers:\s*uci_foreach_element\(&dhcp->sections/);
+  // Legacy evidence below remains in the source, but cannot grant admission.
   assert.match(filter, /"r3g_wan2_vlan"[\s\S]*"r3g_port"/);
   assert.match(filter, /first = !strcmp\(port, "lan1"\)[\s\S]*first \? "3 6t" : "2 6t"/);
   assert.match(filter, /actual != wan2_vlan \|\| vid != 3[\s\S]*lan_port = first \? "2" : "3"/);

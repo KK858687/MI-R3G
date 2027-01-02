@@ -624,13 +624,16 @@ test('DDNS per-request binding with isolated netifd, UCI, provider and curl doub
       [ "$result" = "$expected" ] || { echo "unexpected request: $* -> $result"; exit 1; }
       [ -n "$expected" ] || [ "$code" -ne 0 ] || exit 2
     }
-    check 'ifhost!pppoe-wan2!203.0.113.1:read
-ifhost!pppoe-wan2!203.0.113.1:put' :
-    check 'ifhost!pppoe-wan2!203.0.113.1:read' change=203.0.113.3
-    check 'ifhost!eth0.3!203.0.113.1:post' device=eth0.3 r3g_provider=dnspod
-    check 'ifhost!pppoe-wan2!203.0.113.1:custom' r3g_provider=custom
-    check 'ifhost!eth0.2!203.0.113.1:custom' r3g_provider=custom device=eth0.2 interface=wan bind_network=wan ip_network=wan
-    check 'ifhost!eth0.2!2001:0db8:0000:0000:0000:0000:0000:0001:post' r3g_provider=dnspod device=eth0.2 interface=wan6 bind_network=wan6 ip_network=wan6 use_ipv6=1 __IP=2001:0db8:0000:0000:0000:0000:0000:0001
+    # Unverified DSA WAN2 cannot use a legacy marker to authorize transport.
+    check '' :
+    check '' change=203.0.113.3
+    check '' device=lan1 r3g_provider=dnspod
+    check '' device=lan2 r3g_provider=dnspod
+    check '' device=eth0.3 r3g_provider=dnspod
+    check '' r3g_provider=custom
+    check 'ifhost!wan!203.0.113.1:custom' r3g_provider=custom device=wan interface=wan bind_network=wan ip_network=wan
+    check 'ifhost!pppoe-wan!203.0.113.1:custom' r3g_provider=custom device=pppoe-wan interface=wan bind_network=wan ip_network=wan
+    check 'ifhost!wan!2001:0db8:0000:0000:0000:0000:0000:0001:post' r3g_provider=dnspod device=wan interface=wan6 bind_network=wan6 ip_network=wan6 use_ipv6=1 __IP=2001:0db8:0000:0000:0000:0000:0000:0001
     for bad in up=0 owned=0 ip_source=web enabled=0 actual= actual=203.0.113.2 generation=old generation= device= device=eth0.2 bind_network=wan ip_network=wan use_ipv6=1; do check '' "$bad"; done
     check '' r3g_provider=custom update_url=https://example.net/no-ip
   `;

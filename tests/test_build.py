@@ -61,7 +61,7 @@ def metadata(board="xiaomi_mi-router-3g", devices=None):
         "metadata_version": "1.1", "compat_version": "1.1",
         "new_supported_devices": devices if devices is not None else ["xiaomi,mi-router-3g"],
         "supported_devices": ["synthetic legacy migration warning"],
-        "version": {"target": "ramips/mt7621", "board": board, "revision": "r8441-02072f475"},
+        "version": {"target": "ramips/mt7621", "board": board, "revision": "r0-9b2171e9"},
     }
 
 
@@ -107,7 +107,7 @@ class BuildPolicyTests(unittest.TestCase):
         for section, key, value in [("device", "target", "ramips/mt7620"),
                                     ("device", "ubi_partition_bytes", 128 * 1024**2),
                                     ("device", "kernel_offset", "0x200000"),
-                                    ("lede", "kernel_version", "7.0"),
+                                    ("upstream", "kernel_version", "7.0"),
                                     (None, "feed_syntax", lock["feed_syntax"] + "bad")]:
             with self.subTest(key=key), tempfile.TemporaryDirectory() as temporary:
                 changed = copy.deepcopy(lock)
@@ -121,7 +121,7 @@ class BuildPolicyTests(unittest.TestCase):
         lock = self.policy.load_lock(ROOT / "config/sources.lock.json")
         odhcpd = lock["odhcpd"]
         self.assertEqual(odhcpd["recipe"], "package/network/services/odhcpd/Makefile")
-        self.assertEqual(odhcpd["source_date"], "2026-06-28")
+        self.assertEqual(odhcpd["source_date"], "2026-12-14")
         self.assertEqual(odhcpd["source_revision"], self.policy.ODHCPD_COMMIT)
         self.assertEqual(odhcpd["recipe_sha256"], self.policy.ODHCPD_RECIPE_SHA256)
         self.assertEqual(odhcpd["source_mirror_hash"], self.policy.ODHCPD_MIRROR_HASH)
@@ -165,7 +165,7 @@ class BuildPolicyTests(unittest.TestCase):
                     path.write_bytes(b"Package: test\n" + line + b"\n@@\n")
                     self.policy.parse_packageinfo(path)
 
-    def test_only_the_reviewed_pairs_may_duplicate_unused_packages(self):
+    def test_old_duplicate_exceptions_are_not_carried_into_official_baseline(self):
         firmware = ("package/firmware/ath11k-firmware/Makefile",
                     "package/firmware/linux-firmware/Makefile")
         cases = {**dict.fromkeys(("ath11k-firmware-ipq5018", "ath11k-firmware-ipq8074",
@@ -184,14 +184,14 @@ class BuildPolicyTests(unittest.TestCase):
                                 (a, changed), (changed, b), (a, b, a), (a, b, changed)):
                     with self.subTest(name=name, sources=sources):
                         path.write_bytes("".join(stanza(name, source) for source in sources).encode("ascii"))
-                        if set(sources) == {a, b} and len(sources) == 2:
-                            self.assertEqual(self.policy.parse_packageinfo(path), {name: {}})
+                        if len(sources) == 1:
+                            self.assertIn(name, self.policy.parse_packageinfo(path))
                         else:
                             with self.assertRaisesRegex(ValueError, "duplicate package metadata"):
                                 self.policy.parse_packageinfo(path)
                 with self.subTest(name=name, malformed_second_record=True):
                     path.write_bytes((stanza(name, a) + stanza(name, b, "Depends: +libc\nDepends: +test\n")).encode("ascii"))
-                    with self.assertRaisesRegex(ValueError, "duplicate Depends field"):
+                    with self.assertRaisesRegex(ValueError, "duplicate package metadata"):
                         self.policy.parse_packageinfo(path)
             path.write_bytes((stanza("ath11k-firmware-other", firmware[0]) +
                               stanza("ath11k-firmware-other", firmware[1])).encode("ascii"))
@@ -203,11 +203,11 @@ class BuildPolicyTests(unittest.TestCase):
             path = Path(temporary) / ".config"
             seed = Path(temporary) / "seed"
             metadata = Path(temporary) / ".packageinfo"
-            for name, sources in self.policy.DUPLICATE_PACKAGE_SOURCES.items():
+            for name in sorted(self.policy.DISABLED_FOREIGN_PACKAGES):
                 key = "CONFIG_PACKAGE_" + name
                 metadata.write_bytes("".join(
                     f"Source-Makefile: {source}\nPackage: {name}\n@@\n"
-                    for source in sorted(sources)).encode("ascii"))
+                    for source in ["package/unused/Makefile"]).encode("ascii"))
                 for value in ("y", "m"):
                     with self.subTest(name=name, value=value):
                         selection = f"{key}={value}\n".encode("ascii")
@@ -265,7 +265,7 @@ class BuildPolicyTests(unittest.TestCase):
             packages[name]["Source-Makefile"] = recipe
         for name, version in policy.VPN_PACKAGE_VERSIONS.items():
             packages[name]["Version"] = version
-        packages[policy.MWAN_PACKAGE]["Version"] = policy.MWAN_SOURCE["version"]
+        packages[policy.MWAN_PACKAGE]["Version"] = policy.MWAN_PACKAGE_VERSION
         packages["ip-full"]["Provides"] = "@ip-full-any ip"
         packages["kmod-nft-xfrm"]["Kernel-Config"] = "CONFIG_NFT_XFRM"
         for name in policy.CONNLIMIT_PACKAGES:
@@ -276,7 +276,7 @@ class BuildPolicyTests(unittest.TestCase):
             packages[name]["Depends"] = " ".join(
                 dep if name == "r3g-ui" and dep in {"ppp", "pptpd", "miniupnpd-nftables", "strongswan", "curl", "ddns-scripts", "ddns-scripts-cloudflare", "ddns-scripts-dnspod", "firewall4", "libustream-openssl", "openssl-util", "smartdns", "strongswan-mod-openssl", "strongswan-swanctl"} else "+" + dep
                 for dep in sorted(dependencies))
-        packages[daemon].update({"Version": "2.3.11-1", "Build-Variant": "nftables",
+        packages[daemon].update({"Version": "2.3.11-r1", "Build-Variant": "nftables",
                                 "Provides": "@miniupnpd-nftables-any miniupnpd"})
         self.assertEqual(policy.audit_package_origins(config, packages), [])
         self.assertEqual(policy.audit_dependencies(config, packages)[1], [])
@@ -386,7 +386,7 @@ class BuildPolicyTests(unittest.TestCase):
         for name in p.MWAN_RECIPES:
             changed = {**packages, name: {**packages[name], "Source-Makefile": "package/feeds/packages/mwan3/Makefile"}}
             self.assertTrue(any(f"origin mismatch: {name}:" in e for e in p.audit_package_origins(config, changed)))
-        packages[p.MWAN_PACKAGE]["Version"] = "3.6.12-2"
+        packages[p.MWAN_PACKAGE]["Version"] = "3.6.12-r2"
         self.assertIn("r3g-mwan3 version mismatch", p.audit_package_origins(config, packages))
         packages["netifd"]["Provides"] = "mwan3"
         self.assertIn("unexpected mwan3 provider selected: netifd", p.audit_package_origins(config, packages))
@@ -650,6 +650,18 @@ class NetworkRetryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.retry = load_script("network-retry")
+
+    def test_recovery_mapping_keeps_original_official_archive_and_recipe_hashes(self):
+        self.assertEqual(self.retry.RECOVERY_RECIPES, {
+            "fortify-headers-1.1.tar.zst": (
+                "toolchain/fortify-headers/Makefile",
+                "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
+                "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1"),
+            "libbpf-1.6.2.tar.zst": (
+                "package/libs/libbpf/Makefile",
+                "9620f45b4fc0ee5e0f43502634fe48fbcb34ab49d2553b7275fa92f7e02d3dc7",
+                "d43646eef1fee4701e85f91111f68879ac9f33c19fbe22e52263fb942fb4c738"),
+        })
 
     def test_transient_transport_diagnostics(self):
         for message in ["fatal: unable to access 'https://example.invalid': Connection timed out",
@@ -1179,13 +1191,13 @@ class ArtifactGateTests(unittest.TestCase):
         status = {name + suffixes.get(name, ""): {"Version": "1-test", "ABIVersion": suffixes.get(name, "")}
                   for name in policy.REQUIRED_PACKAGES | policy.MINIUPNPD_DEPS}
         dependencies = {name: name + suffixes.get(name, "") for name in policy.MINIUPNPD_DEPS}
-        status[daemon] = {"Version": "2.3.11-1", "Provides": "miniupnpd",
+        status[daemon] = {"Version": "2.3.11-r1", "Provides": "miniupnpd",
                           "Depends": ", ".join(sorted(dependencies.values()))}
         for name, deps in policy.CONNLIMIT_DEPS.items():
             status[name]["Depends"] = ", ".join(sorted(deps | {"kernel"}))
         for name, version in policy.VPN_PACKAGE_VERSIONS.items():
             status[name]["Version"] = version
-        status[policy.MWAN_PACKAGE]["Version"] = policy.MWAN_SOURCE["version"]
+        status[policy.MWAN_PACKAGE]["Version"] = policy.MWAN_PACKAGE_VERSION
         status["ip-full"]["Provides"] = "ip"
         for name, deps in {**policy.VPN_DEPS, **policy.MWAN_RUNTIME_DEPS,
                            "r3g-ui": policy.VPN_UI_DEPS | {policy.MWAN_PACKAGE}}.items():
@@ -1411,12 +1423,12 @@ class ArtifactGateTests(unittest.TestCase):
                 path.write_bytes(original)
 
     @unittest.skipUnless(shutil.which("git"), "Git is needed for the firewall4 patch series check")
-    def test_firewall4_provenance_requires_both_patches_after_the_pinned_series(self):
+    def test_firewall4_provenance_requires_both_patches_and_no_upstream_series(self):
         artifacts = self.artifacts
         build = self.root / "build"
         directory = build / artifacts.FW4_PATCH_DIR
         directory.mkdir(parents=True)
-        (directory / "001-pinned.patch").write_bytes(b"upstream patch fixture\n")
+        (directory.parent / "Makefile").write_bytes(b"# synthetic recipe\n")
         git = artifacts.git
         git(build, "init", "--quiet")
 
@@ -1446,7 +1458,7 @@ class ArtifactGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected pinned firewall4 patch order"):
             artifacts.firewall4_patches(build, ROOT, installed=False)
 
-    @unittest.skipUnless(shutil.which("git"), "Git is needed for the LEDE working tree check")
+    @unittest.skipUnless(shutil.which("git"), "Git is needed for the OpenWrt working tree check")
     def test_connlimit_preparation_accepts_only_reviewed_unstaged_diff(self):
         artifacts = self.artifacts
         git = artifacts.git
@@ -1455,25 +1467,13 @@ class ArtifactGateTests(unittest.TestCase):
         git(build, "init", "--quiet")
         git(build, "config", "core.autocrlf", "false")
         record = artifacts.POLICY.load_lock(ROOT / "config/sources.lock.json")["connlimit"]
-        # Derive a minimal offline input from the actual patch context, then
-        # exercise git apply and reuse without embedding the two full recipes.
-        patch = (ROOT / record["patch"]).read_text(encoding="ascii")
-        chunks = re.split(r"(?m)^--- a/([^\n]+)\n\+\+\+ b/[^\n]+\n", patch)
-        self.assertEqual(set(chunks[1::2]), set(record["files"]))
-        for name, diff in zip(chunks[1::2], chunks[2::2]):
+        # Private synthetic recipes test diff/phase boundaries, not real source
+        # acceptance. The separate source-lock tests bind exact upstream hashes.
+        for name in record["files"]:
             path = build / name
             path.parent.mkdir(parents=True)
-            before, after = [], []
-            for line in diff.splitlines():
-                if line.startswith("@@"):
-                    continue
-                if not line.startswith("+"):
-                    before.append(line[1:])
-                if not line.startswith("-"):
-                    after.append(line[1:])
-            for state, lines in (("after", after), ("before", before)):
-                path.write_bytes(("\n".join(lines) + "\n").encode())
-                record["files"][name][state + "_sha256"] = artifacts.POLICY.sha256(path)
+            path.write_bytes(b"# synthetic upstream connlimit recipe\n")
+            record["files"][name] = {"sha256": artifacts.POLICY.sha256(path)}
         other = build / "other"
         other.write_bytes(b"original\n")
         git(build, "add", ".")
@@ -1482,19 +1482,19 @@ class ArtifactGateTests(unittest.TestCase):
         with mock.patch.object(artifacts.POLICY, "load_lock", return_value={"connlimit": record}):
             verify = artifacts.connlimit_provenance
             verify(build, ROOT, installed=False)
-            with self.assertRaises(ValueError):
-                verify(build, ROOT)
+            self.assertEqual(verify(build, ROOT), record)
             self.assertEqual(artifacts.apply_connlimit_patch(build, ROOT), record)
             self.assertEqual(verify(build, ROOT), record)
-            with self.assertRaises(ValueError):
-                artifacts.apply_connlimit_patch(build, ROOT)
+            # The legacy API is now an idempotent read-only check, not git apply.
+            self.assertEqual(artifacts.apply_connlimit_patch(build, ROOT), record)
             for path in (other, *(build / name for name in record["files"])):
                 original = path.read_bytes()
                 path.write_bytes(original + b"edited\n")
                 with self.assertRaises(ValueError):
                     verify(build, ROOT)
                 path.write_bytes(original)
-            git(build, "add", "include/netfilter.mk")
+            other.write_bytes(b"staged drift\n")
+            git(build, "add", "other")
             with self.assertRaises(ValueError):
                 verify(build, ROOT)
 
@@ -1636,9 +1636,9 @@ class ArtifactGateTests(unittest.TestCase):
                     self.artifacts.check_sysupgrade(self.image, self.kernel)
 
     def test_revision_must_be_an_actual_locked_git_version_not_a_substring(self):
-        for good in ("r0-02072f4", "r0-02072f475", "r0+8441-02072f475", "r8441-" + self.artifacts.POLICY.COMMIT):
+        for good in ("r0-9b2171e", "r0-9b2171e9", "r0+8441-9b2171e9", "r8441-" + self.artifacts.POLICY.COMMIT):
             self.assertTrue(self.artifacts.revision_matches(good))
-        for bad in ("garbage02072f475", "r8441-02072f475-dirty", "r0-02072f475ffff", "r0-02072f"):
+        for bad in ("garbage9b2171e9", "r8441-9b2171e9-dirty", "r0-9b2171e9ffff", "r0-9b2171", "r0-02072f475"):
             self.assertFalse(self.artifacts.revision_matches(bad))
 
     def test_unrelated_runtime_repository_fails_publication(self):
@@ -2097,22 +2097,14 @@ class VendorSourcesTests(unittest.TestCase):
 
     def test_real_mapping_keeps_reviewed_archive_hashes_and_recipe_identity(self):
         mapping = self.vendor.SOURCES
-        self.assertEqual(set(mapping), set(self.NAMES))
-        expected = (
+        # Production seeds only fortify for this official base. Keep the
+        # two-source SYNTHETIC fixture below to retain every multi-file safety
+        # regression (partial publication, second-input failure, no overwrite).
+        self.assertEqual(set(mapping), {self.NAMES[0]})
+        self.assertEqual(mapping[self.NAMES[0]], (
+            self.RECIPES[0],
             "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
-            "c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5",
-        )
-        for index, name in enumerate(self.NAMES):
-            with self.subTest(name=name):
-                self.assertEqual(len(mapping[name]), 3)
-                self.assertEqual(mapping[name][:2], (self.RECIPES[index], expected[index]))
-                self.assertRegex(mapping[name][2], r"^[0-9a-f]{64}$")
-        self.assertEqual(mapping[self.NAMES[1]][2],
-                         "6fa89f08242cb5bc1662647265606a954a2e5453d1211be3183e33c3eb7aedf9")
-        # Only the reviewed explicit .tar.zst PKG_SOURCE insertion changes
-        # fortify's recipe identity; the archive's original hash stays fixed.
-        self.assertEqual(mapping[self.NAMES[0]][2],
-                         "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1")
+            "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1"))
 
     def test_both_correct_sources_seed_exact_bytes_and_are_idempotent(self):
         with self.fixture() as (_, project, build, payloads):
@@ -2309,8 +2301,8 @@ class VendorSourcesTests(unittest.TestCase):
         self.assertTrue(downloads)
         self.assertLess(seed_index, min(downloads))
 
-    def test_prepare_and_verifier_track_helper_and_both_vendor_archives(self):
-        required = {"scripts/vendor-sources.py", *("vendor/sources/" + name for name in self.NAMES)}
+    def test_prepare_and_verifier_track_helper_and_active_vendor_archive(self):
+        required = {"scripts/vendor-sources.py", "vendor/sources/" + self.NAMES[0]}
         prepare = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
         verifier = (ROOT / "scripts/verify-artifacts.py").read_text(encoding="utf-8")
         # prepare's embedded Python and the standalone verifier must both bind
@@ -2318,6 +2310,7 @@ class VendorSourcesTests(unittest.TestCase):
         inputs = re.search(r"(?ms)^PROJECT_INPUTS=\(\n(.*?)^\)", prepare)
         self.assertIsNotNone(inputs)
         self.assertTrue(required <= set(inputs[1].split()))
+        self.assertNotIn("vendor/sources/" + self.NAMES[1], inputs[1].split())
         self.assertIn('"${PROJECT_INPUTS[@]}"', prepare)
         self.assertIn("'project_inputs': {name: digest(project / name) for name in inputs}", prepare)
         groups = [("verify-artifacts.py", [verifier])]
@@ -2334,6 +2327,7 @@ class VendorSourcesTests(unittest.TestCase):
                 names.update(node.value for node in ast.walk(value)
                              if isinstance(node, ast.Constant) and isinstance(node.value, str))
             self.assertTrue(required <= names, (label, sorted(required - names)))
+            self.assertNotIn("vendor/sources/" + self.NAMES[1], names)
 
     def test_present_vendor_archives_match_original_reviewed_hashes(self):
         expected = {
