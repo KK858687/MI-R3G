@@ -30,6 +30,8 @@ on:
       - 'tests/test_openwrt_baseline.py'
       - 'tests/test_openwrt_source_patches.py'
       - 'tests/test_openwrt_fw4_patch.py'
+      - 'tests/test_selected_downloads.py'
+      - 'tests/test_node_host.py'
       - 'vendor/sources/**'
       - '.gitattributes'
       - '.github/workflows/build.yml'
@@ -49,6 +51,8 @@ on:
       - 'tests/test_openwrt_baseline.py'
       - 'tests/test_openwrt_source_patches.py'
       - 'tests/test_openwrt_fw4_patch.py'
+      - 'tests/test_selected_downloads.py'
+      - 'tests/test_node_host.py'
       - 'vendor/sources/**'
       - '.gitattributes'
       - '.github/workflows/build.yml'
@@ -75,19 +79,24 @@ jobs:
           set -euo pipefail
           bash -n scripts/prepare.sh
           bash -n scripts/build.sh
+          make --version | grep -F 'GNU Make'
           python3 - <<'PY'
           import ast, json, pathlib, re
           files = ['config/r3g.config', 'config/sources.lock.json', 'scripts/prepare.sh',
                     'patches/firewall4/900-r3g-nat.patch',
                     'patches/firewall4/901-r3g-dhcp.patch',
                     'patches/openwrt/910-r3g-dnsmasq-fortify.patch',
+                    'patches/openwrt/911-r3g-selected-downloads.patch',
                     'patches/miniupnpd/900-r3g-control.patch',
                     'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
                     'scripts/network-retry.py', 'scripts/vendor-sources.py', 'scripts/package-source.py',
                     'scripts/download-fixes.py', 'patches/packages/910-r3g-smartdns-download.patch',
+                    'scripts/node-host.py', 'patches/packages/920-r3g-node-host.patch',
                     'tests/test_build.py', 'tests/test_package_source.py', 'tests/test_migration_release.py',
                     'tests/test_openwrt_baseline.py', 'tests/test_openwrt_source_patches.py',
                     'tests/test_openwrt_fw4_patch.py',
+                    'tests/test_selected_downloads.py',
+                    'tests/test_node_host.py',
                    '.github/workflows/build.yml']
           for name in files:
               data = pathlib.Path(name).read_bytes()
@@ -105,6 +114,8 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_openwrt_baseline.py' -v
           python3 -m unittest discover -s tests -p 'test_openwrt_source_patches.py' -v
           python3 -m unittest discover -s tests -p 'test_openwrt_fw4_patch.py' -v
+          python3 -m unittest discover -s tests -p 'test_selected_downloads.py' -v
+          python3 -m unittest discover -s tests -p 'test_node_host.py' -v
 
   firmware:
     name: OpenWrt 25.12.7 R3G v1 custom image (not an official build)
