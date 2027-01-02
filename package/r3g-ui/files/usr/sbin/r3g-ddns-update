@@ -22,6 +22,9 @@ case "$SECTION_ID" in ''|*[!A-Za-z0-9_]*) return 1 ;; esac
         network_is_up "$interface" && network_get_device dev "$interface" || exit 1
         case "$dev" in ''|*[!A-Za-z0-9_.-]*) exit 1 ;; esac
         if [ "$interface" = wan2 ]; then
+            # No verified DSA WAN2 ownership in migration tier 1. Fail before
+            # provider transport; a copied legacy marker is not authorization.
+            exit 1
             [ "$(uci -q get network.wan2.r3g_wan2)" = 1 ] || exit 1
             case "$dev" in eth0.3|pppoe-wan2) ;; *) exit 1 ;; esac
         fi

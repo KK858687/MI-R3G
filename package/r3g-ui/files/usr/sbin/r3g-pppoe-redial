@@ -68,6 +68,9 @@ fi
 # Only the managed second uplink can be cycled. With two schedules, avoid
 # taking the remaining link down if the other has not yet reconnected.
 managed_wan2() {
+	# Migration tier 1 cannot prove reload/boot-safe DSA port quarantine.
+	# Do not adopt old VLAN ownership or cycle a foreign LAN-port uplink.
+	return 1
 	[ "$(uci -q get "$config.wan2")" = interface ] &&
 		matches network.wan2.r3g_wan2 1 && matches network.wan2.device eth0.3 &&
 		matches network.wan2.proto pppoe && matches network.r3g_wan2_vlan.r3g_wan2 1 &&
@@ -80,7 +83,7 @@ if matches network.wan.r3g_wan2_redial 1 && managed_wan2; then
 		peer_up=$(jsonfilter -s "$peer" -e '@.up' 9>&- 2>/dev/null) || exit 0
 		[ "$peer_up" = true ] || exit 0
 	fi
-elif [ "$line" = wan2 ]; then
+elif [ "$line" = wan2 ] || matches network.wan.r3g_wan2_redial 1; then
 	exit 0
 fi
 
