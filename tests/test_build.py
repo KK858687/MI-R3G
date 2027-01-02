@@ -2235,8 +2235,21 @@ gh() {
         self.assertEqual(re.findall(r"--attempts\s+(\d+)", host), ["0"])
         self.assertIn("CI requires an explicit finite R3G_BUILD_TIMEOUT_MINUTES", build)
         self.assertIn('exec timeout --signal=TERM --kill-after=30s "${deadline}m"', build)
-        self.assertRegex(workflow, r"(?m)^    timeout-minutes: 275$")
-        self.assertRegex(workflow, r"(?m)^        timeout-minutes: 242$")
+        firmware = re.search(r"^  firmware:\n.*?(?=^  [a-z_]+:\n|\Z)", workflow, re.M | re.S)[0]
+        job, = map(int, re.findall(r"(?m)^    timeout-minutes: (\d+)$", firmware))
+        setup, compile_step = map(int, re.findall(r"(?m)^        timeout-minutes: (\d+)$", firmware))
+        self.assertEqual(compile_step, 242)
+        self.assertGreaterEqual(job, setup + compile_step + 3, "Reserve time for checkout and uploads")
+        host_script = self.workflow_step_script("Host dependencies (no broad system cleanup)")
+        self.assertEqual(host_script.count("apt-get"), 2)
+        deadlines = re.findall(
+            r"(?m)^timeout --kill-after=15s (\d+)m sudo apt-get -o Acquire::Retries=3 (update|install)\b",
+            host_script,
+        )
+        self.assertIn((job, setup, deadlines), [
+            (275, 30, [("10", "update"), ("20", "install")]),
+            (330, 60, [("10", "update"), ("45", "install")]),
+        ])
         self.assertRegex(host_workflow, r"(?m)^    timeout-minutes: 20$")
         self.assertNotIn("compile-serial.log", build)
         self.assertEqual(build.count('make -C "$BUILD_DIR"'), 1, "Compilation must not have an automatic retry")
