@@ -104,21 +104,7 @@ UPnP29 rebuild and same-logical-WAN event admission. No DNS/policy changes.
  	if ! mwan3_should_start; then
  		stop
  		return
-@@ -297,7 +298,7 @@
- 
- 	if ! $NFT list table inet mwan3 >/dev/null 2>&1; then
- 		LOG notice "reload escalated to restart as table inet mwan3 not initialised"
--		stop
-+		stop || return 1
- 		start
- 		return
- 	fi
-@@ -376,10 +377,36 @@
- 	config_foreach _count_running_tracker interface
- 	if [ "$_running_trackers" -ne "$_expected_trackers" ]; then
- 		LOG notice "reload: tracker mismatch (need $_expected_trackers, have $_running_trackers) -- restarting"
--		stop
-+		stop || return 1
+@@ -383,6 +384,32 @@
  		start
  	fi
  }
