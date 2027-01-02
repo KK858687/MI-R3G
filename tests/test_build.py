@@ -2238,18 +2238,16 @@ gh() {
         firmware = re.search(r"^  firmware:\n.*?(?=^  [a-z_]+:\n|\Z)", workflow, re.M | re.S)[0]
         job, = map(int, re.findall(r"(?m)^    timeout-minutes: (\d+)$", firmware))
         setup, compile_step = map(int, re.findall(r"(?m)^        timeout-minutes: (\d+)$", firmware))
-        self.assertEqual(compile_step, 242)
-        self.assertGreaterEqual(job, setup + compile_step + 3, "Reserve time for checkout and uploads")
+        self.assertEqual((job, setup, compile_step), (330, 60, 242))
+        self.assertGreaterEqual(job, setup + compile_step + 8, "Reserve time for checkout and uploads")
         host_script = self.workflow_step_script("Host dependencies (no broad system cleanup)")
         self.assertEqual(host_script.count("apt-get"), 2)
         deadlines = re.findall(
             r"(?m)^timeout --kill-after=15s (\d+)m sudo apt-get -o Acquire::Retries=3 (update|install)\b",
             host_script,
         )
-        self.assertIn((job, setup, deadlines), [
-            (275, 30, [("10", "update"), ("20", "install")]),
-            (330, 60, [("10", "update"), ("45", "install")]),
-        ])
+        self.assertEqual(deadlines, [("10", "update"), ("45", "install")])
+        self.assertGreaterEqual(setup, sum(int(minutes) for minutes, _ in deadlines) + 5)
         self.assertRegex(host_workflow, r"(?m)^    timeout-minutes: 20$")
         self.assertNotIn("compile-serial.log", build)
         self.assertEqual(build.count('make -C "$BUILD_DIR"'), 1, "Compilation must not have an automatic retry")
