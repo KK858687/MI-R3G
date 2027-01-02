@@ -1,6 +1,13 @@
 # 继续开发检查点
 
-## 2027-01-02：Build #266 全新诊断与 main-fix1 修复（待云端构建）
+## 2027-01-02：main-fix1 / Build #285 新失败续修
+
+- 最新：修正复核已交回，确认指定初始化消除静态 F1，未发现其他确定阻断；全部整体回归与补丁应用已重跑。仅准备上传 `main-fix1`，未请求下一固件构建。真实 Linux/MIPS/固件/硬件验收不因静态结论销项。
+- #266 的 Node host 修复已发布至 `main-fix1` 提交 `a1caf9d8f4ae7532849d643773cfb6f09b0314fb`，并单次请求 #285（jobs4）。#285 静态检查成功、固件编译失败、Release skipped；远端 `main` 仍为 `02fce1327d8906119c5909d055ca1f6419cdeede`。本会话只负责 `main-fix1`，op 由另一个会话处理，不交叉改动。
+- 本次新完整 raw 为 41,651,835 字节 / 160410 行，SHA256 `4a9d98ee4cfa4841a019a6b2e93f5cdc54d268e78afb8dd0e6cde342099d08d4`；诊断 artifact `18447910121` 为 7,107,700 字节，SHA256 `1faee413363c10f53aa5036cdc61b94c84357ea2dc108f50adbed4354e88ce12`，与日志声明一致，ZIP 全 CRC 通过。证据在外层本轮 validation/build285/，不上传为固件。
+- 新阻塞：`testupnpdescgen` 仍仅链接原有两个对象，而共享 `upnpdescgen.o` 经既有 925 补丁新增了七个 `r3g_wan28_*` 依赖。独立 930 测试侧补丁现已补齐描述/SSDP 的确定性 fixture；port-use/STUN 两个 nft 集成测试则链接真实 daemon 对象（排除 daemon main），移除重复 globals 并补齐类型准确的测试信号状态。仅四个 test C 和两个 test target 规则变化，不改生产 C/对象表、TESTS 或链接安全选项，不禁用测试。930 已接入原有严格输入、安装来源及 exact feed 差分校验。
+- 主独立 Windows 整体回归：163 项中 149 通过、14 项平台跳过（build 125 项/13 skip、Node host 29 全过、新 UPnP 9 项/1 Linux compiler skip）；配置和 artifact self-test、workflow 原样 Python LF/AST/JSON 检查均通过。主再次核原 archive hash、精确固定 feed patch 字节，并在全新解出的原始源码上应用 010/020/900/925/930；真实 Git 严格应用通过，确认 930 只改四个测试 C 及测试目标规则。最终审查和主对照均发现首版 fixture 字段位置误填，已改为 C99 指定初始化 `.ifname = "eth0", .ifindex = 1` 并增加跨平台断言，未删除 Linux 行为断言；全部上述回归及新鲜原源码补丁应用已完整重跑通过。以上不是 Linux 原生或 MIPS 链接成功；下一次完整云编译必须验证所有启用测试、daemon、安装及完整固件 verifier。审查修正复核待交回，尚未发布/请求下一构建。
+- #285 并未提供实际 host Node24 安装/运行、FRP 两个 workspace、FRP Go 编译或 frpc/frps 包的成功证据；这些仍待后续验收。只有 Go 1.27.4 宿主工具链构建安装已由日志确认。Python PGO 训练测试有失败但上游命令含 `|| true` 且随后 host 安装完成，不能称训练测试全过，也不是这次传播性阻塞。
 
 - 本轮按用户要求不参考旧维修记录，只使用重新取得的 #266 原始日志、原始诊断 artifact 与对应固定源码。修复目录基于提交 `02fce1327d8906119c5909d055ca1f6419cdeede`，本地分支 `main-fix1`；不得修改远端 `main`。用户授权后续若有编译错误，继续在 `main-fix1` 修复并重新编译，不必中途询问。
 - 原始 run `53228980432` / job `164837367262`：完整日志 47,080,057 字节，SHA256 `571d2f2d2d76080eae219f531f4d6c2e2d2735c7a31897e266fe573f0cff49c0`；诊断 artifact `18441982335` 为 7,766,042 字节，SHA256 `51ec3bce79d23a54714d2f6f28b098a48d26a5a27b99ab58a12dcc3d80eb1eb0`，与 fresh API 和原日志声明精确一致。原始证据保存在外层工作区 `build/validation/20270102-build266-firstlook/`，不作为固件内容。
@@ -8,7 +15,7 @@
 - 已实施独立的固定 Node `v24.20.0` host 工具路径及严格补丁来源校验，复用固定 feed 原有官方 Linux x64/arm64 归档 hash，保持目标版本规则、FRP 两个包及两个前端工作区不变，不移动 LEDE/feeds pin。下载在配方解析时注册，host 使用独立 build/stamp；原始 Node12 源码仍可能被框架下载，但不再编译为 host。Release 已增加精确 `refs/heads/main` 门禁，`main-fix1` 只编译、校验和上传 artifact；原有固件结构验证和 artifact 门槛不变。
 - 主独立 Windows 回归：Node host/集成 29 项全通过；既有 build 回归 125 项中 112 通过、13 项因缺 Linux/POSIX 工具跳过；配置 self-test、固件 verifier 合成 self-test、workflow 原样 Python LF/AST/JSON 检查通过。首次整体验证发现测试 fixture 未复制新增 helper，已补齐后重跑通过，未放宽生产检查。两个官方归档已实际下载并核原 hash，但未执行 Linux 二进制。
 - 当前尚无新的完整固件构建或硬件成功。以上静态/Windows host/合成测试不能冒充 GNU make 展开、Linux 原生、目标链接、固件或可安全刷写证据。云端构建仍需确认实际 Node/npm、FRP 两个前端 workspace 和完整固件 verifier。
-- 后续排队：用户要求本轮 main-fix1 修编完成后才全新诊断 #277；届时使用新的 `op-fix1`，不改其原分支、不参考旧维修记录，两个修复分支轮流处理后续失败。现尚未开展该诊断。
+- 最新用户指令已取消本会话的全部 op 工作；仅依据每次新日志持续修编 `main-fix1`，不改 `main`，不采用先前的轮流处理规则。
 - 四冻结线的既有材料和验收缺口全部保留：fixed-53 SmartDNS（DNS23/8a3bfc1）、WAN2 DNS（final02/delivery01/event01）、PPTP/L2TP/IKEv2（PPP13/IKE23/review）、单进程 UPnP（UPnP15/098716d + tuple01）。VPN 功能研发/审阅/采用仍暂停；不得恢复退役 DNS outlet 或旧 UPnP 引擎。
 
 ## 2027-01-01 当前新任务：仅修最新 Tests #70 / Build #224（本节优先）
