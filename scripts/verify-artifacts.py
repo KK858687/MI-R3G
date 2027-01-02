@@ -61,6 +61,8 @@ INPUT_NAMES = {
     "config/r3g.config", "config/sources.lock.json", "scripts/prepare.sh",
     "scripts/build.sh", "scripts/verify-config.py", "scripts/verify-artifacts.py",
     "scripts/network-retry.py", ".github/workflows/build.yml",
+    "scripts/vendor-sources.py", "vendor/sources/fortify-headers-1.1.tar.zst",
+    "vendor/sources/libbpf-1.7.0.tar.xz",
     "scripts/download-fixes.py", "patches/lede/910-r3g-download.patch",
     "patches/packages/910-r3g-smartdns-download.patch",
 }

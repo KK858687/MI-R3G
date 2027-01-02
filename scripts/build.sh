@@ -339,6 +339,7 @@ PY
 echo "Parallel jobs: $JOBS (requested $REQUESTED_JOBS, RAM/CPU capped)"
 disk_budget 20
 
+python3 "$PROJECT_ROOT/scripts/vendor-sources.py" "$BUILD_DIR" "$PROJECT_ROOT"
 python3 "$PROJECT_ROOT/scripts/network-retry.py" --attempts "$DOWNLOAD_ATTEMPTS" \
     --log "$DIAGNOSTICS/download-last.log" download "$BUILD_DIR" "$JOBS"
 disk_budget 12

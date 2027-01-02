@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Carry only the approved DNS task patches for the pinned R3G v1 build.
+"""Carry the approved DNS patches and pinned fortify format correction.
 
 The legacy filename and caller API remain to apply the DHCP-only dnsmasq guard
-and the fixed SmartDNS Piku core. No upstream download implementation, source
-preference, transfer budget, Broadcom recipe or yafut recipe is changed here.
+and the fixed SmartDNS Piku core. The fortify mirror hash identifies a zstd
+archive, not LEDE's default xz file; select the original matching archive.
+No source hash, upstream download implementation, transfer budget, Broadcom
+recipe or yafut recipe is changed here.
 Checkout, project and firmware validation remain the integrating caller's job.
 """
 
@@ -22,10 +24,14 @@ PATCHES = {
     "packages": "patches/packages/910-r3g-smartdns-download.patch",
 }
 PATCH_SHA256 = {
-    "lede": "38172bc0a31ce5d1346f3c24feb15bf72f8ab55feedfabf44f2a1c4b6498d5c3",
+    "lede": "843b75f196c1d08f7e6168e8a0c4b7bc0f68d5e10d10d539e200219512dcd438",
     "packages": "763ea2179b32f65aac5a8c3868941c7930a2c3e4527f7f9f0efb61dcc743ebea",
 }
 LEDE_FILES = {
+    "toolchain/fortify-headers/Makefile": {
+        "before_sha256": "f4570532953b687d21d53fd0a68cc542e9b0e578b47f30350c19f2f3aa0894cc",
+        "after_sha256": "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1",
+    },
     "package/network/services/dnsmasq/files/dnsmasq.init": {
         "before_sha256": "0a5b5719fa7a176b0754aadeac30e4e7859d4f6082ac5362ebaa6a35cb06cf6c",
         "after_sha256": "c7cfa647aa3192dd11858c1235b6a45d296e651ab2f1321803c5fa13c27bccb6",
