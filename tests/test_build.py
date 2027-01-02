@@ -1807,9 +1807,11 @@ timeout() {
         self.assertEqual(len(assignments), 1)
         files = ast.literal_eval(assignments[0].value)
         for name in ("scripts/node-host-fix.py", "patches/packages/920-r3g-node-host.patch",
-                     "tests/test_node_host_fix.py"):
+                     "tests/test_node_host_fix.py", "tests/test_r3g_mwan3_package.py"):
             self.assertIn(name, files)
         self.assertIn("python3 -m unittest discover -s tests -p 'test_node_host*.py' -v",
+                      script.splitlines())
+        self.assertIn("python3 -m unittest discover -s tests -p 'test_r3g_mwan3_package.py' -v",
                       script.splitlines())
         for event in ("push", "pull_request"):
             block = re.search(r"^  " + event + r":\n.*?(?=^  [a-z_]+:|^[^ \t\n#]|\Z)",
@@ -1817,6 +1819,7 @@ timeout() {
             self.assertIsNotNone(block)
             self.assertRegex(block[0], r"(?m)^      - 'patches/packages/\*\*'$")
             self.assertRegex(block[0], r"(?m)^      - 'tests/test_node_host\*\.py'$")
+            self.assertRegex(block[0], r"(?m)^      - 'tests/test_r3g_mwan3_package\.py'$")
 
     def checked_release_condition(self):
         source = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
