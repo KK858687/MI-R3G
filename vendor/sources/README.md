@@ -1,8 +1,9 @@
 # Fixed source archives for Xiaomi R3G v1
 
-These ordinary Git files are verified offline and copied into the locked LEDE
-build's `dl/` before `make download`. No LFS, external service, runtime dependency,
-automatic hash update or checksum bypass is involved.
+These are ordinary Git files, not LFS. On this migration branch, only fortify is
+verified offline and copied into the locked OpenWrt build's `dl/` before
+`make download`. The old libbpf archive is preserved as historical material and
+is not an active input. No automatic hash update or checksum bypass is involved.
 
 | Archive | SHA256 (unchanged upstream recipe lock) | Source identity |
 | --- | --- | --- |
@@ -11,7 +12,14 @@ automatic hash update or checksum bypass is involved.
 
 ## Provenance and format correction
 
-- LEDE remains pinned to `02072f4752abbdcea6276c79f284fc016b529fc6`.
+- This custom branch uses official OpenWrt v25.12.7 at
+  `9b2171e9c4934faed2e074f9075c26686b55b505` plus the retained pinned
+  coolsnowwolf/packages feed. Official libbpf 1.6.2 uses its own unmodified
+  recipe and SHA256, not the historical 1.7.0 archive below. Official download
+  rules already default to zstd; the new
+  `patches/openwrt/910-r3g-dnsmasq-fortify.patch` makes the fortify filename
+  explicit but is not fixing an official default-format bug.
+- Historical LEDE base was `02072f4752abbdcea6276c79f284fc016b529fc6`.
   Its fortify recipe contains the original `f2ce18...` hash but defaults to
   `.tar.xz`. The upstream OpenWrt recipe introduced the same hash while its
   download rules use `.tar.zst`. The actual OpenWrt source mirror file
@@ -48,9 +56,8 @@ fortify-headers is 0BSD. libbpf contains LGPL-2.1 and BSD-2-Clause licensing;
 individual source-file notices remain authoritative. See the libbpf `LICENSE`
 for exceptions and `LICENSE.LGPL-2.1` / `LICENSE.BSD-2-Clause` for complete texts.
 
-The seeding helper prechecks both sources, installed recipes and all existing
+The seeding helper prechecks the active fortify source, installed recipe and existing
 destinations before writing. Correct existing files are retained; changed,
 missing or unsafe inputs fail closed. Preserve an old build directory and use
-a fresh one after changing prepared project inputs. Two-file publication is
-not an atomic transaction; a partial successful publication is still verified
-content, and any subsequent error stops before download/build.
+a fresh one after changing prepared project inputs. This is not a transaction
+over the whole build tree; any error stops before download/build.
