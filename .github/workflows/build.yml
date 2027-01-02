@@ -18,7 +18,9 @@ on:
       - 'patches/firewall4/**'
       - 'patches/lede/**'
       - 'patches/miniupnpd/**'
+      - 'patches/packages/**'
       - 'tests/test_build.py'
+      - 'tests/test_node_host*.py'
       - 'vendor/sources/**'
       - '.gitattributes'
       - '.github/workflows/build.yml'
@@ -31,7 +33,9 @@ on:
       - 'patches/firewall4/**'
       - 'patches/lede/**'
       - 'patches/miniupnpd/**'
+      - 'patches/packages/**'
       - 'tests/test_build.py'
+      - 'tests/test_node_host*.py'
       - 'vendor/sources/**'
       - '.gitattributes'
       - '.github/workflows/build.yml'
@@ -65,8 +69,11 @@ jobs:
                     'patches/firewall4/901-r3g-dhcp.patch',
                     'patches/lede/900-r3g-connlimit.patch',
                     'patches/miniupnpd/900-r3g-control.patch',
+                    'patches/packages/920-r3g-node-host.patch',
                     'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
                     'scripts/network-retry.py', 'scripts/vendor-sources.py', 'scripts/package-source.py',
+                    'scripts/node-host-fix.py', 'tests/test_node_host_fix.py',
+                    'tests/test_node_host_integration.py',
                     'tests/test_build.py', 'tests/test_package_source.py',
                    '.github/workflows/build.yml']
           for name in files:
@@ -81,6 +88,7 @@ jobs:
           python3 scripts/verify-config.py --self-test
           python3 scripts/verify-artifacts.py --self-test
           python3 -m unittest discover -s tests -p 'test_build.py' -v
+          python3 -m unittest discover -s tests -p 'test_node_host*.py' -v
 
   firmware:
     name: Pinned LEDE R3G v1 (not an official stable guarantee)
@@ -141,7 +149,7 @@ jobs:
   release:
     name: Publish verified R3G v1 development release
     needs: firmware
-    if: github.event_name == 'workflow_dispatch' && success() && needs.firmware.outputs.verified == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && success() && needs.firmware.outputs.verified == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
