@@ -35,6 +35,11 @@ INTEGRITY = re.compile(
 # LEDE tree. Never infer a lock from a log, URL, mutable mirror, or computed hash.
 # Unknown/unnamed diagnostics still fail closed until their mapping is reviewed.
 RECOVERY_RECIPES = {
+    # Explicit archive-format correction; original source SHA256 is unchanged.
+    "fortify-headers-1.1.tar.zst": (
+        "toolchain/fortify-headers/Makefile",
+        "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
+        "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1"),
     # recipe, original source SHA256, complete original recipe SHA256 at
     # LEDE 02072f4752abbdcea6276c79f284fc016b529fc6. These are not replacement pins.
     "fortify-headers-1.1.tar.xz": (

@@ -8,6 +8,14 @@ R3G Lite 的原创 C CGI、原生 HTML/CSS/JS、集成脚本和文档采用 **GN
 
 目前为开发版本，构建状态见 [验证记录](docs/VALIDATION.md)。发行前仍须核对实际组件的许可证清单；本文不提供完整固件 SBOM 或发行合规证明。
 
+## 本仓构建源码归档
+
+`vendor/sources/` 保存 fortify-headers 1.1（0BSD）及 libbpf 1.7.0
+（LGPL-2.1 / BSD-2-Clause，文件级声明优先）的完整固定源码归档和上游许可证。
+来源、完整提交、原始 SHA256、fortify 的 zstd 格式修正及核验范围见
+[`vendor/sources/README.md`](vendor/sources/README.md)。两项原归档摘要和
+LEDE/feeds 固定提交均未变更；不将第三方源码改授本项目 GPLv2。
+
 ## 2. FreshTomato：只参考风格，不复制 GUI
 
 实际调研仓库：

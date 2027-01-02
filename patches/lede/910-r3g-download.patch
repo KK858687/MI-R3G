@@ -1,4 +1,4 @@
-Subject: [PATCH] dnsmasq: keep the DHCP-only resolver ownership task
+Subject: [PATCH] preserve DHCP-only DNS and select the pinned fortify zstd source
 
 --- a/package/network/services/dnsmasq/files/dnsmasq.init
 +++ b/package/network/services/dnsmasq/files/dnsmasq.init
@@ -39,3 +39,14 @@ Subject: [PATCH] dnsmasq: keep the DHCP-only resolver ownership task
  	[ "$localuse" -gt 0 ] && ln -sf "/tmp/resolv.conf.d/resolv.conf.auto" /tmp/resolv.conf
  
  	rm -f ${BASEDHCPSTAMPFILE}.${cfg}.*.dhcp
+
+--- a/toolchain/fortify-headers/Makefile
++++ b/toolchain/fortify-headers/Makefile
+@@ -9,6 +9,7 @@
+ 
+ PKG_NAME:=fortify-headers
+ PKG_VERSION:=1.1
++PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.zst
+ PKG_RELEASE=3
+ 
+ PKG_SOURCE_PROTO:=git

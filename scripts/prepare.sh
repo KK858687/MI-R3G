@@ -17,7 +17,7 @@ PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 [[ ${ID:-} == ubuntu && ${VERSION_ID:-} =~ ^(22\.04|24\.04)$ ]] || {
     echo 'Supported build hosts: Ubuntu 22.04 or 24.04 (non-root).' >&2; exit 1;
 }
-for tool in git make python3 timeout flock gcc g++ perl rsync sha256sum realpath; do
+for tool in git make python3 timeout flock gcc g++ perl rsync sha256sum realpath zstd; do
     command -v "$tool" >/dev/null || { echo "Missing host dependency: $tool" >&2; exit 1; }
 done
 BUILD_DIR=$(realpath -m -- "${1:-$PROJECT_ROOT/build/lede}")
@@ -55,6 +55,9 @@ PROJECT_INPUTS=(
     scripts/verify-config.py
     scripts/verify-artifacts.py
     scripts/network-retry.py
+    scripts/vendor-sources.py
+    vendor/sources/fortify-headers-1.1.tar.zst
+    vendor/sources/libbpf-1.7.0.tar.xz
     scripts/download-fixes.py
     patches/lede/910-r3g-download.patch
     patches/packages/910-r3g-smartdns-download.patch
