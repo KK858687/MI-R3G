@@ -2047,5 +2047,307 @@ gh() {
         self.assertEqual(build.count('make -C "$BUILD_DIR"'), 1, "Compilation must not have an automatic retry")
 
 
+class VendorSourcesTests(unittest.TestCase):
+    """Offline vendor-seeding checks using private, synthetic bytes only."""
+
+    NAMES = ("fortify-headers-1.1.tar.zst", "libbpf-1.7.0.tar.xz")
+    RECIPES = ("toolchain/fortify-headers/Makefile", "package/libs/libbpf/Makefile")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vendor = load_script("vendor-sources")
+
+    @contextlib.contextmanager
+    def fixture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project, build = root / "project", root / "build"
+            sources = project / "vendor/sources"
+            sources.mkdir(parents=True)
+            build.mkdir()
+            mapping, payloads = {}, {}
+            for index, (name, recipe_name) in enumerate(zip(self.NAMES, self.RECIPES)):
+                payload = ("synthetic archive fixture %d; not upstream source\n" % index).encode()
+                digest = hashlib.sha256(payload).hexdigest()
+                recipe = ("# Synthetic recipe; never passed to make\nPKG_SOURCE:=%s\n"
+                          "PKG_MIRROR_HASH:=%s\n" % (name, digest)).encode()
+                path = build / recipe_name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(recipe)
+                (sources / name).write_bytes(payload)
+                payloads[name] = payload
+                mapping[name] = (recipe_name, digest, hashlib.sha256(recipe).hexdigest())
+            with mock.patch.object(self.vendor, "SOURCES", mapping), \
+                    mock.patch.object(subprocess, "run", side_effect=AssertionError("no subprocess in vendor fixture")) as run, \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("no subprocess in vendor fixture")) as popen:
+                yield root, project, build, payloads
+                run.assert_not_called()
+                popen.assert_not_called()
+
+    def assert_no_download_files(self, build):
+        directory = build / "dl"
+        if directory.exists():
+            self.assertEqual(list(directory.iterdir()), [])
+
+    def expect_seed_failure(self, project, build):
+        # No production exception type is prescribed; a failed seed must not
+        # return normally, even when the failure happens during installation.
+        with self.assertRaises(Exception):
+            self.vendor.seed(build, project)
+
+    def test_real_mapping_keeps_reviewed_archive_hashes_and_recipe_identity(self):
+        mapping = self.vendor.SOURCES
+        self.assertEqual(set(mapping), set(self.NAMES))
+        expected = (
+            "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
+            "c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5",
+        )
+        for index, name in enumerate(self.NAMES):
+            with self.subTest(name=name):
+                self.assertEqual(len(mapping[name]), 3)
+                self.assertEqual(mapping[name][:2], (self.RECIPES[index], expected[index]))
+                self.assertRegex(mapping[name][2], r"^[0-9a-f]{64}$")
+        self.assertEqual(mapping[self.NAMES[1]][2],
+                         "6fa89f08242cb5bc1662647265606a954a2e5453d1211be3183e33c3eb7aedf9")
+        # Only the reviewed explicit .tar.zst PKG_SOURCE insertion changes
+        # fortify's recipe identity; the archive's original hash stays fixed.
+        self.assertEqual(mapping[self.NAMES[0]][2],
+                         "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1")
+
+    def test_both_correct_sources_seed_exact_bytes_and_are_idempotent(self):
+        with self.fixture() as (_, project, build, payloads):
+            self.vendor.seed(build, project)
+            before = {}
+            for name, payload in payloads.items():
+                path = build / "dl" / name
+                self.assertEqual(path.read_bytes(), payload)
+                before[name] = (path.stat().st_ino, path.stat().st_mtime_ns)
+            self.assertEqual({p.name for p in (build / "dl").iterdir()}, set(self.NAMES))
+            self.vendor.seed(build, project)
+            for name, payload in payloads.items():
+                path = build / "dl" / name
+                self.assertEqual(path.read_bytes(), payload)
+                self.assertEqual((path.stat().st_ino, path.stat().st_mtime_ns), before[name])
+
+    def test_missing_second_source_leaves_no_download_additions(self):
+        with self.fixture() as (_, project, build, _):
+            (project / "vendor/sources" / self.NAMES[1]).unlink()
+            self.expect_seed_failure(project, build)
+            self.assert_no_download_files(build)
+
+    def test_wrong_second_source_leaves_no_download_additions(self):
+        with self.fixture() as (_, project, build, _):
+            (project / "vendor/sources" / self.NAMES[1]).write_bytes(b"wrong synthetic bytes")
+            self.expect_seed_failure(project, build)
+            self.assert_no_download_files(build)
+
+    def test_either_recipe_mismatch_fails_before_any_download_addition(self):
+        for recipe_name in self.RECIPES:
+            with self.subTest(recipe=recipe_name), self.fixture() as (_, project, build, _):
+                (build / recipe_name).write_bytes(b"changed synthetic recipe\n")
+                self.expect_seed_failure(project, build)
+                self.assert_no_download_files(build)
+
+    def test_either_missing_recipe_fails_before_any_download_addition(self):
+        for recipe_name in self.RECIPES:
+            with self.subTest(recipe=recipe_name), self.fixture() as (_, project, build, _):
+                (build / recipe_name).unlink()
+                self.expect_seed_failure(project, build)
+                self.assert_no_download_files(build)
+
+    def test_wrong_existing_target_is_never_overwritten_or_partially_seeded(self):
+        for name in self.NAMES:
+            with self.subTest(name=name), self.fixture() as (_, project, build, _):
+                directory = build / "dl"
+                directory.mkdir()
+                target = directory / name
+                target.write_bytes(b"existing wrong synthetic target")
+                before = target.stat()
+                self.expect_seed_failure(project, build)
+                self.assertEqual(target.read_bytes(), b"existing wrong synthetic target")
+                self.assertEqual(target.stat().st_ino, before.st_ino)
+                self.assertEqual(target.stat().st_mtime_ns, before.st_mtime_ns)
+                self.assertEqual({p.name for p in directory.iterdir()}, {name})
+
+    def test_correct_existing_target_is_kept_while_other_source_is_seeded(self):
+        for name in self.NAMES:
+            with self.subTest(name=name), self.fixture() as (_, project, build, payloads):
+                directory = build / "dl"
+                directory.mkdir()
+                target = directory / name
+                target.write_bytes(payloads[name])
+                before = target.stat()
+                self.vendor.seed(build, project)
+                self.assertEqual(target.stat().st_ino, before.st_ino)
+                self.assertEqual(target.stat().st_mtime_ns, before.st_mtime_ns)
+                self.assertEqual({p.name for p in directory.iterdir()}, set(self.NAMES))
+                for other, payload in payloads.items():
+                    self.assertEqual((directory / other).read_bytes(), payload)
+
+    def test_source_and_recipe_preflight_is_not_skipped_for_existing_targets(self):
+        for problem in ("source", "recipe"):
+            with self.subTest(problem=problem), self.fixture() as (_, project, build, payloads):
+                (build / "dl").mkdir()
+                for name, payload in payloads.items():
+                    (build / "dl" / name).write_bytes(payload)
+                if problem == "source":
+                    (project / "vendor/sources" / self.NAMES[1]).unlink()
+                else:
+                    (build / self.RECIPES[1]).write_bytes(b"changed synthetic recipe")
+                self.expect_seed_failure(project, build)
+                for name, payload in payloads.items():
+                    self.assertEqual((build / "dl" / name).read_bytes(), payload)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux inode identity contract")
+    def test_installed_archives_are_independent_copies_not_vendor_hardlinks(self):
+        with self.fixture() as (_, project, build, payloads):
+            self.vendor.seed(build, project)
+            for name, payload in payloads.items():
+                source = project / "vendor/sources" / name
+                installed = build / "dl" / name
+                self.assertNotEqual((source.stat().st_dev, source.stat().st_ino),
+                                    (installed.stat().st_dev, installed.stat().st_ino))
+                installed.write_bytes(b"changed private download-cache fixture")
+                self.assertEqual(source.read_bytes(), payload)
+
+    def test_link_failure_is_not_reported_as_success_and_cleans_temporary_files(self):
+        with self.fixture() as (_, project, build, _):
+            with mock.patch.object(self.vendor.os, "link", side_effect=OSError("synthetic link failure")) as link:
+                self.expect_seed_failure(project, build)
+            self.assertTrue(link.called)
+            self.assert_no_download_files(build)
+
+    def test_link_failure_preserves_an_already_correct_target(self):
+        with self.fixture() as (_, project, build, payloads):
+            (build / "dl").mkdir()
+            target = build / "dl" / self.NAMES[0]
+            target.write_bytes(payloads[self.NAMES[0]])
+            before = target.stat()
+            with mock.patch.object(self.vendor.os, "link", side_effect=OSError("synthetic link failure")):
+                self.expect_seed_failure(project, build)
+            self.assertEqual(target.read_bytes(), payloads[self.NAMES[0]])
+            self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns),
+                             (before.st_ino, before.st_mtime_ns))
+            self.assertEqual({p.name for p in (build / "dl").iterdir()}, {self.NAMES[0]})
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-follow directory-fd contract")
+    def test_symlinked_download_directory_is_rejected_without_outside_writes(self):
+        with self.fixture() as (root, project, build, _):
+            outside = root / "outside"
+            outside.mkdir()
+            (build / "dl").symlink_to(outside, target_is_directory=True)
+            self.expect_seed_failure(project, build)
+            self.assertEqual(list(outside.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-follow source contract")
+    def test_symlinked_source_file_is_rejected_even_when_bytes_are_correct(self):
+        for name in self.NAMES:
+            with self.subTest(name=name), self.fixture() as (root, project, build, payloads):
+                outside = root / "outside-source"
+                outside.write_bytes(payloads[name])
+                source = project / "vendor/sources" / name
+                source.unlink()
+                source.symlink_to(outside)
+                self.expect_seed_failure(project, build)
+                self.assert_no_download_files(build)
+                self.assertEqual(outside.read_bytes(), payloads[name])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-follow source-parent contract")
+    def test_symlinked_source_parents_are_rejected(self):
+        for relative in ("vendor", "vendor/sources"):
+            with self.subTest(parent=relative), self.fixture() as (root, project, build, _):
+                parent = project / relative
+                outside = root / "outside-parent"
+                parent.rename(outside)
+                parent.symlink_to(outside, target_is_directory=True)
+                self.expect_seed_failure(project, build)
+                self.assert_no_download_files(build)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-follow recipe contract")
+    def test_symlinked_recipe_files_and_parents_are_rejected(self):
+        for recipe_name in self.RECIPES:
+            for parent_link in (False, True):
+                with self.subTest(recipe=recipe_name, parent_link=parent_link), self.fixture() as (root, project, build, _):
+                    path = build / recipe_name
+                    path = path.parent if parent_link else path
+                    outside = root / "outside-recipe"
+                    path.rename(outside)
+                    path.symlink_to(outside, target_is_directory=parent_link)
+                    self.expect_seed_failure(project, build)
+                    self.assert_no_download_files(build)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-follow target contract")
+    def test_symlinked_existing_target_is_rejected_even_when_bytes_are_correct(self):
+        for name in self.NAMES:
+            with self.subTest(name=name), self.fixture() as (root, project, build, payloads):
+                outside = root / "outside-target"
+                outside.write_bytes(payloads[name])
+                (build / "dl").mkdir()
+                (build / "dl" / name).symlink_to(outside)
+                self.expect_seed_failure(project, build)
+                self.assertEqual(outside.read_bytes(), payloads[name])
+                self.assertEqual({p.name for p in (build / "dl").iterdir()}, {name})
+
+    def test_build_seeds_vendors_under_lock_before_download(self):
+        source = (ROOT / "scripts/build.sh").read_text(encoding="utf-8")
+        lines = source.splitlines()
+        seed_lines = [index for index, line in enumerate(lines)
+                      if "vendor-sources.py" in line and not line.lstrip().startswith("#")]
+        self.assertEqual(len(seed_lines), 1)
+        seed_index = seed_lines[0]
+        self.assertRegex(lines[seed_index], r"python3\s+.*vendor-sources\.py")
+        self.assertIn('"$BUILD_DIR"', lines[seed_index])
+        self.assertIn('"$PROJECT_ROOT"', lines[seed_index])
+        lock_lines = [index for index, line in enumerate(lines)
+                      if re.search(r"\bflock\b", line) and not line.lstrip().startswith("#")]
+        self.assertTrue(lock_lines)
+        self.assertLess(min(lock_lines), seed_index)
+        downloads = [index for index, line in enumerate(lines)
+                     if "network-retry.py" in line
+                     and re.search(r"\bdownload\b", " ".join(lines[index:index + 2]))
+                     and not line.lstrip().startswith("#")]
+        self.assertTrue(downloads)
+        self.assertLess(seed_index, min(downloads))
+
+    def test_prepare_and_verifier_track_helper_and_both_vendor_archives(self):
+        required = {"scripts/vendor-sources.py", *("vendor/sources/" + name for name in self.NAMES)}
+        prepare = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
+        verifier = (ROOT / "scripts/verify-artifacts.py").read_text(encoding="utf-8")
+        # prepare's embedded Python and the standalone verifier must both bind
+        # the bytes to prepared-state identity, not merely mention them in docs.
+        inputs = re.search(r"(?ms)^PROJECT_INPUTS=\(\n(.*?)^\)", prepare)
+        self.assertIsNotNone(inputs)
+        self.assertTrue(required <= set(inputs[1].split()))
+        self.assertIn('"${PROJECT_INPUTS[@]}"', prepare)
+        self.assertIn("'project_inputs': {name: digest(project / name) for name in inputs}", prepare)
+        groups = [("verify-artifacts.py", [verifier])]
+        for label, texts in groups:
+            assignments = []
+            for text in texts:
+                for node in ast.walk(ast.parse(text)):
+                    if isinstance(node, ast.Assign) and any(
+                            isinstance(target, ast.Name) and target.id == "INPUT_NAMES" for target in node.targets):
+                        assignments.append(node.value)
+            self.assertTrue(assignments, label + " must declare INPUT_NAMES")
+            names = set()
+            for value in assignments:
+                names.update(node.value for node in ast.walk(value)
+                             if isinstance(node, ast.Constant) and isinstance(node.value, str))
+            self.assertTrue(required <= names, (label, sorted(required - names)))
+
+    def test_present_vendor_archives_match_original_reviewed_hashes(self):
+        expected = {
+            self.NAMES[0]: "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad",
+            self.NAMES[1]: "c5ffaa91d22172cffb75439919876c1db8a75a82c5a2b8182db34f8867b8cab5",
+        }
+        paths = {name: ROOT / "vendor/sources" / name for name in expected}
+        if not all(path.is_file() for path in paths.values()):
+            self.skipTest("real vendor archives not both present; no fetch or fixture substitution")
+        for name, digest in expected.items():
+            with self.subTest(name=name):
+                self.assertFalse(paths[name].is_symlink())
+                self.assertEqual(hashlib.sha256(paths[name].read_bytes()).hexdigest(), digest)
+
+
 if __name__ == "__main__":
     unittest.main()
