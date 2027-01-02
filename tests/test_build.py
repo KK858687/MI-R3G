@@ -1783,6 +1783,79 @@ class ArtifactGateTests(unittest.TestCase):
             self.artifacts.self_test()
 
 
+@unittest.skipUnless(shutil.which("git"), "Git is needed to apply the miniupnpd patch")
+class MiniupnpdStandaloneTests(unittest.TestCase):
+    """Apply the test-related hunks to the pinned nftables Makefile contexts."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.makefile = self.root / "Makefile.linux_nft"
+        # Only the relevant upstream contexts are needed. Keep the final
+        # dependency include at EOF, as it is in miniupnpd 2.3.11.
+        self.makefile.write_bytes(b"""include $(SRCDIR)/gitrev.mk
+include $(SRCDIR)/objects.mk
+
+# sources in the netfilter_nft/ directory
+NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o
+
+ALLOBJS = $(BASEOBJS) $(LNXOBJS) $(NETFILTEROBJS) $(OTHEROBJS)
+
+include $(SRCDIR)/common.mk
+-include $(wildcard $(DEPFILES))
+""")
+        for name in load_script("verify-artifacts").MINIUPNPD_PATCHES:
+            subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--no-index",
+                            "--whitespace=error-all", "--include=Makefile.linux_nft",
+                            "--include=test_r3g_*.c", "--include=r3g_wan28.h", str(ROOT / name)],
+                           cwd=self.root, check=True, timeout=10)
+
+    def test_daemon_and_standalone_prerequisites_are_separate(self):
+        lines = self.makefile.read_text().splitlines()
+        self.assertEqual([line for line in lines if line.startswith("NETFILTEROBJS")],
+                         ["NETFILTEROBJS = nftnlrdr.o nftpinhole.o nfct_get.o nftnlrdr_misc.o "
+                          "r3g_control.o r3g_acl.o r3g_wan28.o"])
+        self.assertEqual([line for line in lines if "test_r3g_" in line], [
+            "OTHEROBJS += test_r3g_wan28.o test_r3g_nft.o",
+            "testupnpdescgen testminissdp: test_r3g_wan28.o",
+            "testportinuse teststun: test_r3g_wan28.o test_r3g_nft.o upnppermissions.o",
+        ])
+        self.assertIn("teststun: getifaddr.o", lines)
+        self.assertFalse(any(line.startswith(("miniupnpd:", "TESTS ", "EXECUTABLES ")) for line in lines))
+        nft = (self.root / "test_r3g_nft.c").read_text()
+        for callback in ("r3g_wan28_init", "r3g_delete_mapping", "upnp_event_var_change_notify"):
+            self.assertRegex(nft, rf"(?m)^{callback}\([^)]*\)\n\{{[^}}]*\babort\(\);\n\}}")
+        self.assertTrue(nft.endswith("#endif\n"))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"),
+                         "Linux C compiler required for the standalone WAN fixture")
+    def test_fixture_keeps_upstream_description_inputs_and_skips_only_wan2(self):
+        probe = r"""
+#include "r3g_wan28.h"
+#include <assert.h>
+#include <string.h>
+int main(void) {
+    char ip[INET_ADDRSTRLEN];
+    assert(r3g_wan28_current() && r3g_wan28_get(0) == r3g_wan28_get(1));
+    assert(!strcmp(r3g_wan28_ifname(1), "eth0") && r3g_wan28_line("eth0") == 1);
+    assert(!r3g_wan28_get(2) && !r3g_wan28_ifname(2) && !r3g_wan28_line(NULL));
+    assert(r3g_wan28_count(1) == 42 && r3g_wan28_count(2) < 0);
+    assert(!r3g_wan28_external(1, ip, sizeof(ip)) && !strcmp(ip, "1.2.3.4"));
+    assert(r3g_wan28_external(2, ip, sizeof(ip)) < 0 && !ip[0]);
+    assert(r3g_wan28_external(1, ip, 1) < 0 && !ip[0]);
+    assert(!r3g_wan28_ssdp_skip("uuid:wan1"));
+    assert(r3g_wan28_ssdp_skip(r3g_wan28_uuid_wan));
+    assert(r3g_wan28_ssdp_skip(r3g_wan28_uuid_wcd));
+    return 0;
+}
+"""
+        subprocess.run(["cc", "-std=c99", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
+                        "-o", "probe", "test_r3g_wan28.c", "-x", "c", "-"],
+                       input=probe.encode(), cwd=self.root, check=True, timeout=20)
+        subprocess.run(["./probe"], cwd=self.root, check=True, timeout=5)
+
+
 class BuildScriptContractTests(unittest.TestCase):
     def checked_defconfig_function(self):
         source = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")

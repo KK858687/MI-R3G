@@ -62,6 +62,15 @@ def assert_reload_patch_contract(test, patches):
     test.assertEqual(set(patches), set(RELOAD_PATCHES))
     for name, expected in RELOAD_PATCHES.items():
         sections = reload_file_sections(test, patches[name], expected)
+        if name == '160-upnp-mapping-tuples.patch':
+            # 120 already guarded both restarts. Reapplying either change to
+            # the old bare stop line breaks the ordered upstream patch series.
+            for anchor in RELOAD_ANCHORS:
+                test.assertNotIn(anchor, patches[name])
+            test.assertNotRegex(patches[name], r'(?m)^[+-]\s*(?:stop|start)(?:[ \t]|$)')
+            test.assertEqual(sections[0].count('r3g_mwan29_reload_body() {\n'), 1)
+            test.assertIn('reload_service() { r3g_mwan29_call restore r3g_mwan29_reload_body; }', sections[0])
+            continue
         for anchor in RELOAD_ANCHORS:
             test.assertEqual(sum(section.count(anchor) for section in sections), 1, name + ': ' + anchor)
         reload_sections = [section for section in sections if all(anchor in section for anchor in RELOAD_ANCHORS)]
@@ -147,20 +156,27 @@ class Mwan3Package(unittest.TestCase):
                 end = original.find('\n--- ', position + len(header))
                 end = len(original) if end < 0 else end + 1
                 mutations.append(original[:position] + original[end:])
-            for anchor in RELOAD_ANCHORS:
-                mutations.extend((original.replace(anchor, 'BROKEN_ANCHOR'),
-                                  original.replace(anchor, anchor + '\n ' + anchor)))
-            for match in re.finditer(re.escape('+\t\tstop || return 1\n \t\tstart\n'), original):
-                for weakened in ('+\t\tstop\n \t\tstart\n',
-                                 '+\t\tstop || return 0\n \t\tstart\n',
-                                 '+\t\tstop || return 1\n'):
-                    mutations.append(original[:match.start()] + weakened + original[match.end():])
-            self.assertEqual(len(re.findall(re.escape('+\t\tstop || return 1\n \t\tstart\n'), original)), 2)
             if name == '120-propagate-apply-errors.patch':
+                for anchor in RELOAD_ANCHORS:
+                    mutations.extend((original.replace(anchor, 'BROKEN_ANCHOR'),
+                                      original.replace(anchor, anchor + '\n ' + anchor)))
+                matches = list(re.finditer(re.escape('+\t\tstop || return 1\n \t\tstart\n'), original))
+                self.assertEqual(len(matches), 2)
+                for match in matches:
+                    for weakened in ('+\t\tstop\n \t\tstart\n',
+                                     '+\t\tstop || return 0\n \t\tstart\n',
+                                     '+\t\tstop || return 1\n'):
+                        mutations.append(original[:match.start()] + weakened + original[match.end():])
                 guard = (' \tconfig_foreach mwan3_rebuild_iface_rules interface\n'
                          '+\t[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1')
                 self.assertEqual(original.count(guard), 1)
                 mutations.append(original.replace(guard, guard.replace('return 1', 'return 0')))
+            else:
+                for anchor in RELOAD_ANCHORS:
+                    mutations.append(original + ' \t\t' + anchor + '\n-\t\tstop\n+\t\tstop || return 1\n')
+                mutations.extend((original + '-\t\tstop || return 1\n+\t\tstop\n',
+                                  original + '+\t\tstop || return 0\n',
+                                  original.replace('r3g_mwan29_reload_body', 'wrong_body')))
             for index, changed in enumerate(mutations):
                 with self.subTest(patch=name, mutation=index):
                     with self.assertRaises(AssertionError):
@@ -254,8 +270,17 @@ check 1 0 1 1 0:1:SA
             archive.extractall(tmp, filter='data')
         root = Path(tmp, 'mwan3-' + COMMIT)
         self.assertIn('PKG_VERSION:=3.6.12\nPKG_RELEASE:=1', (root / 'Makefile').read_text())
+        init = root / 'files/etc/init.d/mwan3'
+        before = None
         for patch in PATCHES:
-            subprocess.run(['git', 'apply', '--whitespace=error', str(patch)], cwd=root, check=True)
+            if patch.name == '160-upnp-mapping-tuples.patch':
+                before = re.search(rb'(?ms)^reload_service\(\) (\{.*?^\})$', init.read_bytes())[1]
+            subprocess.run(['git', '-c', 'core.autocrlf=false', 'apply', '--whitespace=error', str(patch)],
+                           cwd=root, check=True)
+        after = re.search(rb'(?ms)^r3g_mwan29_reload_body\(\) (\{.*?^\})$', init.read_bytes())[1]
+        self.assertEqual(after, before)
+        for anchor in RELOAD_ANCHORS:
+            self.assertEqual(after.count((anchor + '\n\t\tstop || return 1\n\t\tstart\n').encode()), 1)
         return root
 
     @unittest.skipUnless(ARCHIVE, 'set R3G_MWAN3_ARCHIVE to a local pinned source tarball')
@@ -263,7 +288,7 @@ check 1 0 1 1 0:1:SA
         # Isolate only the patched function. No rc.common, service or network commands.
         with tempfile.TemporaryDirectory() as tmp:
             init = (self.patched_root(tmp) / 'files/etc/init.d/mwan3').read_text(encoding='utf-8')
-            reload_fn = re.search(r'(?ms)^reload_service\(\) \{.*?^\}$', init)[0]
+            reload_fn = re.search(r'(?ms)^r3g_mwan29_reload_body\(\) \{.*?^\}$', init)[0]
             program = reload_fn + r'''
 PATH=/no-external-commands
 NFT=test_nft
@@ -304,7 +329,7 @@ procd_send_signal() { calls="$calls $2"; }
 mwan3_write_dnsmasq_fragments() { calls="$calls dns"; }
 check() {
     scenario=$1; stop_rc=$2; start_rc=$3; calls=''
-    reload_service
+    r3g_mwan29_reload_body
     result="$?$calls"
     [ "$result" = "$4" ] || { printf '%s: got %s, wanted %s\n' "$scenario" "$result" "$4" >&2; exit 1; }
 }
@@ -338,7 +363,7 @@ check mismatch 0 0 '0 nft wan wan2 rtmon_ipv4 track_wan dns stop start'
             self.assertLess(init.index('mwan3_nft_batch_commit || return 1'), init.index('config_foreach start_tracker'))
             self.assertIn('wait "$pid" || MWAN3_APPLY_FAILED=1', init)
             self.assertIn('mwan3_ensure_nft_framework || return 1', init)
-            stop = init.split('stop_service() {', 1)[1].split('reload_service() {', 1)[0]
+            stop = init.split('r3g_mwan29_stop_body() {', 1)[1].split('r3g_mwan29_reload_body() {', 1)[0]
             self.assertNotIn('mwan3_enabled', stop)
             self.assertLess(stop.index('"$MWAN3_STATUS_DIR/stopping" ] || return 0'), stop.index('mwan3_init'))
             self.assertIn("'delete table inet mwan3' | $NFT -f - || return 1", stop)
