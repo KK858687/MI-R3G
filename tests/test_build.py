@@ -1558,10 +1558,18 @@ class ArtifactGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "outside the managed"):
                     fn(build, project)
                 extra.unlink()
-        target.write_bytes(b"changed patch\n")
-        with self.assertRaisesRegex(ValueError, "installed miniupnpd patch changed"):
-            fn(build, project)
-        shutil.copyfile(source, target)
+        for name in self.artifacts.MINIUPNPD_PATCHES:
+            with self.subTest(patch=name):
+                installed = patch_dir / Path(name).name
+                installed.write_bytes(b"changed patch\n")
+                with self.assertRaisesRegex(ValueError, "installed miniupnpd patch changed"):
+                    fn(build, project)
+                shutil.copyfile(project / name, installed)
+                installed.unlink()
+                with self.assertRaisesRegex(ValueError, "patch is missing"):
+                    fn(build, project)
+                shutil.copyfile(project / name, installed)
+                self.assertEqual(fn(build, project), target)
         ignore.write_bytes(b"*.scratch\nseries\n")
         with self.assertRaisesRegex(ValueError, "outside the managed"):
             fn(build, project)
