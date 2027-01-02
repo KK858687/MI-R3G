@@ -1528,6 +1528,9 @@ class ArtifactGateTests(unittest.TestCase):
             (patch_dir / name).write_bytes(b"pinned patch fixture\n")
         ignore = feed / ".gitignore"
         ignore.write_bytes(b"*.scratch\n")
+        node_recipe = feed / "lang/node/Makefile"
+        node_recipe.parent.mkdir(parents=True)
+        node_recipe.write_bytes(b"# synthetic unmodified host recipe\n")
         source = project / self.artifacts.MINIUPNPD_PATCH
         source.parent.mkdir(parents=True)
         source.write_bytes(b"local patch fixture\n")
@@ -1549,6 +1552,25 @@ class ArtifactGateTests(unittest.TestCase):
         for name in self.artifacts.MINIUPNPD_PATCHES:
             shutil.copyfile(project / name, patch_dir / Path(name).name)
         self.assertEqual(fn(build, project), target)
+        # This fixture tests only the combined feed-status boundary. The host
+        # helper's real fixed recipe/preimage validation has separate tests.
+        node_recipe.write_bytes(b"# synthetic reviewed host recipe change\n")
+        with self.assertRaisesRegex(ValueError, "outside the managed"):
+            fn(build, project)
+        with mock.patch.object(self.artifacts.NODE_HOST, "FEED_FILES", {"feeds/packages/lang/node/Makefile": {}}), \
+                mock.patch.object(self.artifacts, "node_host_provenance", return_value={}) as node_check:
+            self.assertEqual(fn(build, project, with_node_host=True), target)
+            node_check.assert_called_once_with(build, project, installed=True)
+            node_check.side_effect = ValueError("host recipe postimage mismatch")
+            with self.assertRaisesRegex(ValueError, "host recipe postimage mismatch"):
+                fn(build, project, with_node_host=True)
+            node_check.side_effect = None
+            other = feed / "unexpected-host-change"
+            other.write_bytes(b"unexpected\n")
+            with self.assertRaisesRegex(ValueError, "outside the managed"):
+                fn(build, project, with_node_host=True)
+            other.unlink()
+        node_recipe.write_bytes(b"# synthetic unmodified host recipe\n")
         with self.assertRaisesRegex(ValueError, "outside the managed"):
             fn(build, project, installed=False)
         for name in ("other.patch", "unexpected.scratch"):
@@ -1982,7 +2004,7 @@ gh() {
                 shutil.copyfile(ROOT / name, path)
             shutil.copytree(ROOT / "package/r3g-mwan3", project / "package/r3g-mwan3")
             (project / "scripts").mkdir()
-            for name in ("verify-config.py", "verify-artifacts.py", "download-fixes.py"):
+            for name in ("verify-config.py", "verify-artifacts.py", "download-fixes.py", "node-host.py"):
                 shutil.copyfile(ROOT / "scripts" / name, project / "scripts" / name)
             build.mkdir()
             # Execute only this file-generation snippet against private fixtures;
@@ -2302,7 +2324,12 @@ class VendorSourcesTests(unittest.TestCase):
         self.assertLess(seed_index, min(downloads))
 
     def test_prepare_and_verifier_track_helper_and_active_vendor_archive(self):
-        required = {"scripts/vendor-sources.py", "vendor/sources/" + self.NAMES[0]}
+        required = {"scripts/vendor-sources.py", "vendor/sources/" + self.NAMES[0],
+                    "scripts/download-fixes.py",
+                    "patches/openwrt/910-r3g-dnsmasq-fortify.patch",
+                    "patches/openwrt/911-r3g-selected-downloads.patch",
+                    "patches/packages/910-r3g-smartdns-download.patch",
+                    "scripts/node-host.py", "patches/packages/920-r3g-node-host.patch"}
         prepare = (ROOT / "scripts/prepare.sh").read_text(encoding="utf-8")
         verifier = (ROOT / "scripts/verify-artifacts.py").read_text(encoding="utf-8")
         # prepare's embedded Python and the standalone verifier must both bind

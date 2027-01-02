@@ -28,12 +28,18 @@ import zlib
 PROJECT = Path(__file__).resolve().parents[1]
 FORTIFY = "toolchain/fortify-headers/Makefile"
 DNSMASQ = "package/network/services/dnsmasq/files/dnsmasq.init"
+BROADCOM = "package/kernel/mac80211/broadcom.mk"
+SELECTED_PATCH = "patches/openwrt/911-r3g-selected-downloads.patch"
 ARCHIVE = "fortify-headers-1.1.tar.zst"
 SOURCE_SHA = "f2ce18b031aecbf43d18142941ece7c90691a8b4e96fbb1d5af94f24e5572dad"
 BASE_COMMIT = "9b2171e9c4934faed2e074f9075c26686b55b505"
 PACKAGES_COMMIT = "96f770111db45309b676bfb672a780ec95ef7091"
 PATCH = "patches/openwrt/910-r3g-dnsmasq-fortify.patch"
 EXPECTED = {
+    BROADCOM: {
+        "before_sha256": "62ce9c0c9634ea73d43e27504f0dc4eda177486f81781f191740183328f78ede",
+        "after_sha256": "aea9080876c6e387ca73fa2a9bf354211a9fb38c6b58498764d191ffc5929e9b",
+    },
     FORTIFY: {
         "before_sha256": "f4570532953b687d21d53fd0a68cc542e9b0e578b47f30350c19f2f3aa0894cc",
         "after_sha256": "7193582dca18049c91eb889e7e1fe6315d71576af767822d2739c6c88cd703e1",
@@ -44,6 +50,61 @@ EXPECTED = {
     },
 }
 COMPRESSED_ORIGINALS = {
+    BROADCOM: (
+        b'eNrVG2tz4sjx8/IrJs7WxdRikNATVzl1GLBNFgMH+FxblSpqJI1sxSARSSzmKpXfnp4ZSUhCArz2XZIPtydmevrdPd0z4/HX23l3'
+        b'0v+1N5miL1fo75VPhiwhwzeXwRKb7MOOP9ahs6hUxrCiMxre9GFhb9wbduOF0eC43fnavu3Nr2UJAK4fbkvmxv1R2czdt/ntgbnh'
+        b'gbnB+MDk3axk8vph2pvOrzv37Xl72J1Pp9dHAQ8ClCCYdO51oSmKXC+Vium5tvN08fncxIsF4r/mK2y+4CdSAztUqWYB6w7wJN7j'
+        b'ZQVTJ2IqwHDCyn3SxygySydr2K+j8MMM/PAo/GCcWTAYH11xN8usuJsdXtEf7cD7o4OwzO4J9EleEMUdXwQO9DDrD44vocGbLJne'
+        b'tzvHl9jpJTeZJZEk8cR82o1lTo+Uwz/EjpEaKIced/q9LDgdKddrNqqSld3rtG6jRYNedzqfTfq3t5DwEkPQUfox6N22O9/Yz0rl'
+        b'z9e+hy3TWyLb8Zcb7JOKY7vkn+h8xzKsvXmcq3NJqNaqFYRobuSDv8rzYfu+d3llRFguNos8AE26/dHw8kqtS0JdVKW6rOZhRtd/'
+        b'63Vml1efz/dwVy9ygxG+an2zmONVEOK6l0c3HT1MOr03oguxXzd+axbjmj9MBpdXz2G4umw0NptNfbGxHfeJ+HUQugFJ7CJWXyOP'
+        b'4K49vbu8woJmSoZqNDVNlyRTswyiihbGiijaLUE3LVU1FdLUVIkYGhZ0pYUNU1JNqyVJitm0KmQRlJpGmYvvM41SF4W6otabWl36'
+        b'CNs0LN/5TvxGbCL6sfKJsXYW4ceYa750VgFZnGK1n0ewfz9OZsWGaapYNyVNsGXdNsVmyxI0STRtS1NEqn9MRFlsGYJh6iaWFE0X'
+        b'xaaqyTJRBYKJILQOGkaei5r+LsvIdcBArSN/iF0Wjrt+bfzxkXPYBlLTVrHV0m1sGkZLkBVVVm3L1A1FNgxBEnTVagqyqEhNRbJb'
+        b'pqpYQlOSsWK1BExg6GhwCHNR0t8dIZC9JP3/2gzvSGC2SDRB1TA2FUNtGqpm6IZKZFMRtVZLoGlNkCWphU1RFVSFGCIkOUm0Ibm1'
+        b'MAFzchu9Jw4UgWWp3yM/QTZZev8r0YBbtkx3AixbuiVh0bQEu0kMXRN0cHe9ZWiaLWBNlAVbUC2ZtEhTlBTblGXbshRJqhDXcuyC'
+        b'f4sChHJy05/cP7YnvXcGSLPMMt6KuPZmY5eprEztx9YxVT/9doLDuyTcEKMODl9fu44R1J2w8e8YfSOpfArN0bKIIElNQdDhHxFs'
+        b'YDRJSzZ0qGQ0bAoaFpWWCRZTbUnWIUFIRMRNUSNqUzNMwTIj5VcqFoGII6jrbdwF6JMGHVC86Q/2PYyLQBXDpCicpQJSCM5lDoQO'
+        b'VillYlc+n5PveIGimjgmzzqvasLVV+K7ZDHmlXLEWrQiOwX1M6tDG11i4/UipCzM+jMqRFJKytLrK9o4PlmQIEDBerXy/DAWhpok'
+        b'oEkomq9vnBen/sKI1D3/qUHcxjogfhAFaRBx85V77SXtwhGKu867x/kEur7R/dUWRv+MugSsaiHPRVBOz6cP4/FoMkOhh5b4hQAr'
+        b'PkEbgkzsIqgeiBmil6VnXRjmEiPP5z+CwABU2a7/5zS2LwwsVkT0c+EYF6bnW45J4T+fOzYqbI6gY2QtZO1LTKx6fAHrVqMVlNdq'
+        b'5DjTxPAP/UF33u1PqonWwOcTHTfiCKa6pP/VX2iyaz/MRoNRu0uxMFO316E39j2D9+UAcd8bPlxeiZEnlTpLg3cgcSeCCgSufIoU'
+        b'Hs8luv4U+g7k4JBUPlnMegE1359m7cltbzYHcWUN3Omnn9JDKngYBWcumEVJT3ZAl4cPD966li4pE46dGxRKR031Q+Ipf7B4TAQw'
+        b'd2oyXlCpfDKfPccE9j+tfG+5CtEZxRMnTUSdzfHcM5iPieYrL5h6JosV/A9yxbMDCliFsASBy3mbAG29NY3QSIPhc4ITeTb7maZX'
+        b'pwxxQ+yKbEUA3IbnLdDZTcyXDMVCE4oRZAPXiEcF2pUR6NxbWAgMYyxI9SzN4SgZ3wlpQ3IAJbHEZpHvoI6AMgLQfRutXZpXajsB'
+        b'nKCQS00v4JJV93Keyajmz/MFkz/IEkFnXKazA5qkBttnUREoM3qWx13H+F/gMXaqHKOqCvzsccmqdnReZOkZkDTXvk/ccLFFsfee'
+        b'wD1z4gRuh+KJhAFaekEYe25IghCqDoRhT4IlLiEWsRjiwFsSNLwY3307STNhmuK+VujhzL5CNF3OKSR1BoPOyeuK+M4SWMeLrGKG'
+        b'ZAPA6fm3a8XhmgCtrF2qBmK9y/TpQjWRdAT5FFFxH2POHp0bB9Fyz/NfgqxrAmzgrX3zpLDuemjueuE8HdQ14JtVNDRhvbjeBm2e'
+        b'cch+UWSWR+vLxLGK6FEX8EIoQ5wovwB9sjSIRb0iYqCGtiTkaPohICXxGlZFoV+8aQ3oOuYzxWZg7k1tE1YGY+AgDMrXPmPf4h7r'
+        b'b1eQcTGsWhAf02ScQopR8Ax5OfRWYH+GrIhPKPDCZwQJHHXGD8gnXNYfiG/YEqMdJu/V018eoI5NrD0hS+87AbwuodJif5uypAOW'
+        b'4XvQbo8t8Js4yLcle1KQ25T8fZqZ3Y/R5TqiYUaFhBIJ4sX3vNAOkLOEEqnOKdCq0yfW2iQMLoIInN9gh9syHOsVpQm9xkuBGvEW'
+        b'fauX6GjeGU16k96vU1gVQMEBKees4wF/PhgrYHIBYsc1F2uL5NSUV3asojOlpta0ml5r1UShJoo1UaqJyhktErLFy3xBnrC5TS8V'
+        b'1VpTrzVbNUkoWkAP7zT55SixWhrPnsWYq0JRC7V7QFYY/Bi8c+Hw7GumpUfuGrzXj52z94qXKwi/8xdCVtyEzMUBXAGNLLbVSwaH'
+        b'kHLCAprb4UMUd6tAgDJDQcKffRv30oaie0C4XZEfsdFtbVgbjE8zyrB2NzvRGhwthX+b1hNRYlW0Ebr6K2rTfS4euaUj3TXECBtG'
+        b't6nJWwaeHhmM6chgnBoaMqBhauRuxobuZumFHQ4H/8+OykI8Lgtpvjqc1Q4bO2h2xl/WUW5PWUE9hTGzW1YbFhXYU56wQbEGtMJB'
+        b'urY+VvjnrBVlM6DgBdTZGD5IP7Bv0TwGiX5Ny11OL5VdjpIp72Uiz8u1NGlPK+h2MkMULMn67Bqaag7onh1j8M2MUVK8oVT0kglV'
+        b'z/JC7X6QkaMKKldDQonerceECjbIvevWZGHPZZWFRYz1E/LW4WodMu2xAZt7I1g+7VJu2mui9diyHLofQpTuofKhoIOyEHYk1wm3'
+        b'4FvEfEkQMyQUijBEAdvqYuJQnhDfxiYp3t6GJQ5IL5xz8sUlDaVK31iEPnYDG4pWaFvJMeHSi9csLCgKx4UiFeopSGPd+3YdPeyK'
+        b'vWcMNUCXuRfakYJoBWxLDmJ57l9CVuAnDeAbBGRvAg6IyPJHJg+4JyXy7RHpGd6oPIl2niADwAoajyYRqqao9OPZa9zpX/LqWVBr'
+        b'/AP27ehDZyBTr8NAFElp9viUJjaPljZ7jyEOqWa4p5pjQg8/ROhmLGuzmXzsvuTkS8loAuRXY0Vo8YfONdJJ+kga+UgUn1Cwog5F'
+        b'8/h37CyoJPU3a28wPqQ+vrP+Dq7FEb9bzeAuOU+S36yBu9khDfCq4agG9uqpYwrgeN+tAEn8fb2jczC6ouop31pdT0Zfe8OyNLtj'
+        b'1fC9F+KWJ0OEkguqg+fLoDnTd1iHVuGzNNGvoxb68MUDOk+O6qH9NF+qkKU3hynGzwDfcQfS7/V6AFQXRZdVy6C06AwGauYweMdt'
+        b'CDDHqO8uKb5cpe8n/vWvh+l1/OPHLwpiMok2ko/jlwfxc65TbxBiCmkz87iJrAzOG2LYoPmxWaRPpsj4TM3Y7tzgMfaASMTdS09a'
+        b'mMTPwOqn8RRdbRQcjiePRfdiK/cEMikfYwY3WQZ5ffQESSDTbk1p6NYoXVpgbLAb0gaRl2OFEuXx7gcYc4HosRxtKPfvd/MQBS8g'
+        b'8iC5G/gc+uSmfB9pwUOIPGTuCv4NuJOL+GKUb3kQkcfwQS8i9m+EI6Pmr4X3mM/fDBdKt3c5nJPg2P1w/MCyeiBCIm4/JEtCCiOw'
+        b'z9sh8IgeB+1h5MUfnSpLusL8rW4O7HJ3Ubx34Zsa8E09+hmnB8CUaJ5eF4L2byaj+/nj4DLW4EXqBcJHZGuKM/k4KVszQ78hWzMK'
+        b'mWx9YFfeM3KSn03sW8FpxA6mYeaGuwO3YnUnafghSB3Jk1fo50x61MIOcGON0uZu5TskpCe+XPelLUZ/1zjybpLWdZ5tO6YDcZVk'
+        b'6oQk3r21pcvjy05+fZXjh6JKs5IoNYoNigC2SfB7q56cz0VbImwWTyRMTkKRqDE4qEURc2pR5f2sh+htSXnpmNtDyg1lf2A2gBoG'
+        b'3awXi983GaCfU7VSFLim/RSlgJ/534zMRZE+/o6A2OuTfIhnnojzVLFcmijJNevlgr7y+JJ+G87B1gFLIwRl52J1JqmBAu7SA38y'
+        b'8o4UYccpwuYpgiOEsCXYfGZHuDXDxMjcbtDGNGt0+gMIfj6nmKvJwEU0AAxUjycp9nb/aLawfzQ1UY97Y2ayj2Ymey8z7f6SINd2'
+        b'0TF6Prs7JYs7mEzmybamTY0dGhbNOsvXuUlPkV+xVgICNZdvgw1Lpn3PfDGfnVXZ6rX76pRiXkrNkrlXXX3DAR2zBMIhtG7PPKlh'
+        b'N9EVv+uc7u5o46clrEeOKmeac9nLrzC6ruVp0/AAM3rG9D5jvzKncgNVbEZUeapk5+brzPOO9F975CxKPeqAQZNuOt2vlewxuxsB'
+        b'ihRou4RtEpTNgITRqQE/cpKU+PBJUpMvHZ3TiHLc3aWYxK8wditFWYrh5fgoS1HV5KtVIDb7q5Wc3HTsJMFTXetxwVnpcFByRU5Y'
+        b'TT60+EsToi9VaJ66p8lSg54Kg+Iqn/wluvDpGz2Rti1GY9ceOPaRZ7VUxxBp6PU3G519Pu8OePosfvR5hi46FCqba8/4+2mO5h/v'
+        b'QcPEhlzeH05n7QHH8cNSfT6/b3/tVQtp5RnjbWK1cXYCddp/0fe5jQxse9amwKeRWZueRZS6vTmEPgH6cTqG8CQYUPY5IXRRwTGC'
+        b'+9Dvo/wWuhmq3J1Yn7sx1yHEKboownAqNwfemCcX1/SBeUQy+OcaB8/11Zb6TRFsclEOnlwGEj964CAFsp9VTjhejDuMJNKPeycs'
+        b'2YuP4qYjFfyFUbvf2pcFbs5WSd/zRrPtndtUMzr6D8kfaCY='
+    ),
     'toolchain/fortify-headers/Makefile': (
         b'eNp1UsGumkAUXT++YqIuMKniwKhgwsKHVMlDMIBtdwaYi0yLjIHBl/f3HbFtbJMms5icc+49Z+7coTJEDr9+NOxcCqQ6Y6TP8ByF'
         b'V6i/NmLKm7MylJKkZC2Sp2gAUMsL8Z428AlVLIe6BYq6mkKDRAloGxzRFmpo0godukwqkP9QoZs+la1i2UHzPccNYhcVvEEX3gBi'
@@ -265,6 +326,7 @@ class OpenWrtSourcePatchTests(unittest.TestCase):
         for name, data in self.originals.items():
             self.put(self.build / name, data)
         self.put(self.project / PATCH, (PROJECT / PATCH).read_bytes())
+        self.put(self.project / SELECTED_PATCH, (PROJECT / SELECTED_PATCH).read_bytes())
 
     @staticmethod
     def put(path, data):
@@ -296,7 +358,7 @@ class OpenWrtSourcePatchTests(unittest.TestCase):
         self.assertIn("not an official OpenWrt image", self.fixes.__doc__)
 
     def test_complete_official_fixtures_and_real_precheck_apply_postcheck(self):
-        self.assertEqual({name: len(data) for name, data in self.originals.items()}, {FORTIFY: 727, DNSMASQ: 37441})
+        self.assertEqual({name: len(data) for name, data in self.originals.items()}, {FORTIFY: 727, DNSMASQ: 37441, BROADCOM: 15658})
         original = self.fixes.provenance(self.build, self.project, "base", installed=False)
         self.assertFalse(original["installed"])
         record = self.patched()
@@ -408,14 +470,14 @@ class OpenWrtSourcePatchTests(unittest.TestCase):
         self.assertIn("dnsport localuse=1", start)
         self.assertIn("dnsport localuse=1", stop)
 
-    def test_packages_scope_keeps_original_smartdns_patch_and_pin(self):
+    def test_packages_scope_keeps_original_core_and_selected_webui_patch_and_pin(self):
         relative = "patches/packages/910-r3g-smartdns-download.patch"
         self.assertEqual(self.fixes.PATCHES["packages"], relative)
-        self.assertEqual(digest((PROJECT / relative).read_bytes()), "763ea2179b32f65aac5a8c3868941c7930a2c3e4527f7f9f0efb61dcc743ebea")
-        self.assertEqual(self.fixes.PATCH_SHA256["packages"], "763ea2179b32f65aac5a8c3868941c7930a2c3e4527f7f9f0efb61dcc743ebea")
+        self.assertEqual(digest((PROJECT / relative).read_bytes()), "1d43c5fa59364b56cb4b2255f65974ced3e3baea63096a6447f8f101f54f0994")
+        self.assertEqual(self.fixes.PATCH_SHA256["packages"], "1d43c5fa59364b56cb4b2255f65974ced3e3baea63096a6447f8f101f54f0994")
         self.assertEqual(self.fixes.FEED_FILES, {"net/smartdns/Makefile": {
             "before_sha256": "e1dc8aaefa5cae77d40e8a4d43602ac38651e70f372598c3cd5510e66e04c179",
-            "after_sha256": "feee518a9aa58655fb35a113dc351f302a7c25956d0e7cc92efbc45c1539063f"}})
+            "after_sha256": "2992f642559498f4b939ecb7cbd58740275bb1cb22c5b21ec95094ce761bebda"}})
         root, project = self.fixes.roots(self.build, self.project, "packages")
         self.assertEqual(root, self.build / "feeds/packages")
         self.assertEqual(project, self.project)
@@ -433,7 +495,7 @@ class OpenWrtSourcePatchTests(unittest.TestCase):
         self.assertEqual(record["revision"], PACKAGES_COMMIT)
         applied = self.fixes.apply(self.build, self.project, "packages")
         self.assertEqual(applied, self.fixes.provenance(self.build, self.project, "packages"))
-        self.assertEqual(digest(recipe.read_bytes()), "feee518a9aa58655fb35a113dc351f302a7c25956d0e7cc92efbc45c1539063f")
+        self.assertEqual(digest(recipe.read_bytes()), "2992f642559498f4b939ecb7cbd58740275bb1cb22c5b21ec95094ce761bebda")
         for snippet in (b"SMARTDNS_BASE_VERSION:=47.1", b"PKG_HASH:=0a143ee81ccb7a31b7b7b0c29d6a6ee41a54331da75477719925592af124ec97",
                         b"WITH_UI=0 WITH_DHCP=0 WITH_ZLIB=0", b"piku-core.diff", b"r3g-core.patch", b"$(R3G_SMARTDNS_DIR)/smartdns.init"):
             self.assertIn(snippet, recipe.read_bytes())
