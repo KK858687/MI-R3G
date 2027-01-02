@@ -1,0 +1,57 @@
+Subject: [PATCH] dnsmasq: keep DHCP-only instances off the local resolver
+
+Based on official OpenWrt v25.12.7 commit
+9b2171e9c4934faed2e074f9075c26686b55b505. Preserve normal DNS behavior,
+but never let a port=0 instance replace another resolver's resolv.conf.
+Select the fortify zstd archive matching the original mirror SHA256.
+
+--- a/package/network/services/dnsmasq/files/dnsmasq.init
++++ b/package/network/services/dnsmasq/files/dnsmasq.init
+@@ -906,7 +906,7 @@
+ {
+ 	local cfg="$1"
+ 	local disabled user_dhcpscript logfacility
+-	local resolvfile resolvdir localuse=1
++	local resolvfile resolvdir dnsport localuse=1
+ 
+ 	config_get_bool disabled "$cfg" disabled 0
+ 	[ "$disabled" -gt 0 ] && return 0
+@@ -1113,6 +1113,9 @@
+ 		resolvdir="$(dirname "$resolvfile")"
+ 	fi
+ 	config_get_bool localuse "$cfg" localuse "$localuse"
++	# DHCP-only instances must not own the local resolver, even with localuse=1.
++	config_get dnsport "$cfg" port 53
++	[ "$dnsport" = "0" ] && localuse=0
+ 
+ 	config_get hostsfile "$cfg" dhcphostsfile
+ 	[ -e "$hostsfile" ] && xappend "--dhcp-hostsfile=$hostsfile"
+@@ -1292,13 +1295,16 @@
+ dnsmasq_stop()
+ {
+ 	local cfg="$1"
+-	local noresolv resolvfile localuse=1
++	local noresolv resolvfile dnsport localuse=1
+ 
+ 	config_get_bool noresolv "$cfg" noresolv 0
+ 	config_get resolvfile "$cfg" "resolvfile"
+ 
+ 	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
+ 	config_get_bool localuse "$cfg" localuse "$localuse"
++	# Do not undo another resolver's nameservers when a DHCP-only instance stops.
++	config_get dnsport "$cfg" port 53
++	[ "$dnsport" = "0" ] && localuse=0
+ 	[ "$localuse" -gt 0 ] && ln -sf "/tmp/resolv.conf.d/resolv.conf.auto" /tmp/resolv.conf
+ 
+ 	rm -f ${BASEDHCPSTAMPFILE}.${cfg}.*.dhcp
+
+--- a/toolchain/fortify-headers/Makefile
++++ b/toolchain/fortify-headers/Makefile
+@@ -9,6 +9,7 @@
+ 
+ PKG_NAME:=fortify-headers
+ PKG_VERSION:=1.1
++PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.zst
+ PKG_RELEASE=3
+ 
+ PKG_SOURCE_PROTO:=git
