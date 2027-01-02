@@ -886,17 +886,103 @@ class NetworkRetryTests(unittest.TestCase):
         for number, diagnostic in ((2, first), (4, second), (6, third)):
             self.assertIn(f"Source checksum diagnostic at log line {number}: {diagnostic}\n", output)
 
-    def test_wrong_hash_requires_the_complete_upstream_diagnostic(self):
+    @staticmethod
+    def mirror_guard_echo(root="/build/openwrt", filename="source.tar.zst", digest="a" * 64):
+        return (
+            '&& ( file_hash="$(' + root + '/staging_dir/host/bin/mkhash sha256 "' + root + '/dl/' + filename + '")"; '
+            '[ "$file_hash" = "' + digest + '" ] || [ "' + digest + '" = "skip" ] || { '
+            'echo "Hash mismatch for file ' + filename + ': expected ' + digest + ', got $file_hash"; false; }; )')
+
+    def test_literal_mirror_guard_is_not_an_emitted_checksum_failure(self):
+        guard = self.mirror_guard_echo()
+        line = "SHELL= flock /build/tmp/.source.flock -c 'download command " + guard + "    '\n"
+        with mock.patch.object(self.retry, "verify_recovered_archives") as verify:
+            rc, calls, delays, output = self.diagnostic_output(line)
+        self.assertEqual((rc, len(calls), delays, output), (0, 1, [], ""))
+        verify.assert_not_called()
+        self.assertEqual(self.retry.checksum_diagnostic_text(line),
+                         "SHELL= flock /build/tmp/.source.flock -c 'download command <literal mirror guard>    '\n")
+        rc, calls, delays = self.exercise([(2, line + "Connection timed out"), (0, line)])
+        self.assertEqual((rc, len(calls), delays), (0, 2, [5]))
+        for error in ("src/test.c:1: error: invalid type", "fatal: Authentication failed"):
+            with self.subTest(error=error):
+                rc, calls, delays = self.exercise([(2, line + error + "\nConnection timed out")])
+                self.assertEqual((rc, len(calls), delays), (2, 1, []))
+
+    def test_build291_complete_verbose_recipe_echo(self):
+        # Full observed erofs-utils command from Build291 download-last.log,
+        # with its common absolute build root factored out, never executed.
+        root = "/home/runner/work/MI-R3G/MI-R3G/build/openwrt-25.12.7"
+        line = r'''SHELL= flock ROOT/tmp/.erofs-utils-1.8.10.tar.zst.flock -c '  	ROOT/scripts/download.pl "ROOT/dl" "erofs-utils-1.8.10.tar.zst" "a21d244aee8cb216ac4436bf7f790e75fca113ea9a5512c8e4ac530c4983ef32" "" || (  	echo "Checking out files from the git repository..."; mkdir -p ROOT/tmp/dl && cd ROOT/tmp/dl && rm -rf erofs-utils-1.8.10 && [ \! -d erofs-utils-1.8.10 ] && git clone  https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git erofs-utils-1.8.10 && (cd erofs-utils-1.8.10 && git checkout 51b5939b5f783221310d25146e6a2019ba8129b6) && export TAR_TIMESTAMP=`cd erofs-utils-1.8.10 && git log -1 --no-show-signature --format='\''@%ct'\''` && echo "Generating formal git archive (apply .gitattributes rules)" && (cd erofs-utils-1.8.10 && git config core.abbrev 8 && git archive --format=tar HEAD --output=../erofs-utils-1.8.10.tar.git) &&  tar --numeric-owner --owner=0 --group=0 --ignore-failed-read -C erofs-utils-1.8.10 -f erofs-utils-1.8.10.tar.git -r .git .gitmodules 2>/dev/null  && rm -rf erofs-utils-1.8.10 && mkdir erofs-utils-1.8.10 && tar -C erofs-utils-1.8.10 -xf erofs-utils-1.8.10.tar.git && (cd erofs-utils-1.8.10 && git submodule update --init --recursive --  && rm -rf .git .gitmodules) && echo "Packing checkout..." && 	tar --numeric-owner --owner=0 --group=0 --mode=a-s --sort=name ${TAR_TIMESTAMP:+--mtime="$TAR_TIMESTAMP"} -c erofs-utils-1.8.10 | 	zstd -T0 --ultra -20 -c > ROOT/tmp/dl/erofs-utils-1.8.10.tar.zst && mv ROOT/tmp/dl/erofs-utils-1.8.10.tar.zst ROOT/dl/ && rm -rf erofs-utils-1.8.10;  )  '''.replace("ROOT", root)
+        line += self.mirror_guard_echo(root, "erofs-utils-1.8.10.tar.zst",
+                                       "a21d244aee8cb216ac4436bf7f790e75fca113ea9a5512c8e4ac530c4983ef32") + "    '\n"
+        self.assertEqual(len(self.retry.MIRROR_GUARD_ECHO.findall(line)), 1)
+        rc, calls, delays, output = self.diagnostic_output(line)
+        self.assertEqual((rc, len(calls), delays, output), (0, 1, [], ""))
+
+    def test_literal_guard_does_not_hide_adjacent_or_wrapped_real_diagnostics(self):
+        guard = self.mirror_guard_echo()
+        for diagnostic in ("Hash mismatch", "download: Hash mismatch for source.tar.zst",
+                           "Hash mismatch for source.tar.zst: $file_hash", "Checksum mismatch"):
+            for text in (guard + diagnostic, diagnostic + guard,
+                         guard + "\r\n" + diagnostic, diagnostic + "\n" + guard,
+                         guard + "\n" + "progress\n" * 20000 + diagnostic):
+                with self.subTest(diagnostic=diagnostic, suffix=text.endswith(diagnostic)):
+                    rc, calls, delays, output = self.diagnostic_output(text)
+                    self.assertEqual((rc, len(calls), delays), (1, 1, []))
+                    self.assertIn(diagnostic, output)
+                    self.assertFalse(self.retry.retryable(["Connection timed out", text], "download"))
+
+    def test_tilde_guard_and_github_hash_option_do_not_imply_failed_checksum(self):
+        # Additional Build291 shapes: git snapshot filenames contain '~';
+        # github_archive's --hash argument precedes tar --ignore-failed-read.
+        guard = self.mirror_guard_echo(filename="firmware-utils-2026.12.07~97cc2ff9.tar.zst")
+        line = 'github_archive.py --hash="' + "a" * 64 + '" || ( tar --ignore-failed-read -r .git ) ' + guard
+        rc, calls, delays, output = self.diagnostic_output(line)
+        self.assertEqual((rc, len(calls), delays, output), (0, 1, [], ""))
+        for failure in ("Hash mismatch", "Checksum failed", "sha256 verification failed",
+                        "cc1: error: invalid type", "fatal: Authentication failed"):
+            for text in (failure + " " + line, line + " " + failure):
+                with self.subTest(failure=failure, prefix=text.startswith(failure)):
+                    self.assertFalse(self.retry.retryable([text, "Connection timed out"], "download"))
+                    if self.retry.INTEGRITY.search(failure):
+                        self.assertEqual(self.diagnostic_output(text)[0], 1)
+        # An unreviewed line has no token exemption, including malformed flags.
+        for text in ('hash --ignore-failed-read', line.replace('--ignore-failed-read ', '--ignore-failed-read-bad ')):
+            self.assertIsNotNone(self.retry.INTEGRITY.search(self.retry.checksum_diagnostic_text(text)))
+
+    def test_only_complete_consistent_literal_mirror_guard_is_masked(self):
+        guard = self.mirror_guard_echo()
+        variants = (guard.replace('false;', 'true;'), guard[:-1], guard[3:],
+                    guard.replace('got $file_hash', 'got ' + 'b' * 64),
+                    guard.replace('/dl/source.tar.zst', '/dl/other.tar.zst'),
+                    guard.replace('expected ' + 'a' * 64, 'expected ' + 'b' * 64),
+                    guard.replace('"skip"', '"other"'),
+                    'echo "Hash mismatch for file source.tar.zst: expected ' + 'a' * 64 + ', got $file_hash"')
+        for text in variants:
+            with self.subTest(text=text):
+                self.assertEqual(self.retry.checksum_diagnostic_text(text), text)
+                rc, calls, delays, _ = self.diagnostic_output(text)
+                self.assertEqual((rc, len(calls), delays), (1, 1, []))
+                self.assertFalse(self.retry.retryable([text, "Connection timed out"], "download"))
+
+    def test_wrong_hash_detection_is_conservative_but_recovery_stays_strict(self):
         diagnostic = self.build224_integrity_diagnostics()[1]
         expected, actual = "a" * 32, "b" * 32
         md5 = f"archive.tar.xz: Wrong hash (probably caused by .gitattributes), expecting {expected}, got {actual}"
         self.assertIsNotNone(self.retry.INTEGRITY.search(md5))
         self.assertIsNotNone(self.retry.INTEGRITY.search(diagnostic.upper()))
         for text in ("Wrong hash", "Wrong hash (probably caused by .gitattributes)",
-                     diagnostic.split(", got ")[0], diagnostic[:-1], diagnostic + "0",
-                     diagnostic + " not an upstream diagnostic", "command --hash=" + "a" * 64):
+                      diagnostic.split(", got ")[0], diagnostic[:-1], diagnostic + "0",
+                      diagnostic + " not an upstream diagnostic",
+                      diagnostic.rsplit(", got ", 1)[0] + ", got nonhex"):
             with self.subTest(text=text):
-                self.assertIsNone(self.retry.INTEGRITY.search(text))
+                self.assertIsNotNone(self.retry.INTEGRITY.search(text))
+                self.assertIsNone(self.retry.RECOVERABLE_HASH.fullmatch(text))
+                rc, calls, delays, _ = self.diagnostic_output(text)
+                self.assertEqual((rc, len(calls), delays), (1, 1, []))
+                self.assertFalse(self.retry.retryable(["Connection timed out", text], "download"))
+        self.assertIsNone(self.retry.INTEGRITY.search("command --hash=" + "a" * 64))
 
     def test_404_fallback_success_is_distinct_from_failed_attempt(self):
         error = "curl: (22) The requested URL returned error: 404"
@@ -987,6 +1073,20 @@ class NetworkRetryTests(unittest.TestCase):
             self.assertIn("Source checksum diagnostic at log line 2: " + entry["diagnostic"], output)
             self.assertIn("Final source SHA256 verified: " + filename + " " + entry["expected"], output)
             self.assertNotIn("refusing apparent download success", output)
+
+    def test_literal_guard_keeps_final_archive_verification_mandatory(self):
+        for valid in (True, False):
+            with self.subTest(valid=valid), self.recovered_archive_fixture() as (root, entries):
+                filename, entry = next(iter(entries.items()))
+                echo = self.mirror_guard_echo(filename=filename, digest=entry["expected"])
+                text = echo + "\n" + entry["invocation"] + "\n" + entry["diagnostic"] + "\n"
+                if not valid:
+                    entry["archive"].write_bytes(b"wrong final archive")
+                rc, output = self.exercise_archive_recovery(root, entries, text)
+                self.assertEqual(rc, 0 if valid else 1)
+                self.assertEqual(output.count("Source checksum diagnostic at log line "), 1)
+                self.assertIn("Source checksum diagnostic at log line 3: " + entry["diagnostic"], output)
+                self.assertEqual("Final source SHA256 verified:" in output, valid)
 
     def test_final_archive_recovery_rejects_missing_wrong_or_nonregular_files(self):
         for state in ("missing", "mismatch", "directory"):
