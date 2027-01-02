@@ -19,6 +19,8 @@ on:
       - 'patches/lede/**'
       - 'patches/miniupnpd/**'
       - 'tests/test_build.py'
+      - 'vendor/sources/**'
+      - '.gitattributes'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
@@ -30,6 +32,8 @@ on:
       - 'patches/lede/**'
       - 'patches/miniupnpd/**'
       - 'tests/test_build.py'
+      - 'vendor/sources/**'
+      - '.gitattributes'
       - '.github/workflows/build.yml'
 
 permissions:
@@ -62,7 +66,7 @@ jobs:
                     'patches/lede/900-r3g-connlimit.patch',
                     'patches/miniupnpd/900-r3g-control.patch',
                     'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
-                    'scripts/network-retry.py', 'scripts/package-source.py',
+                    'scripts/network-retry.py', 'scripts/vendor-sources.py', 'scripts/package-source.py',
                     'tests/test_build.py', 'tests/test_package_source.py',
                    '.github/workflows/build.yml']
           for name in files:
