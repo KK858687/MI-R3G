@@ -22,6 +22,7 @@ on:
       - 'tests/test_build.py'
       - 'tests/test_node_host*.py'
       - 'tests/test_upnp_test_bindings.py'
+      - 'tests/test_r3g_mwan3_package.py'
       - 'tests/fixtures/miniupnpd-test-bindings/**'
       - 'vendor/sources/**'
       - '.gitattributes'
@@ -39,6 +40,7 @@ on:
       - 'tests/test_build.py'
       - 'tests/test_node_host*.py'
       - 'tests/test_upnp_test_bindings.py'
+      - 'tests/test_r3g_mwan3_package.py'
       - 'tests/fixtures/miniupnpd-test-bindings/**'
       - 'vendor/sources/**'
       - '.gitattributes'
@@ -75,6 +77,7 @@ jobs:
                     'patches/miniupnpd/900-r3g-control.patch',
                     'patches/miniupnpd/930-r3g-test-wan-bindings.patch',
                     'tests/test_upnp_test_bindings.py',
+                    'tests/test_r3g_mwan3_package.py',
                     'patches/packages/920-r3g-node-host.patch',
                     'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
                     'scripts/network-retry.py', 'scripts/vendor-sources.py', 'scripts/package-source.py',
@@ -96,6 +99,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_build.py' -v
           python3 -m unittest discover -s tests -p 'test_node_host*.py' -v
           python3 -m unittest discover -s tests -p 'test_upnp_test_bindings.py' -v
+          python3 -m unittest discover -s tests -p 'test_r3g_mwan3_package.py' -v
 
   firmware:
     name: Pinned LEDE R3G v1 (not an official stable guarantee)
