@@ -1,4 +1,4 @@
-name: R3G v1 checks and manual firmware build
+name: R3G v1 OpenWrt 25.12.7 custom build
 
 on:
   workflow_dispatch:
@@ -9,6 +9,11 @@ on:
         default: '2'
         type: choice
         options: ['1', '2', '3', '4']
+      publish:
+        description: 'Publish a release only with explicit user authorization'
+        required: true
+        default: false
+        type: boolean
   push:
     paths:
       - 'config/**'
@@ -17,8 +22,14 @@ on:
       - 'package/r3g-mwan3/**'
       - 'patches/firewall4/**'
       - 'patches/lede/**'
+      - 'patches/openwrt/**'
+      - 'patches/packages/**'
       - 'patches/miniupnpd/**'
       - 'tests/test_build.py'
+      - 'tests/test_migration_release.py'
+      - 'tests/test_openwrt_baseline.py'
+      - 'tests/test_openwrt_source_patches.py'
+      - 'tests/test_openwrt_fw4_patch.py'
       - 'vendor/sources/**'
       - '.gitattributes'
       - '.github/workflows/build.yml'
@@ -30,8 +41,14 @@ on:
       - 'package/r3g-mwan3/**'
       - 'patches/firewall4/**'
       - 'patches/lede/**'
+      - 'patches/openwrt/**'
+      - 'patches/packages/**'
       - 'patches/miniupnpd/**'
       - 'tests/test_build.py'
+      - 'tests/test_migration_release.py'
+      - 'tests/test_openwrt_baseline.py'
+      - 'tests/test_openwrt_source_patches.py'
+      - 'tests/test_openwrt_fw4_patch.py'
       - 'vendor/sources/**'
       - '.gitattributes'
       - '.github/workflows/build.yml'
@@ -63,11 +80,14 @@ jobs:
           files = ['config/r3g.config', 'config/sources.lock.json', 'scripts/prepare.sh',
                     'patches/firewall4/900-r3g-nat.patch',
                     'patches/firewall4/901-r3g-dhcp.patch',
-                    'patches/lede/900-r3g-connlimit.patch',
+                    'patches/openwrt/910-r3g-dnsmasq-fortify.patch',
                     'patches/miniupnpd/900-r3g-control.patch',
                     'scripts/build.sh', 'scripts/verify-config.py', 'scripts/verify-artifacts.py',
                     'scripts/network-retry.py', 'scripts/vendor-sources.py', 'scripts/package-source.py',
-                    'tests/test_build.py', 'tests/test_package_source.py',
+                    'scripts/download-fixes.py', 'patches/packages/910-r3g-smartdns-download.patch',
+                    'tests/test_build.py', 'tests/test_package_source.py', 'tests/test_migration_release.py',
+                    'tests/test_openwrt_baseline.py', 'tests/test_openwrt_source_patches.py',
+                    'tests/test_openwrt_fw4_patch.py',
                    '.github/workflows/build.yml']
           for name in files:
               data = pathlib.Path(name).read_bytes()
@@ -81,9 +101,13 @@ jobs:
           python3 scripts/verify-config.py --self-test
           python3 scripts/verify-artifacts.py --self-test
           python3 -m unittest discover -s tests -p 'test_build.py' -v
+          python3 -m unittest discover -s tests -p 'test_migration_release.py' -v
+          python3 -m unittest discover -s tests -p 'test_openwrt_baseline.py' -v
+          python3 -m unittest discover -s tests -p 'test_openwrt_source_patches.py' -v
+          python3 -m unittest discover -s tests -p 'test_openwrt_fw4_patch.py' -v
 
   firmware:
-    name: Pinned LEDE R3G v1 (not an official stable guarantee)
+    name: OpenWrt 25.12.7 R3G v1 custom image (not an official build)
     if: github.event_name == 'workflow_dispatch'
     needs: checks
     runs-on: ubuntu-24.04
@@ -119,7 +143,7 @@ jobs:
         shell: bash
         env:
           REQUESTED_JOBS: ${{ inputs.jobs }}
-        run: bash scripts/build.sh build/lede "$REQUESTED_JOBS"
+        run: bash scripts/build.sh build/openwrt-25.12.7 "$REQUESTED_JOBS"
       - name: Upload diagnostics even on failure (not flashable firmware)
         if: always()
         uses: actions/upload-artifact@v4
@@ -141,7 +165,7 @@ jobs:
   release:
     name: Publish verified R3G v1 development release
     needs: firmware
-    if: github.event_name == 'workflow_dispatch' && success() && needs.firmware.outputs.verified == 'true'
+    if: github.event_name == 'workflow_dispatch' && success() && needs.firmware.outputs.verified == 'true' && inputs.publish == true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -228,6 +252,8 @@ jobs:
           cat > "$notes_file" <<EOF
           # 小米 R3G v1 开发固件
 
+          - 基础为官方 OpenWrt 25.12.7，保留固定 coolsnowwolf/packages feed；这是混合来源自定义镜像，不是官方发行镜像。
+          - DSA 任意 VID 编辑未移植；WAN2 改口须通过独立隔离与恢复验收，不能把保留代码当作可用证明。迁移边界见源码中的 docs/OPENWRT-25.12.7-MIGRATION.zh-CN.md。
           - 仅适用于小米 R3G v1（MT7621 / 128 MiB NAND / 256 MiB RAM）；不支持 R3G v2。
           - 已通过构建产物结构检查和发布前摘要核对，不是硬件验收，不代表可安全刷写，也不提供官方稳定保证。
           - 刷写前备份完整 NAND 与校准/EEPROM 数据并离线保存，核对原厂/Breed 启动偏移及恢复方法。
