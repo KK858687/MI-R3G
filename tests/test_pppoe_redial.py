@@ -18,8 +18,8 @@ class Package(unittest.TestCase):
     def test_selected_and_installed(self):
         seed = (ROOT / 'config/r3g.config').read_text(encoding='utf-8').splitlines()
         for flag in ('PACKAGE_busybox', 'PACKAGE_netifd', 'PACKAGE_jsonfilter',
-                     'PACKAGE_ppp-mod-pppoe', 'BUSYBOX_DEFAULT_FLOCK',
-                     'BUSYBOX_DEFAULT_CROND', 'BUSYBOX_DEFAULT_CRONTAB'):
+                     'PACKAGE_ppp-mod-pppoe', 'BUSYBOX_CONFIG_FLOCK',
+                     'BUSYBOX_CONFIG_CROND', 'BUSYBOX_CONFIG_CRONTAB'):
             self.assertIn(f'CONFIG_{flag}=y', seed)
         make = (PKG / 'Makefile').read_text(encoding='utf-8')
         for source in (HELPER, DEFAULTS):
