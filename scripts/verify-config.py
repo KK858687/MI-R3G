@@ -266,11 +266,12 @@ REQUIRED_FLAGS = {
     "CONFIG_TARGET_ramips": "y",
     "CONFIG_TARGET_ramips_mt7621": "y",
     "CONFIG_TARGET_ramips_mt7621_DEVICE_" + PROFILE: "y",
-    # The pinned OpenWrt package maps these DEFAULT symbols to BusyBox's
-    # CONFIG_NTPD and CONFIG_FEATURE_NTPD_SERVER when CUSTOM is disabled.
-    "CONFIG_BUSYBOX_DEFAULT_NTPD": "y",
-    "CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER": "y",
-    **dict.fromkeys(("CONFIG_BUSYBOX_DEFAULT_" + applet for applet in (
+    # Hidden DEFAULT_* symbols are upstream defaults, not user overrides.
+    # CUSTOM makes the package consume these configurable CONFIG_* symbols.
+    "CONFIG_BUSYBOX_CUSTOM": "y",
+    "CONFIG_BUSYBOX_CONFIG_NTPD": "y",
+    "CONFIG_BUSYBOX_CONFIG_FEATURE_NTPD_SERVER": "y",
+    **dict.fromkeys(("CONFIG_BUSYBOX_CONFIG_" + applet for applet in (
         "FLOCK", "CROND", "CRONTAB", "NSLOOKUP", "FEATURE_NSLOOKUP_BIG",
         "IP", "FEATURE_IP_ROUTE", "TIMEOUT", "SHA256SUM", "SETSID", "MKTEMP", "HEXDUMP",
         "PING", "PING6", "FEATURE_FANCY_PING", "INSTALL_APPLET_SYMLINKS",
@@ -290,7 +291,7 @@ OFF_FLAGS = set("""
 CONFIG_USE_APK CONFIG_ALL CONFIG_ALL_KMODS CONFIG_ALL_NONSHARED CONFIG_BUILDBOT
 CONFIG_SDK CONFIG_IB CONFIG_TARGET_MULTI_PROFILE CONFIG_TARGET_ALL_PROFILES
 CONFIG_TARGET_PER_DEVICE_ROOTFS CONFIG_CLEAN_IPKG
-CONFIG_BUSYBOX_CUSTOM CONFIG_STRONGSWAN_INCLUDE_INSECURE
+CONFIG_STRONGSWAN_INCLUDE_INSECURE
 CONFIG_LIBCURL_MBEDTLS CONFIG_LIBCURL_WOLFSSL CONFIG_LIBCURL_GNUTLS CONFIG_LIBCURL_NOSSL
 """.split())
 # Broad denied families. Exact exceptions belong only to
@@ -757,10 +758,13 @@ def self_test():
     for name in WIREGUARD_DEPS:
         assert not forbidden_package(name)  # Shared crypto/UDP dependencies remain legal.
         assert verify({**good, "CONFIG_PACKAGE_" + name: "y"})["ok"]
-    for key, value in [("CONFIG_BUSYBOX_CUSTOM", "y"),
-                       ("CONFIG_BUSYBOX_DEFAULT_NTPD", "n"),
-                       ("CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER", "n"),
-                       ("CONFIG_PACKAGE_ntpd", "y"),
+    for key in REQUIRED_FLAGS:
+        if key.startswith("CONFIG_BUSYBOX_"):
+            for value in ("n", "m"):
+                assert not verify({**good, key: value})["ok"], key
+            missing = {name: value for name, value in good.items() if name != key}
+            assert not verify(missing)["ok"], key
+    for key, value in [("CONFIG_PACKAGE_ntpd", "y"),
                        ("CONFIG_PACKAGE_luci-base", "m"),
                        ("CONFIG_PACKAGE_rpcd", "y"), ("CONFIG_USE_APK", "y"),
                        ("CONFIG_PACKAGE_kmod-mediatek-hnat", "y"),
@@ -785,9 +789,10 @@ def self_test():
     assert not forbidden_package(MINIUPNPD_PACKAGE)
     seed = parse_config(ROOT / "config/r3g.config")
     assert all(seed.get(key) == "y" for key in (
-        "CONFIG_BUSYBOX_DEFAULT_NTPD",
-        "CONFIG_BUSYBOX_DEFAULT_FEATURE_NTPD_SERVER"))
-    assert seed.get("CONFIG_BUSYBOX_CUSTOM", "n") == "n"
+        "CONFIG_BUSYBOX_CONFIG_NTPD",
+        "CONFIG_BUSYBOX_CONFIG_FEATURE_NTPD_SERVER",
+        "CONFIG_BUSYBOX_CONFIG_TIMEOUT"))
+    assert seed.get("CONFIG_BUSYBOX_CUSTOM") == "y"
     assert all(seed.get("CONFIG_PACKAGE_" + name) == "y" for name in CONNLIMIT_PACKAGES)
     assert all(seed.get("CONFIG_PACKAGE_" + name) == "y" for name in VPN_PACKAGES)
     assert all(seed.get("CONFIG_PACKAGE_" + name) == "n" for name in WIREGUARD_PACKAGES)
