@@ -1787,6 +1787,86 @@ timeout() {
                          "The YAML-normalized workflow must expose exactly one Python heredoc.")
         ast.parse(snippets[0], filename=".github/workflows/build.yml:checks-python-heredoc")
 
+    def test_build_workflow_checks_node_host_inputs_and_tests(self):
+        source = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        script = self.workflow_step_script("Syntax, LF and verifier regression tests")
+        snippets = re.findall(r"(?m)^python3 - <<'PY'\n([\s\S]*?)\nPY(?=\n|$)", script)
+        self.assertEqual(len(snippets), 1)
+        tree = ast.parse(snippets[0])
+        assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == "files"
+                               for target in node.targets)]
+        self.assertEqual(len(assignments), 1)
+        files = ast.literal_eval(assignments[0].value)
+        for name in ("scripts/node-host-fix.py", "patches/packages/920-r3g-node-host.patch",
+                     "tests/test_node_host_fix.py"):
+            self.assertIn(name, files)
+        self.assertIn("python3 -m unittest discover -s tests -p 'test_node_host*.py' -v",
+                      script.splitlines())
+        for event in ("push", "pull_request"):
+            block = re.search(r"^  " + event + r":\n.*?(?=^  [a-z_]+:|^[^ \t\n#]|\Z)",
+                              source, re.M | re.S)
+            self.assertIsNotNone(block)
+            self.assertRegex(block[0], r"(?m)^      - 'patches/packages/\*\*'$")
+            self.assertRegex(block[0], r"(?m)^      - 'tests/test_node_host\*\.py'$")
+
+    def checked_release_condition(self):
+        source = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        release = re.search(r"^  release:\n.*?(?=^  [a-z_]+:\n|\Z)", source, re.M | re.S)[0]
+        conditions = re.findall(r"^    if: (.+)$", release, re.M)
+        expected = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+                    " && success() && needs.firmware.outputs.verified == 'true'")
+        self.assertEqual(conditions, [expected], "Release must keep the complete fail-closed main-only gate")
+        return conditions[0]
+
+    def test_release_main_only_condition_matrix(self):
+        # Only recognize the four fixed predicates after checking the actual
+        # workflow condition exactly; never eval workflow text or shell code.
+        terms = self.checked_release_condition().split(" && ")
+        cases = [
+            ("workflow_dispatch", "refs/heads/main", "success", "true", True),
+            ("workflow_dispatch", "refs/heads/main-fix1", "success", "true", False),
+            ("workflow_dispatch", "refs/heads/feature", "success", "true", False),
+            ("workflow_dispatch", "refs/tags/main", "success", "true", False),
+            ("workflow_dispatch", "refs/tags/main-fix1", "success", "true", False),
+            ("push", "refs/heads/main", "success", "true", False),
+            ("pull_request", "refs/heads/main", "success", "true", False),
+            ("schedule", "refs/heads/main", "success", "true", False),
+            ("workflow_dispatch", "refs/heads/main", "failure", "true", False),
+            ("workflow_dispatch", "refs/heads/main", "cancelled", "true", False),
+            ("workflow_dispatch", "refs/heads/main", "skipped", "true", False),
+            ("workflow_dispatch", "refs/heads/main", "success", "false", False),
+            ("workflow_dispatch", "refs/heads/main", "success", "", False),
+            ("workflow_dispatch", "refs/heads/main", "success", None, False),
+        ]
+        for event, ref, status, verified, expected in cases:
+            with self.subTest(event=event, ref=ref, status=status, verified=verified):
+                predicates = {
+                    "github.event_name == 'workflow_dispatch'": event == "workflow_dispatch",
+                    "github.ref == 'refs/heads/main'": ref == "refs/heads/main",
+                    "success()": status == "success",
+                    "needs.firmware.outputs.verified == 'true'": verified == "true",
+                }
+                self.assertEqual(set(terms), set(predicates))
+                self.assertEqual(all(predicates[term] for term in terms), expected)
+
+    def test_main_only_release_does_not_restrict_manual_firmware_artifacts(self):
+        source = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        firmware = re.search(r"^  firmware:\n.*?(?=^  [a-z_]+:\n|\Z)", source, re.M | re.S)[0]
+        self.assertEqual(re.findall(r"^    if: (.+)$", firmware, re.M),
+                         ["github.event_name == 'workflow_dispatch'"])
+        self.assertNotIn("github.ref", firmware)
+        self.assertIn("options: ['1', '2', '3', '4']", source)
+        self.assertIn("REQUESTED_JOBS: ${{ inputs.jobs }}", firmware)
+        self.assertIn('run: bash scripts/build.sh build/lede "$REQUESTED_JOBS"', firmware)
+        self.assertEqual(re.findall(r"^        if: (.+)$", firmware, re.M),
+                         ["always()", "success() && steps.build.outputs.verified == 'true'"])
+        for required in ("verified: ${{ steps.build.outputs.verified }}",
+                         "artifact_id: ${{ steps.firmware_assets.outputs.artifact-id }}",
+                         "path: artifacts/run/diagnostics/\n          if-no-files-found: warn\n          retention-days: 14",
+                         "path: artifacts/run/firmware/\n          if-no-files-found: error\n          retention-days: 30"):
+            self.assertIn(required, firmware)
+
     def test_release_is_separate_manual_verified_and_least_privilege(self):
         source = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
         release = re.search(r"^  release:\n.*?(?=^  [a-z_]+:\n|\Z)", source, re.M | re.S)[0]
@@ -1795,8 +1875,7 @@ timeout() {
         self.assertEqual(source.count("contents: write"), 1)
         self.assertIn("contents: write", release)
         self.assertIn("needs: firmware", release)
-        self.assertIn("github.event_name == 'workflow_dispatch'", release)
-        self.assertIn("needs.firmware.outputs.verified == 'true'", release)
+        self.checked_release_condition()
         self.assertIn("actions/download-artifact@v4", release)
         self.assertIn("artifact-ids: ${{ needs.firmware.outputs.artifact_id }}", release)
         self.assertIn("merge-multiple: true", release)
@@ -1982,7 +2061,7 @@ gh() {
                 shutil.copyfile(ROOT / name, path)
             shutil.copytree(ROOT / "package/r3g-mwan3", project / "package/r3g-mwan3")
             (project / "scripts").mkdir()
-            for name in ("verify-config.py", "verify-artifacts.py", "download-fixes.py"):
+            for name in ("verify-config.py", "verify-artifacts.py", "download-fixes.py", "node-host-fix.py"):
                 shutil.copyfile(ROOT / "scripts" / name, project / "scripts" / name)
             build.mkdir()
             # Execute only this file-generation snippet against private fixtures;
