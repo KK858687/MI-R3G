@@ -3,3 +3,5 @@
 *.png binary
 *.jpg binary
 *.gz binary
+vendor/sources/*.tar.xz binary
+vendor/sources/*.tar.zst binary
