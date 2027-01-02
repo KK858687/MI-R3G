@@ -1,4 +1,4 @@
-Subject: [PATCH] smartdns: retain the fixed Piku core task only
+Subject: [PATCH] smartdns: retain fixed Piku core; register only selected webui
 
 --- a/net/smartdns/Makefile
 +++ b/net/smartdns/Makefile
@@ -45,18 +45,41 @@ Subject: [PATCH] smartdns: retain the fixed Piku core task only
  endef
  
  define Package/smartdns/description
-@@ -81,6 +87,10 @@
+@@ -79,13 +85,22 @@
+   FILE:=$$(SUBDIR).tar.zst
+ endef
  
++# Register at parse time: eval inside Build/Prepare expands before its guard.
++ifneq ($(filter y m,$(CONFIG_PACKAGE_smartdns-ui)),)
++$(eval $(call Download,smartdns-webui))
++endif
++
  define Build/Prepare
  	$(call Build/Prepare/Default)
+ 
 +	# Two-dot tree delta includes renames: use git's patch reader, not a
 +	# context-only patch invocation that could leave old compilation units.
 +	git -c core.autocrlf=false -C $(PKG_BUILD_DIR) apply --no-index --whitespace=nowarn $(R3G_SMARTDNS_DIR)/piku-core.diff
 +	git -c core.autocrlf=false -C $(PKG_BUILD_DIR) apply --no-index --whitespace=nowarn $(R3G_SMARTDNS_DIR)/r3g-core.patch
++
+-ifneq ($(CONFIG_PACKAGE_smartdns-ui),)
+-	$(eval $(call Download,smartdns-webui))
++ifneq ($(filter y m,$(CONFIG_PACKAGE_smartdns-ui)),)
+ 	$(eval $(Download/smartdns-webui))
+ 	mkdir -p $(PKG_BUILD_DIR)/smartdns-webui
+ 	zstdcat $(DL_DIR)/$(FILE) | tar -C $(PKG_BUILD_DIR)/smartdns-webui $(TAR_OPTIONS) --strip-components=1
+ endif
+ endef
+@@ -93,7 +108,7 @@
+ define Build/Compile
+ 	$(call Build/Compile/Default)
  
- ifneq ($(CONFIG_PACKAGE_smartdns-ui),)
- 	$(eval $(call Download,smartdns-webui))
-@@ -120,7 +130,7 @@
+-ifneq ($(CONFIG_PACKAGE_smartdns-ui),)
++ifneq ($(filter y m,$(CONFIG_PACKAGE_smartdns-ui)),)
+ 	( \
+ 		pushd $(PKG_BUILD_DIR) ; \
+ 		pushd smartdns-webui ; \
+@@ -120,7 +135,7 @@
  	$(INSTALL_DIR) $(1)/etc/smartdns $(1)/etc/smartdns/domain-set $(1)/etc/smartdns/conf.d/
  	$(INSTALL_DIR) $(1)/etc/smartdns/ip-set $(1)/etc/smartdns/download
  	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/smartdns $(1)/usr/sbin/smartdns
