@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Offline recipe and lifecycle tests. Set R3G_MWAN3_ARCHIVE to test a local download."""
+"""Offline recipe and lifecycle tests. Archive checks require git, GNU patch and sh."""
 
 import hashlib
 import os
@@ -27,8 +27,9 @@ def patched_lines():
                      if line.startswith((' ', '+')) and not line.startswith('+++ '))
 
 
-RELOAD_PATCHES = {'120-propagate-apply-errors.patch': 1,
-                  '160-upnp-mapping-tuples.patch': 2}
+GUARD_PATCH = '120-propagate-apply-errors.patch'
+TUPLE_PATCH = '160-upnp-mapping-tuples.patch'
+RELOAD_PATCHES = (GUARD_PATCH, TUPLE_PATCH)
 RELOAD_ANCHORS = (
     'LOG notice "reload escalated to restart as table inet mwan3 not initialised"',
     'LOG notice "reload: tracker mismatch (need $_expected_trackers, have $_running_trackers) -- restarting"',
@@ -58,21 +59,26 @@ def reload_file_sections(test, text, expected):
 
 
 def assert_reload_patch_contract(test, patches):
-    """Check exact named packaging text, not applied code or routing behavior."""
+    """The checked restarts belong to 120; 160 must wrap rather than replace them."""
     test.assertEqual(set(patches), set(RELOAD_PATCHES))
-    for name, expected in RELOAD_PATCHES.items():
-        sections = reload_file_sections(test, patches[name], expected)
-        for anchor in RELOAD_ANCHORS:
-            test.assertEqual(sum(section.count(anchor) for section in sections), 1, name + ': ' + anchor)
-        reload_sections = [section for section in sections if all(anchor in section for anchor in RELOAD_ANCHORS)]
-        test.assertEqual(len(reload_sections), 1, name)
-        source = reload_sections[0]
-        test.assertEqual(source.count('\n\t\tstop || return 1\n\t\tstart\n'), 2, name)
-        for anchor in RELOAD_ANCHORS:
-            test.assertEqual(source.count('\t\t' + anchor + '\n\t\tstop || return 1\n\t\tstart\n'), 1, name)
-        if name == '120-propagate-apply-errors.patch':
-            test.assertEqual(source.count('config_foreach mwan3_rebuild_iface_rules interface\n'
-                                          '\t[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1\n'), 1)
+    source, = reload_file_sections(test, patches[GUARD_PATCH], 1)
+    test.assertEqual(source.count('\n\t\tstop || return 1\n\t\tstart\n'), 2)
+    for anchor in RELOAD_ANCHORS:
+        test.assertEqual(source.count(anchor), 1)
+        test.assertEqual(source.count('\t\t' + anchor + '\n\t\tstop || return 1\n\t\tstart\n'), 1)
+    test.assertEqual(source.count('config_foreach mwan3_rebuild_iface_rules interface\n'
+                                  '\t[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1\n'), 1)
+    wrappers, barrier = reload_file_sections(test, patches[TUPLE_PATCH], 2)
+    test.assertNotRegex(patches[TUPLE_PATCH], r'(?m)^[+-]\t\tstop\b')
+    test.assertIn('\nr3g_mwan29_reload_body() {\n', wrappers)
+    # A pure insertion here needs balanced context. Longer leading context
+    # makes GNU patch treat this mid-file insertion as an end-of-file hunk.
+    insertion = wrappers.rsplit('# distinct patch hunk\n', 1)[-1]
+    test.assertTrue(insertion.startswith('\t\tstart\n\tfi\n}\n\n# UPnP-only wrappers.'))
+    test.assertTrue(insertion.endswith('\n\nservice_triggers() {\n\tmwan3_active || return 0\n'))
+    test.assertEqual(wrappers.splitlines().count(
+        'reload_service() { r3g_mwan29_call restore r3g_mwan29_reload_body; }'), 1)
+    test.assertEqual(barrier.count('trap \'R3G_UPNP30_RC=$?; r3g_upnp29_end '), 1)
 
 
 class Mwan3Package(unittest.TestCase):
@@ -147,20 +153,30 @@ class Mwan3Package(unittest.TestCase):
                 end = original.find('\n--- ', position + len(header))
                 end = len(original) if end < 0 else end + 1
                 mutations.append(original[:position] + original[end:])
-            for anchor in RELOAD_ANCHORS:
-                mutations.extend((original.replace(anchor, 'BROKEN_ANCHOR'),
-                                  original.replace(anchor, anchor + '\n ' + anchor)))
-            for match in re.finditer(re.escape('+\t\tstop || return 1\n \t\tstart\n'), original):
-                for weakened in ('+\t\tstop\n \t\tstart\n',
-                                 '+\t\tstop || return 0\n \t\tstart\n',
-                                 '+\t\tstop || return 1\n'):
-                    mutations.append(original[:match.start()] + weakened + original[match.end():])
-            self.assertEqual(len(re.findall(re.escape('+\t\tstop || return 1\n \t\tstart\n'), original)), 2)
-            if name == '120-propagate-apply-errors.patch':
+            if name == GUARD_PATCH:
+                for anchor in RELOAD_ANCHORS:
+                    mutations.extend((original.replace(anchor, 'BROKEN_ANCHOR'),
+                                      original.replace(anchor, anchor + '\n ' + anchor)))
+                matches = list(re.finditer(re.escape('+\t\tstop || return 1\n \t\tstart\n'), original))
+                self.assertEqual(len(matches), 2)
+                for match in matches:
+                    for weakened in ('+\t\tstop\n \t\tstart\n',
+                                     '+\t\tstop || return 0\n \t\tstart\n',
+                                     '+\t\tstop || return 1\n'):
+                        mutations.append(original[:match.start()] + weakened + original[match.end():])
                 guard = (' \tconfig_foreach mwan3_rebuild_iface_rules interface\n'
                          '+\t[ "$MWAN3_APPLY_FAILED" = 0 ] || return 1')
                 self.assertEqual(original.count(guard), 1)
                 mutations.append(original.replace(guard, guard.replace('return 1', 'return 0')))
+            else:
+                body = '+r3g_mwan29_reload_body() {\n'
+                wrapper = '+reload_service() { r3g_mwan29_call restore r3g_mwan29_reload_body; }\n'
+                context = ' \t\tstart\n \tfi\n }\n+\n+# UPnP-only wrappers.'
+                mutations.extend((original.replace(body, body + '-\t\tstop\n+\t\tstop || return 1\n', 1),
+                                  original.replace(context, ' \t\tstop || return 1\n' + context),
+                                  original.replace(wrapper, ''),
+                                  original.replace(wrapper, wrapper * 2),
+                                  original.replace("trap 'R3G_UPNP30_RC=", "trap 'BROKEN=")))
             for index, changed in enumerate(mutations):
                 with self.subTest(patch=name, mutation=index):
                     with self.assertRaises(AssertionError):
@@ -254,16 +270,33 @@ check 1 0 1 1 0:1:SA
             archive.extractall(tmp, filter='data')
         root = Path(tmp, 'mwan3-' + COMMIT)
         self.assertIn('PKG_VERSION:=3.6.12\nPKG_RELEASE:=1', (root / 'Makefile').read_text())
+        git_root = shutil.copytree(root, Path(tmp, 'git-reference'))
         for patch in PATCHES:
-            subprocess.run(['git', 'apply', '--whitespace=error', str(patch)], cwd=root, check=True)
+            subprocess.run(['git', '-c', 'core.autocrlf=false', 'apply', '--whitespace=error', str(patch)],
+                           cwd=git_root, check=True, timeout=10)
+            # Pinned LEDE's scripts/patch-kernel.sh uses these flags for plaintext patches.
+            result = subprocess.run(['patch', '-f', '-p1', '-d', '.'], input=patch.read_bytes(),
+                                    cwd=root, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, patch.name + ':\n' +
+                             (result.stdout + result.stderr).decode(errors='replace'))
+        self.assertEqual(list(root.rglob('*.rej')), [])
+        # LEDE removes GNU patch's .orig backups after a successful series.
+        expected = {p.relative_to(git_root) for p in git_root.rglob('*') if p.is_file()}
+        produced = {p.relative_to(root) for p in root.rglob('*') if p.is_file() and p.suffix != '.orig'}
+        self.assertEqual(produced, expected)
+        for name in expected:
+            self.assertEqual((root / name).read_bytes(), (git_root / name).read_bytes(), str(name))
         return root
 
     @unittest.skipUnless(ARCHIVE, 'set R3G_MWAN3_ARCHIVE to a local pinned source tarball')
     def test_reload_exit_codes(self):
-        # Isolate only the patched function. No rc.common, service or network commands.
+        # Isolate the reload body invoked by the UPnP wrapper; never source the init file.
         with tempfile.TemporaryDirectory() as tmp:
             init = (self.patched_root(tmp) / 'files/etc/init.d/mwan3').read_text(encoding='utf-8')
-            reload_fn = re.search(r'(?ms)^reload_service\(\) \{.*?^\}$', init)[0]
+            reload_fn = re.search(r'(?ms)^r3g_mwan29_reload_body\(\) \{\n.*?^\}$', init)[0]
+            for anchor in RELOAD_ANCHORS:
+                self.assertEqual(reload_fn.count(
+                    '\t\t' + anchor + '\n\t\tstop || return 1\n\t\tstart\n'), 1)
             program = reload_fn + r'''
 PATH=/no-external-commands
 NFT=test_nft
@@ -304,7 +337,7 @@ procd_send_signal() { calls="$calls $2"; }
 mwan3_write_dnsmasq_fragments() { calls="$calls dns"; }
 check() {
     scenario=$1; stop_rc=$2; start_rc=$3; calls=''
-    reload_service
+    r3g_mwan29_reload_body
     result="$?$calls"
     [ "$result" = "$4" ] || { printf '%s: got %s, wanted %s\n' "$scenario" "$result" "$4" >&2; exit 1; }
 }
@@ -338,7 +371,7 @@ check mismatch 0 0 '0 nft wan wan2 rtmon_ipv4 track_wan dns stop start'
             self.assertLess(init.index('mwan3_nft_batch_commit || return 1'), init.index('config_foreach start_tracker'))
             self.assertIn('wait "$pid" || MWAN3_APPLY_FAILED=1', init)
             self.assertIn('mwan3_ensure_nft_framework || return 1', init)
-            stop = init.split('stop_service() {', 1)[1].split('reload_service() {', 1)[0]
+            stop = init.split('r3g_mwan29_stop_body() {', 1)[1].split('r3g_mwan29_reload_body() {', 1)[0]
             self.assertNotIn('mwan3_enabled', stop)
             self.assertLess(stop.index('"$MWAN3_STATUS_DIR/stopping" ] || return 0'), stop.index('mwan3_init'))
             self.assertIn("'delete table inet mwan3' | $NFT -f - || return 1", stop)
